@@ -1,6 +1,5 @@
 import AppKit
 import BastionKit
-import SwiftUI
 
 // Card A3002 (CONTRACTS-30.md 10.3 rules 1 to 3). The strip above the
 // message box of a chat: what Chief does, where the owner types. In a
@@ -755,23 +754,5 @@ final class ChiefStripButton: NSButton {
     @objc private func fire() {
         guard isEnabled else { return }
         onClick?()
-    }
-}
-
-// MARK: - The stub of Chief's place
-
-/// Card A3000's stub, which the stub of Chief's place (card A3001) still
-/// draws where a thread will have its message box. A thread's strip is the
-/// one of every chat: `ChiefStripView`, above the message box of its pane.
-struct ChiefStrip: View {
-    let tokens: StyleTokens
-
-    var body: some View {
-        ChiefStub(card: "A3002", words: "The strip above the message box: what Chief holds, drafts and plans for this chat.", tokens: tokens)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(tokens.text, alpha: 0.05)))
-            .accessibilityIdentifier(ChiefStripID.strip)
     }
 }
