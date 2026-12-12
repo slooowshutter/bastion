@@ -566,9 +566,8 @@ public actor LocalEngine {
         guard path.utf8.count < capacity else { return false }
         withUnsafeMutablePointer(to: &address.sun_path) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { chars in
-                path.withCString { source in
-                    for index in 0..<capacity { chars[index] = source[index] }
-                }
+                // The string and its NUL only: `source` holds no more than that.
+                path.withCString { source in chars.update(from: source, count: path.utf8.count + 1) }
             }
         }
         let result = withUnsafePointer(to: &address) { pointer in
