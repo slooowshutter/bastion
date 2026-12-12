@@ -1782,16 +1782,19 @@ fn shown_config(walk: &Walk) -> pb::ProjectConfig {
             EntryKind::File | EntryKind::Link => {
                 let content = &found.entry.content;
                 let mut end = content.len().min(PROJECT_CONFIG_SHOW_BYTES);
-                let start = match std::str::from_utf8(&content[..end]) {
-                    Ok(text) => text,
-                    // Cut inside a character, or not text: up to the last whole one.
+                let mut text = match std::str::from_utf8(&content[..end]) {
+                    Ok(text) => text.to_string(),
+                    // Cut inside a character: up to the last whole one.
                     Err(error) if error.error_len().is_none() => {
                         end = error.valid_up_to();
-                        std::str::from_utf8(&content[..end]).unwrap_or_default()
+                        String::from_utf8_lossy(&content[..end]).into_owned()
                     }
-                    Err(_) => "",
+                    // A byte that is not text: shown as U+FFFD, so the owner sees the rest.
+                    Err(_) => String::from_utf8_lossy(&content[..end]).into_owned(),
                 };
-                (start.to_string(), (end as u64) < found.bytes)
+                // U+FFFD is longer than the byte it stands for.
+                let shortened = bastion_core::text::shorten(&mut text, PROJECT_CONFIG_SHOW_BYTES);
+                (text, shortened || (end as u64) < found.bytes)
             }
             _ => (String::new(), false),
         };
@@ -2376,6 +2379,19 @@ mod tests {
         assert_eq!(file.bytes, long.len() as u64);
         assert!(file.cut && file.text.len() <= PROJECT_CONFIG_SHOW_BYTES && long.starts_with(&file.text));
         assert_eq!(shown.digest.len(), 64);
+    }
+
+    #[test]
+    fn bug_a_file_with_a_byte_that_is_not_utf8_is_shown_as_empty() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        std::fs::create_dir_all(w.join(".codex")).expect("folder");
+        std::fs::write(w.join(".codex/config.toml"), b"# a\xffb\n[mcp_servers.x]\n").expect("write");
+        let shown = shown_config(&walk(w, pb::AgentKind::Codex));
+        assert!(shown.files[1].text.contains("mcp_servers.x"), "{:?}", shown.files[1].text);
+        std::fs::write(w.join(".codex/config.toml"), vec![0xff; PROJECT_CONFIG_SHOW_BYTES + 1]).expect("write");
+        let file = &shown_config(&walk(w, pb::AgentKind::Codex)).files[1];
+        assert!(file.cut && !file.text.is_empty() && file.text.len() <= PROJECT_CONFIG_SHOW_BYTES);
     }
 
     #[test]
