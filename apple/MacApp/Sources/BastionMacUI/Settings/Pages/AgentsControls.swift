@@ -309,7 +309,7 @@ struct AgentsFormRow<Control: View>: View {
                     .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
                 if let note {
                     Text(note)
-                        .foregroundStyle(warns ? Color(AgentsMetrics.amber) : AgentsMetrics.mute(tokens))
+                        .foregroundStyle(warns ? AgentsMetrics.amber(tokens) : AgentsMetrics.mute(tokens))
                         .fixedSize(horizontal: false, vertical: true)
                         .text(tokens, SettingsMetrics.descriptionFont)
                         .padding(.top, SettingsMetrics.descriptionGap)
@@ -343,7 +343,7 @@ struct AgentsFormFrame<Rows: View, Leading: View, Trailing: View>: View {
             rows()
             if !problem.isEmpty {
                 Text(problem)
-                    .foregroundStyle(Color(AgentsMetrics.red))
+                    .foregroundStyle(AgentsMetrics.red(tokens))
                     .fixedSize(horizontal: false, vertical: true)
                     .text(tokens, SettingsMetrics.descriptionFont)
                     .padding(.top, AgentsMetrics.formTop)

@@ -368,7 +368,7 @@ private struct AgentNote: View {
     var body: some View {
         let mute = AgentsMetrics.mute(tokens)
         parts.enumerated().reduce(Text("")) { text, item in
-            let part = Text(item.element.text).foregroundStyle(item.element.isProblem ? Color(AgentsMetrics.amber) : mute)
+            let part = Text(item.element.text).foregroundStyle(item.element.isProblem ? AgentsMetrics.amber(tokens) : mute)
             return item.offset == 0 ? part : text + Text(" · ").foregroundStyle(mute) + part
         }
         .text(tokens, SettingsMetrics.descriptionFont)
