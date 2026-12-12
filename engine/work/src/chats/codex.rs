@@ -53,6 +53,7 @@ use super::start::HUB;
 use super::{Chat, Failed, IMAGE_TYPES, Program, Recorded, State, attachment_file, engine_settings, hub_tool};
 use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
+use crate::helpers::lock;
 
 /// The notice of 5.8 rule 6, with the first process of a chat.
 const SERVERS_OFF: &str = "Your own MCP servers, apps and plugins of Codex are off in a Bastion chat. The tools of Bastion are on.";
@@ -207,13 +208,9 @@ struct Running<'a> {
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        match self.sides.running.lock() {
-            Ok(mut running) => {
-                if running.get(&self.key).is_some_and(|kept| kept.same_channel(&self.receiver)) {
-                    running.remove(&self.key);
-                }
-            }
-            Err(_) => tracing::error!("the side processes: their lock is poisoned"),
+        let mut running = lock(&self.sides.running);
+        if running.get(&self.key).is_some_and(|kept| kept.same_channel(&self.receiver)) {
+            running.remove(&self.key);
         }
     }
 }
@@ -1148,10 +1145,7 @@ impl Engine {
         let sides = &self.chats().sides;
         let key = (agent.agent_id.clone(), account.to_string(), ask);
         let joined = {
-            let mut running = sides
-                .running
-                .lock()
-                .map_err(|_| "the side processes: their lock is poisoned".to_string())?;
+            let mut running = lock(&sides.running);
             match running.get(&key) {
                 Some(shared) => Err(shared.clone()),
                 None => {
@@ -1179,10 +1173,7 @@ impl Engine {
             key: key.clone(),
             receiver,
         };
-        let line = match sides.lines.lock() {
-            Ok(mut lines) => lines.entry((key.0.clone(), key.1.clone())).or_default().clone(),
-            Err(_) => Arc::default(),
-        };
+        let line = lock(&sides.lines).entry((key.0.clone(), key.1.clone())).or_default().clone();
         let answer = {
             let _one_at_a_time = line.lock().await;
             self.side_run(agent, account, ask).await

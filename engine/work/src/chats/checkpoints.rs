@@ -18,6 +18,7 @@ use tracing::Instrument;
 use super::{Chat, State};
 use crate::checkpoint::{self, Checked, Taken, WorktreeTree};
 use crate::engine::{Engine, failed, now_ms, workspace_folder};
+use crate::helpers::lock;
 use crate::review::git_cause;
 use crate::tools::run;
 
@@ -36,11 +37,7 @@ fn listed(row: CheckpointRow) -> pb::Checkpoint {
 impl Engine {
     /// The line of a workspace: one checkpoint or restore at a time (rule 6).
     pub(crate) fn checkpoint_line(&self, workspace_id: &str) -> Arc<AsyncMutex<()>> {
-        match self.inner.chats.lines.lock() {
-            Ok(mut lines) => lines.entry(workspace_id.to_string()).or_default().clone(),
-            // A poisoned map only costs the order, not the work.
-            Err(_) => Arc::default(),
-        }
+        lock(&self.inner.chats.lines).entry(workspace_id.to_string()).or_default().clone()
     }
 
     /// Writes the row of a checkpoint that has none: one that was made now,
@@ -79,8 +76,6 @@ impl Engine {
         self.take_in_line(workspace, project, kind, turn_id).await
     }
 
-    /// The highest row of a workspace: its number and its commit. The
-    /// engine trusts it, never a ref (CONTRACTS-5.md section 16 rule 5).
     /// The turns that the chats of a workspace began so far (`Chat::begin_turn`).
     fn turns_begun(&self, workspace_id: &str) -> u64 {
         self.all_chats()
@@ -90,6 +85,8 @@ impl Engine {
             .fold(0, u64::wrapping_add)
     }
 
+    /// The highest row of a workspace: its number and its commit. The
+    /// engine trusts it, never a ref (CONTRACTS-5.md section 16 rule 5).
     fn last_row(&self, workspace_id: &str) -> Result<Option<(u32, String)>, EngineError> {
         let rows = self.store(|s| s.checkpoints_of(workspace_id, 1))?;
         Ok(rows.into_iter().next().map(|row| (row.n, row.commit_id)))

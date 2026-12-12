@@ -71,19 +71,6 @@ fn same_place(one: &Path, other: &Path) -> bool {
     }
 }
 
-/// Removes a file, a link or a folder with what it holds. Nothing there is fine.
-fn remove(path: &Path) -> io::Result<()> {
-    let removed = match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(error) => Err(error),
-    };
-    match removed {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
 /// Copies a folder with what it holds. A link in it is made again as a
 /// link: the copy never reads what a link of the agent points at.
 fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
@@ -101,6 +88,26 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// One file to the same place under the config folder `to`: `Same` when both
+/// paths resolve to one file, else a new file beside `target` and a rename
+/// over the old one, `Done`.
+fn copy_over(source: &Path, target: &Path, to: &Path) -> io::Result<Copied> {
+    if same_place(source, target) {
+        return Ok(Copied::Same);
+    }
+    if !to.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the new account has no config folder"));
+    }
+    let folder = target.parent().ok_or_else(|| io::Error::other("a session file with no folder"))?;
+    std::fs::create_dir_all(folder)?;
+    let name = target.file_name().ok_or_else(|| io::Error::other("a session file with no name"))?;
+    let new_file = folder.join(format!(".bastion-copy-{}", name.to_string_lossy()));
+    crate::helpers::remove_any(&new_file)?;
+    std::fs::copy(source, &new_file)?;
+    std::fs::rename(&new_file, target)?;
+    Ok(Copied::Done)
 }
 
 /// Step 2 of CONTRACTS-6.md 9.1. The file
@@ -128,17 +135,9 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
     if !is(&source, std::fs::Metadata::is_file) {
         return Ok(Copied::Missing);
     }
-    if same_place(&source, &target) {
+    if copy_over(&source, &target, to)? == Copied::Same {
         return Ok(Copied::Same);
     }
-    if !to.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "the new account has no config folder"));
-    }
-    std::fs::create_dir_all(&target_dir)?;
-    let new_file = target_dir.join(format!(".bastion-copy-{name}"));
-    remove(&new_file)?;
-    std::fs::copy(&source, &new_file)?;
-    std::fs::rename(&new_file, &target)?;
 
     // The files of the session that the agent keeps beside the transcript.
     let (source, target) = (source_dir.join(session), target_dir.join(session));
@@ -147,8 +146,8 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
             target_dir.join(format!(".bastion-copy-{session}")),
             target_dir.join(format!(".bastion-old-{session}")),
         );
-        remove(&new_folder)?;
-        remove(&old_folder)?;
+        crate::helpers::remove_any(&new_folder)?;
+        crate::helpers::remove_any(&old_folder)?;
         copy_folder(&source, &new_folder)?;
         // A folder with files is not renamed over: the old one steps aside.
         let had_old = match std::fs::rename(&target, &old_folder) {
@@ -158,7 +157,7 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
         };
         std::fs::rename(&new_folder, &target)?;
         if had_old {
-            remove(&old_folder)?;
+            crate::helpers::remove_any(&old_folder)?;
         }
     }
     Ok(Copied::Done)
@@ -203,26 +202,24 @@ pub(super) fn qualifies(fresh: &[LimitSampleRow]) -> bool {
     !fresh.iter().any(is_full)
 }
 
-/// The earliest reset of a full window, or 0 when it is not known.
-pub(super) fn earliest_reset(fresh: &[LimitSampleRow]) -> u64 {
+/// The known resets of the full windows.
+fn full_resets(fresh: &[LimitSampleRow]) -> impl Iterator<Item = u64> + '_ {
     fresh
         .iter()
         .filter(|sample| is_full(sample))
         .filter_map(|sample| sample.resets_at_ms.filter(|at| *at != 0))
-        .min()
-        .unwrap_or(0)
+}
+
+/// The earliest reset of a full window, or 0 when it is not known.
+pub(super) fn earliest_reset(fresh: &[LimitSampleRow]) -> u64 {
+    full_resets(fresh).min().unwrap_or(0)
 }
 
 /// When an account at its limit has room again (9.4): the latest known
 /// reset of its full windows, as every one of them must reset. 0: no full
 /// window with a known reset.
 pub(super) fn ready_at(fresh: &[LimitSampleRow]) -> u64 {
-    fresh
-        .iter()
-        .filter(|sample| is_full(sample))
-        .filter_map(|sample| sample.resets_at_ms.filter(|at| *at != 0))
-        .max()
-        .unwrap_or(0)
+    full_resets(fresh).max().unwrap_or(0)
 }
 
 /// The next account at a limit (9.2): the accounts in their order, from the
@@ -391,20 +388,7 @@ pub(super) fn copy_codex_session(from: &Path, to: &Path, id: &str) -> io::Result
         return Ok(Copied::Missing);
     };
     let (source, target) = (from.join(&relative), to.join(&relative));
-    if same_place(&source, &target) {
-        return Ok(Copied::Same);
-    }
-    if !to.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "the new account has no config folder"));
-    }
-    let folder = target.parent().ok_or_else(|| io::Error::other("a session file with no folder"))?;
-    std::fs::create_dir_all(folder)?;
-    let name = target.file_name().ok_or_else(|| io::Error::other("a session file with no name"))?;
-    let new_file = folder.join(format!(".bastion-copy-{}", name.to_string_lossy()));
-    remove(&new_file)?;
-    std::fs::copy(&source, &new_file)?;
-    std::fs::rename(&new_file, &target)?;
-    Ok(Copied::Done)
+    copy_over(&source, &target, to)
 }
 
 impl Engine {
