@@ -143,38 +143,18 @@ pub async fn fetch(tools: &Tools, main: &Path, what: &str, env: &Env) -> Result<
     Ok(())
 }
 
-/// True when `porcelain` (the output of `git worktree list --porcelain`)
-/// has a block whose `worktree` path resolves to `folder`.
-fn worktree_known(porcelain: &str, folder: &Path) -> bool {
-    let Some(want) = std::fs::canonicalize(folder).ok() else {
-        return false;
-    };
-    porcelain.split("\n\n").any(|block| {
-        block
-            .lines()
-            .filter_map(|line| line.strip_prefix("worktree "))
-            .any(|path| std::fs::canonicalize(path).ok() == Some(want.clone()))
-    })
-}
-
-/// True when a block of `porcelain` has the path of `folder` AND exactly the
+/// True when a block of `porcelain` (the output of `git worktree list
+/// --porcelain`) has the path of `folder` and, with a `branch`, exactly the
 /// line `branch refs/heads/<branch>`.
-fn worktree_on_branch(porcelain: &str, folder: &Path, branch: &str) -> bool {
+fn worktree_block(porcelain: &str, folder: &Path, branch: Option<&str>) -> bool {
     let Some(want) = std::fs::canonicalize(folder).ok() else {
         return false;
     };
-    let target = format!("refs/heads/{branch}");
+    let target = branch.map(|branch| format!("refs/heads/{branch}"));
     porcelain.split("\n\n").any(|block| {
-        let mut path = None;
-        let mut on_branch = false;
-        for line in block.lines() {
-            if let Some(found) = line.strip_prefix("worktree ") {
-                path = Some(found);
-            } else if let Some(found) = line.strip_prefix("branch ") {
-                on_branch = found == target;
-            }
-        }
-        on_branch && path.is_some_and(|path| std::fs::canonicalize(path).ok() == Some(want.clone()))
+        let last = |key: &str| block.lines().rev().find_map(|line| line.strip_prefix(key));
+        target.as_deref().is_none_or(|target| last("branch ") == Some(target))
+            && last("worktree ").is_some_and(|path| std::fs::canonicalize(path).ok() == Some(want.clone()))
     })
 }
 
@@ -200,7 +180,7 @@ pub async fn worktree_add(
     if again {
         let listing = worktree_list(tools, main, env).await?;
         // Only a worktree of ours on exactly this branch may be replaced.
-        create = !worktree_on_branch(&listing, folder, branch);
+        create = !worktree_block(&listing, folder, Some(branch));
         worktree_remove(tools, main, folder, env).await?;
     }
     let flag = if create { "-b" } else { "-B" };
@@ -229,7 +209,7 @@ pub(crate) async fn worktree_list(tools: &Tools, main: &Path, env: &Env) -> Resu
 /// `git worktree prune`. A folder that git does not know and that exists
 /// on disk is removed from the disk. No error when nothing is there.
 pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &Env) -> Result<(), EngineError> {
-    if worktree_known(&worktree_list(tools, main, env).await?, folder) {
+    if worktree_block(&worktree_list(tools, main, env).await?, folder, None) {
         let folder_text = folder.to_string_lossy();
         run(
             &tools.git,
