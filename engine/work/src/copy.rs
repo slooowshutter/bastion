@@ -66,13 +66,14 @@ fn glob(pattern: &[char], text: &[char]) -> bool {
     let mut star: Option<usize> = None;
     let mut mark = 0usize;
     while ti < text.len() {
-        if pi < pattern.len() && (pattern[pi] == text[ti] || (pattern[pi] == '?' && text[ti] != '/')) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pattern.len() && pattern[pi] == '*' {
+        // A pattern `*` is always a star, also where the text has a literal `*`.
+        if pi < pattern.len() && pattern[pi] == '*' {
             star = Some(pi);
             mark = ti;
             pi += 1;
+        } else if pi < pattern.len() && (pattern[pi] == text[ti] || (pattern[pi] == '?' && text[ti] != '/')) {
+            pi += 1;
+            ti += 1;
         } else if let Some(star_index) = star {
             // The star cannot take a `/`.
             if text[mark] == '/' {
@@ -297,6 +298,13 @@ mod tests {
             std::fs::create_dir_all(parent).expect("folders");
         }
         std::fs::write(path, text).expect("write");
+    }
+
+    #[test]
+    fn bug_a_literal_star_in_a_file_name_hides_the_pattern_star() {
+        assert!(matches("*a", "*ba"));
+        assert!(matches("*", "*b"));
+        assert!(matches(".env*", ".env*x"));
     }
 
     #[test]
