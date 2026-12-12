@@ -56,19 +56,24 @@ public final class HealthProvider: PhoneSourceProvider, Sendable {
         guard HKHealthStore.isHealthDataAvailable() else {
             return .failure("HealthKit is not available on this device.")
         }
-        switch action {
-        case "summary":
-            return await summary(params)
-        case "workouts":
-            return await workouts(params)
-        case "sleep":
-            return await sleep(params)
-        case "samples":
-            return await samples(params)
-        case "write_sample":
-            return await writeSample(params)
-        default:
-            return .failure("Unknown health action '\(action)'. Valid: \(source.actions.joined(separator: ", ")).")
+        do {
+            switch action {
+            case "summary":
+                return try await summary(params)
+            case "workouts":
+                return try await workouts(params)
+            case "sleep":
+                return try await sleep(params)
+            case "samples":
+                return try await samples(params)
+            case "write_sample":
+                return await writeSample(params)
+            default:
+                return .failure("Unknown health action '\(action)'. Valid: \(source.actions.joined(separator: ", ")).")
+            }
+        } catch {
+            // A locked phone makes every query fail; that is not "no data".
+            return .failure("Health query failed: \(error.localizedDescription)")
         }
         #else
         return .failure("HealthKit is only available on iPhone.")
@@ -99,58 +104,52 @@ public final class HealthProvider: PhoneSourceProvider, Sendable {
         return types
     }
 
-    private func summary(_ params: [String: BridgeJSON]) async -> PhoneQueryOutput {
+    private func summary(_ params: [String: BridgeJSON]) async throws -> PhoneQueryOutput {
         let end = BridgeDates.parse(params["to"]?.stringValue) ?? Date()
         let start = BridgeDates.parse(params["from"]?.stringValue) ?? end.addingTimeInterval(-7 * 86_400)
         var obj: [String: BridgeJSON] = [
             "from": .string(BridgeDates.format(start)),
             "to": .string(BridgeDates.format(end)),
         ]
-        if let steps = await sumQuantity(.stepCount, unit: .count(), from: start, to: end) {
+        if let steps = try await sumQuantity(.stepCount, unit: .count(), from: start, to: end) {
             obj["steps"] = .double(steps.rounded())
         }
-        if let kcal = await sumQuantity(.activeEnergyBurned, unit: .kilocalorie(), from: start, to: end) {
+        if let kcal = try await sumQuantity(.activeEnergyBurned, unit: .kilocalorie(), from: start, to: end) {
             obj["active_kcal"] = .double((kcal * 10).rounded() / 10)
         }
-        if let dist = await sumQuantity(.distanceWalkingRunning, unit: .meter(), from: start, to: end) {
+        if let dist = try await sumQuantity(.distanceWalkingRunning, unit: .meter(), from: start, to: end) {
             obj["distance_m"] = .double(dist.rounded())
         }
-        if let flights = await sumQuantity(.flightsClimbed, unit: .count(), from: start, to: end) {
+        if let flights = try await sumQuantity(.flightsClimbed, unit: .count(), from: start, to: end) {
             obj["flights_climbed"] = .double(flights.rounded())
         }
-        if let water = await sumQuantity(.dietaryWater, unit: .literUnit(with: .milli), from: start, to: end) {
+        if let water = try await sumQuantity(.dietaryWater, unit: .literUnit(with: .milli), from: start, to: end) {
             obj["water_ml"] = .double(water.rounded())
         }
         let bpm = HKUnit.count().unitDivided(by: .minute())
-        if let hr = await avgQuantity(.heartRate, unit: bpm, from: start, to: end) {
+        if let hr = try await avgQuantity(.heartRate, unit: bpm, from: start, to: end) {
             obj["heart_rate_avg_bpm"] = .double((hr * 10).rounded() / 10)
         }
-        if let rhr = await avgQuantity(.restingHeartRate, unit: bpm, from: start, to: end) {
+        if let rhr = try await avgQuantity(.restingHeartRate, unit: bpm, from: start, to: end) {
             obj["resting_hr_avg_bpm"] = .double((rhr * 10).rounded() / 10)
         }
-        if let hrv = await avgQuantity(.heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), from: start, to: end) {
+        if let hrv = try await avgQuantity(.heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), from: start, to: end) {
             obj["hrv_avg_ms"] = .double((hrv * 10).rounded() / 10)
         }
-        if let weight = await latestQuantity(.bodyMass, unit: .gramUnit(with: .kilo), from: start, to: end) {
+        if let weight = try await latestQuantity(.bodyMass, unit: .gramUnit(with: .kilo), from: start, to: end) {
             obj["latest_weight_kg"] = .double((weight * 100).rounded() / 100)
         }
-        let sleepHours = await totalSleepHours(from: start, to: end)
+        let sleepHours = try await totalSleepHours(from: start, to: end)
         obj["sleep_hours"] = .double((sleepHours * 100).rounded() / 100)
         return .success(.object(obj))
     }
 
-    private func workouts(_ params: [String: BridgeJSON]) async -> PhoneQueryOutput {
+    private func workouts(_ params: [String: BridgeJSON]) async throws -> PhoneQueryOutput {
         let end = BridgeDates.parse(params["to"]?.stringValue) ?? Date()
         let start = BridgeDates.parse(params["from"]?.stringValue) ?? end.addingTimeInterval(-30 * 86_400)
         let limit = max(1, min(params["limit"]?.intValue ?? 50, 200))
         let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
-        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-        let rows: [HKWorkout] = await withCheckedContinuation { continuation in
-            let query = HKSampleQuery(sampleType: .workoutType(), predicate: pred, limit: limit, sortDescriptors: [sort]) { _, results, _ in
-                continuation.resume(returning: (results as? [HKWorkout]) ?? [])
-            }
-            box.store.execute(query)
-        }
+        let rows = try await fetch(.workoutType(), pred, limit: limit).compactMap { $0 as? HKWorkout }
         let items: [BridgeJSON] = rows.map { w in
             var obj: [String: BridgeJSON] = [
                 "activity": .string(workoutName(w.workoutActivityType)),
@@ -171,20 +170,14 @@ public final class HealthProvider: PhoneSourceProvider, Sendable {
         return .success(.object(["workouts": .array(items), "count": .int(items.count)]))
     }
 
-    private func sleep(_ params: [String: BridgeJSON]) async -> PhoneQueryOutput {
+    private func sleep(_ params: [String: BridgeJSON]) async throws -> PhoneQueryOutput {
         let end = BridgeDates.parse(params["to"]?.stringValue) ?? Date()
         let start = BridgeDates.parse(params["from"]?.stringValue) ?? end.addingTimeInterval(-7 * 86_400)
         guard let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
             return .failure("Sleep type unavailable.")
         }
         let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
-        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-        let samples: [HKCategorySample] = await withCheckedContinuation { continuation in
-            let query = HKSampleQuery(sampleType: sleepType, predicate: pred, limit: 400, sortDescriptors: [sort]) { _, results, _ in
-                continuation.resume(returning: (results as? [HKCategorySample]) ?? [])
-            }
-            box.store.execute(query)
-        }
+        let samples = try await fetch(sleepType, pred, limit: 400).compactMap { $0 as? HKCategorySample }
         let items: [BridgeJSON] = samples.map { s in
             let stage: String = switch HKCategoryValueSleepAnalysis(rawValue: s.value) {
             case .inBed: "in_bed"
@@ -205,7 +198,7 @@ public final class HealthProvider: PhoneSourceProvider, Sendable {
         return .success(.object(["sleep": .array(items), "count": .int(items.count)]))
     }
 
-    private func samples(_ params: [String: BridgeJSON]) async -> PhoneQueryOutput {
+    private func samples(_ params: [String: BridgeJSON]) async throws -> PhoneQueryOutput {
         guard let metric = params["metric"]?.stringValue?.lowercased() else {
             return .failure("metric is required (steps, heart_rate, hrv, resting_hr, spo2, respiratory_rate, active_energy, distance, weight, water, caffeine).")
         }
@@ -218,13 +211,7 @@ public final class HealthProvider: PhoneSourceProvider, Sendable {
             return .failure("Unsupported health metric '\(metric)'.")
         }
         let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
-        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-        let rows: [HKQuantitySample] = await withCheckedContinuation { continuation in
-            let query = HKSampleQuery(sampleType: qType, predicate: pred, limit: limit, sortDescriptors: [sort]) { _, results, _ in
-                continuation.resume(returning: (results as? [HKQuantitySample]) ?? [])
-            }
-            box.store.execute(query)
-        }
+        let rows = try await fetch(qType, pred, limit: limit).compactMap { $0 as? HKQuantitySample }
         let items: [BridgeJSON] = rows.map { s in
             .object([
                 "start": .string(BridgeDates.format(s.startDate)),
@@ -288,50 +275,54 @@ public final class HealthProvider: PhoneSourceProvider, Sendable {
         }
     }
 
-    private func sumQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from: Date, to: Date) async -> Double? {
-        guard let type = HKObjectType.quantityType(forIdentifier: id) else { return nil }
-        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
-        return await withCheckedContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: pred, options: .cumulativeSum) { _, stats, _ in
-                continuation.resume(returning: stats?.sumQuantity()?.doubleValue(for: unit))
-            }
-            box.store.execute(query)
-        }
-    }
-
-    private func avgQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from: Date, to: Date) async -> Double? {
-        guard let type = HKObjectType.quantityType(forIdentifier: id) else { return nil }
-        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
-        return await withCheckedContinuation { continuation in
-            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: pred, options: .discreteAverage) { _, stats, _ in
-                continuation.resume(returning: stats?.averageQuantity()?.doubleValue(for: unit))
-            }
-            box.store.execute(query)
-        }
-    }
-
-    private func latestQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from: Date, to: Date) async -> Double? {
-        guard let type = HKObjectType.quantityType(forIdentifier: id) else { return nil }
-        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
+    /// One HKSampleQuery, newest first. A query error is thrown: it is not "no data".
+    private func fetch(_ type: HKSampleType, _ pred: NSPredicate, limit: Int) async throws -> [HKSample] {
         let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-        return await withCheckedContinuation { continuation in
-            let query = HKSampleQuery(sampleType: type, predicate: pred, limit: 1, sortDescriptors: [sort]) { _, results, _ in
-                let sample = results?.first as? HKQuantitySample
-                continuation.resume(returning: sample?.quantity.doubleValue(for: unit))
+        return try await withCheckedThrowingContinuation { continuation in
+            let query = HKSampleQuery(sampleType: type, predicate: pred, limit: limit, sortDescriptors: [sort]) { _, results, error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: results ?? []) }
             }
             box.store.execute(query)
         }
     }
 
-    private func totalSleepHours(from: Date, to: Date) async -> Double {
+    /// One HKStatisticsQuery. HealthKit reports "no samples in range" as an error: that is nil here.
+    private func statistic(_ id: HKQuantityTypeIdentifier, _ options: HKStatisticsOptions, unit: HKUnit, from: Date, to: Date) async throws -> Double? {
+        guard let type = HKObjectType.quantityType(forIdentifier: id) else { return nil }
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
+        return try await withCheckedThrowingContinuation { continuation in
+            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: pred, options: options) { _, stats, error in
+                if let error, (error as? HKError)?.code != .errorNoData {
+                    continuation.resume(throwing: error)
+                } else {
+                    let quantity = options == .cumulativeSum ? stats?.sumQuantity() : stats?.averageQuantity()
+                    continuation.resume(returning: quantity?.doubleValue(for: unit))
+                }
+            }
+            box.store.execute(query)
+        }
+    }
+
+    private func sumQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from: Date, to: Date) async throws -> Double? {
+        try await statistic(id, .cumulativeSum, unit: unit, from: from, to: to)
+    }
+
+    private func avgQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from: Date, to: Date) async throws -> Double? {
+        try await statistic(id, .discreteAverage, unit: unit, from: from, to: to)
+    }
+
+    private func latestQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from: Date, to: Date) async throws -> Double? {
+        guard let type = HKObjectType.quantityType(forIdentifier: id) else { return nil }
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
+        let sample = try await fetch(type, pred, limit: 1).first as? HKQuantitySample
+        return sample?.quantity.doubleValue(for: unit)
+    }
+
+    private func totalSleepHours(from: Date, to: Date) async throws -> Double {
         guard let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return 0 }
         let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
-        let samples: [HKCategorySample] = await withCheckedContinuation { continuation in
-            let query = HKSampleQuery(sampleType: sleepType, predicate: pred, limit: 500, sortDescriptors: nil) { _, results, _ in
-                continuation.resume(returning: (results as? [HKCategorySample]) ?? [])
-            }
-            box.store.execute(query)
-        }
+        // No limit: a capped query sums an arbitrary part of a long range.
+        let samples = try await fetch(sleepType, pred, limit: HKObjectQueryNoLimit).compactMap { $0 as? HKCategorySample }
         let asleepValues: Set<Int> = [
             HKCategoryValueSleepAnalysis.asleepCore.rawValue,
             HKCategoryValueSleepAnalysis.asleepDeep.rawValue,
