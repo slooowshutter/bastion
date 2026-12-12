@@ -30,7 +30,8 @@
 //!   return. The record `open` takes the clean-stop marker away, and that
 //!   must be on disk before a byte of the new run is.
 //! - A `gap` record is written before its segment files are deleted.
-//! - Segment files are flushed to disk only by `close_clean`.
+//! - A segment file is flushed to disk when it is full, and the open one by
+//!   `close_clean`.
 //!
 //! A last line of `meta` with no line end is a write that a crash cut off.
 //! `open` cuts the file back to the end of its last whole line. Any other
@@ -398,7 +399,9 @@ impl ByteLog {
             let pos = self.end - self.seg_start;
             if pos == self.limits.segment_bytes {
                 self.seg_start = self.end;
-                self.file = None;
+                if let Some(file) = self.file.take() {
+                    file.sync_all()?;
+                }
                 continue;
             }
             let space = self.limits.segment_bytes - pos;
