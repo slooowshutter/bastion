@@ -798,24 +798,16 @@ impl Engine {
     pub fn orphans_of(store: &Store, paths: &Paths) -> Vec<String> {
         let workspaces = store.workspaces().unwrap_or_default();
         let mut found = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(paths.workspaces()) {
+        // In `state/archive`, what an archive kept: a delete removes the
+        // folder before the row, so only a store from a backup leaves one.
+        for (folder, label) in [(paths.workspaces(), "w"), (paths.archives(), "state/archive")] {
+            let Ok(entries) = std::fs::read_dir(folder) else { continue };
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 // A file, like the `.DS_Store` of the Finder, is no worktree.
                 let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
                 if is_folder && !workspaces.iter().any(|w| w.workspace_id == name) {
-                    found.push(format!("the folder w/{name} has no workspace"));
-                }
-            }
-        }
-        // What an archive kept, with no workspace: a delete removes the
-        // folder before the row, so only a store from a backup leaves one.
-        if let Ok(entries) = std::fs::read_dir(paths.archives()) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                if is_folder && !workspaces.iter().any(|w| w.workspace_id == name) {
-                    found.push(format!("the folder state/archive/{name} has no workspace"));
+                    found.push(format!("the folder {label}/{name} has no workspace"));
                 }
             }
         }
