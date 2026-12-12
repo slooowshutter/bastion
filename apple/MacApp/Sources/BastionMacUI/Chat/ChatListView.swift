@@ -1829,8 +1829,7 @@ public final class ChatListView: NSView {
 
         if let copyRowID {
             let copy = ListButton(id: ChatListID.copy(copyRowID))
-            copy.attributedTitle = NSAttributedString(string: "Copy", attributes: [.font: Theme.Font.mono(Theme.Chat.codeBlockHeadSize), .foregroundColor: Theme.Color.mute])
-            copy.frame.size = copy.fittingSize
+            setCopyTitle(copy, "Copy")
             copy.frame.origin = NSPoint(x: width - Theme.Chat.codeBlockPaddingX - copy.frame.width, y: (Theme.Chat.codeBlockHeadHeight - copy.frame.height) / 2 + 1)
             copy.onClick = { [weak self, weak copy] in if let copy { self?.copyCode(code, button: copy) } }
             box.addSubview(copy)
@@ -1856,11 +1855,19 @@ public final class ChatListView: NSView {
     private func copyCode(_ code: String, button: NSButton) {
         pasteboard.clearContents()
         _ = pasteboard.setString(code, forType: .string)
-        button.title = "Copied"
+        setCopyTitle(button, "Copied")
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            button.title = "Copy"
+            setCopyTitle(button, "Copy")
         }
+    }
+
+    /// A plain `title` would drop the font and the color, and the frame would not grow. The right edge stays.
+    private func setCopyTitle(_ button: NSButton, _ title: String) {
+        let right = button.frame.maxX
+        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.Font.mono(Theme.Chat.codeBlockHeadSize), .foregroundColor: Theme.Color.mute])
+        button.frame.size = button.fittingSize
+        button.frame.origin.x = right - button.frame.width
     }
 
     private func makeTable(header: [[InlineRun]], rows: [[[InlineRun]]], width: CGFloat) -> NSView {

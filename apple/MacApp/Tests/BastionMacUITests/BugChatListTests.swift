@@ -34,6 +34,20 @@ private func codeRow(_ code: String) -> ChatRow {
     withExtendedLifetime(window) {}
 }
 
+@MainActor @Test func bug_copiedKeepsTheLookOfTheCopyButton() throws {
+    let (list, window) = list([codeRow("one")], size: NSSize(width: 680, height: 300))
+    list.pasteboard = testPasteboard("bugcopy")
+    let cell = try #require(list.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
+    let button = try #require(find(cell, ChatListID.copy("code#0")) as? NSButton)
+    button.performClick(nil)
+    #expect(button.attributedTitle.string == "Copied")
+    let attributes = button.attributedTitle.attributes(at: 0, effectiveRange: nil)
+    #expect(attributes[.font] as? NSFont == Theme.Font.mono(Theme.Chat.codeBlockHeadSize))
+    #expect(attributes[.foregroundColor] as? NSColor == Theme.Color.mute)
+    #expect(button.frame.width >= button.fittingSize.width, "\"Copied\" fits")
+    withExtendedLifetime(window) {}
+}
+
 private func textRowAt(_ n: Int) -> ChatRow {
     .text(TextRow(id: "t#\(n)", gapAbove: .block, block: .paragraph([InlineRun("line \(n)")]), isStreaming: false))
 }
