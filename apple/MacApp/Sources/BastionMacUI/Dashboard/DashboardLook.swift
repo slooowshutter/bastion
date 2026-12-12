@@ -125,7 +125,6 @@ enum DashboardMetrics {
     static let treeFrom: CGFloat = 640
     static let treeGap: CGFloat = 48
     static let tile: CGFloat = 26
-    static let tileRadius: CGFloat = 7
     static let badgeHeight: CGFloat = 20
     static let footHeight: CGFloat = 36
     static let minCardRadius: CGFloat = 8
