@@ -633,7 +633,7 @@ public enum ChatBlockViews {
 
     private static func textLines(_ line: ToolLine, _ expanded: Set<String>) -> [String] {
         var lines: [String] = []
-        if !line.command.isEmpty { lines.append("$ " + line.command) }
+        if !line.command.isEmpty { lines.append(contentsOf: outputLines("$ " + line.command)) }
         lines.append(contentsOf: shownOutputLines(line, expanded))
         return lines
     }
