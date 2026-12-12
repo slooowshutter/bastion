@@ -23,3 +23,13 @@ private func bugCodeView(_ text: String) -> (view: CodeView, window: NSWindow) {
     #expect(textView.frame.width < 720 * 2, "\(textView.frame)")
     window.close()
 }
+
+@MainActor @Test func bug_shiftCommandLetterIsNotTakenByTheCodeView() {
+    let (view, window) = bugCodeView("one\ntwo\n")
+    for letter in ["f", "l", "s"] {
+        let event = keyEvent(letter, [.command, .shift])
+        #expect(event.map { !view.handleKey($0) } == true, "shift-command-\(letter)")
+    }
+    #expect(!isShown(view, CodeViewID.lineBar) && !isShown(view, CodeViewID.findBar))
+    window.close()
+}

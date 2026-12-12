@@ -385,17 +385,18 @@ public final class CodeView: NSView {
     public func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.command), flags.subtracting([.command, .shift]).isEmpty {
+            let shift = flags.contains(.shift)
             switch event.charactersIgnoringModifiers?.lowercased() {
-            case "f":
+            case "f" where !shift:
                 openFind()
                 return true
-            case "l":
+            case "l" where !shift:
                 openGoToLine()
                 return true
             case "g":
-                moveMatch(next: !flags.contains(.shift))
+                moveMatch(next: !shift)
                 return true
-            case "s":
+            case "s" where !shift:
                 if isEditable { onAction?(.save) }
                 return true
             default:
