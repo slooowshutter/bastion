@@ -132,6 +132,8 @@ struct PhoneShipSheet: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, details == nil { Task { await reload() } }
         }
+        // A new count of unpushed commits is a new state: the refusal that offered the force is old.
+        .onChange(of: values.git?.unpushed) { _, _ in canForce = false }
         // A sheet opened while the host was away reads once it is back.
         .onChange(of: values.connected) { _, connected in
             if connected, details == nil { Task { await reload() } }
@@ -720,9 +722,7 @@ struct PhoneShipSheet: View {
                 canForce = false
                 pushed = true
             } catch {
-                // 5.2: origin moved. The code alone offers the force, its words say why.
-                let refusal = error as? CommandError
-                canForce = refusal?.code == .failedPrecondition && !force
+                canForce = PhoneShip.offersForce(error, force: force)
                 pushFailure = "Not pushed: \(PhoneCreateError.of(error).message)."
             }
             pushing = false

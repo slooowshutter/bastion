@@ -226,6 +226,13 @@ enum PhoneShip {
             .trimmingCharacters(in: .whitespaces)
     }
 
+    /// 5.2, decision 34: a refused push offers "Push with force" on the host's fixed words, not on the code alone
+    /// (the same code answers "no GitHub origin"). A force push that is refused again offers nothing more.
+    static func offersForce(_ error: Error, force: Bool) -> Bool {
+        guard !force, let refusal = error as? CommandError else { return false }
+        return refusal.code == .failedPrecondition && refusal.message == "origin has commits that this branch does not have"
+    }
+
     // MARK: The row of the Chats sheet
 
     /// What the row of the Chats sheet says of the workspace's PR: from the `git:` stream once it is watched, else
