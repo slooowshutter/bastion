@@ -484,9 +484,15 @@ public final class ChatController {
         return out
     }
 
-    /// The host of a workspace, for a chat that a notification names.
+    /// The host of a workspace, for a chat that a notification names. A
+    /// workspace that moved is on two hosts: the live copy wins over the
+    /// read-only old one, which still answers when it is the only one.
     public func hostID(ofWorkspace workspaceID: String) -> String? {
-        currentHosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }?.chip.id
+        let hosts = currentHosts()
+        func lists(_ host: WorkHost, live: Bool) -> Bool {
+            host.work.workspaces.contains { $0.workspaceID == workspaceID && (!live || $0.state != .moved) }
+        }
+        return (hosts.first { lists($0, live: true) } ?? hosts.first { lists($0, live: false) })?.chip.id
     }
 
     // MARK: - The shell
