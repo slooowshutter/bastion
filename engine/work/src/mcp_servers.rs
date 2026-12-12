@@ -1213,7 +1213,14 @@ impl Engine {
                 }
                 Err(error) => {
                     tracing::error!(%error, "the row of a server was not read");
-                    return;
+                    if !self.set_state(&id, generation, State::Failed, UNREACHABLE, None).await {
+                        return;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = stopped(&mut stop) => return,
+                        _ = tokio::time::sleep(retry.next()) => continue,
+                    }
                 }
             };
             if !self.set_state(&id, generation, State::Connecting, "", None).await {
@@ -2511,6 +2518,39 @@ mod tests {
         let copy = tokio::spawn(copy_stderr(stderr, log, Vec::new()));
         assert!(child.wait().await.expect("waited").success());
         copy.await.expect("the copy ended");
+    }
+
+    /// A runner that cannot read its row says so and tries again, as after
+    /// every other failure.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bug_a_row_that_is_not_read_ends_in_failed() {
+        let dir = tempfile::Builder::new().prefix("pwb4").tempdir_in("/tmp").expect("temp dir");
+        let engine = engine(dir.path()).await;
+        let server = off_server("unread", &[]);
+        let generation = {
+            let mut entries = engine.inner.servers.entries();
+            entries.ensure(&server.server_id, "unread");
+            entries.next(&server.server_id).expect("entry").generation
+        };
+        let store = engine.inner.options.store.clone();
+        let poisoner = store.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.lock();
+            panic!("poison the store lock");
+        })
+        .join();
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        tokio::spawn(engine.clone().run_server(server.server_id.clone(), generation, stop_rx, None));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let state = loop {
+            let state = engine.inner.servers.entries().by_id[&server.server_id].state;
+            if state != State::Off || std::time::Instant::now() > deadline {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        store.clear_poison();
+        assert_eq!(state, State::Failed);
     }
 
     #[test]
