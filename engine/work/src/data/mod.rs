@@ -173,8 +173,6 @@ pub(crate) struct Run {
     runs: Runs,
 }
 
-// The drivers of E1302 and E1303 call these.
-#[allow(dead_code)]
 impl Run {
     /// Gives the register what stops this run, as soon as its statement can
     /// be stopped. When `stop_data_run` came before, `stop` is called at
