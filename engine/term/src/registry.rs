@@ -964,7 +964,7 @@ impl Registry {
             Ok(session) => session,
             Err(error) => {
                 // What the Keeper gave is not our terminal. It must not stay there.
-                keeper.drop_id(&record.terminal_id).await.map_err(internal)?;
+                self.forget(&record.terminal_id).await;
                 return Err(error);
             }
         };
