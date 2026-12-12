@@ -44,9 +44,9 @@ pub struct DeviceToolRow {
 /// Every column, for the reads that need the prompt.
 const SUBAGENT_COLUMNS: &str = "subagent_id, organization_id, name, family, description, prompt, model, tools, updated_ms";
 
-/// Without `prompt`, for the list of the snapshot (12.2): a prompt can be
-/// long and is never read for a snapshot.
-const SUBAGENT_LIST_COLUMNS: &str = "subagent_id, organization_id, name, family, description, model, tools, updated_ms";
+/// With an empty `prompt` in place of the column, for the list of the
+/// snapshot (12.2): a prompt can be long and is never read for a snapshot.
+const SUBAGENT_LIST_COLUMNS: &str = "subagent_id, organization_id, name, family, description, '' AS prompt, model, tools, updated_ms";
 
 const DEVICE_COLUMNS: &str = "device_id, name, paired_ms, seen_ms";
 
@@ -91,23 +91,6 @@ fn subagent_of(row: &rusqlite::Row<'_>) -> Result<SubAgentRow> {
     })
 }
 
-/// As `subagent_of`, but with no prompt: the column is not selected.
-fn subagent_without_prompt_of(row: &rusqlite::Row<'_>) -> Result<SubAgentRow> {
-    let tools: String = row.get("tools")?;
-    let updated_ms: i64 = row.get("updated_ms")?;
-    Ok(SubAgentRow {
-        subagent_id: row.get("subagent_id")?,
-        organization_id: row.get("organization_id")?,
-        name: row.get("name")?,
-        family: row.get("family")?,
-        description: row.get("description")?,
-        prompt: String::new(),
-        model: row.get("model")?,
-        tools: crate::chats::list_of(&tools, "tools")?,
-        updated_ms: u64_of(updated_ms, "updated_ms")?,
-    })
-}
-
 fn device_of(row: &rusqlite::Row<'_>) -> Result<DeviceToolRow> {
     let paired_ms: i64 = row.get("paired_ms")?;
     let seen_ms: i64 = row.get("seen_ms")?;
@@ -125,7 +108,7 @@ impl Store {
     pub fn subagents(&self) -> Result<Vec<SubAgentRow>> {
         let sql = format!("SELECT {SUBAGENT_LIST_COLUMNS} FROM subagent ORDER BY organization_id, family, name");
         let mut stmt = self.conn().prepare(&sql)?;
-        stmt.query_and_then([], subagent_without_prompt_of)?.collect()
+        stmt.query_and_then([], subagent_of)?.collect()
     }
 
     /// The sub-agents of one organization and family, with their prompts, by name.
