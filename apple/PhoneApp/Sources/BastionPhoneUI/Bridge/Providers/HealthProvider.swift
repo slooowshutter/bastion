@@ -243,7 +243,7 @@ public final class HealthProvider: PhoneSourceProvider, Sendable {
             return .failure("metric (water_ml, caffeine_mg, weight_kg, mindfulness_min) and numeric value are required.")
         }
         let start = BridgeDates.parse(params["start"]?.stringValue) ?? Date()
-        let end = BridgeDates.parse(params["end"]?.stringValue) ?? start
+        let end = max(BridgeDates.parse(params["end"]?.stringValue) ?? start, start)
         let sample: HKSample
         switch metric {
         case "water_ml":
