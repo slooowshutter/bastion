@@ -19,7 +19,6 @@ extension PhoneTheme {
         static let branchSize: CGFloat = 12.5
         static let rowHeight: CGFloat = 52
         static let rowSize: CGFloat = 16
-        static let rowRadius: CGFloat = 12
         static let rowDot: CGFloat = 8
         static let actionHeight: CGFloat = 50
         static let actionRadius: CGFloat = 14

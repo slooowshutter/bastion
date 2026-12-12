@@ -5,7 +5,6 @@ import SwiftUI
 
 private typealias C = PhoneTheme.Color
 private typealias K = PhoneTheme.Chat
-private typealias H = PhoneTheme.Head
 private typealias A = PhoneTheme.Approval
 
 /// What the chat of a host adds to the sample: its values and its actions.
@@ -1294,6 +1293,17 @@ private struct Composer: View {
         }
     }
 
+    private func errorLine(_ text: String, id: String, fixed: Bool = false) -> some View {
+        Text(text)
+            .phoneFont(A.detailSize)
+            .foregroundStyle(C.del)
+            .fixedSize(horizontal: false, vertical: fixed)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Z.textSide)
+            .padding(.top, A.detailTop)
+            .accessibilityIdentifier(id)
+    }
+
     private var box: some View {
         VStack(spacing: 0) {
             editLine
@@ -1301,43 +1311,13 @@ private struct Composer: View {
                 .padding(.horizontal, Z.textSide)
                 .padding(.top, editing == nil ? Z.textTop : S.editGap)
             if composer.showsError(chat: chat) {
-                Text(ChatScreen.sendFailedLine(host: live?.values.workspace.machine.name ?? ""))
-                    .phoneFont(A.detailSize)
-                    .foregroundStyle(C.del)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Z.textSide)
-                    .padding(.top, A.detailTop)
-                    .accessibilityIdentifier("composer.error")
+                errorLine(ChatScreen.sendFailedLine(host: live?.values.workspace.machine.name ?? ""), id: "composer.error")
             }
-            if let dictationFailure {
-                Text(dictationFailure)
-                    .phoneFont(A.detailSize)
-                    .foregroundStyle(C.del)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Z.textSide)
-                    .padding(.top, A.detailTop)
-                    .accessibilityIdentifier("composer.dictateError")
-            }
+            if let dictationFailure { errorLine(dictationFailure, id: "composer.dictateError") }
             if composer.showsStopError(chat: chat) {
-                Text(ChatScreen.stopFailedLine(host: live?.values.workspace.machine.name ?? ""))
-                    .phoneFont(A.detailSize)
-                    .foregroundStyle(C.del)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Z.textSide)
-                    .padding(.top, A.detailTop)
-                    .accessibilityIdentifier("composer.stopError")
+                errorLine(ChatScreen.stopFailedLine(host: live?.values.workspace.machine.name ?? ""), id: "composer.stopError", fixed: true)
             }
-            if let pickFailure {
-                Text(pickFailure)
-                    .phoneFont(A.detailSize)
-                    .foregroundStyle(C.del)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Z.textSide)
-                    .padding(.top, A.detailTop)
-                    .accessibilityIdentifier("composer.pickError")
-            }
+            if let pickFailure { errorLine(pickFailure, id: "composer.pickError", fixed: true) }
             controls
         }
         .background(RoundedRectangle(cornerRadius: Z.radius, style: .continuous).fill(C.surface))
