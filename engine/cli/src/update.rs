@@ -190,10 +190,9 @@ async fn run(paths: &Paths, args: UpdateArgs, log: &mut (dyn Write + Send)) -> R
     }
     say(log, &format!("installs version {number} over version {installed}"));
     let folder = paths.tmp().join(format!("update-{number}"));
-    let fetched = fetch(paths, &latest, number, &folder).await;
-    let installed_now = match fetched {
+    let installed_now = match fetch(paths, &latest, number, &folder).await {
         Ok(build) => install(paths, args, &build, number, log).await,
-        Err(error) => Err(Failure::kept(error)),
+        Err(failure) => Err(failure),
     };
     if let Err(error) = tokio::fs::remove_dir_all(&folder).await
         && error.kind() != std::io::ErrorKind::NotFound
@@ -207,6 +206,8 @@ async fn run(paths: &Paths, args: UpdateArgs, log: &mut (dyn Write + Send)) -> R
             say(log, &failure.text);
             return Ok(());
         }
+        // A download that did not finish says nothing about the version.
+        Err(failure) if !failure.record => return Err(failure.text.clone()),
         Err(failure) => (false, failure.text.clone()),
     };
     let record = Record {
@@ -227,15 +228,35 @@ async fn run(paths: &Paths, args: UpdateArgs, log: &mut (dyn Write + Send)) -> R
 }
 
 /// Why an install did not happen. `retry`: nothing is wrong with the
-/// version (chats still ran); a later run tries again.
+/// version (chats still ran); a later run tries again. `record`: the failure
+/// goes to `state/update.json`, so the version is not tried again by itself.
 struct Failure {
     text: String,
     retry: bool,
+    record: bool,
 }
 
 impl Failure {
     fn kept(text: String) -> Failure {
-        Failure { text, retry: false }
+        Failure {
+            text,
+            retry: false,
+            record: true,
+        }
+    }
+
+    /// The release or its files did not arrive: the next run asks again.
+    fn unrecorded(text: String) -> Failure {
+        Failure {
+            record: false,
+            ..Failure::kept(text)
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Failure {
+        Failure::kept(text)
     }
 }
 
@@ -311,7 +332,7 @@ async fn look(paths: &Paths) -> Result<Latest, String> {
 /// Downloads the archive of `version` for this machine and its `.sha256`
 /// into `folder` (made new), checks them, and leaves `bastiond` and
 /// `bastion` in `state/tmp/install`. The build that `bastiond --build` says.
-async fn fetch(paths: &Paths, latest: &Latest, version: u32, folder: &Path) -> Result<String, String> {
+async fn fetch(paths: &Paths, latest: &Latest, version: u32, folder: &Path) -> Result<String, Failure> {
     let name = archive_name(version, OS, ARCH);
     let url_of = |wanted: &str| {
         latest
@@ -321,22 +342,23 @@ async fn fetch(paths: &Paths, latest: &Latest, version: u32, folder: &Path) -> R
             .map(|asset| asset.browser_download_url.clone())
             .ok_or_else(|| format!("version {version} has no file {wanted}"))
     };
-    let (archive_url, sha_url) = (url_of(&name)?, url_of(&format!("{name}.sha256"))?);
+    let (archive_url, sha_url) = (
+        url_of(&name).map_err(Failure::unrecorded)?,
+        url_of(&format!("{name}.sha256")).map_err(Failure::unrecorded)?,
+    );
     remove_folder(folder).await?;
     make_private_folder(folder).await?;
     let archive = folder.join(&name);
     let sha_file = folder.join(format!("{name}.sha256"));
-    download(&archive_url, &archive).await?;
-    download(&sha_url, &sha_file).await?;
+    download(&archive_url, &archive).await.map_err(Failure::unrecorded)?;
+    download(&sha_url, &sha_file).await.map_err(Failure::unrecorded)?;
     let said = tokio::fs::read_to_string(&sha_file)
         .await
         .map_err(|error| format!("{} could not be read: {error}", sha_file.display()))?;
     let wanted = sha_of_text(&said).ok_or_else(|| format!("{name}.sha256 holds no SHA-256"))?;
     let found = sha256_of(&archive).await?;
     if found != wanted {
-        return Err(format!(
-            "{name} is not the file of the release: its SHA-256 is {found}, not {wanted}"
-        ));
+        return Err(format!("{name} is not the file of the release: its SHA-256 is {found}, not {wanted}").into());
     }
     let unpacked = folder.join("x");
     make_private_folder(&unpacked).await?;
@@ -351,20 +373,20 @@ async fn fetch(paths: &Paths, latest: &Latest, version: u32, folder: &Path) -> R
     .await
     .map_err(|error| format!("tar did not run: {}", error.message))?;
     if !run.success() {
-        return Err(format!("{name} could not be unpacked: {}", run.stderr.trim()));
+        return Err(format!("{name} could not be unpacked: {}", run.stderr.trim()).into());
     }
     check_unpacked(&unpacked).await?;
     let bastiond = unpacked.join("bastiond");
     let said = version_of(&bastiond).await;
     if said != version {
-        return Err(format!("the bastiond of version {version} says it is version {said}"));
+        return Err(format!("the bastiond of version {version} says it is version {said}").into());
     }
     let run = tools::run(&bastiond, &["--build"], folder, &[], TOOL_TIMEOUT)
         .await
         .map_err(|error| format!("bastiond --build did not run: {}", error.message))?;
     let build = run.stdout.trim().to_string();
     if !run.success() || build.is_empty() || build.len() > 64 || !build.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return Err(format!("the bastiond of version {version} gives no build"));
+        return Err(format!("the bastiond of version {version} gives no build").into());
     }
     // Where the script takes the programs from (`$staged`, CONTRACTS-8.md 4.3).
     let staged = paths.tmp().join("install");
@@ -469,6 +491,7 @@ async fn install(paths: &Paths, args: UpdateArgs, build: &str, version: u32, log
         "turns" => Err(Failure {
             text: format!("version {version} waits: chats still ran a turn"),
             retry: true,
+            record: false,
         }),
         // Refused before a program moved.
         "root_owner" | "build" | "codesign" => Err(Failure::kept(text(&word))),
@@ -708,6 +731,19 @@ mod tests {
         let lock = dir.path().join("tmp").join("update.lock");
         assert!(take_lock(&lock).await.is_ok());
         assert!(take_lock(&lock).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn bug_a_download_that_did_not_arrive_is_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().to_path_buf());
+        let release = Latest {
+            tag_name: "v9".into(),
+            assets: Vec::new(),
+        };
+        let failure = fetch(&paths, &release, 9, &dir.path().join("update-9")).await.unwrap_err();
+        assert!(!failure.record && !failure.retry);
+        assert!(Failure::kept("x".into()).record);
     }
 
     #[tokio::test]
