@@ -347,8 +347,9 @@ final class DashboardIdeas: ObservableObject {
     /// The owner picks an idea: it comes in front, and a read made for another selection no longer counts.
     func pick(_ key: DashboardRowKey) {
         selection = .idea(key)
-        guard key != front?.id else { return }
+        let moved = key != front?.id
         picked = key
+        guard moved else { return }
         readNumber += 1
         reading = nil
     }
@@ -358,7 +359,6 @@ final class DashboardIdeas: ObservableObject {
     func show(_ key: DashboardRowKey) {
         showEverything(ideas: true)
         pick(key)
-        picked = key
         reveal = key
     }
 
