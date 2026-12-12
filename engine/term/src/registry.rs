@@ -1374,8 +1374,9 @@ impl Registry {
         };
         for (id, session) in running {
             let kept = self.keep(&id, &session).await;
+            // One that ended meanwhile is not kept: `drop_unknown_from_keeper` lets it go.
             if let Some(terminal) = self.lock_state().terminals.get_mut(&id) {
-                terminal.kept = kept;
+                terminal.kept = kept && terminal.status.state != SessionState::Exited;
             }
         }
     }
@@ -1442,6 +1443,8 @@ async fn watch_keeper(inner: std::sync::Weak<Inner>) {
         }
         if registry.connect_keeper(had_one).await {
             registry.keep_all_again().await;
+            // A terminal closed or ended meanwhile may be in the Keeper again.
+            registry.drop_unknown_from_keeper().await;
         }
     }
 }
@@ -2047,6 +2050,59 @@ mod tests {
         let decoded =
             pb::CommandResult::decode(b64_decode(&back.results[0].result).expect("base64").as_slice()).expect("the stored result parses");
         assert_eq!(decoded, result);
+    }
+
+    /// A terminal closed while the Keeper connection is down must not stay
+    /// in the Keeper after the engine connects again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bug_a_terminal_closed_while_the_keeper_is_away_stays_in_the_keeper() {
+        let dir = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir");
+        let socket = dir.path().join("keeper.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        tokio::spawn(crate::keeper::serve(listener, std::future::pending()));
+        let mut with_keeper = options(dir.path());
+        with_keeper.keeper_socket = Some(socket.clone());
+        let registry = Registry::load(with_keeper).await.expect("load");
+        // Past the first look of the watch, so that the next one comes after the close.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let opened = registry
+            .execute(pb::Command {
+                command_id: new_id(),
+                body: Some(Body::OpenTerminal(pb::OpenTerminal {
+                    folder: "/tmp".into(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                })),
+            })
+            .await;
+        let Some(Outcome::Terminal(info)) = opened.result else {
+            panic!("not a terminal: {opened:?}");
+        };
+        // What the watch does when the connection breaks, then a close in that time.
+        registry.inner.keeper.lock().await.take();
+        for terminal in registry.lock_state().terminals.values_mut() {
+            terminal.kept = false;
+        }
+        let closed = registry
+            .execute(pb::Command {
+                command_id: new_id(),
+                body: Some(Body::CloseTerminal(pb::CloseTerminal {
+                    terminal_id: info.terminal_id,
+                })),
+            })
+            .await;
+        assert!(matches!(closed.result, Some(Outcome::Done(_))), "{closed:?}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let held = KeeperClient::connect(&socket).await.expect("connect").list().await.expect("list");
+            if held.is_empty() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the Keeper still holds {held:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        registry.shutdown().await;
     }
 
     #[tokio::test]
