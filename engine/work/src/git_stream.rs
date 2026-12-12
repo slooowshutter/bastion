@@ -21,6 +21,7 @@ use bastion_protocol::pb::ErrorCode;
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::engine::{Engine, Inner, failed, now_ms};
+use crate::helpers::lock;
 use crate::tools::run;
 use crate::{git, pulls};
 
@@ -102,20 +103,12 @@ impl Default for GitWatch {
     }
 }
 
-// ponytail: E1712 calls them; until it is merged only the tests do.
-#[allow(dead_code)]
 impl GitWatch {
     /// Part 17 (CONTRACTS-17.md 8.3), card E1711: the last state sent for
     /// this workspace, or `None` before its first (and after its loop
     /// ended: archived, moved or removed).
     pub(crate) fn latest(&self, workspace_id: &str) -> Option<pb::GitState> {
-        match self.watched.lock() {
-            Ok(watched) => watched.get(workspace_id).map(|sender| sender.borrow().clone()),
-            Err(_) => {
-                tracing::warn!(workspace = %workspace_id, "the git watch: its lock is poisoned");
-                None
-            }
-        }
+        lock(&self.watched).get(workspace_id).map(|sender| sender.borrow().clone())
     }
 
     /// Part 17 (CONTRACTS-17.md 8.3), card E1711: the ID of each workspace
@@ -125,28 +118,20 @@ impl GitWatch {
     pub(crate) fn changes(&self) -> broadcast::Receiver<String> {
         self.changes.subscribe()
     }
-}
 
-impl GitWatch {
     fn changed(&self, workspace_id: &str) {
         // An error says only that no receiver listens: nobody to tell.
         let _ = self.changes.send(workspace_id.to_string());
     }
 
     /// The wakes of the loops of a project.
-    fn wakes_of(&self, project_id: &str) -> Result<Arc<Wakes>, EngineError> {
-        let mut wakes = self.wakes.lock().map_err(poisoned)?;
-        Ok(wakes.entry(project_id.to_string()).or_default().clone())
+    fn wakes_of(&self, project_id: &str) -> Arc<Wakes> {
+        lock(&self.wakes).entry(project_id.to_string()).or_default().clone()
     }
 
     fn wake_with(&self, project_id: &str, which: impl Fn(&Wakes) -> &Notify) {
-        match self.wakes.lock() {
-            Ok(wakes) => {
-                if let Some(wakes) = wakes.get(project_id) {
-                    which(wakes).notify_waiters();
-                }
-            }
-            Err(_) => tracing::warn!(project = %project_id, "the git watch: its lock is poisoned"),
+        if let Some(wakes) = lock(&self.wakes).get(project_id) {
+            which(wakes).notify_waiters();
         }
     }
 
@@ -162,23 +147,18 @@ impl GitWatch {
 
     /// The pull request of a branch of a project, and why the last round
     /// failed, as the rounds and the commands left them.
-    fn pulls_of(&self, project_id: &str, branch: &str) -> Result<(Option<pb::PullRequest>, String), EngineError> {
-        let asks = self.pulls.lock().map_err(poisoned)?;
-        Ok(asks
+    fn pulls_of(&self, project_id: &str, branch: &str) -> (Option<pb::PullRequest>, String) {
+        lock(&self.pulls)
             .get(project_id)
             .map(|asked| (asked.by_branch.get(branch).cloned(), asked.error.clone()))
-            .unwrap_or_default())
+            .unwrap_or_default()
     }
 
     /// Logs why the git state of a workspace could not be read, once for
     /// each change of the cause.
     fn failed_look(&self, workspace_id: &str, error: &EngineError) {
         let cause = error.to_string();
-        let new = match self.failing.lock() {
-            Ok(mut failing) => failing.insert(workspace_id.to_string(), cause.clone()) != Some(cause),
-            Err(_) => true,
-        };
-        if new {
+        if lock(&self.failing).insert(workspace_id.to_string(), cause.clone()) != Some(cause) {
             tracing::warn!(%error, workspace = %workspace_id, "the git state of a workspace could not be read");
         }
     }
@@ -186,9 +166,7 @@ impl GitWatch {
     /// The git state of a workspace was read, or its loop ended: a next
     /// failure is logged again.
     fn looked(&self, workspace_id: &str) {
-        if let Ok(mut failing) = self.failing.lock() {
-            failing.remove(workspace_id);
-        }
+        lock(&self.failing).remove(workspace_id);
     }
 }
 
@@ -234,10 +212,6 @@ pub(crate) fn fetch_error_text(stderr: &str) -> &'static str {
     }
 }
 
-fn poisoned<T>(_: T) -> EngineError {
-    EngineError::internal("the git watch", "its lock is poisoned")
-}
-
 impl Engine {
     /// The state of now, with no fetch.
     async fn git_state(&self, workspace_id: &str) -> Result<pb::GitState, EngineError> {
@@ -252,15 +226,7 @@ impl Engine {
         }
         let env = self.project_env(&project)?;
         let (behind, ahead) = git::behind_ahead(self.tools()?, &folder, &project.settings.base_branch, &env).await?;
-        let fetched = self
-            .inner
-            .git
-            .fetches
-            .lock()
-            .map_err(poisoned)?
-            .get(&project.project_id)
-            .cloned()
-            .unwrap_or_default();
+        let fetched = lock(&self.inner.git.fetches).get(&project.project_id).cloned().unwrap_or_default();
         let unpushed = git::unpushed(self.tools()?, &folder, &workspace.branch, &project.settings.base_branch, &env).await?;
         let no_origin = project.origin_url.is_empty();
         // A `git status` that fails (a worktree whose main clone moved, a
@@ -278,7 +244,7 @@ impl Engine {
             None => self.inner.git.looked(workspace_id),
         }
         let (lines_added, lines_removed) = lines.ok().unzip();
-        let (pull_request, pr_error) = self.inner.git.pulls_of(&project.project_id, &workspace.branch)?;
+        let (pull_request, pr_error) = self.inner.git.pulls_of(&project.project_id, &workspace.branch);
         Ok(pb::GitState {
             pull_request,
             pr_error,
@@ -303,7 +269,7 @@ impl Engine {
             return Ok(());
         }
         {
-            let mut fetches = self.inner.git.fetches.lock().map_err(poisoned)?;
+            let mut fetches = lock(&self.inner.git.fetches);
             let fetch = fetches.entry(project.project_id.clone()).or_default();
             if fetch.started.is_some_and(|at| at.elapsed() < FETCH_INTERVAL) {
                 return Ok(());
@@ -336,7 +302,7 @@ impl Engine {
             }
         };
         {
-            let mut fetches = self.inner.git.fetches.lock().map_err(poisoned)?;
+            let mut fetches = lock(&self.inner.git.fetches);
             let fetch = fetches.entry(project.project_id.clone()).or_default();
             // `fetched_ms` is the last fetch that worked.
             if error.is_empty() {
@@ -362,7 +328,7 @@ impl Engine {
             return Ok(());
         }
         let known = {
-            let mut asks = self.inner.git.pulls.lock().map_err(poisoned)?;
+            let mut asks = lock(&self.inner.git.pulls);
             let asked = asks.entry(project.project_id.clone()).or_default();
             if asked.running || asked.started.is_some_and(|at| at.elapsed() < PR_INTERVAL) {
                 return Ok(());
@@ -396,34 +362,32 @@ impl Engine {
                 pulls::round_with_reviews(engine.tools()?, main, &env, &repo, &branches, &known, &tmp).await
             };
             let result = round.await;
-            match engine.inner.git.pulls.lock() {
-                Ok(mut asks) => {
-                    let asked = asks.entry(project.project_id.clone()).or_default();
-                    // Also after an error or a time limit: the next round may start.
-                    asked.running = false;
-                    match result {
-                        Ok(mut by_branch) => {
-                            for branch in &asked.pushed {
-                                if let Some(pull_request) = asked.by_branch.get(branch) {
-                                    by_branch.insert(branch.clone(), pull_request.clone());
-                                }
+            {
+                let mut asks = lock(&engine.inner.git.pulls);
+                let asked = asks.entry(project.project_id.clone()).or_default();
+                // Also after an error or a time limit: the next round may start.
+                asked.running = false;
+                match result {
+                    Ok(mut by_branch) => {
+                        for branch in &asked.pushed {
+                            if let Some(pull_request) = asked.by_branch.get(branch) {
+                                by_branch.insert(branch.clone(), pull_request.clone());
                             }
-                            asked.by_branch = by_branch;
-                            asked.error.clear();
                         }
-                        // A failed ask keeps the old state (5.4 rule 7).
-                        Err(error) => {
-                            tracing::warn!(%error, project = %project.name, "the pull requests of a project could not be read");
-                            // Only a fixed text goes to a client.
-                            asked.error = [pulls::NO_ANSWER, pulls::NOT_LOGGED_IN]
-                                .into_iter()
-                                .find(|text| *text == error.message)
-                                .unwrap_or(pulls::GH_FAILED)
-                                .to_string();
-                        }
+                        asked.by_branch = by_branch;
+                        asked.error.clear();
+                    }
+                    // A failed ask keeps the old state (5.4 rule 7).
+                    Err(error) => {
+                        tracing::warn!(%error, project = %project.name, "the pull requests of a project could not be read");
+                        // Only a fixed text goes to a client.
+                        asked.error = [pulls::NO_ANSWER, pulls::NOT_LOGGED_IN]
+                            .into_iter()
+                            .find(|text| *text == error.message)
+                            .unwrap_or(pulls::GH_FAILED)
+                            .to_string();
                     }
                 }
-                Err(_) => tracing::warn!(project = %project.name, "the git watch: its lock is poisoned"),
             }
             engine.inner.git.wake_pulls(&project.project_id);
         });
@@ -434,9 +398,8 @@ impl Engine {
     /// pull request: the `git:` streams show it at once, and not only
     /// after the next round. `None` changes no pull request.
     pub(crate) fn pushed(&self, project_id: &str, branch: &str, pull_request: Option<&pb::PullRequest>) {
-        if let Some(pull_request) = pull_request
-            && let Ok(mut asks) = self.inner.git.pulls.lock()
-        {
+        if let Some(pull_request) = pull_request {
+            let mut asks = lock(&self.inner.git.pulls);
             let asked = asks.entry(project_id.to_string()).or_default();
             asked.pushed.insert(branch.to_string());
             let by_branch = &mut asked.by_branch;
@@ -461,8 +424,8 @@ impl Engine {
     pub(crate) async fn watch_git(&self, workspace_id: &str) -> Result<watch::Receiver<pb::GitState>, EngineError> {
         let project_id = self.workspace(workspace_id)?.project_id;
         let state = self.git_state(workspace_id).await?;
-        let wakes = self.inner.git.wakes_of(&project_id)?;
-        let mut watched = self.inner.git.watched.lock().map_err(poisoned)?;
+        let wakes = self.inner.git.wakes_of(&project_id);
+        let mut watched = lock(&self.inner.git.watched);
         if let Some(sender) = watched.get(workspace_id) {
             self.send_state(workspace_id, sender, state);
             return Ok(sender.subscribe());
@@ -525,23 +488,16 @@ impl Engine {
                     () = &mut pulls_woken => {
                         pulls_woken.set(wakes.pulls.notified());
                         let mut state = sender.borrow().clone();
-                        match self.inner.git.pulls_of(&project_id, &state.branch) {
-                            Ok((pull_request, pr_error)) => {
-                                state.pull_request = pull_request;
-                                state.pr_error = pr_error;
-                                self.send_state(&workspace_id, &sender, state);
-                            }
-                            Err(error) => tracing::warn!(%error, workspace = %workspace_id, "the pull request could not be read"),
-                        }
+                        (state.pull_request, state.pr_error) = self.inner.git.pulls_of(&project_id, &state.branch);
+                        self.send_state(&workspace_id, &sender, state);
                     }
                 }
             }
         }
         self.inner.git.looked(&workspace_id);
         // Only this loop's own sender: a loop that started after it stays.
-        if let Ok(mut watched) = self.inner.git.watched.lock()
-            && watched.get(&workspace_id).is_some_and(|kept| kept.same_channel(&sender))
-        {
+        let mut watched = lock(&self.inner.git.watched);
+        if watched.get(&workspace_id).is_some_and(|kept| kept.same_channel(&sender)) {
             watched.remove(&workspace_id);
             self.inner.git.changed(&workspace_id);
         }
@@ -568,26 +524,14 @@ impl Engine {
             .collect();
         // A cause kept for a workspace that is no longer READY is said again
         // if it comes back.
-        if let Ok(mut failing) = self.inner.git.failing.lock() {
-            failing.retain(|id, _| ready.contains(id));
-        }
+        lock(&self.inner.git.failing).retain(|id, _| ready.contains(id));
         for id in ready {
-            match self.inner.git.watched.lock() {
-                Ok(watched) if watched.contains_key(&id) => continue,
-                Ok(_) => {}
-                Err(_) => {
-                    tracing::warn!("the git watch: its lock is poisoned");
-                    return;
-                }
+            if lock(&self.inner.git.watched).contains_key(&id) {
+                continue;
             }
             // A start of an earlier look still waits for its git.
-            match self.inner.git.starting.lock().map(|mut starting| starting.insert(id.clone())) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(_) => {
-                    tracing::warn!("the git watch: its lock is poisoned");
-                    return;
-                }
+            if !lock(&self.inner.git.starting).insert(id.clone()) {
+                continue;
             }
             // In a task of its own: a start that panics still leaves `starting`.
             let engine = self.clone();
@@ -596,9 +540,7 @@ impl Engine {
                 async move { engine.watch_git(&id).await }
             })
             .await;
-            if let Ok(mut starting) = self.inner.git.starting.lock() {
-                starting.remove(&id);
-            }
+            lock(&self.inner.git.starting).remove(&id);
             match started {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) if error.code == ErrorCode::NotFound || error.code == ErrorCode::FailedPrecondition => {}
