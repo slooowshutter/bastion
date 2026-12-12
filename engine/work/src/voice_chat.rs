@@ -79,7 +79,11 @@ impl ChatBrain {
 
     /// His words: a turn of the model starts.
     pub(crate) fn say(&mut self, text: &str) {
-        crate::helpers::lock(&self.history).push(json!({"role": "user", "content": text}));
+        {
+            let mut history = crate::helpers::lock(&self.history);
+            drop_unanswered_calls(&mut history);
+            history.push(json!({"role": "user", "content": text}));
+        }
         let ended = Arc::new(AtomicBool::new(false));
         let run = Turn {
             setup: self.setup.clone(),
@@ -108,6 +112,18 @@ impl ChatBrain {
         if let Some((task, _)) = self.turn.take() {
             task.abort();
         }
+    }
+}
+
+/// A turn cut short in a tool call leaves an assistant message whose calls are
+/// not all answered; the API refuses a history like that, so it goes.
+fn drop_unanswered_calls(history: &mut Vec<Value>) {
+    let Some(at) = history.iter().rposition(|message| message.get("tool_calls").is_some()) else {
+        return;
+    };
+    let calls = history[at]["tool_calls"].as_array().map_or(0, Vec::len);
+    if history.len() - at - 1 < calls {
+        history.truncate(at);
     }
 }
 
@@ -267,5 +283,28 @@ impl Turn {
             Ok((text, false)) => text,
             Err(_) => "The talk has ended.".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bug_unanswered_tool_calls_stay_in_the_history() {
+        let asked = json!({"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]});
+        let mut history = vec![json!({"role": "user"}), asked.clone(), json!({"role": "tool", "tool_call_id": "a"})];
+        drop_unanswered_calls(&mut history);
+        assert_eq!(history, vec![json!({"role": "user"})]);
+
+        let mut whole = vec![
+            json!({"role": "user"}),
+            json!({"role": "assistant", "tool_calls": [{"id": "a"}]}),
+            json!({"role": "tool", "tool_call_id": "a"}),
+            json!({"role": "assistant", "content": "ok"}),
+        ];
+        let before = whole.clone();
+        drop_unanswered_calls(&mut whole);
+        assert_eq!(whole, before);
     }
 }
