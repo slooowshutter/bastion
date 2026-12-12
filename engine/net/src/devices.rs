@@ -513,7 +513,12 @@ impl DeviceStore {
             .map_err(io)?;
         handle.write_all(&bytes).map_err(io)?;
         handle.sync_all().map_err(io)?;
-        std::fs::rename(&temp, &self.file).map_err(io)
+        std::fs::rename(&temp, &self.file).map_err(io)?;
+        // The new name must survive a power loss: a revoke must stay revoked.
+        match self.file.parent() {
+            Some(folder) => std::fs::File::open(folder).and_then(|opened| opened.sync_all()).map_err(io),
+            None => Ok(()),
+        }
     }
 }
 
