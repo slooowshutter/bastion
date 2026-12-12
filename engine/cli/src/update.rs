@@ -20,7 +20,6 @@ use bastion_core::limits::{
 use bastion_core::{ARCH, OS, Paths, RELEASES_URL};
 use bastion_work::tools;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::machine_ssh::{self, ENGINE_PLIST, Mode, Target, Values};
 
@@ -451,22 +450,9 @@ async fn download(url: &str, to: &Path) -> Result<(), String> {
 
 async fn sha256_of(file: &Path) -> Result<String, String> {
     let file = file.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let mut reader = std::fs::File::open(&file).map_err(|error| format!("{} could not be read: {error}", file.display()))?;
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0u8; 64 * 1024];
-        loop {
-            let read =
-                std::io::Read::read(&mut reader, &mut buffer).map_err(|error| format!("{} could not be read: {error}", file.display()))?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
-        Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
-    })
-    .await
-    .map_err(|error| format!("the SHA-256 did not run: {error}"))?
+    tokio::task::spawn_blocking(move || bastion_work::move_package::file_sha256(&file).map_err(|error| error.message))
+        .await
+        .map_err(|error| format!("the SHA-256 did not run: {error}"))?
 }
 
 /// The script's mode `update` on this machine, then `back` when the engine
