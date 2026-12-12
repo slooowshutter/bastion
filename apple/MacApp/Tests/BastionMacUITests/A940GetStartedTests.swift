@@ -244,6 +244,18 @@ struct A940GetStartedTests {
         #expect(bench.model.chosen?.id == A940Script.local)
     }
 
+    @Test func bug_aMachineAddedAfterACancelledAddDialogIsNotChosen() throws {
+        let bench = try A940Bench()
+        defer { bench.remove() }
+        bench.controller.send(.next)
+        bench.controller.send(.addMachine)
+        // The dialog closes with no machine; the next action of the tab is the end of that dialog.
+        bench.controller.send(.next)
+        bench.script.machines.append(GetStartedFacts.Machine(id: "rec-box", name: "build-box", isLocal: false, isReady: true))
+        bench.controller.refresh()
+        #expect(bench.model.chosen?.id == A940Script.local, "a Mac added from Settings is not the one the tab chooses")
+    }
+
     @Test func a940_agentToolsTickFromTheirChecks() async throws {
         let bench = try A940Bench { script in
             var out = BNAgentStatus()

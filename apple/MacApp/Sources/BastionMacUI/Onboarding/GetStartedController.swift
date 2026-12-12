@@ -327,6 +327,8 @@ public final class GetStartedController {
 
     public func send(_ action: GetStartedAction) {
         let hostID = model.chosen?.id
+        // The dialog of "Add a machine…" is modal: any other action means it closed.
+        machinesBeforeAdd = nil
         switch action {
         case .next:
             if model.isFinished { return }
