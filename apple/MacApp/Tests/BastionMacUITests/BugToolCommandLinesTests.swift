@@ -17,3 +17,15 @@ import Testing
     #expect(output.frame.height == 3 * Theme.Chat.outputLineHeight)
     #expect(ChatBlockViews.height(for: row, width: 648, expanded: keys) == height)
 }
+
+@MainActor @Test func bug_aToolCommandEndingInALineBreakColoursOnlyTheCommand() throws {
+    for output in ["", "x"] {
+        let call = ToolLine(
+            id: "a", verb: "Ran", name: "the a step", isPath: false, status: .done, command: "ls\r\n", output: output, outputCut: false, inputJSON: "")
+        let row = ChatRow.tools(ToolsRow(id: "a", gapAbove: .block, lines: [call], title: "Ran the a step", failed: 0, running: false))
+        let view = ChatBlockViews.makeView(for: row, width: 648, expanded: ["a", "a#output"], host: nil) { _ in }
+        view.layoutSubtreeIfNeeded()
+        let text = try #require(find(view, ChatBlockID.toolOutput("a")) as? NSTextView)
+        #expect(text.string == (output.isEmpty ? "$ ls" : "$ ls\nx"))
+    }
+}

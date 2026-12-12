@@ -602,7 +602,7 @@ public enum ChatBlockViews {
         let style = paragraphStyle(lineHeight: Theme.Chat.outputLineHeight)
         let attr = NSMutableAttributedString(string: lines.joined(separator: "\n"), attributes: [.font: mono, .foregroundColor: Theme.Color.soft, .paragraphStyle: style])
         if !line.command.isEmpty {
-            let prefix = "$ " + line.command
+            let prefix = outputLines("$ " + line.command).joined(separator: "\n")
             attr.addAttribute(.foregroundColor, value: Theme.Color.body, range: NSRange(location: 0, length: (prefix as NSString).length))
         }
         return attr
