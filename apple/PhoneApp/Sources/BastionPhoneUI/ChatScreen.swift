@@ -1236,6 +1236,8 @@ private struct Composer: View {
         // A draft is bound to the chat where its edit began: another chat ends the edit, and the draft stays (10.3 rule 2).
         .onChange(of: chat) { old, _ in
             pickFailure = nil
+            pickedModel = nil
+            pickedEffort = nil
             composer.endEdit(chat: old, clear: true)
             // Another chat on screen: done, and the words go to the chat of the tap.
             if dictation?.key == old { dictation?.finish() }
@@ -1379,11 +1381,15 @@ private struct Composer: View {
         if let effort { pickedEffort = effort }
         pickFailure = nil
         Task {
+            var failure: String?
             do {
                 try await live.actions.pick(chatID, model, effort)
             } catch {
-                pickFailure = ChatScreen.pickFailedLine(model: model != nil, PhoneCreateError.of(error).message)
+                failure = ChatScreen.pickFailedLine(model: model != nil, PhoneCreateError.of(error).message)
             }
+            // Another chat on screen (or a newer pick) cleared or replaced the marks: this result is not for it.
+            guard model == nil || pickedModel == model, effort == nil || pickedEffort == effort else { return }
+            pickFailure = failure
             if model != nil { pickedModel = nil }
             if effort != nil { pickedEffort = nil }
         }
