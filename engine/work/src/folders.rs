@@ -83,7 +83,7 @@ pub fn list_folder(tokens: &mut FolderTokens, folder: &Path, is_project: &dyn Fn
 
     let read = std::fs::read_dir(folder).map_err(|error| EngineError::invalid(format!("cannot read {}: {error}", folder.display())))?;
 
-    let mut entries = Vec::new();
+    let mut kept = Vec::new();
     for entry in read {
         let entry = entry.map_err(|error| EngineError::invalid(format!("cannot read {}: {error}", folder.display())))?;
         let name = entry.file_name();
@@ -94,19 +94,24 @@ pub fn list_folder(tokens: &mut FolderTokens, folder: &Path, is_project: &dyn Fn
             continue;
         }
         let path = entry.path();
-        if !is_folder(&entry, &path) {
-            continue;
+        if is_folder(&entry, &path) {
+            kept.push((name.to_string(), path));
         }
-        entries.push(pb::FolderEntry {
-            folder_token: tokens.token_for(&path),
-            name: name.to_string(),
-            is_git: is_git(&path),
-            is_project: is_project(&path),
-        });
     }
 
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
-    entries.truncate(FOLDER_LIST_MAX);
+    // Cut before the tokens: a folder that the cut drops needs none, and its
+    // token would push out the tokens of the folders that stay.
+    kept.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    kept.truncate(FOLDER_LIST_MAX);
+    let entries = kept
+        .into_iter()
+        .map(|(name, path)| pb::FolderEntry {
+            folder_token: tokens.token_for(&path),
+            name,
+            is_git: is_git(&path),
+            is_project: is_project(&path),
+        })
+        .collect();
 
     let parent_token = match folder.parent() {
         Some(parent) => tokens.token_for(parent),
@@ -220,6 +225,23 @@ mod tests {
         let new = tokens.token_for(path);
         assert_ne!(new, old, "asked again, a new token");
         assert_eq!(tokens.folder_of(&new), Some(path.to_path_buf()));
+    }
+
+    #[test]
+    fn bug_a_long_list_gives_tokens_only_to_the_folders_it_returns() {
+        let (_dir, top) = temp();
+        for index in 0..=FOLDER_LIST_MAX {
+            std::fs::create_dir(top.join(format!("f{index:05}"))).expect("folder");
+        }
+        let mut tokens = FolderTokens::new();
+        let first = tokens.token_for(Path::new("/older/picker"));
+        for index in 0..FOLDER_TOKENS_MAX - FOLDER_LIST_MAX - 3 {
+            tokens.token_for(&PathBuf::from(format!("/f/{index}")));
+        }
+        let list = list_folder(&mut tokens, &top, &|_| false).expect("list");
+        assert_eq!(list.entries.len(), FOLDER_LIST_MAX);
+        assert!(tokens.folder_of(&first).is_some(), "the token of another picker stays");
+        assert!(list.entries.iter().all(|entry| tokens.folder_of(&entry.folder_token).is_some()));
     }
 
     #[test]
