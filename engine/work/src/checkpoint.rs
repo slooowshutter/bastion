@@ -153,14 +153,7 @@ async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest:
         return Ok(());
     };
     tracing::warn!(error = %first, %name, "a checkpoint ref could not be written: the refs in its way are deleted");
-    let below = git_fed(
-        tools,
-        worktree,
-        env,
-        &["for-each-ref", "--format=%(refname)", &format!("{name}/")],
-        &[],
-    )
-    .await?;
+    let below = list_refs(tools, worktree, env, &format!("{name}/")).await?;
     let mut planted: Vec<String> = String::from_utf8_lossy(&below).lines().map(str::to_string).collect();
     let mut folder = name;
     while let Some((parent, _)) = folder.rsplit_once('/') {
@@ -446,19 +439,31 @@ pub async fn checkout(tools: &Tools, worktree: &Path, env: &Env, n: u32, commit_
     let head_then = commit_of(tools, worktree, env, &format!("{commit_id}^1"))
         .await?
         .ok_or_else(|| EngineError::internal("a checkpoint", "it has no parent"))?;
+    files_to(
+        tools,
+        worktree,
+        env,
+        commit_id,
+        &head_then,
+        "the index could not be put back after a restore of an archive that failed",
+    )
+    .await
+}
+
+/// The last two commands of a restore: the files become the tree of
+/// `commit`, then the branch and the index go to `head_then` (the files
+/// stay). The git helper adds `-c submodule.recurse=false` (CONTRACTS-5.md
+/// section 16 rule 6). When one fails the index goes back to the tree of
+/// `HEAD`, and the first error is returned; `warning` is logged when that
+/// fails too.
+async fn files_to(tools: &Tools, worktree: &Path, env: &Env, commit: &str, head_then: &str, warning: &str) -> Result<(), EngineError> {
     let both = async {
-        git(
-            tools,
-            worktree,
-            env,
-            &["read-tree", "--reset", "-u", &format!("{commit_id}^{{tree}}")],
-        )
-        .await?;
-        git(tools, worktree, env, &["reset", "-q", &head_then]).await
+        git(tools, worktree, env, &["read-tree", "--reset", "-u", &format!("{commit}^{{tree}}")]).await?;
+        git(tools, worktree, env, &["reset", "-q", head_then]).await
     };
     if let Err(first) = both.await {
         if let Err(error) = git(tools, worktree, env, &["read-tree", "HEAD"]).await {
-            tracing::warn!(%error, "the index could not be put back after a restore of an archive that failed");
+            tracing::warn!(%error, "{warning}");
         }
         return Err(first);
     }
@@ -812,6 +817,11 @@ async fn take_all(
     next: u32,
     last: Option<(u32, String)>,
 ) -> Result<(Taken, Vec<Vec<u8>>), EngineError> {
+    // A move carries the work as an archive keeps it (CONTRACTS-8.md 7.3 step 3).
+    let archive = matches!(
+        kind,
+        pb::CheckpointKind::BeforeArchive | pb::CheckpointKind::BeforeMove | pb::CheckpointKind::BeforeMoveIn
+    );
     let TreeNow {
         head_id,
         tree,
@@ -821,15 +831,8 @@ async fn take_all(
         tools,
         worktree,
         env,
-        // A move carries the work as an archive keeps it (CONTRACTS-8.md 7.3 step 3).
         // A restore rewrites the marked files, so its checkpoint holds them too.
-        if matches!(
-            kind,
-            pb::CheckpointKind::BeforeArchive
-                | pb::CheckpointKind::BeforeMove
-                | pb::CheckpointKind::BeforeMoveIn
-                | pb::CheckpointKind::BeforeRestore
-        ) {
+        if archive || kind == pb::CheckpointKind::BeforeRestore {
             Unmark::Present
         } else {
             Unmark::None
@@ -862,10 +865,6 @@ async fn take_all(
         // An archive keeps the owner's index beside its checkpoint, and a
         // kept index is never replaced: another staged version needs a
         // number of its own, or no ref would hold it (review finding 1).
-        let archive = matches!(
-            kind,
-            pb::CheckpointKind::BeforeArchive | pb::CheckpointKind::BeforeMove | pb::CheckpointKind::BeforeMoveIn
-        );
         if same_tree && same_head && (!archive || index_fits(tools, worktree, env, workspace_id, before).await?) {
             let found = Taken {
                 n: before,
@@ -1039,21 +1038,17 @@ async fn restore_all(
     // 1. The index becomes the present state, untracked files included, so
     //    that git knows every file that it may have to remove.
     git(tools, worktree, env, &["read-tree", &format!("{}^{{tree}}", saved.commit_id)]).await?;
-    let rest = async {
-        // 2. The files become the tree of the checkpoint. The git helper adds
-        //    `-c submodule.recurse=false` (CONTRACTS-5.md section 16 rule 6).
-        git(tools, worktree, env, &["read-tree", "--reset", "-u", &format!("{commit}^{{tree}}")]).await?;
-        // 3. The branch and the index go to the `HEAD` of then. The files stay.
-        git(tools, worktree, env, &["reset", "-q", &head_then]).await
-    };
-    if let Err(first) = rest.await {
-        // The index is the present state with every file staged. That is
-        // not what the owner had: back to the tree of `HEAD`.
-        if let Err(error) = git(tools, worktree, env, &["read-tree", "HEAD"]).await {
-            tracing::warn!(%error, "the index could not be put back after a restore that failed");
-        }
-        return Err(first);
-    }
+    // 2 and 3. The files become the tree of the checkpoint, the branch and
+    // the index go to the `HEAD` of then.
+    files_to(
+        tools,
+        worktree,
+        env,
+        commit,
+        &head_then,
+        "the index could not be put back after a restore that failed",
+    )
+    .await?;
     Ok(saved)
 }
 
@@ -1192,6 +1187,22 @@ fn check_command(tools: &Tools, folder: &Path, env: &Env, args: &[&str]) -> toki
     command
 }
 
+/// `check_command`, run to its end, and what it printed. The group of the
+/// process is its own, so that the limit kills all of it.
+async fn check_output(tools: &Tools, folder: &Path, env: &Env, args: &[&str]) -> Result<std::process::Output, EngineError> {
+    let what = format!("git {}", args.first().copied().unwrap_or(""));
+    let child = check_command(tools, folder, env, args)
+        .spawn()
+        .map_err(|error| failed(ErrorCode::ToolFailed, format!("{what} did not start: {error}")))?;
+    let group = Group::of(&child);
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|error| failed(ErrorCode::ToolFailed, format!("{what}: {error}")))?;
+    group.ended();
+    Ok(output)
+}
+
 /// The body of `check_objects`, with no limit of time. `total` gets the
 /// count of the list, `hashed` counts up. The processes that this leaves
 /// when it is dropped are killed with their groups.
@@ -1208,16 +1219,7 @@ async fn hash_all(
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     let damaged = || failed(ErrorCode::FailedPrecondition, damaged_text(n));
-    // In a group of its own like the rest, so that the limit kills all of it.
-    let asked = check_command(tools, folder, env, &["rev-parse", "--show-object-format"])
-        .spawn()
-        .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-parse did not start: {error}")))?;
-    let asked_group = Group::of(&asked);
-    let said = asked
-        .wait_with_output()
-        .await
-        .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-parse: {error}")))?;
-    asked_group.ended();
+    let said = check_output(tools, folder, env, &["rev-parse", "--show-object-format"]).await?;
     if !said.status.success() {
         return Err(failed(
             ErrorCode::ToolFailed,
@@ -1242,20 +1244,13 @@ async fn hash_all(
     let width = if sha256 { 64 } else { 40 };
 
     // 1. The list. It is read whole: its count is the base of the estimate.
-    let list = check_command(
+    let listed = check_output(
         tools,
         folder,
         env,
         &["rev-list", "--objects", "--no-object-names", "--no-walk", commit_id],
     )
-    .spawn()
-    .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-list did not start: {error}")))?;
-    let list_group = Group::of(&list);
-    let listed = list
-        .wait_with_output()
-        .await
-        .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-list: {error}")))?;
-    list_group.ended();
+    .await?;
     if !listed.status.success() {
         let stderr = String::from_utf8_lossy(&listed.stderr);
         tracing::warn!(
