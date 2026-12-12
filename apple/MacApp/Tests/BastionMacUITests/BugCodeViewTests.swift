@@ -58,3 +58,18 @@ private func bugCodeView(_ text: String) -> (view: CodeView, window: NSWindow) {
     }
     #expect(underlined.isEmpty, "underlined at \(underlined)")
 }
+
+@MainActor @Test func bug_theFlashKeepsTheFindMarksOfItsLine() throws {
+    let text = "alpha\nbeta needle\ngamma\n"
+    let (view, window) = bugCodeView(text)
+    defer { window.close() }
+    let textView = try #require(find(view, CodeViewID.text) as? NSTextView)
+    let manager = try #require(textView.layoutManager)
+    view.openFind()
+    #expect(type(view, CodeViewID.findField, "needle"))
+    view.show(line: 2, flash: true)
+    view.show(line: 1, flash: false)
+    let at = (text as NSString).range(of: "needle").location
+    let color = manager.temporaryAttribute(.backgroundColor, atCharacterIndex: at, effectiveRange: nil) as? NSColor
+    #expect(color == Theme.Code.findMatch, "\(String(describing: color))")
+}

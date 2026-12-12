@@ -867,6 +867,12 @@ public final class CodeView: NSView {
             let range = characterRange(ofLine: line)
             if range.length > 0 {
                 manager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+                // The flash took the marks of "find" on this line with it.
+                if !findBar.isHidden {
+                    for match in matches where NSIntersectionRange(match, range).length > 0 {
+                        manager.addTemporaryAttribute(.backgroundColor, value: Theme.Code.findMatch, forCharacterRange: match)
+                    }
+                }
             }
         }
         textView.flashLine = nil
