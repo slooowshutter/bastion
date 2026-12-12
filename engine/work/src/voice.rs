@@ -16,11 +16,9 @@
 //! view on the same file (`vault_view`, `set_key_from_vault`), written by the
 //! same writer (`write_state_file`), which also writes `vault.json`.
 
-use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use bastion_core::limits::{
     IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, MCP_MESSAGE_MAX_BYTES, OAUTH_BODY_MAX_BYTES, VOICE_CREDITS_LOW, VOICE_START_TIMEOUT,
@@ -78,9 +76,7 @@ impl Engine {
     /// `set_voice_key`, off the async threads: it writes or removes a file.
     pub(crate) async fn set_voice_key(&self, set: pb::SetVoiceKey, caller: &Caller) -> Result<(), EngineError> {
         let (paths, caller) = (self.paths().clone(), caller.clone());
-        tokio::task::spawn_blocking(move || set_voice_key(&paths, &caller, &set))
-            .await
-            .map_err(|error| EngineError::internal("set_voice_key", error))?
+        crate::helpers::blocking(move || set_voice_key(&paths, &caller, &set)).await
     }
 
     /// `start_voice` (section 4): a signed address of the agent of the key.
@@ -358,8 +354,7 @@ fn written_ms(file: &Path) -> Result<Option<i64>, EngineError> {
 /// `NO_AGENT`, and nothing changes.
 pub(crate) fn set_key_from_vault(paths: &Paths, api_key: Option<&str>) -> Result<(), EngineError> {
     let file = paths.voice_file();
-    // A panic of another call holds no state to fear: each call looks at the disk again.
-    let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = lock(&WRITING);
     let Some(api_key) = api_key else {
         return remove_voice_file(&file);
     };
@@ -402,8 +397,7 @@ pub(crate) fn write_state_file(paths: &Paths, file: &Path, bytes: &[u8]) -> Resu
         .mode(0o700)
         .create(&state)
         .map_err(|error| EngineError::internal(&format!("cannot make {}", state.display()), error))?;
-    let new = new_path(file);
-    crate::helpers::write_via(&new, file, 0o600, |opened| opened.write_all(bytes))
+    crate::helpers::write_atomic(file, 0o600, bytes)
         .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
 }
 
@@ -533,16 +527,6 @@ fn query_value(text: &str) -> String {
         }
     }
     out
-}
-
-/// A new file of this process beside `file`, with a name of its own for each
-/// call: `voice.json.<pid>-<n>.new` for `voice.json`.
-fn new_path(file: &Path) -> PathBuf {
-    static CALLS: AtomicU64 = AtomicU64::new(0);
-    let call = CALLS.fetch_add(1, Ordering::Relaxed);
-    let mut name = file.as_os_str().to_owned();
-    name.push(format!(".{}-{call}.new", std::process::id()));
-    PathBuf::from(name)
 }
 
 #[cfg(test)]

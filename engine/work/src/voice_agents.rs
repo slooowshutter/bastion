@@ -176,17 +176,15 @@ impl CodexBrain {
                 .ok_or_else(|| "codex thread/start returned no thread id".to_string())
         };
 
-        let thread_id = match tokio::time::timeout(VOICE_BRAIN_START_WAIT, handshake).await {
-            Ok(Ok(id)) => id,
-            Ok(Err(err)) => {
+        let started = tokio::time::timeout(VOICE_BRAIN_START_WAIT, handshake)
+            .await
+            .unwrap_or_else(|_| Err("codex did not finish starting in time".to_string()));
+        let thread_id = match started {
+            Ok(id) => id,
+            Err(err) => {
                 group.kill();
                 let _ = child.start_kill();
                 return Err(err);
-            }
-            Err(_) => {
-                group.kill();
-                let _ = child.start_kill();
-                return Err("codex did not finish starting in time".to_string());
             }
         };
 
@@ -643,17 +641,15 @@ impl AcpBrain {
             Ok::<(String, u64), String>((session_id, next_id))
         };
 
-        let (session_id, next_id) = match tokio::time::timeout(VOICE_BRAIN_START_WAIT, handshake).await {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(err)) => {
+        let started = tokio::time::timeout(VOICE_BRAIN_START_WAIT, handshake)
+            .await
+            .unwrap_or_else(|_| Err(format!("{} did not finish starting in time", config.flavor)));
+        let (session_id, next_id) = match started {
+            Ok(pair) => pair,
+            Err(err) => {
                 group.kill();
                 let _ = child.start_kill();
                 return Err(err);
-            }
-            Err(_) => {
-                group.kill();
-                let _ = child.start_kill();
-                return Err(format!("{} did not finish starting in time", config.flavor));
             }
         };
 
@@ -720,16 +716,9 @@ pub(crate) async fn probe_acp_models(
     owner_servers: &[String],
     wait: Duration,
 ) -> Result<Vec<AcpModel>, String> {
-    let cwd_buf = cwd.to_path_buf();
-    blocking(move || {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&cwd_buf)
-            .map_err(|error| bastion_core::EngineError::internal("the ACP probe folder", error))
-    })
-    .await
-    .map_err(|error| format!("the probe folder could not be made: {}", error.message))?;
+    prepare_folder(cwd)
+        .await
+        .map_err(|error| format!("the probe folder could not be made: {error}"))?;
 
     let mut command = acp_command(program, rest, flavor, cwd, None, None, owner_servers);
     let mut child = command.spawn().map_err(|error| format!("{flavor} did not start: {error}"))?;

@@ -12,7 +12,7 @@
 //! in an answer, which holds its masked text only.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use bastion_core::limits::{VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
 use bastion_core::{EngineError, Paths, Secret};
@@ -22,6 +22,7 @@ use bastion_protocol::pb::ErrorCode;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::engine::{Engine, now_ms};
+use crate::helpers::{blocking, lock};
 use crate::voice;
 
 /// The built-in rows (2.1), each with its name and its use.
@@ -68,14 +69,14 @@ impl Engine {
     /// `list_vault` (2.2).
     pub(crate) async fn list_vault(&self) -> Result<pb::Vault, EngineError> {
         let paths = self.paths().clone();
-        blocking("list_vault", move || listed(&paths)).await
+        blocking(move || listed(&paths)).await
     }
 
     /// `set_vault_key` (2.2). Approver only: the guard checked it. A Client
     /// ID of X other than the stored one signs X out.
     pub(crate) async fn set_vault_key(&self, set: pb::SetVaultKey) -> Result<pb::Vault, EngineError> {
         let paths = self.paths().clone();
-        let (vault, signs_out) = blocking("set_vault_key", move || set_key(&paths, &set)).await?;
+        let (vault, signs_out) = blocking(move || set_key(&paths, &set)).await?;
         if signs_out {
             self.sign_out_for_vault().await;
         }
@@ -86,7 +87,7 @@ impl Engine {
     /// Client ID of X removed signs X out.
     pub(crate) async fn remove_vault_key(&self, remove: pb::RemoveVaultKey) -> Result<pb::Vault, EngineError> {
         let paths = self.paths().clone();
-        let (vault, signs_out) = blocking("remove_vault_key", move || remove_key(&paths, &remove.key_id)).await?;
+        let (vault, signs_out) = blocking(move || remove_key(&paths, &remove.key_id)).await?;
         if signs_out {
             self.sign_out_for_vault().await;
         }
@@ -96,8 +97,6 @@ impl Engine {
     /// The value of one key of `vault.json`, for the other modules of the
     /// engine (E1801 reads `x_client_id`). None when not set or when the
     /// file cannot be read.
-    // ponytail: unused until E1801 calls it.
-    #[allow(dead_code)]
     pub(crate) fn vault_value(&self, key_id: &str) -> Option<Secret> {
         value_of(self.paths(), key_id)
     }
@@ -106,7 +105,7 @@ impl Engine {
     /// agent of part 23 reads "Azure Speech" (CONTRACTS-23.md 1.2). None when
     /// there is no such key or the file cannot be read.
     pub(crate) fn vault_value_named(&self, name: &str) -> Option<Secret> {
-        let _one = lock();
+        let _one = lock(&ONE);
         let vault = read(self.paths()).ok()?;
         let folded = name.to_lowercase();
         vault
@@ -117,21 +116,9 @@ impl Engine {
     }
 }
 
-/// `work` off the async threads.
-async fn blocking<T: Send + 'static>(what: &str, work: impl FnOnce() -> Result<T, EngineError> + Send + 'static) -> Result<T, EngineError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| EngineError::internal(what, error))?
-}
-
-fn lock() -> MutexGuard<'static, ()> {
-    // A panic of another call holds no state to fear: each call reads the file again.
-    ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// `vault_value`: the stored value of `key_id`.
 fn value_of(paths: &Paths, key_id: &str) -> Option<Secret> {
-    let _one = lock();
+    let _one = lock(&ONE);
     let vault = read(paths).ok()?;
     vault.keys.into_iter().find(|key| key.key_id == key_id).map(|key| key.value)
 }
@@ -159,7 +146,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
         voice::set_key_from_vault(paths, Some(value))?;
         return Ok((listed(paths)?, false));
     }
-    let _one = lock();
+    let _one = lock(&ONE);
     let mut vault = read(paths)?;
     let mut signs_out = false;
     match set.key_id.as_str() {
@@ -198,7 +185,7 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
         voice::set_key_from_vault(paths, None)?;
         return Ok((listed(paths)?, false));
     }
-    let _one = lock();
+    let _one = lock(&ONE);
     let mut vault = read(paths)?;
     let Some(index) = vault.keys.iter().position(|key| key.key_id == key_id) else {
         // A built-in row that is not set: nothing changes.
@@ -252,7 +239,7 @@ fn is_owners(key: &StoredKey) -> bool {
 
 /// `list_vault`: the Vault as it is on the disk.
 fn listed(paths: &Paths) -> Result<pb::Vault, EngineError> {
-    let _one = lock();
+    let _one = lock(&ONE);
     answer(paths, &read(paths)?)
 }
 
