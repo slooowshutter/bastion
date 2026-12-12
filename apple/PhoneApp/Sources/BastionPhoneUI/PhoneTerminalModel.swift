@@ -292,7 +292,4 @@ final class PhoneTerminalModel {
     /// True while the program wants `ESC O A` for the arrows (read from the
     /// terminal; no key is sent).
     var applicationCursorKeys: Bool { (surface as? PhoneLiveTerminal)?.applicationCursorKeys ?? false }
-
-    /// True while the program asked for bracketed paste.
-    var bracketedPaste: Bool { (surface as? PhoneLiveTerminal)?.bracketedPaste ?? false }
 }
