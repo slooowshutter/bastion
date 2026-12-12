@@ -220,58 +220,23 @@ private final class ChatTabButton: ShellButton {
     }
 }
 
-/// "+": a round control with the `plus` symbol, washed under the pointer.
+/// A round control with a symbol, washed under the pointer: the "+" of a
+/// new chat and the arrow after it that opens the agent menu (card A37).
 @MainActor
-private final class ChatAddButton: ShellButton {
+private final class ChatWashButton: ShellButton {
     private var tracking: NSTrackingArea?
 
-    init() {
+    init(id: String, tip: String, symbol: String, size: CGFloat, radius: CGFloat) {
         super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier(ChatTabsID.add)
-        toolTip = "New chat"
-        setSymbol("plus", size: Theme.Chat.tabAddIcon, color: Theme.Color.mute)
-        layer?.cornerRadius = Theme.Chat.tabAddButton / 2
+        identifier = NSUserInterfaceItemIdentifier(id)
+        toolTip = tip
+        setSymbol(symbol, size: size, color: Theme.Color.mute)
+        layer?.cornerRadius = radius
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("ChatAddButton is made in code")
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = nil
-    }
-}
-
-/// The arrow after "+" that opens the agent menu (card A37): a round-cornered
-/// control with the `chevron.down` symbol, washed under the pointer.
-@MainActor
-private final class ChatAgentArrowButton: ShellButton {
-    private var tracking: NSTrackingArea?
-
-    init() {
-        super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier(ChatTabsID.agentMenu)
-        toolTip = "New chat with another agent"
-        setSymbol("chevron.down", size: Theme.Chat.tabAgentArrowIcon, color: Theme.Color.mute)
-        layer?.cornerRadius = Theme.Chat.tabAgentArrowRadius
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("ChatAgentArrowButton is made in code")
+        fatalError("ChatWashButton is made in code")
     }
 
     override func updateTrackingAreas() {
@@ -367,8 +332,8 @@ public final class ChatTabsView: NSView {
 
     private let scrollView = NSScrollView()
     private let documentView = FlippedView()
-    private let addButton = ChatAddButton()
-    private let agentArrow = ChatAgentArrowButton()
+    private let addButton = ChatWashButton(id: ChatTabsID.add, tip: "New chat", symbol: "plus", size: Theme.Chat.tabAddIcon, radius: Theme.Chat.tabAddButton / 2)
+    private let agentArrow = ChatWashButton(id: ChatTabsID.agentMenu, tip: "New chat with another agent", symbol: "chevron.down", size: Theme.Chat.tabAgentArrowIcon, radius: Theme.Chat.tabAgentArrowRadius)
     private var tabButtons: [ChatTabButton] = []
 
     /// The chats of the workspace, in their order.

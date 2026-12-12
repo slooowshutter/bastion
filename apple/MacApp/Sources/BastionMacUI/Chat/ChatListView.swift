@@ -1309,7 +1309,7 @@ public final class ChatListView: NSView {
 
     private func contentHeight(of row: ChatRow, width: CGFloat) -> CGFloat {
         switch row {
-        case .user(let user): return userContentHeight(user, width: width)
+        case .user(let user): return bubbleLayout(user, width: width).height
         case .text(let text): return textBlockHeight(text.block, spec: agentSpec, width: width)
         case .reasoning, .tools, .approval:
             return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row), chatSize: look.chatSize)
@@ -1325,27 +1325,21 @@ public final class ChatListView: NSView {
         }
     }
 
-    private func userContentHeight(_ user: UserRow, width: CGFloat) -> CGFloat {
-        bubbleLayout(user, width: width).height
-    }
-
     private func textBlockHeight(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat) -> CGFloat {
         switch block {
         case .paragraph, .heading, .listItem, .quote:
             return measuredTextHeight(attributed(for: block, spec: spec), width: width)
         case .code(_, let code):
             return codeBlockHeight(code)
-        case .table(let header, let rows):
-            return tableHeight(header: header, rows: rows)
+        case .table(_, let rows):
+            return tableHeight(rows: rows)
         case .rule:
             return 2 * Theme.Chat.ruleSpace + Theme.Chat.ruleHeight
         }
     }
 
     private func noticeHeight(_ text: String) -> CGFloat {
-        let style = paragraphStyle(lineHeight: Theme.Chat.noticeLineHeight)
-        let attr = NSAttributedString(string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: Theme.Color.mute, .paragraphStyle: style])
-        return measuredTextHeight(attr, width: contentWidth)
+        measuredTextHeight(noticeAttributed(text, level: .info), width: contentWidth)
     }
 
     private func codeBlockHeight(_ code: String) -> CGFloat {
@@ -1353,7 +1347,7 @@ public final class ChatListView: NSView {
         return Theme.Chat.codeBlockHeadHeight + 1 + 2 * Theme.Chat.codeBlockPaddingY + CGFloat(lines) * scaled(Theme.Chat.codeBlockLineHeight) + 2
     }
 
-    private func tableHeight(header: [[InlineRun]], rows: [[[InlineRun]]]) -> CGFloat {
+    private func tableHeight(rows: [[[InlineRun]]]) -> CGFloat {
         let total = 1 + rows.count
         return 2 + CGFloat(total) * scaled(Theme.Chat.tableLineHeight) + CGFloat(total - 1)
     }
@@ -1366,8 +1360,8 @@ public final class ChatListView: NSView {
 
     private func contentView(of row: ChatRow, width: CGFloat) -> NSView {
         switch row {
-        case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
-        case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
+        case .user(let user): return makeUserBubble(user, width: width, rowID: row.id)
+        case .text(let text): return makeTextBlock(text.block, spec: agentSpec, width: width, copyRowID: row.id)
         case .reasoning, .tools, .approval:
             return ChatBlockViews.makeView(
                 for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
@@ -1626,10 +1620,6 @@ public final class ChatListView: NSView {
         return container
     }
 
-    private func makeUserContent(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
-        makeUserBubble(user, width: width, rowID: rowID)
-    }
-
     // MARK: - Who wrote a prompt (card A3002)
 
     /// The sign of an author that is not Chief, before its name. Chief has its mark.
@@ -1769,11 +1759,6 @@ public final class ChatListView: NSView {
     }
 
     // MARK: - A text of the agent
-
-    private func makeTextContent(_ text: TextRow, width: CGFloat, rowID: String) -> NSView {
-        let blockView = makeTextBlock(text.block, spec: agentSpec, width: width, copyRowID: rowID)
-        return blockView
-    }
 
     private func makeTextBlock(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat, copyRowID: String? = nil) -> NSView {
         switch block {
@@ -1988,13 +1973,13 @@ public final class ChatListView: NSView {
     /// Card A41. The height of a notice with an action: see `.notice` in
     /// the doc comment of the view.
     private func noticeWithButtonsHeight(_ notice: NoticeRow) -> CGFloat {
-        let text = measuredTextHeight(noticeAttributed(notice), width: contentWidth)
+        let text = measuredTextHeight(noticeAttributed(notice.text, level: notice.level), width: contentWidth)
         return text + noticeButtonsHeight(shownNoticeButtons(notice))
     }
 
     /// Card A41. The view of a notice with an action, of that height.
     private func makeNoticeWithButtons(_ notice: NoticeRow) -> NSView {
-        let attr = noticeAttributed(notice)
+        let attr = noticeAttributed(notice.text, level: notice.level)
         let textHeight = measuredTextHeight(attr, width: contentWidth)
         let buttons = shownNoticeButtons(notice)
         let height = textHeight + noticeButtonsHeight(buttons)
@@ -2023,14 +2008,14 @@ public final class ChatListView: NSView {
 
     private var noticeButtonFont: NSFont { Theme.Font.ui(Theme.Chat.noticeButtonSize, .medium) }
 
-    private func noticeAttributed(_ notice: NoticeRow) -> NSAttributedString {
+    private func noticeAttributed(_ text: String, level: BNNoticeLevel) -> NSAttributedString {
         let color: NSColor
-        switch notice.level {
+        switch level {
         case .warning: color = Theme.Color.amber
         case .error: color = Theme.Color.del
         default: color = Theme.Color.mute
         }
-        return NSAttributedString(string: notice.text, attributes: [
+        return NSAttributedString(string: text, attributes: [
             .font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: color, .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.noticeLineHeight),
         ])
     }
@@ -2068,14 +2053,7 @@ public final class ChatListView: NSView {
     }
 
     private func makeNotice(_ text: String, level: BNNoticeLevel) -> NSView {
-        let color: NSColor
-        switch level {
-        case .warning: color = Theme.Color.amber
-        case .error: color = Theme.Color.del
-        default: color = Theme.Color.mute
-        }
-        let style = paragraphStyle(lineHeight: Theme.Chat.noticeLineHeight)
-        let attr = NSAttributedString(string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: color, .paragraphStyle: style])
+        let attr = noticeAttributed(text, level: level)
         let height = measuredTextHeight(attr, width: contentWidth)
         let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: height))
         let view = makeTextView(attr, width: contentWidth, height: height, wrap: true)
@@ -2273,47 +2251,32 @@ public final class ChatListView: NSView {
 
     // MARK: - Measuring
 
-    private func measuredTextHeight(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
-        guard attr.length > 0 else { return 0 }
+    /// The box that `attr` fills when laid out at `width`; empty text fills none.
+    private func usedRect(_ attr: NSAttributedString, width: CGFloat) -> NSRect {
+        guard attr.length > 0 else { return .zero }
         let storage = NSTextStorage(attributedString: attr)
         let layout = NSLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: max(width, 1), height: CGFloat.greatestFiniteMagnitude))
+        let container = NSTextContainer(size: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         container.widthTracksTextView = false
         container.heightTracksTextView = false
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
-        return layout.usedRect(for: container).height
+        return layout.usedRect(for: container)
+    }
+
+    private func measuredTextHeight(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
+        usedRect(attr, width: max(width, 1)).height
     }
 
     /// The width of the longest line of `attr` laid out at `width`.
     private func measuredUsedWidth(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
-        guard attr.length > 0 else { return 0 }
-        let storage = NSTextStorage(attributedString: attr)
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: max(width, 1), height: CGFloat.greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        container.widthTracksTextView = false
-        container.heightTracksTextView = false
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
-        return layout.usedRect(for: container).width
+        usedRect(attr, width: max(width, 1)).width
     }
 
     private func measuredTextWidth(_ attr: NSAttributedString) -> CGFloat {
-        guard attr.length > 0 else { return 0 }
-        let storage = NSTextStorage(attributedString: attr)
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        container.widthTracksTextView = false
-        container.heightTracksTextView = false
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
-        return layout.usedRect(for: container).width
+        usedRect(attr, width: 1_000_000).width
     }
 
     private func measuredLabelWidth(_ text: String, font: NSFont) -> CGFloat {
