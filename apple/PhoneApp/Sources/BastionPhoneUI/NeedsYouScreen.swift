@@ -812,7 +812,7 @@ private struct TestCard: View {
             if !test.steps.isEmpty { steps }
             if !test.expect.isEmpty { expect }
             buttons
-            if let failure = test.failure { failureLine(failure) }
+            if let failure = test.failure { NeedsYouFailureLine(text: failure, id: ids + ".failed") }
         }
         .padding(.vertical, N.cardVertical)
         .phoneCardRow(first: true, last: true)
@@ -914,8 +914,14 @@ private struct TestCard: View {
         }
         .padding(.top, N.buttonsTop)
     }
+}
 
-    private func failureLine(_ text: String) -> some View {
+/// The amber line under a card that says why its answer was not taken.
+struct NeedsYouFailureLine: View {
+    let text: String
+    let id: String
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: N.laterGap) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .phoneFont(N.failureSize)
@@ -928,7 +934,7 @@ private struct TestCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, N.failureTop)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(ids + ".failed")
+        .accessibilityIdentifier(id)
     }
 }
 

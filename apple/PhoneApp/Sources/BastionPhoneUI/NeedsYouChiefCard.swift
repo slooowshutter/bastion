@@ -84,7 +84,7 @@ struct NeedsYouChiefCard: View {
                 .accessibilityIdentifier(ids + ".title")
             content
             answers
-            if let failure = chief.failure { failureLine(failure) }
+            if let failure = chief.failure { NeedsYouFailureLine(text: failure, id: ids + ".failed") }
         }
         .padding(.vertical, N.cardVertical)
         .phoneCardRow(first: true, last: true)
@@ -392,22 +392,6 @@ struct NeedsYouChiefCard: View {
         .disabled(sending)
         .padding(.top, N.labelGap)
         .accessibilityIdentifier(ids + ".own")
-    }
-
-    private func failureLine(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: N.laterGap) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .phoneFont(N.failureSize)
-                .accessibilityHidden(true)
-            Text(text)
-                .phoneFont(N.failureSize, .medium)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .foregroundStyle(C.amber)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, N.failureTop)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(ids + ".failed")
     }
 }
 
