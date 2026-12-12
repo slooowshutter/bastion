@@ -530,20 +530,7 @@ impl Engine {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
-            match &account.config_dir {
-                Some(dir) => {
-                    command.env("CLAUDE_CONFIG_DIR", dir);
-                }
-                None => {
-                    command.env_remove("CLAUDE_CONFIG_DIR");
-                }
-            }
-            for (name, _) in std::env::vars_os() {
-                let text = name.to_string_lossy();
-                if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
-                    command.env_remove(&name);
-                }
-            }
+            crate::voice_local::claude_account_env(&mut command, account.config_dir.as_deref());
             let mut child = command
                 .spawn()
                 .map_err(|error| EngineError::internal("claude for a summary", error))?;

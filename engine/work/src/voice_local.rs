@@ -1069,6 +1069,20 @@ fn append_talk_history(base: &str, history: &[String]) -> String {
     }
 }
 
+/// The account of a Claude Code child, and none of the parent's own session variables.
+pub(crate) fn claude_account_env(command: &mut tokio::process::Command, config_dir: Option<&Path>) {
+    match config_dir {
+        Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
+        None => command.env_remove("CLAUDE_CONFIG_DIR"),
+    };
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
+            command.env_remove(&name);
+        }
+    }
+}
+
 /// Starts Claude Code for the part, with the tools of `server`.
 async fn claude(
     folder: &Path,
@@ -1125,20 +1139,7 @@ async fn claude(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    match &account.config_dir {
-        Some(dir) => {
-            command.env("CLAUDE_CONFIG_DIR", dir);
-        }
-        None => {
-            command.env_remove("CLAUDE_CONFIG_DIR");
-        }
-    }
-    for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
-        if text == "CLAUDECODE" || text.starts_with("CLAUDE_CODE_") {
-            command.env_remove(&name);
-        }
-    }
+    claude_account_env(&mut command, account.config_dir.as_deref());
     let mut child = command.spawn().map_err(|error| format!("claude did not start: {error}"))?;
     let group = Group::of(&child);
     let (stdin, stdout, stderr) = match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
