@@ -1760,6 +1760,9 @@ async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hi
     // The last `SECRET_MAX_BYTES` bytes of the line as it was read, also
     // the bytes cut from `line`: a secret can start there (6.2 rule 4).
     let mut end: Vec<u8> = Vec::new();
+    // After a failed write the lines are still read and dropped: a pipe that
+    // nobody reads kills the server with its next write.
+    let mut logging = true;
     loop {
         let chunk = match reader.fill_buf().await {
             Ok(chunk) => chunk,
@@ -1780,11 +1783,15 @@ async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hi
         end.extend_from_slice(&part[part.len().saturating_sub(SECRET_MAX_BYTES)..]);
         end.drain(..end.len().saturating_sub(SECRET_MAX_BYTES));
         reader.consume(used);
-        if ends && !emit(&mut log, &mut tail, &mut line, &mut end, &hidden).await {
-            return;
+        if ends {
+            if logging {
+                logging = emit(&mut log, &mut tail, &mut line, &mut end, &hidden).await;
+            } else {
+                line.clear();
+            }
         }
     }
-    if !line.is_empty() {
+    if logging && !line.is_empty() {
         emit(&mut log, &mut tail, &mut line, &mut end, &hidden).await;
     }
 }
@@ -2481,6 +2488,29 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "a member of the group runs after the stop");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// A log that cannot be written must not close the pipe of the server:
+    /// it would die of its next write.
+    #[tokio::test]
+    async fn bug_a_failed_log_write_keeps_the_stderr_pipe_open() {
+        let dir = tempfile::Builder::new().prefix("pwb3").tempdir_in("/tmp").expect("temp dir");
+        let file = tokio::fs::File::create(dir.path().join("log")).await.expect("log");
+        // The rotation of a full log fails: its folder is not there.
+        let log = StderrLog {
+            folder: dir.path().join("gone"),
+            file,
+            size: MCP_STDERR_LOG_BYTES,
+        };
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", "echo a >&2; sleep 0.3; i=0; while [ $i -lt 100 ]; do echo x >&2; i=$((i+1)); done"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("sh");
+        let stderr = child.stderr.take().expect("stderr");
+        let copy = tokio::spawn(copy_stderr(stderr, log, Vec::new()));
+        assert!(child.wait().await.expect("waited").success());
+        copy.await.expect("the copy ended");
     }
 
     #[test]
