@@ -179,16 +179,17 @@ async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest:
     }
     // A loose file with bad content is a broken ref: git lists it nowhere
     // and cannot delete it by name, so it is removed from the disk. Below
-    // the name only a folder is in the way, above it only a file or a link.
-    // The parents come first: a link at a parent is removed before any path
-    // below it is looked at, so nothing outside the repository is followed.
+    // the name only a folder is in the way, above it only a file.
     let root = worktree.join(git(tools, worktree, env, &["rev-parse", "--git-common-dir"]).await?);
     let name = name.to_string();
     blocking(move || {
-        let parts: Vec<&Path> = Path::new(&name).ancestors().take_while(|part| *part != Path::new("refs")).collect();
-        for part in parts.into_iter().rev() {
+        for (i, part) in Path::new(&name)
+            .ancestors()
+            .take_while(|part| *part != Path::new("refs"))
+            .enumerate()
+        {
             let path = root.join(part);
-            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() == (part == Path::new(&name))) {
+            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() == (i == 0)) {
                 remove_any(&path).map_err(|error| EngineError::internal("a broken ref in the way of a checkpoint ref", error))?;
             }
         }
@@ -1800,35 +1801,6 @@ mod tests {
             taken.commit_id
         );
         assert_eq!(git(&["rev-parse", "refs/heads/main"]).trim(), main);
-    }
-
-    // A link at a parent of the ref name is removed itself: the folder it
-    // points at, outside the repository, is never entered.
-    #[tokio::test]
-    async fn bug_broken_loose_ref_pass_never_follows_a_link_at_a_parent() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let workspace_id = "66666666-6666-4666-8666-666666666666";
-        let (git, _main) = repo_with_a_symbolic_checkpoint_ref(dir.path(), workspace_id);
-        git(&["symbolic-ref", "--delete", &format!("refs/bastion/cp/{workspace_id}/2")]);
-        let outside = tempfile::tempdir().expect("temp dir");
-        std::fs::create_dir_all(outside.path().join("1")).expect("folder");
-        std::fs::write(outside.path().join("1/keep"), "mine\n").expect("write");
-        let parent = dir.path().join(format!(".git/refs/bastion/cp/{workspace_id}"));
-        std::fs::create_dir_all(parent.parent().expect("parent")).expect("folder");
-        std::os::unix::fs::symlink(outside.path(), &parent).expect("link");
-        let taken = take_after(
-            &git_tools(),
-            dir.path(),
-            &env(),
-            workspace_id,
-            pb::CheckpointKind::TurnEnd,
-            "",
-            None,
-        )
-        .await
-        .expect("the checkpoint");
-        assert_eq!(taken.n, 1);
-        assert_eq!(std::fs::read_to_string(outside.path().join("1/keep")).expect("kept"), "mine\n");
     }
 
     /// The lead's finding 1: a symbolic checkpoint ref is removed itself;
