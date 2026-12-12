@@ -199,7 +199,7 @@ enum PhoneShip {
     /// The title of a new PR: the title of the newest chat, cut at `PR_TITLE_MAX`.
     static func defaultTitle(_ chatTitles: [String], workspace: String) -> String {
         let title = chatTitles.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? workspace
-        return String(clean(title).prefix(Limits.prTitleMax))
+        return String(String.UnicodeScalarView(clean(title).unicodeScalars.prefix(Limits.prTitleMax)))
     }
 
     /// "Made with Bastion." and the titles of the chats, each in a code span, so an `@name` in a title notifies
@@ -214,7 +214,8 @@ enum PhoneShip {
     static func createOff(title: String, body: String) -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "Give it a title." }
-        if trimmed.count > Limits.prTitleMax { return "The title is longer than \(Limits.prTitleMax) characters." }
+        // The host counts Unicode scalars, not Characters.
+        if trimmed.unicodeScalars.count > Limits.prTitleMax { return "The title is longer than \(Limits.prTitleMax) characters." }
         if trimmed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return "The title holds a line break." }
         if body.utf8.count > Limits.prBodyMaxBytes { return "The description is longer than \(Limits.prBodyMaxBytes / 1024) KB." }
         return nil
