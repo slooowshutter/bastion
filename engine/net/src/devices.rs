@@ -239,12 +239,8 @@ impl DeviceStore {
     /// with an empty or broken token hash, and a file that cannot be read
     /// (logged) are false: the check fails closed.
     pub fn is_approver(&self, device_id: &str) -> bool {
-        let file = match self.read() {
-            Ok(file) => file,
-            Err(error) => {
-                tracing::error!(%error, "the device file cannot be read, no device approves");
-                return false;
-            }
+        let Some(file) = self.read_logged("no device approves") else {
+            return false;
         };
         let token_form = |hash: &str| hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         // Look at every device, as `check` does, so the time does not show which ID exists.
@@ -274,15 +270,16 @@ impl DeviceStore {
         self.find(device_id).map(|f| f.device)
     }
 
+    /// `read`, with the cause logged; `then` says what the caller does about it.
+    fn read_logged(&self, then: &str) -> Option<File> {
+        self.read()
+            .inspect_err(|error| tracing::error!(%error, "the device file cannot be read, {then}"))
+            .ok()
+    }
+
     /// The lookup of `key_of` and `is_keyed`.
     fn find(&self, device_id: &str) -> Option<Found> {
-        let file = match self.read() {
-            Ok(file) => file,
-            Err(error) => {
-                tracing::error!(%error, "the device file cannot be read, every keyed device is refused");
-                return None;
-            }
-        };
+        let file = self.read_logged("every keyed device is refused")?;
         // Look at every device, as `check` does, so the time does not show which ID exists.
         let mut matched = false;
         let mut revoked = false;
@@ -442,12 +439,8 @@ impl DeviceStore {
     // ponytail: one small file read for each handshake. Cache it by its
     // change time when handshakes become frequent.
     pub fn check(&self, device_id: &str, token: &str) -> DeviceCheck {
-        let file = match self.read() {
-            Ok(file) => file,
-            Err(error) => {
-                tracing::error!(%error, "the device file cannot be read, every device is refused");
-                return DeviceCheck::Unknown;
-            }
+        let Some(file) = self.read_logged("every device is refused") else {
+            return DeviceCheck::Unknown;
         };
         let given = digest(token);
         // Compare against every device, so the time does not show which ID exists.

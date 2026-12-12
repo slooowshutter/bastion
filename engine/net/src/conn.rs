@@ -601,13 +601,7 @@ async fn subscribe_to(
     outbox: &Outbox,
     subscriptions: &mut Subscriptions,
 ) -> Result<(), EngineError> {
-    let refuse = |error: EngineError| {
-        FromHost::StreamError(pb::StreamError {
-            handle: subscribe.handle,
-            error: Some(error.to_pb()),
-            ended: true,
-        })
-    };
+    let refuse = |error: EngineError| stream_end(subscribe.handle, error);
     let handle = match u16::try_from(subscribe.handle) {
         Ok(handle) if handle != 0 => handle,
         _ => {
@@ -628,6 +622,7 @@ async fn subscribe_to(
         )
         .await;
     };
+    let dictate = matches!(stream, StreamName::Dictate(_));
     let subscription = match stream {
         StreamName::Host => Subscription {
             task: tokio::spawn(host_stream(host.registry.clone(), handle, version, outbox.clone())),
@@ -684,12 +679,7 @@ async fn subscribe_to(
                     Err(error) if error == closed() => return,
                     Err(error) => error,
                 };
-                let ended = pb::StreamError {
-                    handle: u32::from(handle),
-                    error: Some(error.to_pb()),
-                    ended: true,
-                };
-                let _ = send(&outbox, FromHost::StreamError(ended)).await;
+                let _ = send(&outbox, stream_end(u32::from(handle), error)).await;
             });
             Subscription {
                 task,
@@ -700,7 +690,7 @@ async fn subscribe_to(
         // Part 11 (CONTRACTS-11.md 3.1): one part of a talk, from an app
         // device on protocol 2. The upper engine runs it. Part 28: a
         // dictation is the same to the connection.
-        StreamName::Talk(_) | StreamName::Dictate(_) => {
+        StreamName::Talk(id) | StreamName::Dictate(id) => {
             // An agent on the host can speak as `cli` (CONTRACTS-10.md 2.2).
             if caller.device_id == CLI_DEVICE_ID {
                 return send(outbox, refuse(EngineError::new(ErrorCode::FailedPrecondition, "Use the app."))).await;
@@ -717,16 +707,10 @@ async fn subscribe_to(
                 mic: heard,
                 let_go: letting_go,
             };
-            let events = match stream {
-                StreamName::Dictate(id) => upper.dictate(caller, id, input),
-                StreamName::Talk(talk_id) => upper.talk(caller, talk_id, input),
-                _ => {
-                    return send(
-                        outbox,
-                        refuse(EngineError::internal("a stream of a talk", "another stream came here")),
-                    )
-                    .await;
-                }
+            let events = if dictate {
+                upper.dictate(caller, id, input)
+            } else {
+                upper.talk(caller, id, input)
             };
             Subscription {
                 task: tokio::spawn(talk_stream(events, host.registry.epoch(), handle, outbox.clone())),
@@ -801,13 +785,7 @@ async fn host_stream(registry: Registry, handle: u16, version: u32, outbox: Outb
 /// state (CONTRACTS-2.md section 9).
 async fn git_stream(registry: Registry, workspace_id: String, handle: u16, version: u32, outbox: Outbox) {
     let handle = u32::from(handle);
-    let ended = |error: EngineError| {
-        FromHost::StreamError(pb::StreamError {
-            handle,
-            error: Some(error.to_pb()),
-            ended: true,
-        })
-    };
+    let ended = |error: EngineError| stream_end(handle, error);
     let watched = match registry.upper() {
         Some(upper) => upper.watch_git(workspace_id.clone()).await,
         None => Err(EngineError::not_found(format!("no workspace {workspace_id}"))),
@@ -857,13 +835,7 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, versi
 /// gets the end "The device tool is off for this device.".
 async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: Outbox) {
     let handle = u32::from(handle);
-    let ended = |error: EngineError| {
-        FromHost::StreamError(pb::StreamError {
-            handle,
-            error: Some(error.to_pb()),
-            ended: true,
-        })
-    };
+    let ended = |error: EngineError| stream_end(handle, error);
     let mut again = false;
     loop {
         let watched = match registry.upper() {
@@ -909,13 +881,7 @@ async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: 
 /// The `phone` stream of one paired phone (CONTRACTS-26.md section 4).
 async fn phone_stream(registry: Registry, caller: Caller, handle: u16, outbox: Outbox) {
     let handle = u32::from(handle);
-    let ended = |error: EngineError| {
-        FromHost::StreamError(pb::StreamError {
-            handle,
-            error: Some(error.to_pb()),
-            ended: true,
-        })
-    };
+    let ended = |error: EngineError| stream_end(handle, error);
     let mut again = false;
     loop {
         let watched = match registry.upper() {
@@ -982,14 +948,7 @@ async fn talk_stream(mut events: TalkEvents, epoch: u32, handle: u16, outbox: Ou
                     last,
                 )
             }
-            TalkOut::Refused(error) => (
-                FromHost::StreamError(pb::StreamError {
-                    handle,
-                    error: Some(error.to_pb()),
-                    ended: true,
-                }),
-                true,
-            ),
+            TalkOut::Refused(error) => (stream_end(handle, error), true),
         };
         if send(&outbox, body).await.is_err() || last {
             return;
@@ -1010,13 +969,7 @@ async fn session_stream(
     outbox: Outbox,
 ) {
     let handle = u32::from(handle);
-    let ended = |error: EngineError| {
-        FromHost::StreamError(pb::StreamError {
-            handle,
-            error: Some(error.to_pb()),
-            ended: true,
-        })
-    };
+    let ended = |error: EngineError| stream_end(handle, error);
     // `None`: the version of the connection does not get this event.
     let event = |mut event: pb::AgentEvent| {
         let sent = version::rewrite_agent_event(version, &mut event);
@@ -1140,6 +1093,15 @@ fn welcome(host: &Host, version: u32) -> pb::Welcome {
 pub(crate) async fn send(outbox: &Outbox, body: FromHost) -> Result<(), EngineError> {
     let frame = encode_host(&pb::HostMessage { body: Some(body) }).map_err(|e| EngineError::internal("encoding a message", e))?;
     outbox.send(Bytes::from(frame)).await.map_err(|_| closed())
+}
+
+/// The message that ends a stream with an error.
+fn stream_end(handle: u32, error: EngineError) -> FromHost {
+    FromHost::StreamError(pb::StreamError {
+        handle,
+        error: Some(error.to_pb()),
+        ended: true,
+    })
 }
 
 /// The carrier is gone. Nobody is left to tell.
