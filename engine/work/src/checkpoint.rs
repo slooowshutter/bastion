@@ -19,7 +19,7 @@ use bastion_protocol::pb::ErrorCode;
 use tracing::Instrument;
 
 use crate::git::Env;
-use crate::helpers::{Group, blocking, remove_any};
+use crate::helpers::Group;
 use crate::tools::{ToolRun, Tools, run, run_to_file, run_to_vec};
 
 /// What `take` made or found.
@@ -177,25 +177,6 @@ async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest:
         tracing::warn!(%planted, "a ref in the way of a checkpoint ref: deleted");
         git(tools, worktree, env, &["update-ref", "--no-deref", "-d", planted]).await?;
     }
-    // A loose file with bad content is a broken ref: git lists it nowhere
-    // and cannot delete it by name, so it is removed from the disk. Below
-    // the name only a folder is in the way, above it only a file.
-    let root = worktree.join(git(tools, worktree, env, &["rev-parse", "--git-common-dir"]).await?);
-    let name = name.to_string();
-    blocking(move || {
-        for (i, part) in Path::new(&name)
-            .ancestors()
-            .take_while(|part| *part != Path::new("refs"))
-            .enumerate()
-        {
-            let path = root.join(part);
-            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() == (i == 0)) {
-                remove_any(&path).map_err(|error| EngineError::internal("a broken ref in the way of a checkpoint ref", error))?;
-            }
-        }
-        Ok(())
-    })
-    .await?;
     git(tools, worktree, env, &args).await.map(|_| ())
 }
 
@@ -1771,36 +1752,6 @@ mod tests {
         verify(&git_tools(), folder, &env(), 1, commit.trim())
             .await
             .expect("a checkpoint commit");
-    }
-
-    // A loose file with bad content below the ref name is a broken ref that
-    // git lists nowhere, and it must not stop the checkpoint.
-    #[tokio::test]
-    async fn bug_broken_loose_ref_below_a_checkpoint_ref_stops_it() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let workspace_id = "55555555-5555-4555-8555-555555555555";
-        let (git, main) = repo_with_a_symbolic_checkpoint_ref(dir.path(), workspace_id);
-        git(&["symbolic-ref", "--delete", &format!("refs/bastion/cp/{workspace_id}/2")]);
-        let broken = dir.path().join(format!(".git/refs/bastion/cp/{workspace_id}/1"));
-        std::fs::create_dir_all(&broken).expect("folder");
-        std::fs::write(broken.join("x"), "garbage\n").expect("write");
-        let taken = take_after(
-            &git_tools(),
-            dir.path(),
-            &env(),
-            workspace_id,
-            pb::CheckpointKind::TurnEnd,
-            "",
-            None,
-        )
-        .await
-        .expect("the checkpoint");
-        assert_eq!(taken.n, 1);
-        assert_eq!(
-            git(&["rev-parse", &format!("refs/bastion/cp/{workspace_id}/1")]).trim(),
-            taken.commit_id
-        );
-        assert_eq!(git(&["rev-parse", "refs/heads/main"]).trim(), main);
     }
 
     /// The lead's finding 1: a symbolic checkpoint ref is removed itself;
