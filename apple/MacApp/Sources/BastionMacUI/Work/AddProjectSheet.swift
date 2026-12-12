@@ -300,9 +300,7 @@ public struct AddProjectModel: Equatable, Sendable {
             }
             return .open(folderToken: picker.folderToken, organizationID: organizationID)
         case .clone:
-            guard let login = logins.first(where: { $0.gitLoginID == loginID }), login.state == .loggedIn else {
-                return nil
-            }
+            guard loginWorks else { return nil }
             guard let repo = selectedRepo,
                 let known = repos.first(where: { $0.nameWithOwner == repo }), !known.isProject
             else {
@@ -311,11 +309,7 @@ public struct AddProjectModel: Equatable, Sendable {
             return .clone(gitLoginID: loginID, repo: repo, organizationID: organizationID)
         case .create:
             guard AddProjectModel.isValidFolderName(newName) else { return nil }
-            if !loginID.isEmpty {
-                guard let login = logins.first(where: { $0.gitLoginID == loginID }), login.state == .loggedIn else {
-                    return nil
-                }
-            }
+            if !loginID.isEmpty, !loginWorks { return nil }
             return .create(name: newName, gitLoginID: loginID, isPrivate: isPrivate, organizationID: organizationID)
         }
     }

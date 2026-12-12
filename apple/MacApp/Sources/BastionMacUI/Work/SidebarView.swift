@@ -132,8 +132,6 @@ final class SidebarView: FlippedView {
     private var needsRebuild = true
     /// The key of the row under the pointer, so a row made again under it keeps its hover.
     private(set) var hoveredKey: String?
-    /// The menu of New workspace while it is open: a menu keeps its targets weakly.
-    private var shownMenu: NSMenu?
 
     init() {
         let mark = ChiefMarkView(side: ChiefMetrics.rowGlyph)
@@ -265,9 +263,7 @@ final class SidebarView: FlippedView {
 
     private func showNewWorkspaceMenu() {
         let menu = newWorkspaceMenu()
-        shownMenu = menu
         menu.popUp(positioning: nil, at: NSPoint(x: M.rowPaddingX, y: newRow.bounds.height + 2), in: newRow)
-        shownMenu = nil
     }
 
     @objc private func pickProject(_ item: NSMenuItem) {

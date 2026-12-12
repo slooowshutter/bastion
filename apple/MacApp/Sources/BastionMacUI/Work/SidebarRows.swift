@@ -30,6 +30,32 @@ class SidebarButton: ShellButton {
         fatalError("SidebarButton is made in code")
     }
 
+    /// The quiet buttons of a row: they show under the pointer and take their own clicks.
+    var actions: [SidebarQuietButton] = []
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        for button in actions where !button.isHidden && button.alphaValue > 0 {
+            if let hit = button.hitTest(convert(point, from: superview)) { return hit }
+        }
+        return super.hitTest(point)
+    }
+
+    func showActionsOnHover() {
+        for button in actions { button.alphaValue = isHovered ? 1 : 0 }
+    }
+
+    /// Puts the buttons side by side from `right` to the left; returns the left edge of the last one, with the gap.
+    func placeActions(from right: CGFloat, middle: CGFloat) -> CGFloat {
+        var right = right
+        for button in actions.reversed() {
+            let width = button.measuredWidth
+            button.frame = NSRect(
+                x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
+            right -= width + Theme.List.buttonGap
+        }
+        return right
+    }
+
     /// The pointer came over it or left it: `animated` false when the list was made again under the pointer.
     func setHovered(_ on: Bool, animated: Bool) {
         guard on != isHovered else { return }
@@ -330,7 +356,6 @@ final class SidebarWorkspaceRow: SidebarButton {
     private let detailField: NSTextField?
     private let retryChip: NSView?
     private let retryField: NSTextField?
-    private var actions: [SidebarQuietButton] = []
     /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 4). Chief's mark at the end of the row: filled at "Chief
     /// steers", outlined at "Chief drafts"; none at "You steer".
     let chiefMark: ChiefMarkView?
@@ -400,22 +425,12 @@ final class SidebarWorkspaceRow: SidebarButton {
         fatalError("SidebarWorkspaceRow is made in code")
     }
 
-    /// Its buttons take their own clicks; anywhere else the row takes it.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        for button in actions where !button.isHidden && button.alphaValue > 0 {
-            if let hit = button.hitTest(convert(point, from: superview)) { return hit }
-        }
-        return super.hitTest(point)
-    }
-
     override func changed(animated: Bool) {
         let fill: NSColor? = selected ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil
         layer?.backgroundColor = fill?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         nameField.textColor = readOnly ? SidebarColors.faint : selected || isHovered ? SidebarColors.text : SidebarColors.soft
-        for button in actions {
-            button.alphaValue = isHovered ? 1 : 0
-        }
+        showActionsOnHover()
         needsLayout = true
     }
 
@@ -430,14 +445,8 @@ final class SidebarWorkspaceRow: SidebarButton {
             chiefMark.frame = NSRect(x: end - ChiefMetrics.rowMark, y: middle - ChiefMetrics.rowMark / 2, width: ChiefMetrics.rowMark, height: ChiefMetrics.rowMark)
             end = chiefMark.frame.minX - ChiefMetrics.rowMarkGap
         }
-        var right = end
         let showsActions = isHovered && !actions.isEmpty
-        for button in actions.reversed() {
-            let width = button.measuredWidth
-            button.frame = NSRect(
-                x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
-            right -= width + Theme.List.buttonGap
-        }
+        var right = placeActions(from: end, middle: middle)
         right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : end
         retryChip?.isHidden = showsActions
         if let retryChip, let retryField, !showsActions {
@@ -477,7 +486,6 @@ final class SidebarArchivedRow: SidebarButton {
     let nameField: NSTextField
     private let metaField: NSTextField?
     private let failed: Bool
-    private var actions: [SidebarQuietButton] = []
 
     init(row: ArchivedRow, projectID: String?) {
         icon = ProjectIconView(projectID: projectID)
@@ -525,20 +533,11 @@ final class SidebarArchivedRow: SidebarButton {
         fatalError("SidebarArchivedRow is made in code")
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        for button in actions where !button.isHidden && button.alphaValue > 0 {
-            if let hit = button.hitTest(convert(point, from: superview)) { return hit }
-        }
-        return super.hitTest(point)
-    }
-
     override func changed(animated: Bool) {
         layer?.backgroundColor = (isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil)?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
-        for button in actions {
-            button.alphaValue = isHovered ? 1 : 0
-        }
+        showActionsOnHover()
         needsLayout = true
     }
 
@@ -547,14 +546,8 @@ final class SidebarArchivedRow: SidebarButton {
         let middle = M.rowHeight / 2
         icon.frame = NSRect(x: M.rowPaddingX, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
         let left = icon.frame.maxX + M.rowInnerGap
-        var right = bounds.width - M.rowPaddingX
         let showsActions = isHovered && !actions.isEmpty
-        for button in actions.reversed() {
-            let width = button.measuredWidth
-            button.frame = NSRect(
-                x: right - width, y: (middle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
-            right -= width + Theme.List.buttonGap
-        }
+        var right = placeActions(from: bounds.width - M.rowPaddingX, middle: middle)
         right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : bounds.width - M.rowPaddingX
         if let metaField, !failed {
             metaField.isHidden = showsActions
