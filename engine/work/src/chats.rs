@@ -1967,7 +1967,10 @@ impl Engine {
     async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State, prep: ClaudePrep, token: u64) -> Result<(), Failed> {
         let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
-        let program = entry_program(self.paths(), &agent).map_err(|error| claude_failed(error, true))?;
+        let (paths, entry) = (self.paths().clone(), agent.clone());
+        let program = crate::helpers::blocking(move || entry_program(&paths, &entry))
+            .await
+            .map_err(|error| claude_failed(error, true))?;
         let mut spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
         let checked = match &st.start {
             Some(start) => tracing::info_span!(parent: start.step_span(), "claude_checked"),
