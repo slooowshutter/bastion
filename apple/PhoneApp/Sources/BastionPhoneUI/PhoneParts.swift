@@ -690,6 +690,26 @@ struct NotificationsOffBar: View {
     }
 }
 
+private extension View {
+    /// The panel of a host row or a newer-host banner: a raised, hairline-bordered box on a backdrop.
+    func hostPanel(backdrop: Color) -> some View {
+        typealias A = PhoneTheme.Approval
+        return self
+            .background(
+                RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                    .fill(PhoneTheme.Color.raised)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                    .strokeBorder(PhoneTheme.Color.line, lineWidth: PhoneTheme.Metric.hairline)
+            )
+            .padding(.horizontal, PhoneTheme.Metric.side)
+            .padding(.vertical, A.detailTop)
+            .background(backdrop)
+            .accessibilityElement(children: .contain)
+    }
+}
+
 /// Card A725. The banner of a host that is newer than this app: a raised
 /// panel as a row of 5.3, with the sign of "update" and a close button. It
 /// blocks nothing: the screen under it works as before.
@@ -730,18 +750,7 @@ struct NewerHostBar: View {
         .padding(.leading, A.inside)
         .padding(.vertical, A.inside)
         .padding(.trailing, A.inside / 2)
-        .background(
-            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
-                .fill(PhoneTheme.Color.raised)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
-                .strokeBorder(PhoneTheme.Color.line, lineWidth: PhoneTheme.Metric.hairline)
-        )
-        .padding(.horizontal, PhoneTheme.Metric.side)
-        .padding(.vertical, A.detailTop)
-        .background(PhoneTheme.Color.bg)
-        .accessibilityElement(children: .contain)
+        .hostPanel(backdrop: PhoneTheme.Color.bg)
         .accessibilityIdentifier("newer-host.\(banner.recordID)")
     }
 }
@@ -801,18 +810,7 @@ struct PairedHostRowView: View {
             buttons
         }
         .padding(A.inside)
-        .background(
-            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
-                .fill(PhoneTheme.Color.raised)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
-                .strokeBorder(PhoneTheme.Color.line, lineWidth: PhoneTheme.Metric.hairline)
-        )
-        .padding(.horizontal, PhoneTheme.Metric.side)
-        .padding(.vertical, A.detailTop)
-        .background(backdrop)
-        .accessibilityElement(children: .contain)
+        .hostPanel(backdrop: backdrop)
         .accessibilityIdentifier("host-row.\(row.recordID)")
     }
 
