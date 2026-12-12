@@ -10,7 +10,7 @@
 //! the host finds it once and remembers it.
 
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -378,6 +378,22 @@ impl Engine {
         })
     }
 
+    /// The program, its arguments and the entry of an agent that a brain needs.
+    async fn cli_agent(&self, id: &'static str, name: &str) -> Result<(PathBuf, Vec<String>, pb::Agent), EngineError> {
+        let entry = self
+            .store_blocking(|e| e.store(|s| s.agent(id)))
+            .await?
+            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_BRAIN))?;
+        let program = self.agent_program(&entry).await?.ok_or_else(|| {
+            EngineError::new(
+                ErrorCode::FailedPrecondition,
+                format!("{name} is not installed on the host: choose another brain in Settings, Voice."),
+            )
+        })?;
+        let rest = entry.command.iter().skip(1).cloned().collect();
+        Ok((program, rest, entry))
+    }
+
     async fn build_brain_setup(
         &self,
         brain_id: &str,
@@ -385,23 +401,13 @@ impl Engine {
         agents: &AgentBrains,
     ) -> Result<BrainSetup, EngineError> {
         if let Some(model) = brain_id.strip_prefix("codex:") {
-            let entry = self
-                .store_blocking(|e| e.store(|s| s.agent(voice_providers::CODEX_ID)))
-                .await?
-                .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_BRAIN))?;
-            let program = self.agent_program(&entry).await?.ok_or_else(|| {
-                EngineError::new(
-                    ErrorCode::FailedPrecondition,
-                    "Codex is not installed on the host: choose another brain in Settings, Voice.",
-                )
-            })?;
+            let (program, rest, entry) = self.cli_agent(voice_providers::CODEX_ID, "Codex").await?;
             let accounts = self.account_choices(AgentKind::Codex).await?;
             let first_account = accounts.first().map(|a| a.name.clone()).unwrap_or_else(|| "a".to_string());
             let owner_servers = tokio::time::timeout(VOICE_BRAIN_START_WAIT, self.codex_mcp_names(&entry, &first_account))
                 .await
                 .unwrap_or_default();
             let effort = pick_codex_low_effort(agents, model);
-            let rest: Vec<String> = entry.command.iter().skip(1).cloned().collect();
             let model_provider = entry.model_provider.as_ref().map_or_else(String::new, |p| p.provider.clone());
             return Ok(BrainSetup::Codex(CodexBrainConfig {
                 program,
@@ -414,21 +420,11 @@ impl Engine {
             }));
         }
         if let Some(model) = brain_id.strip_prefix("opencode:") {
-            let entry = self
-                .store_blocking(|e| e.store(|s| s.agent(voice_providers::OPENCODE_ID)))
-                .await?
-                .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_BRAIN))?;
-            let program = self.agent_program(&entry).await?.ok_or_else(|| {
-                EngineError::new(
-                    ErrorCode::FailedPrecondition,
-                    "OpenCode is not installed on the host: choose another brain in Settings, Voice.",
-                )
-            })?;
+            let (program, rest, _) = self.cli_agent(voice_providers::OPENCODE_ID, "OpenCode").await?;
             let home = self.inner.options.home.clone();
             let owner_servers = tokio::task::spawn_blocking(move || crate::voice_agents::opencode_owner_servers(&home))
                 .await
                 .unwrap_or_default();
-            let rest: Vec<String> = entry.command.iter().skip(1).cloned().collect();
             return Ok(BrainSetup::Acp(AcpBrainConfig {
                 program,
                 rest,
@@ -438,17 +434,7 @@ impl Engine {
             }));
         }
         if let Some(model) = brain_id.strip_prefix("antigravity:") {
-            let entry = self
-                .store_blocking(|e| e.store(|s| s.agent(voice_providers::ANTIGRAVITY_ID)))
-                .await?
-                .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_BRAIN))?;
-            let program = self.agent_program(&entry).await?.ok_or_else(|| {
-                EngineError::new(
-                    ErrorCode::FailedPrecondition,
-                    "Antigravity is not installed on the host: choose another brain in Settings, Voice.",
-                )
-            })?;
-            let rest: Vec<String> = entry.command.iter().skip(1).cloned().collect();
+            let (program, rest, _) = self.cli_agent(voice_providers::ANTIGRAVITY_ID, "Antigravity").await?;
             return Ok(BrainSetup::Acp(AcpBrainConfig {
                 program,
                 rest,
