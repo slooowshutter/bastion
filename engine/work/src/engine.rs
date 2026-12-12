@@ -1940,15 +1940,21 @@ impl Engine {
         }
         let stored = Engine::is_stored(&body);
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
-        let stored_result = || {
+        // An error answers: a run in its place could run the command twice.
+        let stored_result = || -> Result<Option<pb::CommandResult>, EngineError> {
             if !stored {
-                return None;
+                return Ok(None);
             }
-            let bytes = self.store(|s| s.stored_result(&command_id, now_ms(), ttl)).ok()??;
-            pb::CommandResult::decode(bytes.as_slice()).ok()
+            self.store(|s| s.stored_result(&command_id, now_ms(), ttl))?
+                .map(|bytes| {
+                    pb::CommandResult::decode(bytes.as_slice()).map_err(|error| EngineError::internal("a stored command result", error))
+                })
+                .transpose()
         };
-        if let Some(result) = stored_result() {
-            return result;
+        match stored_result() {
+            Ok(Some(result)) => return result,
+            Ok(None) => {}
+            Err(error) => return answer(Err(error)),
         }
         // A command with the ID of one that runs now waits for that one.
         let (done, waiting) = {
@@ -1978,18 +1984,24 @@ impl Engine {
         // A run with this ID can have ended between the look at the stored
         // results and the look at the running commands. It stored its
         // result before it left `running`, so the result is there now.
-        let again = stored_result();
-        let ran = again.is_none();
-        let result = match again {
-            Some(result) => result,
-            None => answer(self.run(body, caller, &command_id).await),
+        let result = match stored_result() {
+            Ok(Some(result)) => result,
+            Err(error) => answer(Err(error)),
+            Ok(None) => {
+                let result = answer(self.run(body, caller, &command_id).await);
+                // An expired row of this ID would keep the new result out.
+                let now = now_ms();
+                if stored
+                    && let Err(error) = self.store(|s| {
+                        s.prune_results(now, ttl)?;
+                        s.store_result(&command_id, now, &result.encode_to_vec())
+                    })
+                {
+                    tracing::error!(%error, "the result of a command could not be stored");
+                }
+                result
+            }
         };
-        if ran
-            && stored
-            && let Err(error) = self.store(|s| s.store_result(&command_id, now_ms(), &result.encode_to_vec()))
-        {
-            tracing::error!(%error, "the result of a command could not be stored");
-        }
         if let Some(done) = done {
             let _ = done.send(Some(result.clone()));
         }
@@ -3244,6 +3256,31 @@ mod part8_tests {
             connection: 1,
             peer_pid: None,
         }
+    }
+
+    #[tokio::test]
+    async fn bug_a_command_resent_after_its_result_expired_runs_again_each_time() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (engine, _) = s8_engine(dir.path()).await;
+        let org = new_id();
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(Body::CreateOrganization(pb::CreateOrganization {
+                organization_id: org.clone(),
+                name: "Expired".into(),
+            })),
+        };
+        let old = pb::CommandResult::default().encode_to_vec();
+        engine
+            .store(|s| s.store_result(&command.command_id, 0, &old))
+            .expect("an expired result");
+        let caller = caller("", true);
+        let created = engine.execute_command(command.clone(), &caller).await;
+        assert!(
+            matches!(&created.result, Some(Outcome::Organization(o)) if o.organization_id == org),
+            "{created:?}"
+        );
+        assert_eq!(engine.execute_command(command, &caller).await, created, "the second resend replays");
     }
 
     /// The text of the guard that refused `body` from `caller` with the
