@@ -58,7 +58,6 @@ final class GetStartedSampleHolder: NSObject {
         switch action {
         case .next: model.next()
         case .skip: model.skip()
-        case .back: model.back()
         case .open(let step): model.open(step)
         case .choose(let id): model.choose(id)
         case .copy(let text):

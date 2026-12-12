@@ -21,9 +21,6 @@ public struct TourStep: Equatable, Sendable {
 public enum TourStepID: Int, CaseIterable, Sendable {
     case chat, changes, terminal, editor, palette, layout
 
-    /// The number the card and `--tour` give it, from 1.
-    public var number: Int { rawValue + 1 }
-
     /// The step of `--tour <n>` and of the picker: 1 to 6.
     public init?(number: Int) {
         self.init(rawValue: number - 1)

@@ -409,7 +409,7 @@ final class GSFace: NSView {
 /// The line glyphs of the tab that the dialogs do not have: Lucide's, on
 /// its grid of 24.
 enum GSGlyph {
-    case check, folder, branch, pullRequest, lock, refresh, studio, laptop, server, play
+    case check, folder, branch, pullRequest, lock, refresh, studio, laptop, play
 
     @MainActor
     func draw(in box: CGRect, size: CGFloat, color: NSColor, width: CGFloat = DockMetrics.iconStroke) {
@@ -498,8 +498,8 @@ enum GSGlyph {
             pen.line(8.61, 13.6)
             pen.move(15.5, 13.6)
             pen.line(17.9, 13.6)
-        case .laptop, .server:
-            (self == .laptop ? DialogGlyph.laptop : DialogGlyph.server).draw(in: box, size: size, color: color)
+        case .laptop:
+            DialogGlyph.laptop.draw(in: box, size: size, color: color)
             return
         case .play:
             // The web's filled triangle with soft corners, in a box of 12.

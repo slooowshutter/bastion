@@ -836,14 +836,7 @@ public final class TourController {
 
     /// The view of the window with this identifier, when it is on the screen.
     private func view(_ id: String) -> NSView? {
-        func find(_ view: NSView) -> NSView? {
-            if view.identifier?.rawValue == id, !view.isHiddenOrHasHiddenAncestor { return view }
-            for child in view.subviews {
-                if let found = find(child) { return found }
-            }
-            return nil
-        }
-        return find(root)
+        views(id).first { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     /// Every view of the window with this identifier, shown or not.

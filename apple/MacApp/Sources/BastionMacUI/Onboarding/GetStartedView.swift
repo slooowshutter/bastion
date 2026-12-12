@@ -10,7 +10,6 @@ public enum GetStartedAction: Equatable, Sendable {
     /// "Set up Bastion", and "Continue".
     case next
     case skip
-    case back
     /// A closed row of the checklist.
     case open(GetStartedStep)
     /// A Mac of "Where agents run".
@@ -34,7 +33,6 @@ public enum GetStartedID {
     public static let current = "getStarted.current"
     public static let next = "getStarted.next"
     public static let skip = "getStarted.skip"
-    public static let back = "getStarted.back"
     public static let progress = "getStarted.progress"
     public static let page = "getStarted.page"
     public static let pageTitle = "getStarted.pageTitle"
@@ -135,8 +133,8 @@ public final class GetStartedView: NSView {
         onAction?(action)
     }
 
-    private func button(_ title: String, _ kind: GSButton.Kind, id: String, _ action: GetStartedAction) -> GSButton {
-        let button = GSButton(title, kind: kind, id: id)
+    private func button(_ title: String, _ kind: GSButton.Kind, size: GSButton.Size = .medium, id: String, _ action: GetStartedAction) -> GSButton {
+        let button = GSButton(title, kind: kind, size: size, id: id)
         button.onPress = { [weak self] in self?.send(action) }
         return button
     }
@@ -315,11 +313,11 @@ public final class GetStartedView: NSView {
             switch state {
             case .ready: trail = GSDone()
             case .checking, .inTerminal: trail = GSStatus(state == .checking ? GetStartedText.checking : "Waiting", dot: GSSpinner(size: 12))
-            case .signedOut: trail = button(GetStartedText.logIn, .secondary, id: GetStartedID.logIn(tool), .logIn(tool)).small()
+            case .signedOut: trail = button(GetStartedText.logIn, .secondary, size: .small, id: GetStartedID.logIn(tool), .logIn(tool))
             case .failed:
-                trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
+                trail = button(GetStartedText.checkAgain, .secondary, size: .small, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain)
             case .missing(let install):
-                trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
+                trail = button(GetStartedText.checkAgain, .secondary, size: .small, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain)
                 foot = DialogCommandBox(command: install) { [weak self] command in self?.send(.copy(command)) }
             }
             let row = GSRow(lead: lead, words: words, trail: trail, foot: foot, id: GetStartedID.tool(tool))
@@ -366,17 +364,6 @@ public final class GetStartedView: NSView {
 }
 
 // MARK: - The parts of the view
-
-extension GSButton {
-    /// The same button, small (`h-[30px] px-3`, 13).
-    func small() -> GSButton {
-        let button = GSButton(title, kind: kind, size: .small, id: identifier?.rawValue)
-        button.onPress = onPress
-        button.isOff = isOff
-        button.toolTip = toolTip
-        return button
-    }
-}
 
 extension GSStack {
     /// The stack in a stack of its own with room around it.

@@ -62,7 +62,6 @@ public protocol GetStartedDock: AnyObject {
     func openGetStarted(_ panel: DockPanel, alone: Bool)
     /// Closes the tab, as its close button does.
     func closeGetStarted()
-    var isGetStartedOpen: Bool { get }
     /// The person closed the tab.
     var onGetStartedClosed: (@MainActor () -> Void)? { get set }
 }
@@ -120,8 +119,6 @@ public final class GetStartedController {
         view.onAction = { [weak self] action in self?.send(action) }
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: nil)
     }
-
-    public var isOpen: Bool { dock?.isGetStartedOpen ?? false }
 
     /// The panel of the dock: the view, on the lit work color.
     public var panel: DockPanel {
@@ -335,8 +332,6 @@ public final class GetStartedController {
             model.next()
         case .skip:
             model.skip()
-        case .back:
-            model.back()
         case .open(let step):
             model.open(step)
         case .choose(let machineID):

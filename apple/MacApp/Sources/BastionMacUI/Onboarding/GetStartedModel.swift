@@ -165,7 +165,6 @@ public enum GetStartedText {
     public static let start = "Set up Bastion"
     public static let next = "Continue"
     public static let skip = "Skip for now"
-    public static let back = "Back"
 
     public static let welcomeBody =
         "Bastion runs many AI coding agents in parallel, on your own Macs, with a real editor, real terminals and your data one tab away."
@@ -307,15 +306,6 @@ public struct GetStartedModel: Equatable, Sendable {
         guard let step = progress.current else { return }
         if !isDone(step) { progress.skipped.insert(step) }
         progress.current = GetStartedStep(rawValue: step.rawValue + 1)
-    }
-
-    /// "Back".
-    public mutating func back() {
-        guard let step = progress.current, step != .welcome else {
-            if progress.current == nil { progress.current = .project }
-            return
-        }
-        progress.current = GetStartedStep(rawValue: step.rawValue - 1)
     }
 
     /// A closed row of a step that is done or skipped: that step opens again.
