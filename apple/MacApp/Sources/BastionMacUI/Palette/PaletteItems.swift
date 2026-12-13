@@ -253,7 +253,7 @@ extension PaletteController {
             guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let item = PaletteItem(
                 key: "set:\(row.id)", label: title, hits: match.hits, aside: Self.aside(of: row, value: values.value(of: row.field)),
-                gear: { [weak self] in self?.openInSettings(row) }, run: { [weak self] in self?.choose(row) })
+                gear: { [weak self] in self?.openInSettings(.theme, row: row.id) }, run: { [weak self] in self?.choose(row) })
             all.append((item, match.score, all.count))
         }
         // Card A956. Every other built page's rows, as the web lists its settings; a row that is also a command
@@ -608,13 +608,6 @@ extension PaletteController {
         } else {
             SettingsWindowController.open(page: page, row: row, style: style)
         }
-    }
-
-    /// The gear of a row: the Settings window, searching for this row.
-    private func openInSettings(_ row: ThemeRow) {
-        close()
-        SettingsWindowController.show(style: style)
-        SettingsWindowController.shared(style: style).model.query = row.label
     }
 
     /// Shows a theme in front while the arrows move through the list; `endPreview` puts the first one back.

@@ -390,6 +390,7 @@ final class PaletteListView: NSView {
     /// The gear under the pointer, and the row or gear the pointer pressed.
     private var hoveredGear: Int?
     private var pressed: (row: Int, gear: Bool)?
+    private var accessibleGear: PaletteGearButton?
 
     init(controller: PaletteController, style: StyleModel) {
         self.controller = controller
@@ -410,11 +411,47 @@ final class PaletteListView: NSView {
         laidWidth = -1
         hoveredGear = nil
         pressed = nil
+        updateGear()
         needsDisplay = true
     }
 
     func selectionChanged() {
+        updateGear()
         needsDisplay = true
+    }
+
+    /// Only the selected row draws a gear. Expose that same action without
+    /// changing Return, which can toggle a setting or start a theme preview.
+    private func updateGear() {
+        guard let controller else { return }
+        let index = controller.selected
+        if items.indices.contains(index), items[index].gear != nil {
+            let button = PaletteGearButton { [weak self, generation = controller.rowGeneration] in
+                guard let self, let controller = self.controller, controller.card?.list === self,
+                      controller.rowGeneration == generation, controller.selected == index,
+                      controller.owner?.root.hasSheet == false, self.window?.attachedSheet == nil,
+                      self.items.indices.contains(index), let gear = self.items[index].gear else { return false }
+                gear()
+                return true
+            }
+            button.setAccessibilityRole(.button)
+            button.setAccessibilityParent(self)
+            button.setAccessibilityLabel("Open \(items[index].label) in Settings")
+            accessibleGear = button
+            setAccessibilityRole(.group)
+        } else {
+            guard accessibleGear != nil else { return }
+            accessibleGear = nil
+        }
+        setAccessibilityElement(accessibleGear != nil)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        guard let accessibleGear, let index = controller?.selected, items.indices.contains(index),
+              let row = rect(ofRow: index), let rect = gearRect(items[index], in: row) else { return nil }
+        accessibleGear.setAccessibilityFrameInParentSpace(rect)
+        return [accessibleGear]
     }
 
     /// The height of the parts at `width`: the list's `p-1.5`, a note, the headings and the rows.
@@ -689,6 +726,20 @@ final class PaletteListView: NSView {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class PaletteGearButton: NSAccessibilityElement {
+    private let press: @MainActor @Sendable () -> Bool
+
+    init(press: @escaping @MainActor @Sendable () -> Bool) {
+        self.press = press
+        super.init()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated(press)
+    }
 }
 
 /// The web's `Toast`: a short line at the foot of the window after a

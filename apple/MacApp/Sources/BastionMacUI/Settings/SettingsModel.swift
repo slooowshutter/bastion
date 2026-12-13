@@ -15,7 +15,11 @@ final class SettingsModel: NSObject, ObservableObject {
     /// Every page, in the web's groups and order; the window shows the built ones.
     let groups: [[SettingsPage]]
     /// The page asked for. One not built yet shows the Theme page.
-    @Published var page = SettingsModel.firstPage
+    @Published var page = SettingsModel.firstPage {
+        didSet { revealedThemeRow = nil }
+    }
+    /// Keep a conditional row available for this visit, even after its highlight fades.
+    private var revealedThemeRow: String?
     /// The words of the search. Empty: the page in front.
     @Published var query = ""
     /// True while the window asks before "Restore the defaults".
@@ -65,6 +69,10 @@ final class SettingsModel: NSObject, ObservableObject {
     func show(page: SettingsPageID, row: String?) {
         query = ""
         self.page = page
+        if page == .theme, let row, let split = ThemeRow.theme.first(where: { $0.id == row })?.onlyWhen,
+           split != style.settings.look.split {
+            revealedThemeRow = row
+        }
         flashes += 1
         flash = row
         guard row != nil else { return }
@@ -100,7 +108,7 @@ final class SettingsModel: NSObject, ObservableObject {
     /// panels are flush.
     var rows: [ThemeRow] {
         let split = style.settings.look.split
-        return ThemeRow.theme.filter { row in row.onlyWhen.map { $0 == split } ?? true }
+        return ThemeRow.theme.filter { $0.onlyWhen == nil || $0.onlyWhen == split || $0.id == revealedThemeRow }
     }
 
     /// Card A2208. The rows of the group "Code colors", after `rows`.
