@@ -219,17 +219,20 @@ struct PhoneDrawer: View {
         let mark = visible && selection?.matches(current) == true && actions.canOpenPlaces() ? current?.mark : nil
         let controls = VStack(spacing: 0) {
             if let project, let rail {
-                Button { rail.pick(.all) } label: {
-                    Label("All workspaces", systemImage: "chevron.left")
-                        .phoneFont(D.nameSize, .medium)
-                        .foregroundStyle(C.accent)
-                        .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
-                        .contentShape(Rectangle())
+                HStack(spacing: D.rowInset) {
+                    Button { rail.pick(.all) } label: {
+                        Label("All workspaces", systemImage: "chevron.left")
+                            .phoneFont(D.nameSize, .medium)
+                            .foregroundStyle(C.accent)
+                            .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("rail.all")
+                    railButton(rail)
                 }
                 .buttonStyle(PhonePlainStyle())
-                .keyboardShortcut(.cancelAction)
                 .padding(.horizontal, D.side)
-                .accessibilityIdentifier("rail.all")
                 Text(verbatim: "\(project.id.name) · \(project.source.machine)")
                     .phoneFont(D.nameSize, .semibold)
                     .foregroundStyle(C.text)
@@ -242,16 +245,7 @@ struct PhoneDrawer: View {
             HStack(spacing: D.rowInset) {
                 search(current: current, term: results.term)
                 if let rail, project == nil, results.term.isEmpty {
-                    Button { rail.pick(.reveal) } label: {
-                        Image(systemName: "sidebar.left")
-                            .phoneFont(D.placeIcon, .medium)
-                            .foregroundStyle(C.soft)
-                            .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel("Show project rail")
-                    .accessibilityIdentifier("drawer.rail")
+                    railButton(rail)
                 }
                 if let cancelCommand {
                     Button("Cancel", action: cancelCommand)
@@ -503,6 +497,19 @@ struct PhoneDrawer: View {
             }
             .id(term)
         }
+    }
+
+    private func railButton(_ rail: PhoneRail) -> some View {
+        Button { rail.pick(.reveal) } label: {
+            Image(systemName: "sidebar.left")
+                .phoneFont(D.placeIcon, .medium)
+                .foregroundStyle(C.soft)
+                .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(project == nil ? "Show project rail" : "Back to project rail")
+        .accessibilityIdentifier(project == nil ? "drawer.rail" : "rail.back")
     }
 
     private func clearSearch() {
@@ -887,10 +894,11 @@ struct PhoneDrawer: View {
 
 /// The request lives only as long as this visible drawer account. A new
 /// identity gets a new loader, even if an old connection is slow to cancel.
-private struct PhoneDrawerAccount: View {
+struct PhoneDrawerAccount: View {
     let values: PhoneDrawerValues
     let usage: PhoneDrawerUsage?
     let open: @MainActor () -> Void
+    var rail = false
     @State private var loader = PhoneUsageLoader()
 
     var body: some View {
@@ -899,7 +907,7 @@ private struct PhoneDrawerAccount: View {
         // A reset removes the ring locally, without another host request.
         TimelineView(.explicit(reading.map { [now, $0.reset] } ?? [now])) { time in
             if let reading, time.date < reading.reset { button(reading.used) }
-            else { button(usage == nil ? values.usage : nil) }
+            else { button(!rail && usage == nil ? values.usage : nil) }
         }
         .task {
             guard let usage else { return }
@@ -911,55 +919,79 @@ private struct PhoneDrawerAccount: View {
         let label = ["Settings", values.accountName, values.accountDetail, used.map(PhoneUsageRing.spoken) ?? ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
         return Button(action: open) {
-            HStack(spacing: D.placeGap) {
-                Text(String(values.accountName.first.map(String.init) ?? "B").uppercased())
-                    .phoneFont(D.avatarSize, .semibold)
-                    .foregroundStyle(.white)
-                    .frame(width: D.avatar, height: D.avatar)
-                    .background(Circle().fill(C.accent))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: values.accountName.isEmpty ? "Bastion" : values.accountName)
-                        .phoneFont(D.accountSize, .medium)
-                        .foregroundStyle(C.text)
-                        .lineLimit(1)
-                    if !values.accountDetail.isEmpty {
-                        Text(verbatim: values.accountDetail).phoneFont(D.planSize).foregroundStyle(C.soft).lineLimit(1)
-                    }
+            if rail {
+                ZStack {
+                    if let used { PhoneUsageRing(used: used, aroundAvatar: true) }
+                    avatar
                 }
-                Spacer(minLength: 0)
-                if let used { PhoneUsageRing(used: used) }
+                .frame(width: PhoneTheme.Rail.account, height: PhoneTheme.Rail.account)
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: D.placeGap) {
+                    avatar
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: values.accountName.isEmpty ? "Bastion" : values.accountName)
+                            .phoneFont(D.accountSize, .medium)
+                            .foregroundStyle(C.text)
+                            .lineLimit(1)
+                        if !values.accountDetail.isEmpty {
+                            Text(verbatim: values.accountDetail).phoneFont(D.planSize).foregroundStyle(C.soft).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let used { PhoneUsageRing(used: used) }
+                }
+                .padding(.horizontal, D.rowInset)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, D.rowInset)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel(Text(verbatim: label))
-        .accessibilityIdentifier("drawer.settings")
+        .accessibilityIdentifier(rail ? "rail.settings" : "drawer.settings")
+    }
+
+    private var avatar: some View {
+        Group {
+            if rail && values.accountName.isEmpty {
+                Image(systemName: "person.fill")
+            } else {
+                Text(String(values.accountName.first.map(String.init) ?? "B").uppercased())
+                    .lineLimit(1)
+            }
+        }
+        .phoneFont(D.avatarSize, .semibold)
+        .foregroundStyle(.white)
+        .frame(width: D.avatar, height: D.avatar)
+        .background(Circle().fill(C.accent))
     }
 }
 
 /// The share of the 5-hour window used, as a ring with its number.
 struct PhoneUsageRing: View {
     var used: Double
+    var aroundAvatar = false
 
     nonisolated static func spoken(_ used: Double) -> String {
         "\((used * 100).formatted()) percent of the 5-hour window used"
     }
 
     var body: some View {
-        ZStack {
+        let size = aroundAvatar ? PhoneTheme.Rail.ring : D.ring
+        return ZStack {
             Circle().stroke(C.line, lineWidth: D.ringLine)
             Circle()
                 .trim(from: 0, to: max(0, min(1, used)))
                 .stroke(PhoneHomeUsageMeter.tint(used * 100), style: StrokeStyle(lineWidth: D.ringLine, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text("\((used * 100).rounded().formatted())%")
-                .phoneFont(D.ringSize, .semibold)
-                .monospacedDigit()
-                .foregroundStyle(C.soft)
+            if !aroundAvatar {
+                Text("\((used * 100).rounded().formatted())%")
+                    .phoneFont(D.ringSize, .semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(C.soft)
+            }
         }
-        .frame(width: D.ring, height: D.ring)
+        .frame(width: size, height: size)
         .accessibilityLabel(Self.spoken(used))
     }
 }
@@ -1165,23 +1197,25 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
         let progress = shift / width
         let reveal = min(1, shift / R.width)
         let panel = rail == nil ? 1 : min(1, max(0, (shift - R.width) / R.fade))
+        let project = rail?.panel != nil
+        let leading = project ? R.width : 0
         let dim = (scheme == .dark ? D.dimDark : D.dimLight) * progress
         let amount = R.dim * reveal * (1 - panel) + dim * panel
         ZStack(alignment: .leading) {
             drawer
-                .frame(width: width)
+                .frame(width: width - leading)
                 .environment(\.phoneDrawerVisible, open)
                 .environment(\.phoneRailCovered, peek && panel == 0)
-                .offset(x: -D.lag * (1 - progress))
+                .offset(x: leading - D.lag * (1 - progress))
                 .opacity(panel)
                 .allowsHitTesting(open)
                 .accessibilityHidden(!open)
             if let rail {
                 rail
                     .offset(x: -R.lag * (1 - reveal))
-                    .opacity(1 - panel)
-                    .allowsHitTesting(peek)
-                    .accessibilityHidden(!peek)
+                    .opacity(project ? 1 : 1 - panel)
+                    .allowsHitTesting(peek || project)
+                    .accessibilityHidden(!peek && !project)
             }
             screen
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }

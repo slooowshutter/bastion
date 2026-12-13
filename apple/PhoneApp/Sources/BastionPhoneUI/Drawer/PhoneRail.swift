@@ -3,6 +3,7 @@ import SwiftUI
 
 private typealias C = PhoneTheme.Color
 private typealias R = PhoneTheme.Rail
+private typealias D = PhoneTheme.Drawer
 
 extension PhoneTheme {
     /// Rail-only position and transition from d4-rail.tsx.
@@ -23,6 +24,9 @@ extension PhoneTheme {
         static let news: CGFloat = 8
         static let badge: CGFloat = 19
         static let number: CGFloat = 11
+        static let account: CGFloat = 48
+        static let ring: CGFloat = 46
+        static let dotGap: CGFloat = 2
     }
 }
 
@@ -92,6 +96,16 @@ struct PhoneRailProject: Identifiable {
         let projects = host.work.projects.filter { $0.projectID == id.project }
         return projects.count == 1 && projects.first?.name == id.name && projects.first?.chief == false
     }
+
+    @MainActor func startTarget(in model: PhoneModel, busy: Bool) -> PhoneWorkspaceProject? {
+        guard !busy, current(model),
+              let host = model.hosts.first(where: { $0.id == id.record }),
+              let choice = PhoneRoot.projects(of: [host]).first(where: { $0.projectID == id.project }),
+              let target = PhoneWorkspaceProject(choice, model: model),
+              target.id.pairedID == id.host, target.connection == id.connection
+        else { return nil }
+        return target
+    }
 }
 
 struct PhoneRailComposerFrames: PreferenceKey {
@@ -111,7 +125,10 @@ extension EnvironmentValues {
 }
 
 struct PhoneRail: View {
-    enum Pick { case reveal, all, home, needs, ideas, settings, project(PhoneRailProject) }
+    enum Pick {
+        case reveal, all, home, needs, ideas, machines, settings
+        case project(PhoneRailProject), start(PhoneWorkspaceProject)
+    }
 
     let shown: Bool
     let place: PhoneDrawerPlace
@@ -119,51 +136,112 @@ struct PhoneRail: View {
     let needs: Int
     let pick: @MainActor (Pick) -> Void
     let close: @MainActor () -> Void
+    var panel: PhoneRailProject.ID?
+    var target: PhoneWorkspaceProject?
+    var owner = PhoneDrawerValues()
+    var usage: PhoneDrawerUsage?
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                place("Home", "house", "home", .home)
-                place("Needs you", "hand.raised", "needs", .needs, count: needs)
-                place("Ideas", "lightbulb", "ideas", .ideas)
-                Capsule().fill(C.lineStrong)
-                    .frame(width: R.divider, height: PhoneTheme.Metric.hairline * 2)
-                    .padding(.vertical, R.news)
-                ForEach(projects) { project in
-                    let active = project.selected
-                    let fresh = project.state == .needsYou || project.state == .failed || project.state == .unread
-                    Button { pick(.project(project)) } label: {
-                        PhoneProjectBadge(face: project.face, size: PhoneTheme.Metric.tap, state: project.state)
-                            .frame(width: R.width)
-                            .padding(.vertical, R.spacing)
-                            .overlay(alignment: .leading) {
-                                if active || fresh {
-                                    Capsule().fill(C.text).frame(width: R.marker, height: active ? R.selected : R.news)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(Text(verbatim: "\(project.id.name), \(project.source.machine), \(project.state.spoken)"))
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .accessibilityHint("Show this project's workspaces")
-                    .accessibilityIdentifier("rail.project.\(project.id.record).\(project.id.project)")
-                }
-                place("Settings", "gearshape", "settings", .settings)
+        VStack(spacing: R.spacing) {
+            ScrollView {
+                places
+            }
+            .scrollIndicators(.hidden)
+            if shown || panel != nil {
+                machines
+                PhoneDrawerAccount(values: owner, usage: usage, open: { pick(.settings) }, rail: true)
+                    .id(usage?.id)
             }
         }
-        .scrollIndicators(.hidden)
         .frame(width: R.width)
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rail")
-        .accessibilityAddTraits(.isModal)
+        .accessibilityAddTraits(shown ? .isModal : [])
         .accessibilityAction(.escape, close)
         .onKeyPress(.escape) {
             guard shown else { return .ignored }
             close()
             return .handled
         }
+    }
+
+    private var places: some View {
+        VStack(spacing: 0) {
+            place("Home", "house", "home", .home)
+            place("Needs you", "hand.raised", "needs", .needs, count: needs)
+            place("Ideas", "lightbulb", "ideas", .ideas)
+            Capsule().fill(C.lineStrong)
+                .frame(width: R.divider, height: PhoneTheme.Metric.hairline * 2)
+                .padding(.vertical, R.news)
+            ForEach(projects) { project in
+                let active = panel.map { $0 == project.id } ?? project.selected
+                let fresh = project.state == .needsYou || project.state == .failed || project.state == .unread
+                Button { pick(.project(project)) } label: {
+                    PhoneProjectBadge(face: project.face, size: PhoneTheme.Metric.tap, state: project.state)
+                        .frame(width: R.width)
+                        .padding(.vertical, R.spacing)
+                        .overlay(alignment: .leading) {
+                            if active || fresh {
+                                Capsule().fill(C.text).frame(width: R.marker, height: active ? R.selected : R.news)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel(Text(verbatim: "\(project.id.name), \(project.source.machine), \(project.state.spoken)"))
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityHint(panel == project.id ? "Back to project rail" : "Show this project's workspaces")
+                .accessibilityIdentifier("rail.project.\(project.id.record).\(project.id.project)")
+            }
+            newWorkspace
+        }
+    }
+
+    private var newWorkspace: some View {
+        let label = target.map { "New workspace in \($0.choice.name), \($0.choice.machine.name)" } ?? "New workspace unavailable"
+        return Button {
+            if let target { pick(.start(target)) }
+        } label: {
+            Image(systemName: "plus")
+                .phoneFont(R.radius, .medium)
+                .foregroundStyle(target == nil ? C.faint : C.accent)
+                .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                .background(C.surface, in: Circle())
+                .overlay(Circle().stroke(C.line, lineWidth: PhoneTheme.Metric.hairline))
+                .frame(width: R.width)
+                .padding(.vertical, R.spacing)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(target == nil)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier("rail.new")
+    }
+
+    private var machines: some View {
+        let label = (["Machines"] + owner.machines.map { "\($0.machine.name), \($0.stateWord)" }).joined(separator: ", ")
+        return Button { pick(.machines) } label: {
+            VStack(spacing: R.dotGap) {
+                Image(systemName: "desktopcomputer")
+                    .phoneFont(R.icon, .medium)
+                    .foregroundStyle(C.soft)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: D.machineDot), spacing: R.dotGap)], spacing: R.dotGap) {
+                    ForEach(owner.machines.indices, id: \.self) { index in
+                        let mac = owner.machines[index]
+                        Circle().fill(mac.link == .connected ? mac.machine.color : mac.stateColor)
+                            .frame(width: D.machineDot, height: D.machineDot)
+                    }
+                }
+                .frame(width: R.divider)
+            }
+            .frame(width: R.width)
+            .frame(minHeight: PhoneTheme.Metric.tap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier("rail.machines")
     }
 
     private func place(_ name: String, _ symbol: String, _ id: String, _ target: Pick, count: Int = 0) -> some View {
