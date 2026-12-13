@@ -483,6 +483,7 @@ public final class ChatListView: NSView {
     /// Card A912. The web's title of an empty chat, above `emptyText`.
     static let emptyTitle = "What should we change?"
     private let emptyTitleLabel = NSTextField(labelWithString: "")
+    private var starterButtons: [ChatStarterButton] = []
 
     /// The rows of the last `setRows`: not in the table yet.
     private var pendingRows: [ChatRow] = []
@@ -637,6 +638,7 @@ public final class ChatListView: NSView {
         scroll.backgroundColor = Theme.Color.bg
         emptyLabel.textColor = Theme.Color.mute
         applyEmptyTitle()
+        for button in starterButtons { button.applyColors() }
         guard didReload else { return }
         table.reloadData()
     }
@@ -1261,20 +1263,62 @@ public final class ChatListView: NSView {
 
     // MARK: - The empty text
 
+    var emptyForStarters: Bool {
+        !isCatchingUp && tableRows.isEmpty && pendingRows.isEmpty && !pendingHasOlder
+    }
+
+    func setStarters(_ choices: [ChatStarter], choose: @escaping @MainActor (ChatStarter) -> Void) {
+        guard starterButtons.map(\.starter) != choices else { return }
+        for button in starterButtons { button.removeFromSuperview() }
+        starterButtons = choices.map { ChatStarterButton($0, choose: choose) }
+        for button in starterButtons {
+            button.isHidden = true
+            addSubview(button)
+        }
+        needsLayout = true
+    }
+
     private func updateEmptyVisibility() {
         let hidden = !tableRows.isEmpty || isCatchingUp
         emptyLabel.isHidden = hidden
         emptyTitleLabel.isHidden = hidden
+        if !starterButtons.isEmpty {
+            if hidden { for button in starterButtons { button.isHidden = true } }
+            needsLayout = true
+        }
     }
 
     private func layoutEmpty() {
         // Card A912. The web centers the two lines in the list (610).
         let size = emptyLabel.fittingSize
         let titleHeight = ceil(emptyTitleLabel.fittingSize.height)
-        let total = titleHeight + Theme.Chat.emptyTitleGap + size.height
-        let top = ((bounds.height - Theme.Chat.bottomPadding - total) / 2).rounded()
+        let heading = titleHeight + Theme.Chat.emptyTitleGap + size.height
+        let available = bounds.height - Theme.Chat.bottomPadding
+        let extra = layoutStarters(below: heading, available: available)
+        let top = max(0, ((available - heading - extra) / 2).rounded())
         emptyTitleLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: titleHeight)
         emptyLabel.frame = NSRect(x: 0, y: top + titleHeight + Theme.Chat.emptyTitleGap, width: bounds.width, height: size.height)
+    }
+
+    /// Compress the spacing first. When a full set cannot fit, keep the heading alone.
+    private func layoutStarters(below heading: CGFloat, available: CGFloat) -> CGFloat {
+        guard !starterButtons.isEmpty else { return 0 }
+        typealias M = ChatStarterButton.Metrics
+        let count = CGFloat(starterButtons.count)
+        let gap = min(M.top, max(0, available - heading - M.height * count))
+        let rowHeight = min(M.height, floor((available - heading - gap) / count))
+        let width = min(bounds.width, max(emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
+        let fits = emptyForStarters && rowHeight >= (starterButtons.first?.minimumHeight ?? M.height)
+            && width > 2 * M.side + M.symbol + M.gap
+        let height = gap + count * rowHeight
+        let top = ((available - heading - height) / 2).rounded() + heading + gap
+        for (index, button) in starterButtons.enumerated() {
+            button.isHidden = !fits
+            if fits {
+                button.frame = NSRect(x: ((bounds.width - width) / 2).rounded(), y: top + CGFloat(index) * rowHeight, width: width, height: rowHeight)
+            }
+        }
+        return fits ? height : 0
     }
 
     // MARK: - The heights of the rows

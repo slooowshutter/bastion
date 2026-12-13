@@ -666,6 +666,44 @@ public final class ChatController {
         pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
         // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
         renderChief(slot, work: work)
+        updateStarters(slot, record: record, state: state)
+    }
+
+    private func starterChoices(_ slot: ChatPaneSlot, record: BNChat, state: ChatState) -> [ChatStarter] {
+        let chat = slot.chat
+        guard ChatStarter.empty(record, in: chat), ChatStarter.empty(state.chat, in: chat),
+            state.lastSeq == 0, !state.hasOlder, state.entries.isEmpty, state.queue.isEmpty, state.approvals.isEmpty,
+            state.startSteps == nil, state.retry == nil, state.nestedRuns.isEmpty, slot.nested.isEmpty, !replays(slot),
+            slot.pane.composer.acceptsStarter, draft(of: chat.chatID).isEmpty,
+            attachments[chat.chatID, default: []].isEmpty, chief.edits[chat.chatID] == nil,
+            isReady(chat.hostID), movedReason(of: chat) == nil,
+            let work = workHost(chat.hostID)?.work, !work.isChiefWorkspace(chat.workspaceID),
+            let workspace = work.workspaces.first(where: { $0.workspaceID == chat.workspaceID }), workspace.state == .ready,
+            let project = work.projects.first(where: { $0.projectID == workspace.projectID }), !project.chief
+        else { return [] }
+        return project.kind == .git ? ChatStarter.allCases : [.tests]
+    }
+
+    private func updateStarters(_ slot: ChatPaneSlot, record: BNChat, state: ChatState) {
+        let choices = starterChoices(slot, record: record, state: state)
+        slot.pane.list.setStarters(choices) { [weak self, weak slot] starter in
+            guard let self, let slot else { return }
+            self.insertStarter(starter, in: slot)
+        }
+    }
+
+    private func insertStarter(_ starter: ChatStarter, in slot: ChatPaneSlot) {
+        // A pane can be reused for another chat while AppKit is tracking a button.
+        func current() -> Bool {
+            guard frontSlot === slot, target() == slot.chat, shell.frontChats.contains(slot.chat.chatID),
+                !hasSheet, !otherSheetIsOpen(), header.renamingID == nil, slot.pane.list.emptyForStarters,
+                let record = record(of: slot.chat) else { return false }
+            return starterChoices(slot, record: record, state: state(in: slot.chat)).contains(starter)
+        }
+        guard current(), let text = slot.pane.composerText, let window = text.window,
+            window.makeFirstResponder(text), window.firstResponder === text, current() else { return }
+        // Native editing routes through draftChanged and keeps the normal cursor and undo behavior.
+        text.insertText(starter.prompt, replacementRange: NSRange(location: 0, length: 0))
     }
 
     /// Card A935. Why a chat takes nothing from the app: its workspace
@@ -1412,6 +1450,11 @@ public final class ChatController {
             composer.dictationError = nil
             slot.pane.composer.model = composer
             slot.pane.needsLayout = true
+            if text.isEmpty, let record = record(of: shown) {
+                updateStarters(slot, record: record, state: state(in: shown))
+            } else {
+                slot.pane.list.setStarters([]) { _ in }
+            }
         case .send(let text):
             // Part 28: Send while the mic listens is ✓.
             if dictates(shown) { return finishDictation(of: shown) }
