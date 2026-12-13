@@ -1,5 +1,5 @@
-use bastion_protocol::pb::{command::Body, Command};
-use prost::{encoding, Message};
+use bastion_protocol::pb::{Command, command::Body};
+use prost::{Message, encoding};
 
 #[test]
 fn s3500_followup_commands_are_distinct_from_project_icons_and_rooms() -> Result<(), prost::DecodeError> {
