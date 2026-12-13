@@ -69,6 +69,8 @@ public final class ReviewController {
     /// card A28c's action button). It answers when the prompt was sent or
     /// refused.
     var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) async -> Void = { _, _ in }
+    weak var reviewChat: ChatController?
+    var openReviewChat: @MainActor (String, String) -> Void = { _, _ in }
     /// Card A28c. "Archive" of the action button: the archive sheet of the
     /// selected workspace, as the menu "Archive Workspace…" opens it.
     var archiveWorkspace: @MainActor () -> Void = {}
@@ -265,6 +267,7 @@ public final class ReviewController {
             fileDiff = nil
             fileDiffError = ""
             shownDrawers = []
+            checksView?.activity.dismiss()
             filesView = nil
             changesView = nil
             if let sample, next != nil { seed(sample) }
@@ -293,6 +296,7 @@ public final class ReviewController {
     /// `follow` reads it again. For a window that gets another source (the
     /// fixture window that a test joins to a host).
     public func forget() {
+        checksView?.activity.dismiss()
         if let old = key, let connection = connection(old.hostID) {
             Task { await connection.unwatchGit(old.workspaceID) }
         }
@@ -497,6 +501,11 @@ public final class ReviewController {
 
     // MARK: - The drawers
 
+    func activityTarget(_ view: ReviewActivityView) -> ReviewActivityTarget? {
+        guard checksView?.activity === view, gitEnded.isEmpty, shell.shownDrawers.contains(.checks) else { return nil }
+        return ReviewActivityTarget.current(self)
+    }
+
     /// The body of each drawer that the window shows (card A908: design 15
     /// shows one at most, the dock each tab in front).
     private func renderDrawer() {
@@ -506,6 +515,7 @@ public final class ReviewController {
         // A drawer that went lets go of its body first: in design 15 the
         // next drawer takes the same place.
         for drawer in before where !drawers.contains(drawer) {
+            if drawer == .checks { checksView?.activity.dismiss() }
             shell.setDrawerBody(nil, of: drawer)
         }
         for drawer in drawers {
@@ -516,6 +526,7 @@ public final class ReviewController {
     /// The body of one drawer that shows. `opened`: it did not show at the
     /// last render.
     private func renderDrawer(_ drawer: DrawerKind, opened: Bool) {
+        if drawer == .checks { checksView?.activity.refresh(self) }
         if drawer == .tools {
             renderTools(opened: opened)
             return
@@ -651,6 +662,7 @@ public final class ReviewController {
                 let view = ChecksDrawerView(model: model)
                 view.onAction = { [weak self] action in self?.send(action) }
                 checksView = view
+                view.activity.refresh(self)
             }
             shell.setDrawerBody(checksView, of: .checks)
         case .terminal, .tools:
@@ -1534,6 +1546,7 @@ public final class ReviewController {
 
     /// Closes every forward: the app quits.
     public func stop() async {
+        checksView?.activity.dismiss()
         pollTask?.cancel()
         pollTask = nil
         forwards = [:]

@@ -282,6 +282,8 @@ public final class AppModel {
         review.notice = { [weak self] text in self?.noticeInChat(text) }
         review.ports = { [weak self] hostID in self?.hosts[hostID]?.ports ?? PortsState() }
         review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
+        review.reviewChat = chat
+        review.openReviewChat = { [weak self] chatID, workspaceID in self?.showChat(chatID, inWorkspace: workspaceID) }
         review.sendPrompt = { [weak self] text, selection in
             _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
