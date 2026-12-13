@@ -75,6 +75,8 @@ final class DataSQLEditor: NSView, ObservableObject {
     @Published fileprivate var formatMessage: String?
     fileprivate var formatSource: UUID?
     fileprivate var formatPage: UUID?
+    @Published private(set) var explanation: DataExplainRequest?
+    @Published private(set) var checking: UUID?
 
     var textView: NSTextView? {
         code.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first
@@ -91,12 +93,70 @@ final class DataSQLEditor: NSView, ObservableObject {
     required init?(coder: NSCoder) { nil }
 
     func submit() {
-        guard let selection = textView?.selectedRange(),
+        guard explanation == nil, checking == nil, let selection = textView?.selectedRange(),
               let statement = DataStatement(code.text, selection: selection) else { return }
         onRun?(statement)
     }
 
+    func cancelExplanation() {
+        checking = nil
+        explanation = nil
+    }
+
+    private func current(_ request: DataExplainRequest, in model: DataModel) -> Bool {
+        guard available, !model.busy, self.model === model, let textView,
+              request.revision == model.exportID, request.matches(model),
+              textView.selectedRanges.count == 1, textView.isEditable else { return false }
+        return request.statement.matches(textView.string, selection: textView.selectedRange())
+    }
+
+    func explain() {
+        guard checking == nil, explanation == nil, available, let model, !model.busy, let textView,
+              model.gridID == formatPage, model.structureID == formatSource, textView.selectedRanges.count == 1,
+              textView.isEditable, model.sql.utf8.elementsEqual(textView.string.utf8),
+              DataExplainRequest.target(model) != nil else { return }
+        let statement: DataStatement
+        do {
+            statement = try DataSQLFormatter.explain(model.sql, selection: textView.selectedRange())
+        } catch {
+            notice("Select one complete PostgreSQL read statement to explain.")
+            return
+        }
+        let token = UUID()
+        checking = token
+        let revision = model.exportID, source = model.structureID, page = model.gridID
+        Task { [weak self, weak model] in
+            guard let model, self?.checking == token else { return }
+            let request = await DataExplainRequest(model, statement: statement)
+            guard let self, checking == token else { return }
+            checking = nil
+            guard model.exportID == revision, model.structureID == source, model.gridID == page,
+                  let request, current(request, in: model) else {
+                notice(DataExplainRequest.changed.message)
+                return
+            }
+            formatMessage = nil
+            explanation = request
+        }
+    }
+
+    func confirm(_ request: DataExplainRequest) {
+        guard checking == nil, explanation?.id == request.id, let model else { return }
+        checking = request.id
+        Task { [weak self, weak model] in
+            let generation = await request.link.chatActionGeneration
+            guard let self, checking == request.id, explanation?.id == request.id else { return }
+            cancelExplanation()
+            guard let model, generation == request.generation, current(request, in: model) else {
+                notice(DataExplainRequest.changed.message)
+                return
+            }
+            model.explain(request)
+        }
+    }
+
     func format() {
+        guard explanation == nil, checking == nil else { return }
         guard available, let model, model.browsing, model.page == .console, !model.busy,
               model.gridID == formatPage, model.structureID == formatSource, let source = model.selected,
               let textView, textView.isEditable, textView.selectedRanges.count == 1,
@@ -159,6 +219,7 @@ final class DataSQLEditor: NSView, ObservableObject {
 
     // Plain Escape reaches the responder chain after the editor's Find and Go to Line bars.
     override func cancelOperation(_ sender: Any?) {
+        if explanation != nil || checking != nil { cancelExplanation(); return }
         if !stopFocusedQuery() {
             _ = nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
         }
@@ -169,10 +230,19 @@ final class DataSQLEditor: NSView, ObservableObject {
               let textView, window?.firstResponder === textView, available else {
             return super.performKeyEquivalent(with: event)
         }
+        if PairOverlayKeys.isEscape(event), !event.isARepeat, explanation != nil || checking != nil {
+            cancelExplanation()
+            return true
+        }
         if PairOverlayKeys.isEscape(event), !event.isARepeat, code.handleKey(event) || stopFocusedQuery() {
             return true
         }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "e",
+           model?.selected?.kind == .postgres {
+            if !event.isARepeat { explain() }
+            return true
+        }
         if modifiers == [.shift, .option], event.charactersIgnoringModifiers?.lowercased() == "f" {
             if !event.isARepeat { format() }
             return true
@@ -261,6 +331,8 @@ struct DataConsoleView: View {
     @ObservedObject var model: DataModel
     @StateObject private var editor = DataSQLEditor()
     @State private var showingHistory = false
+    @State private var showingPlan = false
+    @State private var selection: NSRange?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -274,16 +346,50 @@ struct DataConsoleView: View {
             VSplitView {
                 DataCode(editor: editor, model: model, showingHistory: $showingHistory)
                     .frame(minHeight: 100, maxHeight: .infinity)
-                output.frame(minHeight: 100, maxHeight: .infinity, alignment: .top)
+                Group {
+                    if let review = editor.explanation {
+                        DataExplainConfirmation(request: review, editor: editor)
+                    } else {
+                        output
+                    }
+                }
+                .frame(minHeight: 100, maxHeight: .infinity, alignment: .top)
             }
         }
         .font(DataLook.ui())
         .foregroundStyle(DataLook.text)
         .buttonStyle(.plain)
         .onChange(of: model.selectedID) { showingHistory = false }
-        .onChange(of: model.structureID) { editor.formatMessage = nil }
-        .onChange(of: model.busy) { editor.formatMessage = nil }
+        .onAppear { selection = editor.textView?.selectedRange() }
+        .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification, object: editor.textView)) { _ in
+            selection = editor.textView?.selectedRanges.count == 1 ? editor.textView?.selectedRange() : nil
+        }
+        .onChange(of: model.structureID) { editor.formatMessage = nil; editor.cancelExplanation() }
+        .onChange(of: model.gridID) { editor.cancelExplanation() }
+        .onChange(of: editor.explanation?.id) { _, id in if id != nil { showingHistory = false } }
+        .onChange(of: model.busy) { editor.formatMessage = nil; editor.cancelExplanation() }
+        .onChange(of: model.sql) {
+            if editor.explanation?.statement.matchesDocument(model.sql) == false { editor.cancelExplanation() }
+        }
+        .onChange(of: model.consolePlan?.id) { _, id in
+            showingPlan = id != nil
+            if id != nil { showingHistory = false }
+        }
+        .onDisappear { editor.cancelExplanation() }
         .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { showingHistory = false } }
+    }
+
+    private var explainUnavailable: String? {
+        guard !model.busy, editor.checking == nil, editor.explanation == nil,
+              DataExplainRequest.target(model) != nil, let selection else {
+            return "Open a PostgreSQL connection and select one read statement."
+        }
+        do {
+            _ = try DataSQLFormatter.explain(model.sql, selection: selection)
+            return nil
+        } catch {
+            return "Select one complete PostgreSQL read statement to explain."
+        }
     }
 
     private var header: some View {
@@ -298,9 +404,18 @@ struct DataConsoleView: View {
             Button("Format") { [grid = model.gridID, source = model.structureID] in
                 if model.gridID == grid && model.structureID == source { editor.format() }
             }
-            .fixedSize().disabled(model.busy || model.sql.isEmpty || model.selected == nil)
+            .fixedSize().disabled(model.busy || editor.explanation != nil || model.sql.isEmpty || model.selected == nil)
             .help("Format the selection or current statement (⇧⌥F)")
             .accessibilityIdentifier("data.console.format")
+            if model.selected?.kind == .postgres {
+                let unavailable = explainUnavailable
+                Button("Explain ⌘E") { [grid = model.gridID, source = model.structureID] in
+                    if model.gridID == grid && model.structureID == source { editor.explain() }
+                }
+                .fixedSize().disabled(unavailable != nil)
+                .help(unavailable ?? "Review and run EXPLAIN ANALYZE for the current statement (⌘E)")
+                .accessibilityIdentifier("data.console.explain")
+            }
             if let run = model.consoleRun {
                 Button { model.stopConsole(run.id) } label: {
                     Label("Stop", systemImage: "stop.fill")
@@ -322,7 +437,7 @@ struct DataConsoleView: View {
                     .padding(.horizontal, 12).frame(height: 28)
                     .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .disabled(model.busy || model.sql.allSatisfy(\.isWhitespace))
+                .disabled(model.busy || editor.explanation != nil || editor.checking != nil || model.sql.allSatisfy(\.isWhitespace))
                 .help("Run the selection or the statement under the cursor (⌘↩)")
                 .accessibilityIdentifier("data.console.run")
             }
@@ -334,8 +449,20 @@ struct DataConsoleView: View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
                 HStack(spacing: 2) {
-                    DataSegment(title: "Results", selected: !showingHistory) { showingHistory = false }
-                    DataSegment(title: "History", selected: showingHistory) { showingHistory = true }
+                    DataSegment(title: "Results", selected: !showingHistory && !showingPlan) {
+                        showingHistory = false
+                        showingPlan = false
+                    }
+                    if model.consolePlan != nil {
+                        DataSegment(title: "Plan", selected: showingPlan) {
+                            showingHistory = false
+                            showingPlan = true
+                        }
+                    }
+                    DataSegment(title: "History", selected: showingHistory) {
+                        showingHistory = true
+                        showingPlan = false
+                    }
                 }
                 .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
                 if let run = model.consoleRun {
@@ -366,9 +493,12 @@ struct DataConsoleView: View {
                 }
                 if result.hasError {
                     error(result.error)
+                } else if showingPlan, let plan = model.consolePlan {
+                    DataExplainView(plan: plan, result: result).id(plan.id)
                 } else if !result.columns.isEmpty {
                     DataResultGrid(result: result)
-                    DataAgentBar(model: model, result: result)
+                    if model.consolePlan == nil { DataAgentBar(model: model, result: result) }
+                    else { DataExportBar(model: model, result: result) }
                 }
             } else if !showingHistory, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
                 Text("Nothing has run yet")

@@ -165,7 +165,49 @@ struct DataSQLFormatter {
         return ""
     }
 
-    private mutating func scan(_ bounds: Range<Int>) throws -> [Token] {
+    // Eligibility for the plan action, not authorization. The host still applies
+    // both Postgres lexical modes and the read-only transaction to the query.
+    static func explain(_ document: String, selection: NSRange) throws -> DataStatement {
+        guard document.utf8.count <= Limits.dataSqlMaxBytes, !document.utf8.contains(0),
+              let statement = DataStatement(document, selection: selection), let range = Range(statement.range, in: document),
+              DataExplainRequest.prefix.utf8.count + statement.sql.utf8.count <= Limits.dataSqlMaxBytes,
+              !statement.sql.unicodeScalars.contains(where: {
+                  $0.properties.isBidiControl || ($0.properties.generalCategory == .control && !$0.properties.isWhitespace)
+              }) else { throw Failure.selection }
+        let scalars = document.unicodeScalars
+        let start = scalars.distance(from: scalars.startIndex, to: range.lowerBound)
+        let end = start + statement.sql.unicodeScalars.count
+        var scanner = Self(text: Array(scalars), sqlite: false)
+        let tokens = try scanner.scan(start..<end, raw: true)
+        let reads: Set<String> = ["SELECT", "TABLE", "VALUES"]
+        guard let first = tokens.first, reads.contains(first.key) || first.key == "WITH" else { throw Failure.unsupported }
+        var read = false
+        var brackets: [String] = []
+        for (index, token) in tokens.enumerated() {
+            switch token.key {
+            case ";", "INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "COPY", "LOCK", "SHARE",
+                 "SET", "RESET", "EXPLAIN", "EXECUTE", "CALL", "DO", "CREATE", "ALTER", "DROP":
+                throw Failure.unsupported
+            case "(": brackets.append(")")
+            case "[": brackets.append("]")
+            case ")", "]": guard brackets.popLast() == token.key else { throw Failure.incomplete }
+            default:
+                if reads.contains(token.key), brackets.isEmpty {
+                    guard index + 1 < tokens.count else { throw Failure.incomplete }
+                    if read {
+                        let skip = ["ALL", "DISTINCT"].contains(tokens[index - 1].key) ? 2 : 1
+                        guard index >= skip, ["UNION", "INTERSECT", "EXCEPT"].contains(tokens[index - skip].key)
+                        else { throw Failure.unsupported }
+                    }
+                    read = true
+                }
+            }
+        }
+        guard read, brackets.isEmpty else { throw Failure.incomplete }
+        return statement
+    }
+
+    private mutating func scan(_ bounds: Range<Int>, raw: Bool = false) throws -> [Token] {
         var tokens: [Token] = []
         // Start at the document's beginning so a selection inside a multiline
         // literal or comment can never turn its contents into executable syntax.
@@ -173,12 +215,20 @@ struct DataSQLFormatter {
             if c.isASCII && c.properties.isWhitespace { cursor += 1; continue }
             let start = cursor
             let key = try read(c)
+            // A plain backslash string can have different boundaries with
+            // standard_conforming_strings off. Also reject a dollar tag
+            // swallowed by a parameter token, even before the selection.
+            if raw && ((c == "'" && text[start..<cursor].contains("\\"))
+                || ((c == "@" || c == "?" || c == ":") && text[start..<cursor].contains("$"))) {
+                throw Failure.unsupported
+            }
             if cursor <= bounds.lowerBound { continue }
             guard start >= bounds.lowerBound, cursor <= bounds.upperBound else { throw Failure.boundary }
             if let key { tokens.append(Token(range: start..<cursor, key: key)) }
         }
         if tokens.last?.key == ";" { tokens.removeLast() }
         guard !tokens.isEmpty else { throw Failure.selection }
+        if raw { return tokens }
         for i in tokens.indices {
             let previous = i > 0 ? tokens[i - 1].key : ""
             let next = i + 1 < tokens.count ? tokens[i + 1].key : ""

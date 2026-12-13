@@ -16,6 +16,7 @@ final class DataModel: ObservableObject {
     let history: DataHistory
     var request: Request { didSet { currentDiscovery = false; resetConnections(); invalidateStructure() } }
     var attachmentChat: () -> ChatController? = { nil }
+    var explainConnection: () -> Connection? = { nil }
     // A cached connection list might predate a change to the Production tag.
     private(set) var currentDiscovery = false
     var onCount: ((Int) -> Void)?
@@ -94,7 +95,13 @@ final class DataModel: ObservableObject {
     private var readingStructure: (page: DataPage, part: DataStructureSection?)?
     private(set) var exportID = UUID()
     @Published var sql = "" { didSet { if page == .console { exportID = UUID() } } }
-    @Published var console: BNDataResult? { didSet { exportID = UUID() } }
+    @Published var console: BNDataResult? {
+        didSet {
+            exportID = UUID()
+            if consolePlan != nil { consolePlan = nil }
+        }
+    }
+    @Published private(set) var consolePlan: DataExplainPlan?
     @Published private(set) var consoleRun: DataConsoleRun?
     @Published private(set) var stoppedQuery: DataConsoleRun.Stop?
     var consoleStatement: DataStatement? { didSet { exportID = UUID() } }
@@ -452,7 +459,14 @@ final class DataModel: ObservableObject {
         query(statement, isCount: false, source: submitted)
     }
 
-    private func query(_ statement: String, isCount: Bool, source: DataStatement? = nil) {
+    func explain(_ request: DataExplainRequest) {
+        guard !busy, request.matches(self), request.revision == exportID else { return }
+        // A stopped analysis needs a fresh confirmation. It is never a
+        // repeatable statement or an attachable result.
+        query(request.sql, isCount: false, explain: request)
+    }
+
+    private func query(_ statement: String, isCount: Bool, source: DataStatement? = nil, explain: DataExplainRequest? = nil) {
         let query = BNRunDataQuery.with {
             $0.workspaceID = workspaceID
             $0.connectionID = selectedID
@@ -472,10 +486,10 @@ final class DataModel: ObservableObject {
                     return
                 }
             }
-            history.record(statement, host: hostID, connection: historyKey)
+            history.record(explain?.statement.sql ?? statement, host: hostID, connection: historyKey)
         }
-        ask(.runDataQuery(query), run: query.runID) { model, answer in
-            guard case .dataResult(let result) = answer else { throw DataModel.unexpected }
+        ask(.runDataQuery(query), run: query.runID, explain: explain) { model, answer in
+            guard case .dataResult(var result) = answer else { throw DataModel.unexpected }
             if isCount {
                 guard !result.more, result.rows.count == 1, let row = result.rows.first,
                       row.cells.count == 1, let value = row.cells.first, !value.isNull, !value.cut,
@@ -484,9 +498,17 @@ final class DataModel: ObservableObject {
                     return
                 }
                 model.count = String(total)
-            } else {
-                model.consoleStatement = source
+            } else if let explain, result.hasError {
+                let offset = UInt32(DataExplainRequest.prefix.unicodeScalars.count)
+                result.error.position = result.error.position > offset ? result.error.position - offset : 0
+                model.consoleStatement = explain.statement
                 model.console = result
+            } else {
+                let plan = explain != nil || result.tag.split(separator: " ").first == "EXPLAIN"
+                    || (result.columns.count == 1 && result.columns.first?.name == "QUERY PLAN")
+                model.consoleStatement = plan ? nil : source
+                model.console = result
+                if plan && !result.hasError { model.consolePlan = DataExplainPlan(result) }
             }
         }
         if !isCount { consoleRun = DataConsoleRun(id: query.runID, statement: source) }
@@ -618,7 +640,7 @@ final class DataModel: ObservableObject {
         }
     }
 
-    private func ask(_ body: BNCommand.OneOf_Body, run: String? = nil,
+    private func ask(_ body: BNCommand.OneOf_Body, run: String? = nil, explain: DataExplainRequest? = nil,
                      receive: @escaping @MainActor (DataModel, BNCommandResult.OneOf_Result) throws -> Void) {
         stop()
         if case .listDataConnections = body { discovering = true }
@@ -633,7 +655,17 @@ final class DataModel: ObservableObject {
         pending = Task { [weak self, request] in
             guard self?.ticket == current else { return }
             do {
-                let answer = try await request(body)
+                let answer: BNCommandResult.OneOf_Result
+                if let explain {
+                    guard self.map(explain.matches) == true, case .runDataQuery(let query) = body else {
+                        throw DataExplainRequest.changed
+                    }
+                    let result = try await explain.link.runDataQuery(query, generation: explain.generation)
+                    guard self.map(explain.matches) == true else { throw DataExplainRequest.changed }
+                    answer = .dataResult(result)
+                } else {
+                    answer = try await request(body)
+                }
                 guard let self, ticket == current else { return }
                 if case .dataResult(let result) = answer, result.hasError, page != .console {
                     self.error = result.error.message

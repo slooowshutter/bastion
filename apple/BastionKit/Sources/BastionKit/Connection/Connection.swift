@@ -726,6 +726,21 @@ public actor Connection {
         return result
     }
 
+    /// An execution plan must run only on the connection the owner confirmed.
+    public func runDataQuery(_ request: BNRunDataQuery, generation: Int) async throws -> BNDataResult {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .invalidArgument, message: "This command needs protocol 2.")
+        }
+        let reply = try await enqueue(.runDataQuery(request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .dataResult(let result) = reply.result else {
+            throw CommandError(code: .internal, message: "The host returned an unexpected database result.")
+        }
+        return result
+    }
+
     /// The first-message flow opts out of replay for these commands.
     /// Each step depends on the state confirmed by the preceding one.
     public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
@@ -775,7 +790,9 @@ public actor Connection {
                     guard state == .ready else { return waiter.resume(throwing: VaultWriteError.offline) }
                     delivery = .vaultWrite
                 case .runDataQuery, .stopDataRun:
-                    guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
+                    guard state == .ready, expected == nil || generation == expected else {
+                        return waiter.resume(throwing: ConnectionError.stopped)
+                    }
                     delivery = .connectionBound
                 case .checkedChatAction:
                     guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
