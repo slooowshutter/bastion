@@ -173,7 +173,8 @@ public final class ReviewController {
     private var chatFileListing: ChatFileListing?
     private var filesError = ""
     private(set) var expanded: Set<String> = []
-    private var drawerPlaces: [Key: (expanded: Set<String>, selected: String?)] = [:]
+    private var sawFiles = false
+    private var drawerPlaces: [Key: (expanded: Set<String>, sawFiles: Bool, selected: String?)] = [:]
     private var history: [Key: [String]] = [:]
     private var filter = ""
     private var filesLoading = false
@@ -248,7 +249,7 @@ public final class ReviewController {
             if let old = key, let connection = connection(old.hostID) {
                 Task { await connection.unwatchGit(old.workspaceID) }
             }
-            if let key { drawerPlaces[key] = (expanded, selectedChange) }
+            if let key { drawerPlaces[key] = (expanded, sawFiles, selectedChange) }
             key = next
             generation += 1
             watched = false
@@ -258,6 +259,7 @@ public final class ReviewController {
             filesError = ""
             filesLoading = false
             expanded = []
+            sawFiles = false
             filter = ""
             diff = nil
             diffError = ""
@@ -273,6 +275,7 @@ public final class ReviewController {
             if let sample, next != nil { seed(sample) }
             if let next, let place = drawerPlaces.removeValue(forKey: next) {
                 expanded = place.expanded
+                sawFiles = place.sawFiles
                 if let path = place.selected, diff?.files.contains(where: { $0.path == path }) != false {
                     selectedChange = path
                     fileDiff = sample?.fileDiffs[path].map { (path, $0, false) }
@@ -310,6 +313,7 @@ public final class ReviewController {
         git = sample.git
         listing = sample.listing
         expanded = sample.expanded
+        sawFiles = true
         diff = sample.diff
         selectedChange = sample.selectedChange ?? sample.diff.files.first?.path
         sampleOpenFile = sample.openFile
@@ -752,6 +756,7 @@ public final class ReviewController {
         var model = FilesDrawerModel.make(
             items: listing.items, expanded: expanded, filter: filter, selectedPath: shownEditor?.path ?? sampleOpenFile, cut: listing.cut,
             skippedNames: listing.skippedNames)
+        model.organizeWorkspaceTree(filter: filter)
         if !filesError.isEmpty {
             // The list is the last one that was read.
             model.note = ["The list could not be read again: \(filesError)", model.note].filter { !$0.isEmpty }.joined(separator: " ")
@@ -821,6 +826,12 @@ public final class ReviewController {
                     zip(listing.items, self.listing?.items ?? []).contains { !$0.path.utf8.elementsEqual($1.path.utf8) }
                 self.filesError = ""
                 if changes {
+                    if !self.sawFiles {
+                        if AppearanceSettings.current.layout == .notion {
+                            self.expanded.formUnion(FilesDrawerModel.changedFolders(listing.items))
+                        }
+                        self.sawFiles = true
+                    }
                     self.listing = listing
                     self.changed()
                 }
