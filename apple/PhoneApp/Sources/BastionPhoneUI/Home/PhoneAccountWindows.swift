@@ -109,6 +109,7 @@ struct PhoneAccountWindows: View {
     @Binding var choice: PhoneAccountWindow
     var settings: (@MainActor () -> Void)? = nil
     var priority: (picker: PhoneAccountPicker, recordID: String)?
+    var showAllowances = false
     @State private var confirmation: PhoneAccountPicker.Confirmation?
     @State private var action: Task<Void, Never>?
 
@@ -127,7 +128,14 @@ struct PhoneAccountWindows: View {
             }
             // Expire the displayed readings at the reported reset times, without polling.
             TimelineView(.explicit([local] + resets)) { time in
+                let now = time.date.addingTimeInterval(offset)
                 VStack(alignment: .leading, spacing: H.gap) {
+                    if showAllowances {
+                        Text(verbatim: PhoneUsageWarning.summary(accounts, now: now))
+                            .phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("usage.accounts.summary")
+                    }
                     ForEach(accounts) { account in
                         PhoneHairline()
                         ViewThatFits(in: .horizontal) {
@@ -135,6 +143,12 @@ struct PhoneAccountWindows: View {
                             VStack(alignment: .leading) { title(account) }
                         }
                         .accessibilityElement(children: .combine)
+                        if let note = account.usageNote {
+                            Text(verbatim: note).phoneFont(H.detailSize).foregroundStyle(C.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(Text(verbatim: account.title + ", " + note))
+                                .accessibilityIdentifier("usage.accounts.note")
+                        }
                         if let priority, let order = priority.picker.option(account.id.name, on: priority.recordID),
                            order.owner.name == account.organization, order.identity.connection == host.connectionID,
                            host.organizations.contains(order.owner) {
@@ -142,9 +156,10 @@ struct PhoneAccountWindows: View {
                         }
                         ForEach(account.windows(first: choice)) { limit in
                             PhoneHomeUsageMeter(
-                                limit: limit, now: time.date.addingTimeInterval(offset),
+                                limit: limit, now: now,
                                 prominent: limit.id.name == choice.rawValue, scope: scope,
-                                settings: highlighted == limit.id ? settings : nil)
+                                settings: highlighted == limit.id ? settings : nil,
+                                allowance: showAllowances ? PhoneUsageWarning(limit, now: now) : nil)
                         }
                     }
                 }
@@ -220,7 +235,8 @@ struct PhoneAccountWindows: View {
 
     @ViewBuilder private func title(_ account: PhoneHomeUsageAccount) -> some View {
         Text(verbatim: account.title).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
-        if account.id.kind == AgentKinds.claude.id && account.id.name == host.activeClaude {
+        if account.id.kind == AgentKinds.claude.id && account.id.name == host.activeClaude,
+           !showAllowances || account.organization != nil && account.usageNote == nil {
             Text("In use").phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
                 .padding(.horizontal, H.gap / 2)
                 .background(Capsule().fill(C.accent.opacity(0.12)))

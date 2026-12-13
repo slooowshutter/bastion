@@ -15,6 +15,7 @@ struct PhoneHomeUsageAccount: Identifiable {
     let title: String
     let organization: String?
     var windows: [PhoneUsageReport.Limit]
+    var usageNote: String?
 
     /// The report already orders windows by agent, account and window on one machine.
     static func rows(_ report: PhoneUsageReport, organizations: [BNOrganization]) -> [Self] {
@@ -168,6 +169,7 @@ struct PhoneHomeUsageMeter: View {
     var prominent = false
     var scope = "home.usage"
     var settings: (@MainActor () -> Void)? = nil
+    var allowance: PhoneUsageWarning?
 
     var title: String {
         switch limit.id.name {
@@ -243,18 +245,36 @@ struct PhoneHomeUsageMeter: View {
             if let percent {
                 GeometryReader { bounds in
                     Capsule().fill(C.line).overlay(alignment: .leading) {
-                        Capsule().fill(Self.tint(percent)).frame(width: bounds.size.width * min(percent / 100, 1))
+                        Capsule().fill(meterColor(percent)).frame(width: bounds.size.width * min(percent / 100, 1))
                     }
                 }
                 .frame(height: M.hostDotSmall)
                 .accessibilityHidden(true)
             }
+            if let allowance {
+                Text(verbatim: allowance.text).monospacedDigit()
+                    .foregroundStyle(allowanceColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(reset).phoneFont(H.detailSize).foregroundStyle(C.soft).fixedSize(horizontal: false, vertical: true)
         }
         .phoneFont(prominent ? H.rowSize : H.detailSize, prominent ? .semibold : .regular)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: [title, reading, reset].joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: [title, reading, allowance?.text, reset].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityIdentifier(scope + ".window")
+    }
+
+    private func meterColor(_ percent: Double) -> Color {
+        if case .low = allowance { return C.amber }
+        return Self.tint(percent)
+    }
+
+    private var allowanceColor: Color {
+        switch allowance {
+        case .low: C.amber
+        case .reached: C.del
+        default: prominent ? C.text : C.soft
+        }
     }
 
     private var label: some View { Text(verbatim: title).foregroundStyle(C.body) }

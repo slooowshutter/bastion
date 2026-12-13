@@ -51,7 +51,7 @@ struct PhoneUsageSource: Sendable {
     @MainActor
     static func live(recordID: String, model: PhoneModel, home: Bool = false) -> Self? {
         guard let host = model.hosts.first(where: { $0.id == recordID }), PhoneMachineRow.link(of: host) == .connected,
-            !home || !host.catchingUp,
+            !host.catchingUp, home || model.hosts.count(where: { $0.id == recordID }) == 1,
             let connection = model.connection(ofRecord: recordID)
         else { return nil }
         let current = model.chatRecordID == recordID && !host.catchingUp && !model.chatCatchingUp ? model.chat?.chatID : nil
@@ -119,14 +119,33 @@ struct PhoneUsageReport: Sendable {
     var limitsError: String?
     var tokensError: String?
     var models: PhoneModelSpendSource.Request?
+    var limitOwners: [BNOrganization]?
+    var limitSource: PhoneModelSpendSource.ID?
+    var uncertainWindows = Set<Window>()
 
-    mutating func read(_ history: BNLimitSamples, now: Date) {
+    mutating func read(_ history: BNLimitSamples, now: Date, range: PhoneUsageRange? = nil) {
         limitsCut = history.cut
+        uncertainWindows.removeAll()
         var latest: [Window: LimitPoint] = [:]
         for sample in history.samples {
             let point = LimitPoint(sample)
             let key = Window(kind: point.kind, account: point.account, name: point.window)
-            if let previous = latest[key], previous.tsMs > point.tsMs { continue }
+            if let previous = latest[key] {
+                if previous.tsMs > point.tsMs { continue }
+                if previous.tsMs < point.tsMs {
+                    uncertainWindows.remove(key)
+                } else if previous.usedPercent != point.usedPercent || previous.resetsAtMs != point.resetsAtMs
+                            || !previous.account.utf8.elementsEqual(point.account.utf8)
+                            || !previous.window.utf8.elementsEqual(point.window.utf8) {
+                    uncertainWindows.insert(key)
+                }
+            }
+            if let range, !(range.limitsFromMs..<range.toMs).contains(point.tsMs) { uncertainWindows.insert(key) }
+            // These statuses block the account even when the percentage
+            // suggests room (CONTRACTS-6, 9.2). Don't promise that balance.
+            if sample.status == "limited" || sample.status == "rejected", let used = point.usedPercent, used < 100 {
+                uncertainWindows.insert(key)
+            }
             latest[key] = point
         }
         limits = latest.map { key, point in
@@ -185,10 +204,15 @@ final class PhoneUsageLoader {
         guard let next, let source, next.connectionID == source.connectionID else { return }
         let range = PhoneUsageRange(next.period ?? .today, now: source.now, timeZone: timeZone)
         var result = PhoneUsageReport()
+        if next.period != nil {
+            result.limitOwners = source.organizations
+            // At midnight the token interval may be empty. Limits still have a full week.
+            result.limitSource = source.models?.id
+        }
         do {
             let history = try await source.limits(range)
             guard !Task.isCancelled, current == attempt else { return }
-            result.read(history, now: source.now)
+            result.read(history, now: source.now, range: next.period == nil ? nil : range)
         } catch {
             guard !Task.isCancelled, current == attempt else { return }
             Self.log.error("limit_history failed: \(String(describing: error), privacy: .private)")

@@ -67,7 +67,9 @@ struct PhoneUsageSheet: View {
                                     .accessibilityIdentifier("usage.loading")
                             }
                         } else if let machine {
-                            message(machine.updateLine ?? "Usage is unavailable until \(machine.machine.name) is connected.")
+                            message(machine.updateLine ?? (machine.link == .connected
+                                ? "Waiting for current usage data from this Mac."
+                                : "Usage is unavailable until \(machine.machine.name) is connected."))
                         } else {
                             message("This Mac is no longer paired. Choose another Mac.")
                         }
@@ -126,16 +128,16 @@ struct PhoneUsageSheet: View {
     }
 
     @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource) -> some View {
+        let accounts = PhoneUsageWarning.accounts(report, host: host)
         title("Account limits")
         if let error = report.limitsError { message("Couldn’t load limits. " + error) }
         if report.limitsCut { message("Limit history is incomplete. More recent samples may be missing.") }
         if report.limits.isEmpty && report.limitsError == nil && !report.limitsCut {
             message("No account limits reported in the past week.")
         }
-        if !report.limits.isEmpty {
+        if !accounts.isEmpty {
             PhoneAccountWindows(
-                accounts: PhoneHomeUsageAccount.rows(report, organizations: host.organizations),
-                host: host, scope: "usage.accounts", choice: $choice)
+                accounts: accounts, host: host, scope: "usage.accounts", choice: $choice, showAllowances: true)
                 .padding(M.cardInside)
                 .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
         }
