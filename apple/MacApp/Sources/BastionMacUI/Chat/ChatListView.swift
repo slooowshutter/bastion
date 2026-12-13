@@ -329,6 +329,7 @@ public final class ChatListView: NSView {
             guard newValue != currentChatID else { return }
             currentChatID = newValue
             chatChanged = true
+            if tableRows.isEmpty { needsLayout = true }
             hostDirty = true
             scheduleFrame()
         }
@@ -450,6 +451,7 @@ public final class ChatListView: NSView {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(settingsChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
             applySettings()
+            emptyLayoutChanged()
         }
     }
 
@@ -484,6 +486,7 @@ public final class ChatListView: NSView {
     /// Card A912. The web's title of an empty chat, above `emptyText`.
     static let emptyTitle = "What should we change?"
     private let emptyTitleLabel = NSTextField(labelWithString: "")
+    private let emptyMark = NSImageView()
     private var starterButtons: [ChatStarterButton] = []
 
     /// The rows of the last `setRows`: not in the table yet.
@@ -601,17 +604,28 @@ public final class ChatListView: NSView {
         emptyTitleLabel.lineBreakMode = .byClipping
         emptyTitleLabel.drawsBackground = false
         addSubview(emptyTitleLabel)
+        emptyMark.isHidden = true
+        emptyMark.setAccessibilityElement(false)
+        addSubview(emptyMark)
+        NotificationCenter.default.addObserver(self, selector: #selector(emptyLayoutChanged), name: AppearanceSettings.layoutDidChange, object: nil)
         applyEmptyTitle()
+    }
+
+    @objc private func emptyLayoutChanged() {
+        applyEmptyTitle()
+        needsLayout = true
     }
 
     /// The title in the web's face: medium, a little tighter (612).
     private func applyEmptyTitle() {
         let size = Theme.Chat.emptyTitleSize
-        let centered = NSMutableParagraphStyle()
-        centered.alignment = .center
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = appearanceSettings.layout == .notion ? .left : .center
+        emptyLabel.alignment = paragraph.alignment
+        emptyTitleLabel.alignment = paragraph.alignment
         emptyTitleLabel.attributedStringValue = NSAttributedString(string: Self.emptyTitle, attributes: [
             .font: Theme.Font.ui(size, Theme.Chat.emptyTitleWeight), .foregroundColor: Theme.Color.text, .kern: size * Theme.Chat.emptyTitleTracking,
-            .paragraphStyle: centered,
+            .paragraphStyle: paragraph,
         ])
     }
 
@@ -642,6 +656,7 @@ public final class ChatListView: NSView {
         emptyLabel.textColor = Theme.Color.mute
         applyEmptyTitle()
         for button in starterButtons { button.applyColors() }
+        if tableRows.isEmpty { needsLayout = true }
         guard didReload else { return }
         table.reloadData()
     }
@@ -1295,6 +1310,8 @@ public final class ChatListView: NSView {
         let hidden = !tableRows.isEmpty || isCatchingUp
         emptyLabel.isHidden = hidden
         emptyTitleLabel.isHidden = hidden
+        if hidden { emptyMark.isHidden = true }
+        else { needsLayout = true }
         if !starterButtons.isEmpty {
             if hidden { for button in starterButtons { button.isHidden = true } }
             needsLayout = true
@@ -1307,20 +1324,36 @@ public final class ChatListView: NSView {
         let titleHeight = ceil(emptyTitleLabel.fittingSize.height)
         let heading = titleHeight + Theme.Chat.emptyTitleGap + size.height
         let available = bounds.height - Theme.Chat.bottomPadding
-        let extra = layoutStarters(below: heading, available: available)
-        let top = max(0, ((available - heading - extra) / 2).rounded())
-        emptyTitleLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: titleHeight)
-        emptyLabel.frame = NSRect(x: 0, y: top + titleHeight + Theme.Chat.emptyTitleGap, width: bounds.width, height: size.height)
+        let notion = emptyLabel.alignment == .left
+        let width = min(bounds.width, max(size.width, emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
+        let x = notion ? ((bounds.width - width) / 2).rounded() : 0
+        let column = notion ? width : bounds.width
+        let side = DashboardAgentMark.large
+        let markHeight = side + Theme.Chat.emptyTitleGap
+        let controls = CGFloat(starterButtons.count) * ChatStarterButton.Metrics.height
+        if notion, emptyForStarters, let id = currentChatID, !id.isEmpty, column >= side,
+           available >= heading + controls + markHeight {
+            emptyMark.image = agentMark.image(for: id, side: side, scale: window?.backingScaleFactor ?? 1)
+            emptyMark.isHidden = emptyMark.image == nil
+        } else {
+            emptyMark.isHidden = true
+        }
+        let above = emptyMark.isHidden ? 0 : markHeight
+        let extra = layoutStarters(below: heading + above, available: available, column: notion ? column : nil)
+        let top = max(0, ((available - heading - above - extra) / 2).rounded())
+        if !emptyMark.isHidden { emptyMark.frame = NSRect(x: x, y: top, width: side, height: side) }
+        emptyTitleLabel.frame = NSRect(x: x, y: top + above, width: column, height: titleHeight)
+        emptyLabel.frame = NSRect(x: x, y: top + above + titleHeight + Theme.Chat.emptyTitleGap, width: column, height: size.height)
     }
 
     /// Compress the spacing first. When a full set cannot fit, keep the heading alone.
-    private func layoutStarters(below heading: CGFloat, available: CGFloat) -> CGFloat {
+    private func layoutStarters(below heading: CGFloat, available: CGFloat, column: CGFloat?) -> CGFloat {
         guard !starterButtons.isEmpty else { return 0 }
         typealias M = ChatStarterButton.Metrics
         let count = CGFloat(starterButtons.count)
         let gap = min(M.top, max(0, available - heading - M.height * count))
         let rowHeight = min(M.height, floor((available - heading - gap) / count))
-        let width = min(bounds.width, max(emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
+        let width = column ?? min(bounds.width, max(emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
         let fits = emptyForStarters && rowHeight >= (starterButtons.first?.minimumHeight ?? M.height)
             && width > 2 * M.side + M.symbol + M.gap
         let height = gap + count * rowHeight

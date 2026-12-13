@@ -37,7 +37,7 @@ struct NeedsYouFront: View {
                 .id(key)
             } else {
                 HStack(alignment: .top, spacing: 12) {
-                    DashboardAgentMark(id: item.agent.id, look: look, size: 32).padding(.top, 2)
+                    DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 1) {
                         WorkspaceLink(model: model, item: item)
                         Text(item.project.isEmpty ? "On \(item.hostName)" : "\(item.project), on \(item.hostName)")
@@ -319,7 +319,7 @@ private struct PermissionCard: View {
         let preview = Self.preview(approval)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
-                DashboardAgentMark(id: item.agent.id, look: look, size: 32)
+                DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large)
                 VStack(alignment: .leading, spacing: 0) {
                     (Text(item.agent.name).fontWeight(.medium).foregroundColor(look.strong)
                         + Text(" wants to ").foregroundColor(look.muted)

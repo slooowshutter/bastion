@@ -12,6 +12,7 @@ final class ChatAgentMark {
         let chat: String
         let look: DashboardLook
         let scale: CGFloat
+        let side: CGFloat
     }
 
     private var cached: (key: Key, image: NSImage)?
@@ -22,19 +23,23 @@ final class ChatAgentMark {
         let next = side + gap
         let reserved = working ? Theme.Chat.workingDot + Theme.Chat.workingGap : 0
         guard let chat, !chat.isEmpty, line.bounds.width >= next + reserved + side else { return 0 }
-        let key = Key(chat: chat, look: DashboardLook(Theme.style), scale: scale)
-        if key != cached?.key {
-            let renderer = ImageRenderer(content: DashboardAgentMark(id: chat, look: key.look, size: Theme.Chat.workingLineHeight))
-            renderer.scale = scale
-            guard let image = renderer.nsImage else { return 0 }
-            cached = (key, image)
-        }
+        guard let image = image(for: chat, side: Theme.Chat.workingLineHeight, scale: scale) else { return 0 }
         let mark = ChatAgentImage(frame: NSRect(x: 0, y: (line.bounds.height - side) / 2, width: side, height: side))
         mark.setAccessibilityElement(false)
-        mark.image = cached?.image
+        mark.image = image
         mark.working = working
         line.addSubview(mark)
         return next
+    }
+
+    func image(for chat: String, side: CGFloat, scale: CGFloat) -> NSImage? {
+        let key = Key(chat: chat, look: DashboardLook(Theme.style), scale: scale, side: side)
+        if let cached, cached.key == key { return cached.image }
+        let renderer = ImageRenderer(content: DashboardAgentMark(id: chat, look: key.look, size: side))
+        renderer.scale = scale
+        guard let image = renderer.nsImage else { return nil }
+        cached = (key, image)
+        return image
     }
 }
 
