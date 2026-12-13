@@ -13,6 +13,7 @@ private typealias M = SidebarMetrics
 /// and changes nothing itself.
 @MainActor
 class SidebarButton: ShellButton {
+    weak var dragSidebar: SidebarView?
     var onHover: ((Bool) -> Void)?
     /// The menu of a right click. `nil`: none.
     var contextMenu: (() -> NSMenu?)?
@@ -57,9 +58,20 @@ class SidebarButton: ShellButton {
 
     /// Pressed while the button tracks the mouse: AppKit's tracking runs inside `super`, the click fires there.
     override func mouseDown(with event: NSEvent) {
+        if dragSidebar?.beginWorkspacePress(self, event: event) == true { return }
         isPressed = true
         super.mouseDown(with: event)
         isPressed = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragSidebar else { return super.mouseDragged(with: event) }
+        dragSidebar.trackWorkspacePress(self, event: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let dragSidebar else { return super.mouseUp(with: event) }
+        dragSidebar.endWorkspacePress(self, event: event)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -320,24 +332,6 @@ private final class SidebarReviewMark: FlippedView {
 /// that moves or moved has its name in `faint`.
 @MainActor
 final class SidebarWorkspaceRow: SidebarButton {
-    weak var dragSidebar: SidebarView?
-
-    // NSButton tracks an entire click inside mouseDown. Let the Sidebar
-    // track a potential move instead, and leave all other clicks to AppKit.
-    override func mouseDown(with event: NSEvent) {
-        if dragSidebar?.beginWorkspacePress(self, event: event) != true { super.mouseDown(with: event) }
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let dragSidebar else { return super.mouseDragged(with: event) }
-        dragSidebar.trackWorkspacePress(self, event: event)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard let dragSidebar else { return super.mouseUp(with: event) }
-        dragSidebar.endWorkspacePress(self, event: event)
-    }
-
     static func height(_ row: WorkspaceRow) -> CGFloat {
         row.detail.isEmpty ? M.rowHeight : M.detailHeight
     }

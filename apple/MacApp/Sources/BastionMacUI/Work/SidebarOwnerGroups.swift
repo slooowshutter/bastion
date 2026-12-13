@@ -81,6 +81,8 @@ extension SidebarView {
         let heading = SidebarOwnerHeading(
             name: group?.name ?? "No group", count: count, icon: group?.sidebarImage, id: key)
         if let group {
+            heading.dragSidebar = self
+            heading.toolTip = group.name + " · Drag to reorder, right-click for options"
             heading.contextMenu = { [weak self, owner] in self?.ownerMenu(group, in: owner) }
             heading.newWorkspaceMenu = { [weak self, owner] in
                 guard let self, byOwner, !ownerBusy, owner.hostID == hostID, owner.groups == self.owner.groups else { return nil }

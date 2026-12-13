@@ -5,14 +5,14 @@ import BastionKit
 /// The gesture stays in this Sidebar and never reads or writes a pasteboard.
 @MainActor
 final class SidebarWorkspacePress {
-    let row: SidebarWorkspaceRow
+    let row: SidebarButton
     let owner: SidebarOwnerGroups
     let projectID: String?
     let start: CGPoint
     var dragging = false
     var escape: Any?
 
-    init(row: SidebarWorkspaceRow, sidebar: SidebarView, start: CGPoint) {
+    init(row: SidebarButton, sidebar: SidebarView, start: CGPoint) {
         self.row = row
         owner = sidebar.owner
         projectID = sidebar.projectID
@@ -23,16 +23,19 @@ final class SidebarWorkspacePress {
 @MainActor
 extension SidebarView {
     func canContinue(_ press: SidebarWorkspacePress) -> Bool {
-        let item = press.row.item
-        let id = item.row.id
         guard byOwner, !ownerBusy, ownerForm == nil, renamer.field == nil,
             let hostID, owner.hostID == hostID, owner == press.owner, projectID == press.projectID,
-            let member = owner.members[id], member.projectID == item.projectID, !member.archived,
-            !archived.contains(where: { $0.id == id }), moveStates[id] == nil,
-            SidebarGroup.of(progress[id]?.stage) != .done,
             let window, press.row.window === window, !press.row.isHiddenOrHasHiddenAncestor,
             window.attachedSheet == nil, (window.contentView as? DockRootView)?.hasSheet != true
         else { return false }
+        if let heading = press.row as? SidebarOwnerHeading {
+            return owner.groups.count > 1 && owner.groups.contains { $0.groupID == heading.groupID }
+        }
+        guard let item = (press.row as? SidebarWorkspaceRow)?.item else { return false }
+        let id = item.row.id
+        guard let member = owner.members[id], member.projectID == item.projectID, !member.archived,
+            !archived.contains(where: { $0.id == id }), moveStates[id] == nil,
+            SidebarGroup.of(progress[id]?.stage) != .done else { return false }
         return sections.contains { section in
             section.projects.contains { project in
                 project.id == member.projectID && project.rows.contains { $0.id == id && $0.status == .ready }
@@ -40,7 +43,7 @@ extension SidebarView {
         }
     }
 
-    func beginWorkspacePress(_ row: SidebarWorkspaceRow, event: NSEvent) -> Bool {
+    func beginWorkspacePress(_ row: SidebarButton, event: NSEvent) -> Bool {
         guard event.type == .leftMouseDown, event.window === window, row.isEnabled,
             event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
             !owner.groups.isEmpty, window?.contentView?.superview?.hitTest(event.locationInWindow) === row
@@ -53,7 +56,7 @@ extension SidebarView {
         return true
     }
 
-    func trackWorkspacePress(_ row: SidebarWorkspaceRow, event: NSEvent) {
+    func trackWorkspacePress(_ row: SidebarButton, event: NSEvent) {
         guard let press = workspacePress, press.row === row else { return }
         guard canContinue(press), event.window === window else { return cancelWorkspacePress() }
         if !press.dragging {
@@ -73,17 +76,16 @@ extension SidebarView {
             needsLayout = true
             layoutSubtreeIfNeeded()
         }
-        _ = showWorkspaceDrop(for: event, from: press.owner.members[row.item.row.id]?.groupID ?? "")
+        _ = previewDrop(press, event: event)
     }
 
-    func endWorkspacePress(_ row: SidebarWorkspaceRow, event: NSEvent) {
+    func endWorkspacePress(_ row: SidebarButton, event: NSEvent) {
         guard let press = workspacePress, press.row === row else { return }
         guard canContinue(press), event.window === window else { return cancelWorkspacePress() }
-        let id = row.item.row.id
         if press.dragging {
-            let target = showWorkspaceDrop(for: event, from: press.owner.members[id]?.groupID ?? "")
+            let command = previewDrop(press, event: event)
             cancelWorkspacePress()
-            if let target { moveWorkspace(id, to: target, in: press.owner) }
+            if let command { sendGroup(command, in: press.owner) }
         } else {
             cancelWorkspacePress()
             if window?.contentView?.superview?.hitTest(event.locationInWindow) === row { row.performClick(nil) }

@@ -95,6 +95,7 @@ final class SidebarView: FlippedView {
         didSet {
             if workspacePress == nil {
                 content.dropFrame = nil
+                content.insertion = nil
                 needsLayout = true
             }
         }
@@ -654,13 +655,14 @@ final class SidebarView: FlippedView {
         let width = scroll.contentSize.width
         var y: CGFloat = 0
         let dragging = workspacePress?.dragging == true
+        let movingRow = dragging && workspacePress?.row is SidebarWorkspaceRow
         dropSections.removeAll(keepingCapacity: true)
         var group: String?
         for block in blocks {
             if let heading = block.view as? SidebarOwnerHeading {
-                heading.isHidden = heading.groupID.isEmpty && heading.count == 0 && !dragging
+                heading.isHidden = heading.groupID.isEmpty && heading.count == 0 && !movingRow
                 if heading.isHidden { continue }
-                heading.showDropHint(dragging)
+                heading.showDropHint(movingRow)
                 group = heading.groupID
             } else if !(block.view is SidebarWorkspaceRow) {
                 group = nil
@@ -685,8 +687,9 @@ final class SidebarView: FlippedView {
         renamer.place(in: self)
     }
 
-    func showWorkspaceDrop(for event: NSEvent, from group: String) -> String? {
+    func previewDrop(_ press: SidebarWorkspacePress, event: NSEvent) -> BNCommand.OneOf_Body? {
         content.dropFrame = nil
+        content.insertion = nil
         if event.type == .leftMouseDragged { content.autoscroll(with: event) }
         guard let window, event.window === window,
             let hit = window.contentView?.superview?.hitTest(event.locationInWindow), hit.isDescendant(of: content)
@@ -697,9 +700,25 @@ final class SidebarView: FlippedView {
             return nil
         }
         let point = content.convert(event.locationInWindow, from: nil)
-        guard let (id, frame) = dropSections.first(where: { $0.value.contains(point) }), id != group else { return nil }
+        guard let (id, frame) = dropSections.first(where: { $0.value.contains(point) }) else { return nil }
+        if let source = press.row as? SidebarOwnerHeading {
+            let original = press.owner.groups.map(\.groupID)
+            guard id != source.groupID else { return nil }
+            var ids = original.filter { $0 != source.groupID }
+            let after = !id.isEmpty && point.y > frame.minY + min(frame.height / 2, M.headingHeight)
+            guard let index = id.isEmpty ? ids.endIndex : ids.firstIndex(of: id) else { return nil }
+            ids.insert(source.groupID, at: after ? index + 1 : index)
+            guard ids != original else { return nil }
+            let top = after ? frame.maxY : frame.minY - M.insertionLine
+            content.insertion = NSRect(x: frame.minX, y: max(0, top), width: frame.width, height: M.insertionLine)
+            return .reorderWorkspaceGroups(.with { $0.groupIds = ids })
+        }
+        guard let row = press.row as? SidebarWorkspaceRow, press.owner.members[row.item.row.id]?.groupID != id else { return nil }
         content.dropFrame = frame
-        return id
+        return .setWorkspaceGroup(.with {
+            $0.workspaceID = row.item.row.id
+            $0.groupID = id
+        })
     }
 
     /// CONTRACTS-2.md 6.7: the field over the name of `workspaceID`'s row, with `title` selected.
@@ -715,10 +734,15 @@ final class SidebarView: FlippedView {
 @MainActor
 final class SidebarListView: FlippedView {
     var onLeave: (() -> Void)?
+    var insertion: NSRect? { didSet { if insertion != oldValue { needsDisplay = true } } }
     var dropFrame: NSRect? { didSet { if dropFrame != oldValue { needsDisplay = true } } }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if let insertion {
+            Theme.style.accent.color().setFill()
+            insertion.fill()
+        }
         guard let dropFrame else { return }
         let radius = SidebarColors.corner(M.rowHeight)
         let rect = dropFrame.insetBy(dx: M.ring / 2, dy: M.ring / 2)

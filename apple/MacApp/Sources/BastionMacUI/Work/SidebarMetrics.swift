@@ -51,6 +51,8 @@ enum SidebarMetrics {
     static let groupGap: CGFloat = 12
 
     /// The workspace drag and drop zone in v11-sidebar.tsx.
+    /// The line above or below the destination group (v11-sidebar.tsx).
+    static let insertionLine: CGFloat = 2
     static let draggedAlpha: CGFloat = 0.4
     static let dropFill: CGFloat = 0.09
     static let dropRing: CGFloat = 0.5
