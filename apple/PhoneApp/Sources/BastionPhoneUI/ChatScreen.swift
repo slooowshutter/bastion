@@ -75,6 +75,21 @@ struct ChatScreen: View {
     @State private var showingLevel = false
     /// The height of the screen above the keyboard: the strip takes a share of it at most.
     @State private var height: CGFloat = 0
+    @State private var pull = ChatPullProgress()
+    @State private var pullBlocked = false
+    @Environment(\.phoneDrawerMenu) private var drawerMenu
+    @Environment(\.phoneCommandOpen) private var openCommands
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var pullTarget: PhoneSlashTarget? {
+        guard let live, enabled, !thread, drawerMenu != nil, openCommands != nil, !voiceOver, scenePhase == .active,
+              !pullBlocked, !making, !showingChats, !showingLevel, step == nil, pendingArchive == nil else { return nil }
+        // The slash menu already checks the exact active chat, host, connection and workspace.
+        return live.actions.slashTarget(live.values)
+    }
 
     var body: some View {
         let dock = live.flatMap(PhoneApprovalDock.init)
@@ -96,6 +111,7 @@ struct ChatScreen: View {
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                     .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
+                    .offset(y: pull.contentY(reduceMotion: reduceMotion))
             }
             if let retry = live.map(\.values.retry) ?? retry {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
@@ -121,6 +137,15 @@ struct ChatScreen: View {
                 .id(PhoneGitKey(recordID: live?.values.recordID ?? "", workspaceID: workspace.id))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.chatPullTarget, pullTarget)
+        .onPreferenceChange(ChatPullBlocked.self) { pullBlocked = $0 }
+        .onPreferenceChange(ChatPullProgress.self) { progress in
+            guard pull != progress else { return }
+            withAnimation(!reduceMotion && progress.distance == 0 ? PhoneTheme.PullSearch.settle : nil) {
+                pull = progress
+            }
+        }
+        .overlay(alignment: .top) { ChatPullPill(progress: pull) }
         .background(
             GeometryReader { proxy in
                 Color.clear
@@ -715,7 +740,11 @@ private struct ChatList: View {
     @State private var sheet: PhoneChangesEntry?
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
-    @State private var scroll = ChatScroll()
+    // Row appearances happen during lazy layout. Recording them must not ask the
+    // same stack to lay itself out again while the user is dragging.
+    private final class Reader { var scroll = ChatScroll() }
+    @State private var reader = Reader()
+    @State private var atTop = false
 
     private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values) } }
 
@@ -730,6 +759,14 @@ private struct ChatList: View {
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, K.listTop)
                         .padding(.bottom, K.listBottom)
+                        .background(alignment: .top) {
+                            if #unavailable(iOS 18, macOS 15) {
+                                Color.clear.frame(height: 0)
+                                    .onGeometryChange(for: Bool.self) {
+                                        ChatPullSearch.atTop($0.frame(in: .scrollView(axis: .vertical)).minY)
+                                    } action: { atTop = $0 }
+                            }
+                        }
                         // The history of a chat that opens lands whole, at
                         // the end of its replay: it fades in, in place.
                         .animation(.easeOut(duration: K.landFade)) { $0.opacity(blocks.isEmpty && working == nil ? 0 : 1) }
@@ -743,18 +780,20 @@ private struct ChatList: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .modifier(ChatPullGesture(transcriptAtTop: atTop))
+            .preference(key: ChatPullBlocked.self, value: sheet != nil)
             // The newest stays in view while the owner is at the bottom (it
             // is asked before the change: the new row is not in view yet).
             .onChange(of: blocks.last) { old, new in
                 guard live != nil, let new else { return }
                 let owner = if case .owner = new.block { new.id != old?.id } else { false }
-                let atBottom = scroll.goesToNewest || scroll.atBottom(newest: old?.id)
+                let atBottom = reader.scroll.goesToNewest || reader.scroll.atBottom(newest: old?.id)
                 if ChatScroll.follow(atBottom: atBottom, newestChanged: true, ownerSent: owner) {
                     proxy.scrollTo(new.id, anchor: .bottom)
                 }
             }
             .onChange(of: working != nil) { _, shown in
-                guard shown, let last = blocks.last?.id, scroll.atBottom(newest: last) else { return }
+                guard shown, let last = blocks.last?.id, reader.scroll.atBottom(newest: last) else { return }
                 proxy.scrollTo(last, anchor: .bottom)
             }
             .task(id: preview?.id) {
@@ -764,25 +803,27 @@ private struct ChatList: View {
             }
             .sheet(item: $sheet) { PhoneChangesSheet(entry: $0) }
             .onChange(of: changes?.id) { _, shown in
-                guard shown != nil, let last = blocks.last?.id, scroll.atBottom(newest: last) else { return }
+                guard shown != nil, let last = blocks.last?.id, reader.scroll.atBottom(newest: last) else { return }
                 proxy.scrollTo(last, anchor: .bottom)
             }
             // Another chat opens at its newest (`ChatScroll.chatChanged`).
-            .onChange(of: live?.values.chatID) { _, _ in scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
+            .onChange(of: live?.values.chatID) { _, _ in reader.scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
             // So does the history that lands after the replay: its rows
             // settle at the newest, with no step.
             .onChange(of: blocks.isEmpty) { wasEmpty, isEmpty in
-                if live != nil, wasEmpty, !isEmpty { scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
+                if live != nil, wasEmpty, !isEmpty { reader.scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
             }
             // While the new chat settles (its rows get their real heights, a
             // bar comes and goes), it stays at its newest until the owner
             // touches the list.
-            .keepsNewest(while: scroll.goesToNewest, last: blocks.last?.id, proxy: proxy) { scroll.ownerScrolled() }
+            .keepsNewest(while: { reader.scroll.goesToNewest }, last: blocks.last?.id, proxy: proxy, atTop: $atTop) {
+                reader.scroll.ownerScrolled()
+            }
             // Older events came in above: the row that was read stays.
             .onChange(of: blocks.first?.id) { old, _ in
                 guard live != nil else { return }
                 let ids = blocks.map(\.id)
-                if let place = ChatScroll.keepPlace(oldFirst: old, ids: ids, reading: scroll.topVisible(in: ids)) {
+                if let place = ChatScroll.keepPlace(oldFirst: old, ids: ids, reading: reader.scroll.topVisible(in: ids)) {
                     proxy.scrollTo(place, anchor: .top)
                 }
             }
@@ -824,8 +865,8 @@ private struct ChatList: View {
                 if index == blocks.indices.last, let activity { PhoneWorkingLine(label: activity) }
             }
             .padding(.top, gap(before: index))
-            .onAppear { scroll.appeared(entry.id) }
-            .onDisappear { scroll.disappeared(entry.id) }
+            .onAppear { reader.scroll.appeared(entry.id) }
+            .onDisappear { reader.scroll.disappeared(entry.id) }
         }
     }
 
@@ -851,12 +892,16 @@ extension View {
     /// goes to `last`; the owner's own scroll calls `touched`. Before iOS 18
     /// nothing is added (`ChatScroll.chatChanged` sets nothing there).
     @ViewBuilder fileprivate func keepsNewest(
-        while on: Bool, last: String?, proxy: ScrollViewProxy, touched: @escaping () -> Void
+        while on: @escaping () -> Bool, last: String?, proxy: ScrollViewProxy, atTop: Binding<Bool>, touched: @escaping () -> Void
     ) -> some View {
         if #available(iOS 18, macOS 15, *) {
             onScrollGeometryChange(for: CGSize.self, of: { CGSize(width: $0.containerSize.height, height: $0.contentSize.height) }) { _, _ in
-                if on, let last { proxy.scrollTo(last, anchor: .bottom) }
+                if on(), let last { proxy.scrollTo(last, anchor: .bottom) }
             }
+            // Observe the scroll view itself. Measuring the lazy stack during a drag can re-enter layout.
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                ChatPullSearch.atTop(-geometry.contentOffset.y - geometry.contentInsets.top)
+            } action: { _, top in atTop.wrappedValue = top }
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { touched() }
             }
@@ -1473,6 +1518,7 @@ private struct Composer: View {
             box(menu)
                 .layoutPriority(menu == nil ? 0 : 1)
         }
+        .preference(key: ChatPullBlocked.self, value: focused || slashSheet != nil || showingSettings || startingChat)
         .sheet(item: $slashSheet) { destination($0) }
         .onChange(of: text) { slashDismissed = false }
         .onChange(of: focused) {

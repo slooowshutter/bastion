@@ -161,6 +161,29 @@ enum PhoneTheme {
         static let listBottom: CGFloat = 24
     }
 
+    /// Pulling from the chat title or the top of the transcript in d5-command.tsx.
+    enum PullSearch {
+        static let topTolerance: CGFloat = 2
+        static let start: CGFloat = 8
+        static let slope: CGFloat = 1.2
+        static let resistance: CGFloat = 0.6
+        static let travel: CGFloat = 120
+        static let release: CGFloat = 54
+        static let fadeMiddle: CGFloat = 30
+        static let fadeFull: CGFloat = 60
+        static let middleOpacity: CGFloat = 0.6
+        static let pillTravel: CGFloat = Metric.tap + 40
+        static let contentTravel: CGFloat = 50
+        static let height: CGFloat = 36
+        static let text: CGFloat = 14
+        static let icon: CGFloat = 15
+        static let gap: CGFloat = 8
+        static let shadow = SwiftUI.Color.black.opacity(0.12)
+        static let blur: CGFloat = 18
+        static let shadowY: CGFloat = 6
+        static let settle = Animation.interpolatingSpring(stiffness: 420, damping: 40)
+    }
+
     enum Chat {
         /// The fade of a chat's history when its replay lands: short, so it
         /// reads as the chat opening, not as a load.

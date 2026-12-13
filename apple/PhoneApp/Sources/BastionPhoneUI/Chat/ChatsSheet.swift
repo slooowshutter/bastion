@@ -174,6 +174,7 @@ struct ChatHead: View {
         .accessibilityLabel(spokenTitle)
         .accessibilityHint(onTitle == nil ? "" : "Shows the chats of this workspace")
         .accessibilityIdentifier("chat.title")
+        .modifier(ChatPullGesture())
     }
 
     private func iconButton(_ symbol: String, label: String, id: String, off: Bool = false, action: @escaping () -> Void) -> some View {
