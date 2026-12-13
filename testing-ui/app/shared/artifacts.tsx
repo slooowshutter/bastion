@@ -10,7 +10,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AppWindow, Bookmark, Check, ChartScatter, ExternalLink, FileText, Presentation, Table2, Workflow, X, type LucideIcon } from "lucide-react";
+import { AppWindow, Bookmark, Check, ChartScatter, ExternalLink, FileText, Maximize2, Presentation, Table2, Workflow, X, type LucideIcon } from "lucide-react";
 import { say } from "../data-area/kit";
 import { Button, Tag, ease, n, stroke } from "../notion-layout/notion";
 import { useThemeLook } from "../variants/theme-explorer";
@@ -271,9 +271,39 @@ function ViewerHeader({ artifact, closeRef, onClose }: { artifact: Artifact; clo
     );
 }
 
+/** How tall a page is in a chat: as tall as it is, within these bounds. A longer page scrolls inside. */
+const INLINE = { first: 420, min: 200, max: 560 };
+
+/** The page live in the chat, at the chat's width: it is clicked, typed in and scrolled where it is, with no need to open it. */
+function ArtifactInline({ artifact }: { artifact: Artifact }) {
+    const src = useSchemeSrc(artifact);
+    const frame = useRef<HTMLIFrameElement>(null);
+    useReadBridge(artifact, frame, src);
+    const [height, setHeight] = useState(INLINE.first);
+    useEffect(() => {
+        const onMessage = (event: MessageEvent) => {
+            // Only the page in this frame speaks here; its origin is "null", so the window itself is the proof.
+            if (!frame.current || event.source !== frame.current.contentWindow) return;
+            const data = event.data as { type?: string; height?: unknown };
+            if (data?.type === "bastion.size" && typeof data.height === "number") setHeight(Math.min(INLINE.max, Math.max(INLINE.min, data.height)));
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+    }, []);
+    return (
+        <div style={{ height, background: n.window }}>
+            {artifact.keys?.length ? (
+                <KeysStage artifact={artifact} src={src} frame={frame} inline />
+            ) : (
+                <iframe ref={frame} src={src} title={artifact.title} loading="lazy" sandbox="allow-scripts" className="block size-full border-0" style={{ background: n.window }} />
+            )}
+        </div>
+    );
+}
+
 /**
- * An artifact in a chat: the page as a thumbnail, its name, and Save. It says plainly what happens without Save:
- * the artifact goes with the workspace. Both chat layouts (Classic and Notion) show this same card.
+ * An artifact in a chat: the page itself, live, then its name, Full screen and Save. It says plainly what happens
+ * without Save: the artifact goes with the workspace. Both chat layouts (Classic and Notion) show this same card.
  */
 export function ArtifactCard({ id }: { id: string }) {
     const artifact = artifactById.get(id);
@@ -293,10 +323,8 @@ export function ArtifactCard({ id }: { id: string }) {
             </>
         );
     return (
-        <div data-demo="chat-artifact" data-artifact={artifact.id} className="w-full max-w-[560px] overflow-hidden rounded-[12px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
-            <button type="button" onClick={() => setOpen(true)} aria-label={`Open ${artifact.title}`} className="group block w-full outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-accent)]">
-                <ArtifactThumb artifact={artifact} className="transition-opacity duration-150 group-hover:opacity-90" />
-            </button>
+        <div data-demo="chat-artifact" data-artifact={artifact.id} className="w-full overflow-hidden rounded-[12px]" style={{ background: n.raised, boxShadow: `0 0 0 1px ${n.line}` }}>
+            <ArtifactInline artifact={artifact} />
             <div className="flex items-center gap-3 py-2.5 pl-3.5 pr-2.5" style={{ boxShadow: `inset 0 1px 0 ${n.line}` }}>
                 <Icon size={16} strokeWidth={stroke} className="shrink-0" style={{ color: n.soft }} aria-hidden />
                 <div className="min-w-0 flex-1">
@@ -307,8 +335,8 @@ export function ArtifactCard({ id }: { id: string }) {
                         {note}
                     </p>
                 </div>
-                <Button small tone="ghost" onClick={() => setOpen(true)}>
-                    Open
+                <Button small tone="ghost" icon={Maximize2} onClick={() => setOpen(true)} aria-label={`Open ${artifact.title} in full screen`}>
+                    Full screen
                 </Button>
                 <SaveButton artifact={artifact} />
             </div>
