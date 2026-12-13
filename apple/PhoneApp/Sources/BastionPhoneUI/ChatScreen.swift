@@ -55,6 +55,7 @@ struct ChatScreen: View {
     /// The pull request of the workspace, in the Chats sheet: a host's chat only.
     var ship: PhoneShipEntry? = nil
     var changes: PhoneChangesEntry? = nil
+    var counts: PhoneShipTrack.Changes? = nil
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
 
@@ -173,7 +174,8 @@ struct ChatScreen: View {
         }
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
-            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes)
+            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes,
+            projectID: live?.values.projectID, counts: counts)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -279,7 +281,8 @@ extension ChatScreen {
     /// `editing` a draft of the strip in the field, for a picture.
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
-        editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil
+        editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
+        counts: PhoneShipTrack.Changes? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -287,6 +290,7 @@ extension ChatScreen {
         self.stage = stage
         self.ship = ship
         self.changes = changes
+        self.counts = counts
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks

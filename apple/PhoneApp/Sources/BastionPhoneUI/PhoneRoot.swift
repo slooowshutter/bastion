@@ -1493,10 +1493,11 @@ private struct PhoneChatLive: View {
         Group {
             if let values = PhoneRoot.chatValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 let key = PhoneGitKey(recordID: recordID, workspaceID: workspaceID)
+                let chips = PhoneRoot.chatChips(of: model, key, values: values)
                 ChatScreen(
                     values: values, actions: actions, focusOnOpen: madeFirst,
                     stage: PhoneRoot.chatStage(of: model, key, values: values),
-                    ship: PhoneRoot.shipEntry(of: model, key), changes: PhoneChangesEntry.live(model, key))
+                    ship: chips.ship, changes: PhoneChangesEntry.live(model, key), counts: chips.counts)
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,
@@ -1901,12 +1902,17 @@ extension PhoneRoot {
         // every `chat_upserted` in order, while the stream's copy misses one that lands before its first snapshot.
         let source = listed ?? record
         let state = record.state
+        let clock = model.hostClock(of: recordID)
+        let current = !thread && !model.chatCatchingUp && !host.catchingUp && PhoneMachineRow.link(of: host) == .connected
+            && drawn.chat.chatID == chat.chatID && drawn.chat.workspaceID == workspaceID
         var values = ChatValues(
             workspace: workspace(space, on: host, chats: chats, facts: facts, now: Date()),
             tabs: chats.map { tab in
-                PhoneChatTab(
+                let selected = tab.chatID == chat.chatID
+                return PhoneChatTab(
                     id: tab.chatID, title: tab.title.isEmpty ? "New chat" : tab.title, state: PhoneAgentState(dot(of: tab, facts: facts, on: host)),
-                    selected: tab.chatID == chat.chatID)
+                    selected: selected, activity: PhoneChatTab.activity(of: tab, clock: clock),
+                    preview: current && selected && drawn.lastSeq >= tab.lastSeq ? PhoneChatTab.preview(in: content.blocks) : nil)
             },
             blocks: content.blocks, attachmentNames: content.attachmentNames,
             model: model.modelLists.name(of: source.model, agent: source.agent, host: recordID),
