@@ -879,8 +879,7 @@ impl Engine {
             }));
         }
         if now.elevenlabs.is_some() {
-            let setup = self.talk_setup();
-            match crate::voice::voices_at(&self.paths().voice_file(), &setup.api, setup.loopback, true).await {
+            match self.speech_voices().await {
                 Ok(list) => voices.extend(list.voices.into_iter().map(|voice| pb::Voice {
                     voice_id: format!("{ELEVENLABS_ID}:{}", voice.voice_id),
                     group: "ElevenLabs".to_string(),

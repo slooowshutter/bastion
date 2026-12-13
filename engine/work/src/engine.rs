@@ -180,6 +180,7 @@ pub(crate) struct Inner {
     pub(crate) machine: crate::machine::Machine,
     /// Cached model lists for Codex / OpenCode / Antigravity voice brains.
     pub(crate) voice_agents: crate::voice_providers::AgentBrainCache,
+    pub(crate) speech_voices: Mutex<Option<crate::voice::SpeechVoices>>,
     /// Part 30: the events of Chief's cards, the lines that wait for each
     /// thread, and what each card keeps (CONTRACTS-30.md, `chief/`).
     pub(crate) chief: crate::chief::Chief,
@@ -544,6 +545,7 @@ impl Engine {
                 progress: Default::default(),
                 machine: Default::default(),
                 voice_agents: Default::default(),
+                speech_voices: Mutex::new(None),
                 chief: Default::default(),
             }),
         };

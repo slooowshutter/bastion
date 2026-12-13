@@ -106,15 +106,58 @@ impl Engine {
         let setup = self.talk_setup();
         voices_at(&self.paths().voice_file(), &setup.api, setup.loopback, false).await
     }
+
+    pub(crate) async fn speech_voices(&self) -> Result<pb::VoiceList, EngineError> {
+        let setup = self.talk_setup();
+        let mut order = Vec::new();
+        let (list, owner) = voice_list(&self.paths().voice_file(), &setup.api, setup.loopback, Some(&mut order)).await?;
+        *lock(&self.inner.speech_voices) = Some(SpeechVoices {
+            order,
+            owner,
+            ids: list.voices.iter().map(|voice| voice.voice_id.clone()).collect(),
+        });
+        Ok(list)
+    }
+}
+
+/// A private voice can belong to a lower-priority account. An owner edit
+/// takes precedence over the last successful listing.
+pub(crate) struct SpeechVoices {
+    order: Vec<TalkKey>,
+    owner: TalkKey,
+    ids: Vec<String>,
+}
+
+impl SpeechVoices {
+    pub(crate) fn prioritize(&self, voice: &str, keys: &mut [Secret]) {
+        if self.ids.iter().any(|id| id == voice)
+            && self.order.iter().copied().eq(keys.iter().map(TalkKey::of))
+            && let Some(index) = self.order.iter().position(|key| *key == self.owner)
+        {
+            keys[..=index].rotate_right(1);
+        }
+    }
 }
 
 pub(crate) async fn voices_at(file: &Path, api: &str, loopback: bool, require_speech: bool) -> Result<pb::VoiceList, EngineError> {
-    let url = format!("{api}/v2/voices?page_size={VOICES_MAX}");
-    let (answer, _) = request_with_key(file, |_| url, MCP_MESSAGE_MAX_BYTES, loopback, None, require_speech.then_some(api)).await?;
-    voices_of(answer.status, &answer.body)
+    let mut order = Vec::new();
+    voice_list(file, api, loopback, require_speech.then_some(&mut order))
+        .await
+        .map(|(list, _)| list)
 }
 
-/// Kept only in memory for the lifetime of a talk part and its summary requests.
+async fn voice_list(
+    file: &Path,
+    api: &str,
+    loopback: bool,
+    order: Option<&mut Vec<TalkKey>>,
+) -> Result<(pb::VoiceList, TalkKey), EngineError> {
+    let url = format!("{api}/v2/voices?page_size={VOICES_MAX}");
+    let (answer, owner) = request_with_key(file, |_| url, MCP_MESSAGE_MAX_BYTES, loopback, None, order.map(|keys| (api, keys))).await?;
+    Ok((voices_of(answer.status, &answer.body)?, owner))
+}
+
+/// Kept only in memory for a talk part and its summary requests, or the last voice list.
 /// Never persist a reusable credential or treat its position in the list as identity.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TalkKey([u8; 32]);
@@ -501,7 +544,7 @@ async fn request_with_key(
     max_bytes: usize,
     loopback: bool,
     account: Option<TalkKey>,
-    speech_api: Option<&str>,
+    speech: Option<(&str, &mut Vec<TalkKey>)>,
 ) -> Result<(mcp_http::HttpAnswer, TalkKey), EngineError> {
     let (api_key, agent_id) = read_voice_file(file).await?;
     let original = Secret::new(api_key);
@@ -509,6 +552,11 @@ async fn request_with_key(
     if let Some(owner) = account {
         keys.retain(|key| TalkKey::of(key) == owner);
     }
+    // Capture the exact candidates used for discovery. A Vault edit can race the HTTP request.
+    let speech_api = speech.map(|(api, order)| {
+        order.extend(keys.iter().map(TalkKey::of));
+        api
+    });
     let url = url(&agent_id);
     let waits = HttpWaits {
         connect: VOICE_START_TIMEOUT,
@@ -982,6 +1030,132 @@ mod tests {
         let result = run(api).await;
         drop(stop);
         Ok((result, server.await??))
+    }
+
+    async fn speech_engine() -> Result<(tempfile::TempDir, Engine), Box<dyn std::error::Error>> {
+        let (dir, paths) = voice_pool().await?;
+        let file = paths.store();
+        let store = tokio::task::spawn_blocking(move || bastion_store::Store::open(&file, crate::engine::now_ms())).await??;
+        let store = std::sync::Arc::new(Mutex::new(store));
+        let mut options = bastion_term::registry::RegistryOptions::new(paths.clone());
+        options.store = Some(store.clone());
+        let engine = Engine::start(crate::engine::EngineOptions {
+            paths,
+            store,
+            registry: bastion_term::registry::Registry::load(options).await?,
+            tools: Err(EngineError::not_found("no tools")),
+            home: dir.path().join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await?;
+        Ok((dir, engine))
+    }
+
+    async fn discover(engine: &Engine) -> Result<(), Box<dyn std::error::Error>> {
+        let speak = Some((400, ""));
+        let list = Some((200, r#"{"voices":[{"voice_id":"sample"}]}"#));
+        let (answer, seen) = voice_replies(vec![speak, Some((403, "")), speak, list], async |api| {
+            engine.set_talk_setup(crate::talk::TalkSetup {
+                api,
+                loopback: true,
+                ..Default::default()
+            });
+            engine.all_voices().await
+        })
+        .await?;
+        assert_eq!(seen, ["second", "second", "primary", "primary"]);
+        assert_eq!(answer?.voices[0].voice_id, "elevenlabs:sample");
+        Ok(())
+    }
+
+    async fn speak_with(
+        engine: &Engine,
+        voice: &'static str,
+        replies: Vec<Option<(u16, &'static str)>>,
+    ) -> Result<(bool, Vec<&'static str>), Box<dyn std::error::Error>> {
+        use crate::voice_providers::{requests::Keys, voice_setup};
+        let engine = engine.clone();
+        let keys = crate::helpers::blocking(move || {
+            let now = engine.voice_providers_now();
+            let setup = voice_setup(voice, &now).ok_or_else(|| EngineError::invalid("missing voice"))?;
+            Keys::for_voice(&engine, &now, &setup)
+        })
+        .await?;
+        let waits = HttpWaits {
+            connect: VOICE_START_TIMEOUT,
+            answer: VOICE_START_TIMEOUT,
+        };
+        voice_replies(replies, async |api| {
+            keys.stream(&format!("{api}/speech"), "xi-api-key", KEY, Vec::new(), waits, true)
+                .await
+                .is_ok()
+        })
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3191_private_voice_prefers_its_listing_account_only_on_its_engine() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = speech_engine().await?;
+        let (_other_dir, other) = speech_engine().await?;
+        discover(&engine).await?;
+        let voice = "elevenlabs:sample";
+        let ok = Some((200, "sound"));
+        assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["primary"]));
+        assert_eq!(speak_with(&engine, "elevenlabs:other", vec![ok]).await?, (true, vec!["second"]));
+        assert_eq!(speak_with(&other, voice, vec![ok]).await?, (true, vec!["second"]));
+        assert_eq!(
+            speak_with(&engine, voice, vec![Some((429, "")), ok]).await?,
+            (true, vec!["primary", "second"])
+        );
+        for refusal in [None, Some((404, "")), Some((500, ""))] {
+            assert_eq!(speak_with(&engine, voice, vec![refusal, ok]).await?, (false, vec!["primary"]));
+        }
+        // A failed refresh does not replace a validated list. A successful empty list does.
+        for (body, expected) in [("bad JSON", "primary"), (r#"{"voices":[]}"#, "second")] {
+            let (response, seen) = voice_replies(vec![Some((400, "")), Some((200, body))], async |api| {
+                engine.set_talk_setup(crate::talk::TalkSetup {
+                    api,
+                    loopback: true,
+                    ..Default::default()
+                });
+                engine.speech_voices().await
+            })
+            .await?;
+            assert_eq!(seen, ["second", "second"]);
+            assert_eq!(response.is_ok(), expected == "second");
+            assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec![expected]));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3191_new_priority_or_key_supersedes_the_private_voice_preference() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = speech_engine().await?;
+        let voice = "elevenlabs:sample";
+        let ok = Some((200, "sound"));
+        let file = engine.paths().vault_file();
+        let mut vault: Value = serde_json::from_slice(&tokio::fs::read(&file).await?)?;
+        let backup = json!({"key_id":"third", "name":"Third", "value":bastion_protocol::ids::new_id(), "set_ms":1});
+        vault["pools"][0]["backups"].as_array_mut().ok_or("missing backups")?.push(backup);
+        vault["pools"][0]["order"] = json!(["second", "primary", "third"]);
+        tokio::fs::write(&file, serde_json::to_vec(&vault)?).await?;
+        discover(&engine).await?;
+        let refused = Some((401, ""));
+        assert_eq!(
+            speak_with(&engine, voice, vec![refused, refused, ok]).await?,
+            (true, vec!["primary", "second", "other"])
+        );
+        vault["pools"][0]["order"] = json!(["third", "second", "primary"]);
+        tokio::fs::write(&file, serde_json::to_vec(&vault)?).await?;
+        assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["other"]));
+        vault["pools"][0]["order"] = json!(["second", "primary", "third"]);
+        vault["pools"][0]["backups"][0]["value"] = json!(bastion_protocol::ids::new_id());
+        tokio::fs::write(&file, serde_json::to_vec(&vault)?).await?;
+        assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["other"]));
+        tokio::fs::remove_file(&file).await?;
+        assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["primary"]));
+        Ok(())
     }
 
     #[tokio::test]

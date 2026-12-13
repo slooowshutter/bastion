@@ -32,7 +32,14 @@ impl Keys {
             VoiceSetup::ElevenLabs { .. } => ELEVENLABS_ID,
             VoiceSetup::OpenRouter { .. } => OPENROUTER_ID,
         };
-        Self::for_provider(engine, now, id)
+        let mut keys = Self::for_provider(engine, now, id)?;
+        if let VoiceSetup::ElevenLabs { voice, .. } = voice
+            && let Some(entries) = Arc::get_mut(&mut keys.0)
+            && let Some(list) = crate::helpers::lock(&engine.inner.speech_voices).as_ref()
+        {
+            list.prioritize(voice, entries);
+        }
+        Ok(keys)
     }
 
     pub(crate) fn is_single(&self) -> bool {
