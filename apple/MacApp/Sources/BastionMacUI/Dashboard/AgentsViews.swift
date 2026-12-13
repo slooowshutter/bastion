@@ -637,6 +637,7 @@ struct AgentsTools: View {
             } else {
                 Text("No verified tool history is loaded.").font(look.ui(12.5)).foregroundStyle(look.muted)
             }
+            AgentsToolAccess(model: model, link: link, agent: front)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.tools)

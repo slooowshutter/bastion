@@ -373,6 +373,8 @@ final class AgentsLink: ObservableObject {
     private var pinnedChat: ShownChat?
     /// Also used by At work when the Agents page is already visible.
     @Published var runToReveal: ShownChat?
+    /// Dropping and returning to the same selection must invalidate a pending access report.
+    private(set) var accessVisit = UUID()
     private(set) var projectID: AgentsProject.ID?
     /// The owner put `pinned` in front: kept while its chat is gone for a moment.
     private var pinnedByOwner = false
@@ -429,6 +431,7 @@ final class AgentsLink: ObservableObject {
 
     func focus(_ id: AgentsProject.ID?) {
         guard id != projectID else { return }
+        accessVisit = UUID()
         objectWillChange.send()
         projectID = id
         pinnedByOwner = false
@@ -493,9 +496,14 @@ final class AgentsLink: ObservableObject {
         return true
     }
 
+    func isPinned(_ address: ShownChat) -> Bool {
+        pinned == address.chatID && pinnedChat == address
+    }
+
     /// Puts an agent in front, the one in front too: its request waits its delay again (a double click that put it
     /// there, and scrolled to it, answers nothing).
     func pin(_ id: String) {
+        accessVisit = UUID()
         pinned = id
         pinnedChat = nil
         pinnedByOwner = true
@@ -537,6 +545,7 @@ final class AgentsLink: ObservableObject {
 
     /// The page left the screen: nothing is in front until it comes back, and its request waits its delay again.
     func disappeared() {
+        accessVisit = UUID()
         front = nil
         arming.disappeared()
     }

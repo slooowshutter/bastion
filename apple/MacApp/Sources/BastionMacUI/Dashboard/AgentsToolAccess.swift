@@ -1,0 +1,211 @@
+import BastionKit
+import SwiftUI
+
+/// Access belongs to this selection on this Mac. A tool history is neither
+/// required to read the profile nor sufficient to identify the chat.
+struct AgentsAccessTarget: Equatable {
+    let identity: DashboardAgentTarget
+    let filter: AgentsProject.ID?
+    let visit: UUID
+    let app: Int
+    let forward: Int
+
+    @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) {
+        guard model.page == .agents, let identity = model.destination(for: agent), link.isPinned(identity.shown),
+              identity.connection != nil, let chat = link.chat, ObjectIdentifier(chat) == identity.controller,
+              link.projectID == nil || link.projectID == identity.project,
+              chat.isReady(agent.hostID), !chat.isBehind(ofChat: agent.id, onHost: agent.hostID) else { return nil }
+        if let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID), !identity.matches(held.chat) { return nil }
+        self.identity = identity
+        filter = link.projectID
+        visit = link.accessVisit
+        app = model.appGeneration
+        forward = model.forward
+    }
+
+    /// Check both live stores and the currently drawn selection after every suspension.
+    @MainActor func current(in model: DashboardModel, link: AgentsLink) -> Connection? {
+        let address = identity.shown
+        guard let owner = model.owner, let dashboard = owner.dashboard,
+              dashboard.isInFront || dashboard.isInHome, link.arming.onScreen,
+              !model.needsYou.windowHidden, owner.window?.attachedSheet == nil, !PageCover.isCovered(dashboard.view),
+              let chat = owner.chat, chat === link.chat, chat.movedReason(of: address) == nil,
+              let connection = chat.connection(address.hostID), ObjectIdentifier(connection) == identity.connection,
+              model.agentDestinations()[address.chatID] == identity,
+              DashboardAgentTarget.targets(chat.hosts(), chat: chat, fixture: model.isFixture)[address.chatID] == identity
+        else { return nil }
+        for state in [model.state, model.read()] {
+            let matches = state.all.filter { $0.id == address.chatID }
+            guard matches.count == 1, let agent = matches.first, Self(agent, in: model, link: link) == self,
+                  AgentsData.lead(of: agent.id, in: state)?.project?.id == identity.project else { return nil }
+        }
+        return connection
+    }
+}
+
+struct AgentsToolAccess: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var link: AgentsLink
+    let agent: DashboardAgent
+
+    private struct Preparation: Equatable {
+        let target: AgentsAccessTarget?
+        let revision: UUID
+    }
+
+    private struct Display {
+        let target: AgentsAccessTarget
+        let connection: Connection
+        let generation: Int
+    }
+
+    @State private var revision = UUID()
+    @State private var displayed: Display?
+    @State private var request: UUID?
+    @State private var result: ChatToolAccess?
+    @State private var failure: String?
+    @State private var visible = false
+
+    var body: some View {
+        let target = AgentsAccessTarget(agent, in: model, link: link)
+        let ready = displayed?.target == target ? displayed : nil
+        let look = model.look
+        VStack(alignment: .leading, spacing: DashboardAgentsMetrics.toolGap) {
+            DashboardFlow(spacing: DashboardAgentsMetrics.toolGap) {
+                DashboardSmallButton(title: result == nil ? "Check tool access" : "Refresh tool access", look: look) {
+                    guard visible, request == nil, let ready, ready.target.current(in: model, link: link) === ready.connection else { return }
+                    link.pageMoved()
+                    result = nil
+                    failure = nil
+                    request = UUID()
+                }
+                .opacity(ready == nil || request != nil ? 0.5 : 1)
+                .disabled(ready == nil || request != nil)
+                .accessibilityIdentifier("dashboard.agents.access.check")
+                if request != nil {
+                    Text("Checking…").foregroundStyle(look.muted)
+                } else if ready != nil, result != nil {
+                    DashboardSmallButton(title: "Hide", look: look) {
+                        link.pageMoved()
+                        result = nil
+                    }
+                    .accessibilityLabel("Hide tool access")
+                }
+            }
+            if ready == nil {
+                Text("A connected Mac and a verified chat are required.").foregroundStyle(look.muted)
+            } else if let failure {
+                Text(verbatim: failure).foregroundStyle(look.amber)
+            } else if let result {
+                report(result, look: look)
+            }
+        }
+        .font(look.ui(DashboardMetrics.bodyFont))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dashboard.agents.access")
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            clear()
+        }
+        .onReceive(model.$agentTargets) { targets in
+            // A disconnect and a reconnect can arrive in one SwiftUI update.
+            if let displayed, targets[agent.id] != displayed.target.identity {
+                clear()
+                revision = UUID()
+            }
+        }
+        .task(id: Preparation(target: target, revision: revision)) {
+            // This only reads a local connection property. The button starts the host request.
+            clear()
+            guard let target, let connection = link.chat?.connection(agent.hostID),
+                  ObjectIdentifier(connection) == target.identity.connection,
+                  let generation = await connection.chatActionGeneration, !Task.isCancelled,
+                  target == AgentsAccessTarget(agent, in: model, link: link) else { return }
+            displayed = Display(target: target, connection: connection, generation: generation)
+        }
+        .task(id: request) {
+            guard let request, let ready else { return }
+            await read(request, from: ready)
+        }
+    }
+
+    private func clear() {
+        request = nil
+        displayed = nil
+        result = nil
+        failure = nil
+    }
+
+    private func read(_ ticket: UUID, from source: Display) async {
+        defer {
+            if request == ticket {
+                request = nil
+                link.pageMoved()
+            }
+        }
+        @MainActor func current() async -> Bool {
+            let generation = await source.connection.chatActionGeneration
+            guard !Task.isCancelled, visible, ticket == request,
+                  source.target.current(in: model, link: link) === source.connection else { return false }
+            guard generation == source.generation else {
+                if let generation {
+                    displayed = Display(target: source.target, connection: source.connection, generation: generation)
+                    failure = "The Mac reconnected. Check tool access again."
+                } else {
+                    clear()
+                }
+                return false
+            }
+            return true
+        }
+        guard await current() else { return }
+        let outcome: Result<ChatToolAccess, any Error>
+        do {
+            outcome = .success(try await ChatToolAccess.read(chatID: source.target.identity.shown.chatID,
+                                                              on: source.connection, generation: source.generation))
+        } catch {
+            outcome = .failure(error)
+        }
+        guard await current() else { return }
+        switch outcome {
+        case .success(let status): result = status
+        case .failure(let error):
+            failure = error is CommandError
+                ? "The Mac couldn’t verify tool access for this chat."
+                : "No reply from this Mac. Check the connection and try again."
+        }
+    }
+
+    private func report(_ access: ChatToolAccess, look: DashboardLook) -> some View {
+        VStack(alignment: .leading, spacing: DashboardAgentsMetrics.toolGap) {
+            Text(verbatim: "Reported by \(agent.project?.machine ?? "the connected Mac")")
+                .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
+            Text(verbatim: access.summary)
+                .foregroundStyle(access.incomplete ? look.amber : look.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("dashboard.agents.access.summary")
+            if !access.rows.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: DashboardAgentsMetrics.toolGap) {
+                        ForEach(access.rows) { row in
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(verbatim: row.name).foregroundStyle(look.strong)
+                                Text(verbatim: "\(row.source) · \(row.status)")
+                                    .font(look.ui(DashboardMetrics.smallFont))
+                                    .foregroundStyle(row.available ? look.body : look.soft)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("\(row.name), \(row.source), \(row.status)")
+                        }
+                    }
+                }
+                .frame(minHeight: DashboardAgentsMetrics.toolTile, maxHeight: DashboardAgentsMetrics.boxMost)
+            }
+        }
+        .padding(DashboardAgentsMetrics.cardPadding)
+        .dashboardCard(look)
+    }
+}
