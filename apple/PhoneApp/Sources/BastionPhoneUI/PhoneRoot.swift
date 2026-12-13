@@ -898,7 +898,8 @@ struct PhoneLiveRoot: View {
                             PhoneHomeScreen(
                                 values: PhoneHomeValues.of(
                                     rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
-                                    projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts),
+                                    projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
+                                    attention: PhoneHomeNeedsChat.live(rows, model: model)),
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
                                     openAgent: { row, chatID in
@@ -906,6 +907,7 @@ struct PhoneLiveRoot: View {
                                         openRow(row, chatID: chatID)
                                         return true
                                     },
+                                    current: { [model] in $0.current(model) },
                                     openMachines: { showing = .machines },
                                     ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) },
                                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },

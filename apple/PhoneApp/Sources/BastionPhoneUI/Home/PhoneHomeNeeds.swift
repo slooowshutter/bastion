@@ -27,9 +27,10 @@ struct PhoneHomeNeeds: Equatable, Sendable {
     let items: [Item]
     let total: Int
     let stale: Bool
-    var more: Int { total - items.count }
+    private let represented: Int
+    var more: Int { total - items.count - represented }
 
-    init(_ needs: NeedsYouValues, machines: [PhoneMachineRow]) {
+    init(_ needs: NeedsYouValues, machines: [PhoneMachineRow], attention: [PhoneHomeNeedsChat] = []) {
         total = needs.count + needs.tests.count + needs.setups.count
         stale = needs.stale || machines.contains { $0.link != .connected }
         let many = needs.manyMachines || machines.count > 1
@@ -44,11 +45,22 @@ struct PhoneHomeNeeds: Equatable, Sendable {
             let place = chief.place(manyMachines: many)
             rows.append(Item(kind: .chief, key: chief.id, title: chief.title, detail: place.isEmpty ? chief.machine.name : place))
         }
-        for ask in needs.asks.prefix(Self.limit - rows.count) {
+        // A direct row represents one stopped chat. Other waits in the same
+        // workspace remain in the full list and count towards “more”.
+        let direct = Set(attention.filter { $0.status != .failed }.map(\.id))
+        var covered = Set<PhoneGitKey>()
+        for ask in needs.asks {
+            let key = PhoneGitKey(recordID: ask.recordID, workspaceID: ask.workspaceID)
+            if direct.contains(key) {
+                covered.insert(key)
+                continue
+            }
+            guard rows.count < Self.limit else { continue }
             rows.append(Item(
                 kind: .stopped, key: ask.id, title: ask.chat.isEmpty ? ask.line : ask.chat,
                 detail: context(ask.workspace, ask.machine, ask.chat.isEmpty ? "" : ask.line)))
         }
+        represented = covered.count
         for test in needs.tests.prefix(Self.limit - rows.count) {
             rows.append(Item(kind: .test, key: test.id, title: test.title, detail: context(test.workspace, test.machine)))
         }

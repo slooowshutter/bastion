@@ -33,6 +33,7 @@ struct PhoneHomeValues: Equatable, Sendable {
     /// The drawer badge counts only urgent items.
     var needsYou: Int
     var waiting: PhoneHomeNeeds?
+    var attention: [PhoneHomeNeedsChat] = []
     /// The Dashboard also shows work in review, without counting it as ready.
     var shipping: [PhoneDrawerRow]
     var ship: [PhoneDrawerRow] { shipping.filter(canShip) }
@@ -77,10 +78,11 @@ struct PhoneHomeValues: Equatable, Sendable {
     }
 
     static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false,
-                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil) -> PhoneHomeValues {
+                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil, attention: [PhoneHomeNeedsChat] = []) -> PhoneHomeValues {
         var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
         values.projects = projects
-        values.waiting = PhoneHomeNeeds(needsYou, machines: machines)
+        values.attention = attention
+        values.waiting = PhoneHomeNeeds(needsYou, machines: machines, attention: attention)
         values.syncedRecordIDs = hosts.map { hosts in
             Set(hosts.filter { PhoneMachineRow.link(of: $0) == .connected && !$0.catchingUp }.map(\.id))
         }
@@ -94,6 +96,7 @@ struct PhoneHomeActions {
     var openNeedsYou: @MainActor () -> Void = {}
     var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
+    var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
@@ -149,8 +152,13 @@ struct PhoneHomeScreen: View {
                         .foregroundStyle(C.soft)
                         .padding(.top, 6)
                     talk
+                    if !values.attention.isEmpty {
+                        PhoneHomeNeedsChats(cards: values.attention) { card in
+                            shown && actions.current(card) && actions.openAgent(card.row, card.chatID)
+                        }
+                    }
                     if let waiting = values.waiting {
-                        if !waiting.items.isEmpty { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
+                        if waiting.total > 0 { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
                     } else if values.needsYou > 0 { needs }
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
                     if let source = actions.usageSource {

@@ -349,6 +349,9 @@ public final class PhoneModel {
     /// on screen. Kept after `unwatchChat`, for the run, until the `host`
     /// stream of its record, current, no longer lists the chat.
     public private(set) var chatFacts: [String: PhoneChatFacts] = [:]
+    /// Two Macs may report the same chat ID. Only a turn seen on this record
+    /// can put a failed chat on its Dashboard.
+    private(set) var dashboardFailures: [PhoneChatRef: PhoneWorkspaceRead] = [:]
 
     /// The answers of approvals that are on their way (card A716,
     /// CONTRACTS-7.md 9.1 and 10), by chat and request. `answer` sets one at
@@ -696,6 +699,7 @@ extension PhoneModel {
     /// Ends the link of a record: its queue is finished at once, its readers
     /// end, and its connection stops.
     private func drop(_ recordID: String) {
+        dashboardFailures = dashboardFailures.filter { $0.key.recordID != recordID }
         guard let link = links.removeValue(forKey: recordID) else { return }
         link.queue.finish()
         for reader in link.readers { reader.cancel() }
@@ -1085,6 +1089,14 @@ extension PhoneModel {
     /// of other records stay: their own streams say when they are gone.
     private func forgetGone(of recordID: String, listed: [BNChat]) {
         let known = Set(listed.map(\.chatID))
+        if !dashboardFailures.isEmpty {
+            dashboardFailures = dashboardFailures.filter { key, failure in
+                key.recordID != recordID || listed.contains {
+                    $0.chatID == key.chatID && $0.workspaceID == failure.workspaceID &&
+                        $0.createdMs == failure.createdMs && $0.lastSeq <= failure.lastSeq
+                }
+            }
+        }
         let gone = chatRecords.filter { $0.value == recordID && !known.contains($0.key) }.map(\.key)
         for chatID in gone {
             chatRecords[chatID] = nil
@@ -1192,6 +1204,22 @@ extension PhoneModel {
     /// more than the event itself: a text delta costs nothing that grows
     /// with the chat.
     private func chatApplied(_ chat: ChatModel, _ event: BNAgentEvent, stored: Bool) {
+        if stored, let recordID = chatRecordID {
+            let key = PhoneChatRef(recordID: recordID, chatID: chat.chatID)
+            switch event.body {
+            case .turnCompleted(let turn) where turn.status == .failed:
+                var latest = chat.state.chat
+                latest.lastSeq = chat.state.lastSeq
+                dashboardFailures[key] = PhoneWorkspaceRead(latest)
+            case .turnCompleted, .turnStarted:
+                dashboardFailures[key] = nil
+            case .sessionExited where event.seq > 0 && dashboardFailures[key]?.lastSeq == event.seq - 1:
+                var latest = chat.state.chat
+                latest.lastSeq = chat.state.lastSeq
+                dashboardFailures[key] = PhoneWorkspaceRead(latest)
+            default: break
+            }
+        }
         switch event.body {
         case .turnCompleted(let completed)? where stored:
             updateFacts(of: chat) { facts, _ in facts.lastTurnFailed = completed.status == .failed }
