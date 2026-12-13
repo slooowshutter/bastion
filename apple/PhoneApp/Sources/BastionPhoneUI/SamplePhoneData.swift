@@ -270,6 +270,8 @@ struct PhoneChatTab: Identifiable, Sendable, Equatable {
     var title: String
     var state: PhoneAgentState
     var selected: Bool
+    var activity: Date?
+    var preview: String?
 }
 
 enum PhoneChatSample {

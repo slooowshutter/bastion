@@ -77,6 +77,10 @@ extension PhoneRoot {
             talksNote: IdeasScreen.note(list: ideas.talksList, hostReady: ready, hostName: ideas.hostName),
             stale: !ready && (ideas.list == .loaded || ideas.talksList == .loaded))
         ideas.x.fill(&values, now: now)
+        if first?.state != .ready || first?.catchingUp == true || values.hostMuted || values.stale {
+            values.bookmarks = nil
+            values.ideaBuildVersion = nil
+        }
         values.askRetries = ideas.x.retries
         return values
     }
@@ -137,6 +141,7 @@ extension PhoneRoot {
             compose: compose,
             loadPhoto: loadPhoto, openPost: openPost, openAsk: openAsk)
         ideas.x.fill(&actions)
+        actions.canBuildIdea = { [ideas] target, request in ideas.canBuildIdea(target, request: request) }
         let x = ideas.x
         let owner = x.hostVersion
         actions.retryDraft = { id in owner == x.hostVersion ? x.retryDraft(id) : nil }

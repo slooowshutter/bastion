@@ -10,8 +10,9 @@ struct PhoneUsageSheet: View {
     let source: @MainActor (String) -> PhoneUsageSource?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var selectedID: String?
+    @State var selectedID: String? = nil
     @State private var period = PhoneUsagePeriod.today
+    @State private var choice = PhoneAccountWindow.five
     @State private var refresh: UUID?
     @State private var loader = PhoneUsageLoader()
 
@@ -54,10 +55,11 @@ struct PhoneUsageSheet: View {
                     if machines.isEmpty {
                         message("Pair a Mac to see its usage.")
                     } else {
-                        machineMenu(machine)
+                        Self.machineMenu(machine, in: machines) { selectedID = $0 }
+                            .accessibilityIdentifier("usage.machine")
                         if let request {
-                            if let report = loader.report, loader.request == request {
-                                content(report)
+                            if let host, let report = loader.report, loader.request == request {
+                                content(report, host: host)
                             } else {
                                 ProgressView("Loading usage…")
                                     .frame(maxWidth: .infinity)
@@ -87,11 +89,13 @@ struct PhoneUsageSheet: View {
         .accessibilityIdentifier("sheet.usage")
     }
 
-    private func machineMenu(_ machine: PhoneMachineRow?) -> some View {
+    static func machineMenu(
+        _ machine: PhoneMachineRow?, in machines: [PhoneMachineRow], select: @escaping @MainActor (String) -> Void
+    ) -> some View {
         Menu {
             ForEach(machines) { row in
                 Button {
-                    selectedID = row.id
+                    select(row.id)
                 } label: {
                     let detail = [row.machine.name, row.address, row.stateWord].filter { !$0.isEmpty }.joined(separator: " · ")
                     if row.id == machine?.id {
@@ -117,17 +121,22 @@ struct PhoneUsageSheet: View {
         .menuStyle(.button)
         .accessibilityLabel("Machine")
         .accessibilityValue(machine?.spoken ?? "Choose a Mac")
-        .accessibilityIdentifier("usage.machine")
     }
 
-    @ViewBuilder private func content(_ report: PhoneUsageReport) -> some View {
+    @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource) -> some View {
         title("Account limits")
         if let error = report.limitsError { message("Couldn’t load limits. " + error) }
         if report.limitsCut { message("Limit history is incomplete. More recent samples may be missing.") }
         if report.limits.isEmpty && report.limitsError == nil && !report.limitsCut {
             message("No account limits reported in the past week.")
         }
-        ForEach(report.limits) { limit in limitCard(limit) }
+        if !report.limits.isEmpty {
+            PhoneAccountWindows(
+                accounts: PhoneHomeUsageAccount.rows(report, organizations: host.organizations),
+                host: host, scope: "usage.accounts", choice: $choice)
+                .padding(M.cardInside)
+                .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
+        }
 
         title("Tokens by workspace")
         HStack(spacing: 0) {
@@ -174,33 +183,6 @@ struct PhoneUsageSheet: View {
         }
         .padding(.horizontal, M.cardInside)
         .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
-    }
-
-    private func limitCard(_ limit: PhoneUsageReport.Limit) -> some View {
-        VStack(alignment: .leading, spacing: H.gap) {
-            Text(verbatim: limit.id.title).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
-            HStack(spacing: H.gap) {
-                Text(verbatim: limit.id.name.isEmpty ? "Unknown window" : UsageBoard.windowTitle(limit.id.name))
-                Spacer(minLength: 0)
-                if let percent = limit.percent {
-                    Text("\(percent.formatted())% used").monospacedDigit()
-                } else {
-                    Text(limit.expired ? "Awaiting update" : "Not reported")
-                }
-            }
-            .phoneFont(H.rowSize)
-            .foregroundStyle(C.body)
-            if let percent = limit.percent {
-                ProgressView(value: min(percent, 100), total: 100).tint(C.accent).accessibilityHidden(true)
-            }
-            if let date = limit.reset {
-                let time = date.formatted(date: .abbreviated, time: .shortened)
-                Text(limit.expired ? "Reset \(time)" : "Resets \(time)").phoneFont(H.detailSize).foregroundStyle(C.soft)
-            }
-        }
-        .padding(M.cardInside)
-        .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
-        .accessibilityElement(children: .combine)
     }
 
     private func title(_ text: String) -> some View {

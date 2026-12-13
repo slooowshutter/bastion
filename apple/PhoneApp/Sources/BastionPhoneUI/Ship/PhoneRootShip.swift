@@ -18,7 +18,9 @@ extension PhoneRoot {
             workspace: workspace(space, on: host, chats: chats, facts: model.chatFacts, now: now, progress: host.work.progress[key.workspaceID]),
             projectID: space.projectID, base: base.isEmpty ? "main" : base, git: git?.state, gitEnded: git?.ended,
             gitHub: hasGitHub(project, in: host.work), connected: host.state == .ready,
-            chatTitles: chats.sorted { $0.createdMs > $1.createdMs }.map(\.title))
+            chatTitles: chats.sorted { $0.createdMs > $1.createdMs }.map(\.title),
+            watchingBranch: model.gitWatchers[key] != nil && model.connection(ofRecord: key.recordID) != nil
+                && PhoneChangesEntry.available(key, on: model.hosts))
     }
 
     /// CONTRACTS-6.md 5.1: a git project with a GitHub origin, whose organization has a GitHub login.

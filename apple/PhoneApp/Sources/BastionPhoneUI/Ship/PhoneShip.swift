@@ -21,6 +21,8 @@ struct PhoneShipValues: Equatable, Sendable {
     var connected = true
     /// The titles of the workspace's chats, newest first, for the title and the body of a new PR (5.3).
     var chatTitles: [String] = []
+    /// A closed sheet leaves its Git state cached. Only a live watch can describe the current branch.
+    var watchingBranch = true
 }
 
 /// What the Ship sheet does. Each throws a `PhoneCreateError` with the host's words.

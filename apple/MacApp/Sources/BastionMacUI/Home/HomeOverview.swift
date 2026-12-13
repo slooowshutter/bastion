@@ -140,8 +140,8 @@ enum HomeOverviewMetrics {
     /// A meter shows at least 2% of its bar, so an empty window still shows where it starts.
     static let barLeast: CGFloat = 2
     static let barAlpha: Double = 0.85
-    static let meterOrangeFrom = 60
-    static let meterRedFrom = 80
+    static let meterOrangeFrom = UsageMeterThresholds.orangeFrom
+    static let meterRedFrom = UsageMeterThresholds.redFrom
 
     /// A hover wash comes in 0.1 s.
     static let hoverTime: Double = 0.1

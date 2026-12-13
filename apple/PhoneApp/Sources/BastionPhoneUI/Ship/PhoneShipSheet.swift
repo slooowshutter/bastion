@@ -220,10 +220,12 @@ struct PhoneShipSheet: View {
             note("Pull requests need a GitHub origin for this project, and a GitHub login for its organization. Add them on your Mac, in the project's settings.")
                 .accessibilityIdentifier("ship.noGitHub")
         } else {
+            let track = reading || busy || readFailure != nil ? nil : PhoneShipTrack(values, details: shown, method: method)
+            if let track { PhoneShipTrackView(track: track) }
             if step == .merged, let pullRequest { mergedBanner(pullRequest) }
-            if hasStatusRows { statusCard }
-            if case .nothingYet = step, git != nil {
-                note("No commits to propose yet. Once the agent commits on this branch, Create pull request appears here.")
+            statusCard(changes: track?.changes)
+            if let next = track?.next {
+                note(next).accessibilityIdentifier("ship.next")
             }
             if !values.connected {
                 note("Waiting for \(PhoneCreateError.hostName(values.workspace.machine.name)) to connect.")
@@ -237,7 +239,7 @@ struct PhoneShipSheet: View {
         }
     }
 
-    /// Eyebrow (workspace + diff counts), full PR title in hero size, state pill + branch direction pill.
+    /// Eyebrow (workspace and PR number), full PR title, state and branch direction.
     private var hero: some View {
         let prTitle = (shown?.title.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         return VStack(alignment: .leading, spacing: 10) {
@@ -253,13 +255,6 @@ struct PhoneShipSheet: View {
                         .foregroundStyle(C.faint)
                 }
                 Spacer(minLength: 0)
-                if values.workspace.added > 0 || values.workspace.removed > 0 {
-                    HStack(spacing: 5) {
-                        Text("+\(PhoneFormat.count(values.workspace.added))").foregroundStyle(S.pine)
-                        Text("−\(PhoneFormat.count(values.workspace.removed))").foregroundStyle(C.del)
-                    }
-                    .phoneFont(S.branchSize, .medium, mono: true)
-                }
             }
             Text(verbatim: prTitle ?? values.workspace.name)
                 .phoneFont(S.heroSize, .bold)
@@ -363,27 +358,41 @@ struct PhoneShipSheet: View {
 
     // MARK: Status card (Reviews, collapsible Checks, branch state)
 
-    private var hasStatusRows: Bool {
-        if let pullRequest, PhoneShip.isOpen(pullRequest) || pullRequest.state == .closed {
-            if PhoneShip.checksSummary(pullRequest) != nil || PhoneShip.reviewWord(pullRequest.reviewDecision) != nil || pullRequest.conflicts {
-                return true
+    @ViewBuilder private func statusCard(changes: PhoneShipTrack.Changes?) -> some View {
+        let rows = statusItems
+        if changes != nil || !rows.isEmpty {
+            VStack(spacing: 0) {
+                if let changes { changesRow(changes) }
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+                    if changes != nil || index > 0 { hairline }
+                    item
+                }
             }
+            .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
+            .padding(.top, S.side)
         }
-        guard let git else { return false }
-        return (pullRequest == nil && step != .merged) || git.uncommitted > 0 || (git.unpushed > 0 && step != .merged) || (git.behind > 0 && step != .merged)
     }
 
-    private var statusCard: some View {
-        let rows = statusItems
-        return VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                if index > 0 { hairline }
-                item
-            }
+    private func changesRow(_ changes: PhoneShipTrack.Changes) -> some View {
+        let counts = HStack(spacing: S.gap / 2) {
+            Text("+\(PhoneFormat.count(changes.added))").foregroundStyle(S.pine)
+            Text("−\(PhoneFormat.count(changes.removed))").foregroundStyle(C.del)
         }
-        .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
-        .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
-        .padding(.top, 16)
+        .phoneFont(S.detailSize, .medium, mono: true)
+        .monospacedDigit()
+        return ViewThatFits(in: .horizontal) {
+            row(icon: "doc.badge.plus", iconColor: C.soft, title: "Changes") { counts }
+            VStack(alignment: .leading, spacing: S.gap / 2) {
+                Text("Changes").phoneFont(S.rowSize, .medium).foregroundStyle(C.text)
+                counts
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(S.gap)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: changes.spoken))
+        .accessibilityIdentifier("ship.changes")
     }
 
     private var statusItems: [AnyView] {

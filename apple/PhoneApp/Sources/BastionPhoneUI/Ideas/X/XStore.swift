@@ -56,7 +56,16 @@ final class XStore {
     /// Why the last page of older posts did not come.
     private(set) var moreFailure: String?
     /// The account of X on the host, as the last answer gave it.
-    private(set) var account: BNXAccount?
+    private(set) var account: BNXAccount? {
+        didSet {
+            if oldValue?.userID != account?.userID || oldValue?.username != account?.username
+                || oldValue?.signedIn != account?.signedIn || oldValue?.clientIDSet != account?.clientIDSet {
+                buildVersion += 1
+            }
+        }
+    }
+    private(set) var buildVersion = 0
+    private(set) var reportsAccount = false
     private(set) var list: IdeasListState = .notLoaded
     private(set) var syncing = false
     /// Why the last `sync_x` was refused, when it was.
@@ -146,6 +155,8 @@ final class XStore {
     /// A new connection may be a newer host: it is asked again.
     func connected() {
         olderHost = false
+        reportsAccount = false
+        buildVersion += 1
     }
 
     /// The first paired Mac owns the entire list, including its cursor and
@@ -233,6 +244,8 @@ final class XStore {
 
     private func resetPosts(to next: XPostFilter) {
         listVersion += 1
+        buildVersion += 1
+        reportsAccount = false
         listing = false
         loadingMore = false
         filter = next
@@ -294,6 +307,7 @@ final class XStore {
     /// of the newest posts, and the older pages read before stay (a post
     /// may be on screen). Later pages can fill a gap above those older posts.
     private func take(_ page: BNXPosts, after seq: Int64?) {
+        if seq == nil { reportsAccount = page.hasAccount }
         let read = page.posts.compactMap(PhoneXPost.init)
         if read.count < page.posts.count {
             ideasLog.error("\(page.posts.count - read.count, privacy: .public) posts of X do not read as posts")
@@ -344,6 +358,7 @@ final class XStore {
             switch result.result {
             case .xSync(let sync)?:
                 syncFailure = nil
+                reportsAccount = sync.hasAccount
                 if sync.hasAccount { account = sync.account }
                 if sync.newPosts > 0 { await refreshPosts() }
             case .error(let error)?:

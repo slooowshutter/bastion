@@ -55,6 +55,7 @@ struct ChatScreen: View {
     /// The pull request of the workspace, in the Chats sheet: a host's chat only.
     var ship: PhoneShipEntry? = nil
     var changes: PhoneChangesEntry? = nil
+    var counts: PhoneShipTrack.Changes? = nil
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
 
@@ -75,6 +76,7 @@ struct ChatScreen: View {
     @State private var height: CGFloat = 0
 
     var body: some View {
+        let dock = live.flatMap(PhoneApprovalDock.init)
         VStack(spacing: 0) {
             head
             if let row = live?.values.hostRow {
@@ -84,7 +86,7 @@ struct ChatScreen: View {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             if live.map({ PhoneChatStarter.shows($0.values) }) != true {
-                ChatList(blocks: blocks, live: live, openSteps: openSteps)
+                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                     .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
@@ -93,7 +95,14 @@ struct ChatScreen: View {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
-            if let values = live?.values, let bar = ship?.bar, let info = bar(values), let shipRoute {
+            if let dock {
+                dock
+                    .id(dock.key)
+                    .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, PhoneTheme.Composer.side)
+                    .padding(.bottom, PhoneTheme.Composer.bottom)
+            } else if let values = live?.values, let bar = ship?.bar, let info = bar(values), let shipRoute {
                 PhoneShipBar(info: info) { sheet in
                     guard let current = bar(values), current.target == info.target,
                         current.stage == info.stage, current.number == info.number else { return }
@@ -165,7 +174,8 @@ struct ChatScreen: View {
         }
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
-            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes)
+            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes,
+            projectID: live?.values.projectID, counts: counts)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -271,7 +281,8 @@ extension ChatScreen {
     /// `editing` a draft of the strip in the field, for a picture.
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
-        editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil
+        editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
+        counts: PhoneShipTrack.Changes? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -279,6 +290,7 @@ extension ChatScreen {
         self.stage = stage
         self.ship = ship
         self.changes = changes
+        self.counts = counts
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -672,6 +684,7 @@ extension ChatScreen {
 private struct ChatList: View {
     var blocks: [PhoneChatEntry]
     var live: ChatLive?
+    var dockedID: String?
     var openSteps: Set<String> = []
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
@@ -744,15 +757,20 @@ private struct ChatList: View {
             OlderRow(values: live.values, actions: live.actions)
         }
         let activity = working
+        let waiting = live.map { PhoneApprovalDock.locked($0.values) } ?? false
         if blocks.isEmpty, let activity { PhoneWorkingLine(label: activity) }
         ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
             VStack(alignment: .leading, spacing: K.blockGap) {
-                BlockRow(
-                    id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
-                    answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
-                    attachmentNames: live?.values.attachmentNames[entry.id] ?? []
-                )
-                .equatable()
+                if entry.id == dockedID {
+                    PhoneApprovalDock.marker
+                } else {
+                    BlockRow(
+                        id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: waiting,
+                        answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
+                        attachmentNames: live?.values.attachmentNames[entry.id] ?? []
+                    )
+                    .equatable()
+                }
                 if index == blocks.indices.last, let activity { PhoneWorkingLine(label: activity) }
             }
             .padding(.top, gap(before: index))
@@ -1151,6 +1169,7 @@ private struct Composer: View {
     /// height of the screen, of which it takes a share at most.
     var strip: [ChiefStripRow] = []
     var stripNow: @Sendable () -> Date = { Date() }
+    @Environment(\.chiefStripClock) private var stripClock
     var height: CGFloat = 0
 
     init(
@@ -1319,8 +1338,11 @@ private struct Composer: View {
             }
             if !strip.isEmpty {
                 ChiefStripView(
-                    rows: strip, editing: editing?.actionID, states: composer.stripStates(strip), now: stripNow, height: height,
-                    tap: { tap($0, $1) })
+                    rows: strip, editing: editing?.actionID, states: composer.stripStates(strip),
+                    now: { [stripClock, stripNow] in stripClock?.now() ?? stripNow() },
+                    height: height, tap: { tap($0, $1) })
+                    // The expiry task can keep the same row IDs across a new welcome.
+                    .id(stripClock)
             }
             box
         }

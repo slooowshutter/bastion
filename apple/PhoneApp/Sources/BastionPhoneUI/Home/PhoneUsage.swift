@@ -33,18 +33,25 @@ struct PhoneUsageSource: Sendable {
     var connectionID: ObjectIdentifier?
     var now: Date
     var workspaces: [BNWorkspace] = []
+    var organizations: [BNOrganization] = []
+    var activeClaude: String?
     let limits: @Sendable (PhoneUsageRange) async throws -> BNLimitSamples
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
 
     @MainActor
-    static func live(recordID: String, model: PhoneModel) -> Self? {
+    static func live(recordID: String, model: PhoneModel, home: Bool = false) -> Self? {
         guard let host = model.hosts.first(where: { $0.id == recordID }), PhoneMachineRow.link(of: host) == .connected,
+            !home || !host.catchingUp,
             let connection = model.connection(ofRecord: recordID)
         else { return nil }
+        let current = model.chatRecordID == recordID && !host.catchingUp && !model.chatCatchingUp ? model.chat?.chatID : nil
         return Self(
             connectionID: ObjectIdentifier(connection), now: model.hostNow(of: recordID), workspaces: host.work.workspaces,
+            organizations: host.work.organizations,
+            activeClaude: current.flatMap { activeClaude(in: host.work, chatID: $0) },
             limits: { range in
-                try await connection.limitHistory(fromMs: range.limitsFromMs, toMs: range.toMs)
+                // One bucket gives Home just the last reading per account and window.
+                try await connection.limitHistory(fromMs: range.limitsFromMs, toMs: range.toMs, bucketMs: home ? .max : 0)
             },
             tokens: { range in
                 try await connection.usageQuery(
@@ -128,36 +135,47 @@ struct PhoneUsageReport: Sendable {
 final class PhoneUsageLoader {
     struct Request: Equatable {
         let recordID: String
-        let period: PhoneUsagePeriod
+        /// No token period on Home. It only needs account limits.
+        let period: PhoneUsagePeriod?
         var connectionID: ObjectIdentifier?
         var refresh: UUID?
     }
 
     private(set) var request: Request?
     private(set) var report: PhoneUsageReport?
+    @ObservationIgnored private var current: UUID?
     private static let log = Logger(subsystem: "com.marclamy.bastion", category: "phone-usage")
 
     func load(_ next: Request?, source: PhoneUsageSource?, timeZone: TimeZone = .current) async {
         guard !Task.isCancelled else { return }
+        // A quick switch back to the same Mac can have the same request as the first visit.
+        let attempt = UUID()
+        current = attempt
         request = next
         report = nil
-        guard let next, let source else { return }
-        let range = PhoneUsageRange(next.period, now: source.now, timeZone: timeZone)
+        guard let next, let source, next.connectionID == source.connectionID else { return }
+        let range = PhoneUsageRange(next.period ?? .today, now: source.now, timeZone: timeZone)
         var result = PhoneUsageReport()
         do {
-            result.read(try await source.limits(range), now: source.now)
+            let history = try await source.limits(range)
+            guard !Task.isCancelled, current == attempt else { return }
+            result.read(history, now: source.now)
         } catch {
+            guard !Task.isCancelled, current == attempt else { return }
             Self.log.error("limit_history failed: \(String(describing: error), privacy: .private)")
             result.limitsError = PhoneCreateError.of(error).message
         }
-        guard !Task.isCancelled, request == next else { return }
+        guard next.period != nil else {
+            report = result
+            return
+        }
         do {
             result.read(try await source.tokens(range), workspaces: source.workspaces)
         } catch {
             Self.log.error("usage_query failed: \(String(describing: error), privacy: .private)")
             result.tokensError = PhoneCreateError.of(error).message
         }
-        guard !Task.isCancelled, request == next else { return }
+        guard !Task.isCancelled, current == attempt else { return }
         report = result
     }
 }

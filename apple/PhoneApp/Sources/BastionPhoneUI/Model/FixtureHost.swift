@@ -300,6 +300,7 @@ actor FixtureWorld {
     /// The failed action of the sample was told, after the first snapshot.
     private var chiefFailedTold = false
     private let terminalSample: Result<Data, any Error>
+    let usage: FixtureUsage?
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
 
@@ -316,6 +317,7 @@ actor FixtureWorld {
         xMarks = FixtureContent.xMarks(now: now)
         do {
             let content = try FixtureContent.make(now: now)
+            usage = FixtureUsage(content)
             base = content.snapshot
             chats = content.snapshot.chats
             terminals = content.snapshot.terminals
@@ -351,6 +353,7 @@ actor FixtureWorld {
             }
             failure = nil
         } catch {
+            usage = nil
             base = BNHostSnapshot()
             chats = []
             terminals = []
@@ -1170,8 +1173,10 @@ enum FixtureContent {
                 let age = UInt64(max(0, sample.ageSeconds)) * 1000 + UInt64(index)
                 let events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
                 stored[tab.id] = events
-                snapshot.chats.append(
-                    chat(id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events))
+                var record = chat(
+                    id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
+                record.account = account.name
+                snapshot.chats.append(record)
             }
         }
         for tab in PhoneTerminalSample.tabs {
@@ -1586,6 +1591,17 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .limitHistory(let query):
+            guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
+            reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .usageQuery(let query):
+            guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
+            switch usage.report(query) {
+            case .success(let report): reply.commandResult.usageReport = report
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)]
         case .sendPrompt(let send):
             guard let change = await world.prompt(chat: send.chatID, promptID: send.promptID, blocks: send.blocks, now: Date()) else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
