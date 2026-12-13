@@ -160,6 +160,7 @@ struct PhoneHomeScreen: View {
                     if let waiting = values.waiting {
                         if waiting.total > 0 { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
                     } else if values.needsYou > 0 { needs }
+                    PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
                     if let source = actions.usageSource {
                         PhoneHomeUsage(
@@ -306,7 +307,9 @@ struct PhoneHomeScreen: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                                         .lineLimit(shipping ? 2 : 1)
-                                    Text(verbatim: row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
+                                    let stage = row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail
+                                    let pull = shipping ? row.menu?.pull.map { " · PR #\($0)" } : nil
+                                    Text(verbatim: stage + (pull ?? ""))
                                         .phoneFont(H.detailSize)
                                         .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
                                         .lineLimit(shipping ? nil : 1)
