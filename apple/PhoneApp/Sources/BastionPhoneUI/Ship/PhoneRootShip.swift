@@ -107,7 +107,8 @@ struct PhoneShipLive: View {
                 PhoneShipSheet(values: values, actions: PhoneRoot.shipActions(of: model, key), archive: { pull in
                     guard model.connection(ofRecord: key.recordID) != nil, model.gitWatchers[key] != nil else { return nil }
                     return PhoneShip.mergedTarget(on: model.hosts, key, git: model.gits[key], pull: pull)
-                }, reviewSource: PhoneReviewSource(model: model, key: key))
+                }, reviewSource: PhoneReviewSource(model: model, key: key),
+                   changes: PhoneShipChanges.entry(model, key))
             } else {
                 Text("This workspace is not on \(PhoneRoot.hostName(of: model, recordID: key.recordID)) any more.")
                     .phoneFont(15)

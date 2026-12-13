@@ -59,6 +59,8 @@ struct PhoneShipSheet: View {
     @State private var reviewSend = PhoneReviewSend()
     @State private var reviewChoice: PhoneReviewChoice?
     @State private var reviewTask: Task<Void, Never>?
+    private let changes: PhoneChangesEntry?
+    @State private var shownChanges: PhoneChangesEntry?
 
     @State private var read: BNPullRequestDetails?
     @State private var reading = false
@@ -83,7 +85,7 @@ struct PhoneShipSheet: View {
     init(
         values: PhoneShipValues, actions: PhoneShipActions = PhoneShipActions(), details: BNPullRequestDetails? = nil,
         now: Date? = nil, formOpen: Bool = false, archive: (@MainActor (BNPullRequest) -> PhoneArchiveTarget?)? = nil,
-        reviewSource: PhoneReviewSource? = nil
+        reviewSource: PhoneReviewSource? = nil, changes: PhoneChangesEntry? = nil
     ) {
         self.values = values
         self.actions = actions
@@ -91,6 +93,7 @@ struct PhoneShipSheet: View {
         self.now = now
         self.archive = archive
         self.reviewSource = reviewSource
+        self.changes = changes
         _formOpen = State(initialValue: formOpen)
         _draft = State(initialValue: PhoneShipSheet.draft(values))
     }
@@ -154,6 +157,9 @@ struct PhoneShipSheet: View {
         // A sheet opened while the host was away reads once it is back.
         .onChange(of: values.connected) { _, connected in
             if connected, details == nil { Task { await reload() } }
+        }
+        .sheet(item: $shownChanges) { entry in
+            PhoneChangesSheet(entry: entry, title: "Workspace changes")
         }
         .sheet(isPresented: $showingMethods) {
             PhoneShipMethodsSheet(selected: method, base: values.base) { picked in
@@ -387,24 +393,37 @@ struct PhoneShipSheet: View {
         }
     }
 
-    private func changesRow(_ changes: PhoneShipTrack.Changes) -> some View {
+    private func changesRow(_ totals: PhoneShipTrack.Changes) -> some View {
+        let available = changes?.id.workspaceID == values.workspace.id && changes?.source()?.key == changes?.id
         let counts = HStack(spacing: S.gap / 2) {
-            Text("+\(PhoneFormat.count(changes.added))").foregroundStyle(S.pine)
-            Text("−\(PhoneFormat.count(changes.removed))").foregroundStyle(C.del)
+            Text("+\(PhoneFormat.count(totals.added))").foregroundStyle(S.pine)
+            Text("−\(PhoneFormat.count(totals.removed))").foregroundStyle(C.del)
+            if available {
+                Image(systemName: "chevron.right").foregroundStyle(C.soft)
+            }
         }
         .phoneFont(S.detailSize, .medium, mono: true)
         .monospacedDigit()
-        return ViewThatFits(in: .horizontal) {
-            row(icon: "doc.badge.plus", iconColor: C.soft, title: "Changes") { counts }
-            VStack(alignment: .leading, spacing: S.gap / 2) {
-                Text("Changes").phoneFont(S.rowSize, .medium).foregroundStyle(C.text)
-                counts
+        return Button {
+            guard !busy, !reading, !formOpen, shownChanges == nil, let changes,
+                  changes.id.workspaceID == values.workspace.id, changes.source()?.key == changes.id else { return }
+            shownChanges = changes
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                row(icon: "doc.badge.plus", iconColor: C.soft, title: "Changes") { counts }
+                VStack(alignment: .leading, spacing: S.gap / 2) {
+                    Text("Changes").phoneFont(S.rowSize, .medium).foregroundStyle(C.text)
+                    counts
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(S.gap)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(S.gap)
+            .contentShape(Rectangle())
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: changes.spoken))
+        .buttonStyle(PhonePlainStyle())
+        .disabled(!available)
+        .accessibilityLabel(Text(verbatim: totals.spoken))
+        .accessibilityHint(available ? "Shows the files changed in this workspace" : "")
         .accessibilityIdentifier("ship.changes")
     }
 
