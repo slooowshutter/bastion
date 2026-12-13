@@ -146,6 +146,13 @@ public final class CodeView: NSView {
     private let findNext = CodeBarView.makeIconButton("chevron.down", id: CodeViewID.findNext)
     private let findClose = CodeBarView.makeIconButton("xmark", id: CodeViewID.findClose)
 
+    var definitionPath: String? {
+        didSet { cancelPreview() }
+    }
+    private var preview: CodeDefinitionPreview?
+    private var previewRange: NSRange?
+    private(set) var pendingPreview: Task<Void, Never>?
+
     private var storedLanguage: CodeLanguage?
     /// The offset of the start of each line, from line 1; made again after a change of the text.
     private var storedStarts: [Int]?
@@ -270,6 +277,7 @@ public final class CodeView: NSView {
     /// line of the cursor and the bars. Card A2208: new code colors color the
     /// whole text again; the same ones leave it as it is.
     func applyColors() {
+        cancelPreview()
         if paintedCode != nil, paintedCode != Theme.style.code { recolor() }
         layer?.backgroundColor = Theme.Color.bg.cgColor
         textView.insertionPointColor = Theme.Color.text
@@ -321,6 +329,7 @@ public final class CodeView: NSView {
     /// The text changed: its lines and its names are read again when asked,
     /// and the names soon, off the main thread (card A936b).
     fileprivate func forgetLines() {
+        cancelPreview()
         storedStarts = nil
         storedDefinitions = nil
         readDefinitionsSoon()
@@ -357,6 +366,7 @@ public final class CodeView: NSView {
     /// behind the line and fades out in 1.2 seconds (the peek calls it for
     /// a line of a diff).
     public func show(line: Int, flash: Bool) {
+        cancelPreview()
         let number = min(max(line, 1), lineCount)
         let range = characterRange(ofLine: number)
         textView.setSelectedRange(NSRange(location: range.location, length: 0))
@@ -383,6 +393,7 @@ public final class CodeView: NSView {
     /// Escape (the key code 53) with a bar open: closes it. True. Every
     /// other key, and Escape with no bar: false.
     public func handleKey(_ event: NSEvent) -> Bool {
+        cancelPreview()
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.command), flags.subtracting([.command, .shift]).isEmpty {
             switch event.charactersIgnoringModifiers?.lowercased() {
@@ -1032,10 +1043,12 @@ public final class CodeView: NSView {
     }
 
     @objc private func scrollBoundsChanged(_ note: Notification) {
+        cancelPreview()
         gutter.needsDisplay = true
     }
 
     @objc private func selectionChanged(_ note: Notification) {
+        cancelPreview()
         updateActiveLine()
     }
 
@@ -1131,6 +1144,61 @@ extension CodeView {
             current += 1
         }
         return 0
+    }
+
+    fileprivate func cancelPreview() {
+        pendingPreview?.cancel()
+        pendingPreview = nil
+        previewRange = nil
+        preview?.removeFromSuperview()
+        preview = nil
+    }
+
+    fileprivate func hover(at point: NSPoint) {
+        guard definitionPath != nil, let range = nameRange(at: point) else {
+            cancelPreview()
+            return
+        }
+        guard range != previewRange else { return }
+        cancelPreview()
+        previewRange = range
+        let generation = textGeneration
+        // A plain pointer move must not run a synchronous scan of the document.
+        let reading = definitionsReading
+        pendingPreview = Task { [weak self] in
+            do { try await Task.sleep(for: CodeDefinitionPreview.delay) }
+            catch { return }
+            await reading?.value
+            guard let self, !Task.isCancelled, self.textGeneration == generation, self.previewRange == range else { return }
+            self.showDefinition(range)
+        }
+    }
+
+    private func showDefinition(_ range: NSRange) {
+        guard let path = definitionPath, window != nil, !isHiddenOrHasHiddenAncestor,
+              let manager = textView.layoutManager, let container = textView.textContainer,
+              let storage = textView.textStorage?.mutableString, NSMaxRange(range) <= storage.length,
+              let line = storedDefinitions?[storage.substring(with: range)], line != self.line(at: range.location)
+        else { return }
+
+        let source = storage.substring(with: characterRange(ofLine: line)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let origin = textView.textContainerOrigin
+        let bounds = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: origin.x, dy: origin.y)
+        let anchor = convert(bounds, from: textView)
+        guard let card = CodeDefinitionPreview(text: source, path: path, line: line, anchor: anchor, visible: visibleRect) else { return }
+        preview = card
+        addSubview(card)
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        cancelPreview()
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    public override func viewDidHide() {
+        cancelPreview()
+        super.viewDidHide()
     }
 
     /// The name at `point` of the text view and the line of its
@@ -1326,6 +1394,7 @@ private final class CodeTextView: NSTextView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        code?.hover(at: convert(event.locationInWindow, from: nil))
         arm(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
     }
 
@@ -1337,12 +1406,14 @@ private final class CodeTextView: NSTextView {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        code?.cancelPreview()
         disarm()
     }
 
     /// ⌘-click on a name that the file declares elsewhere opens its line,
     /// with the flash of a jump. Any other click is the text view's.
     override func mouseDown(with event: NSEvent) {
+        code?.cancelPreview()
         if Self.onlyCommand(event.modifierFlags), let code, let link = code.link(at: convert(event.locationInWindow, from: nil)) {
             disarm()
             code.show(line: link.line, flash: true)

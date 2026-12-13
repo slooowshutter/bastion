@@ -366,6 +366,7 @@ public final class EditorView: NSView {
     /// undo stack, his cursor and his scroll place stay when the text is the
     /// same.
     private func applyDocument(_ document: EditorDocument?) {
+        codeView.definitionPath = document.flatMap { EnvFile.isEnvFile($0.path) ? nil : $0.path }
         codeView.text = document?.text ?? ""
         codeView.language = CodeLanguage.of(path: document?.path ?? "")
         codeView.isEditable = document != nil && document?.readOnly == nil
