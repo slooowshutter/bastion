@@ -186,6 +186,7 @@ private struct HomeOverviewPage: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     @ObservedObject var usage: DashboardUsage
+    @State private var presentation = HomeWorkspaceMode.overview
 
     var body: some View {
         let tokens = model.look.tokens
@@ -195,9 +196,15 @@ private struct HomeOverviewPage: View {
             // The page "Needs you"'s scroll view: the rows' places and the part of them in view are read as there.
             NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                 VStack(alignment: .leading, spacing: 0) {
-                    HomeOverviewTop(model: model)
-                    HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
-                        .padding(.top, M.partsTop)
+                    HomeOverviewTop(model: model, presentation: $presentation)
+                    Group {
+                        if presentation == .overview {
+                            HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
+                        } else {
+                            HomeWorkspaceViews(model: model, work: work, presentation: presentation, width: column)
+                        }
+                    }
+                    .padding(.top, M.partsTop)
                 }
                 .frame(width: column, alignment: .leading)
                 .padding(.top, NotionMetrics.pageTopTight)
@@ -216,6 +223,7 @@ private struct HomeOverviewPage: View {
             model.restartNeedsYouDelays()
             usage.show()
         }
+        .onChange(of: presentation) { model.restartNeedsYouDelays() }
         .accessibilityIdentifier(HomeOverviewID.page)
     }
 }
@@ -223,6 +231,7 @@ private struct HomeOverviewPage: View {
 /// The day and the time, with the agents at work at the right; under it, "Since you looked" and its three tags.
 private struct HomeOverviewTop: View {
     @ObservedObject var model: DashboardModel
+    @Binding var presentation: HomeWorkspaceMode
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
@@ -234,10 +243,12 @@ private struct HomeOverviewTop: View {
                     day
                     Spacer(minLength: 0)
                     atWork(working)
+                    views
                 }
                 VStack(alignment: .leading, spacing: M.sinceTop) {
                     day
                     atWork(working)
+                    views
                 }
             }
             .accessibilityIdentifier(HomeOverviewID.top)
@@ -265,6 +276,19 @@ private struct HomeOverviewTop: View {
             .foregroundStyle(Color(tokens.text))
             .lineLimit(1)
             .fixedSize()
+    }
+
+    @ViewBuilder
+    private var views: some View {
+        Picker("Home view", selection: $presentation) {
+            ForEach(HomeWorkspaceMode.allCases, id: \.self) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+        .accessibilityIdentifier("home.view")
     }
 
     @ViewBuilder

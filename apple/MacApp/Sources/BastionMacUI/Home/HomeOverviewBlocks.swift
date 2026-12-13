@@ -118,7 +118,7 @@ private struct HomeWorkspaceRow: View {
 }
 
 /// A project's icon with its agents' mark: the Sidebar's (`ProjectIconView`, card A2205).
-private struct HomeProjectIcon: NSViewRepresentable {
+struct HomeProjectIcon: NSViewRepresentable {
     let projectID: String?
     let state: AgentDot
 

@@ -58,6 +58,7 @@ struct HomeWorkspace: Equatable, Identifiable, Sendable {
     let mark: AgentDot
     /// The ports that listen in it, the lowest first.
     let ports: [BNListeningPort]
+    var branch = ""
 
     /// Host and workspace.
     var id: String { NeedsYouStageRow.key(hostID, workspaceID) }
@@ -161,7 +162,7 @@ enum HomeOverviewData {
                     HomeWorkspace(
                         hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, name: workspace.label,
                         projectID: project?.projectID ?? "", project: project?.name ?? "", touchedMs: changed ?? made, progress: work.progress[id],
-                        mark: mark(of: workspace, dots: dots), ports: ports(host.chip.id, id)))
+                        mark: mark(of: workspace, dots: dots), ports: ports(host.chip.id, id), branch: workspace.branch))
             }
         }
         // The one touched last first; one the app knows no time of last, in the order of the list.
