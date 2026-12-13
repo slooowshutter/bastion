@@ -43,8 +43,10 @@ struct PhoneHomeUsage: View {
     /// Settings uses the same limits-only query and shows just the Claude accounts.
     let settings: (@MainActor () -> Void)?
     var accountPicker: PhoneAccountPicker?
+    var spending: [String: PhoneToday.Spend] = [:]
 
     @Environment(\.phoneUsageMachine) private var sharedMachine
+    @Environment(\.timeZone) private var zone
     @State private var localID: String?
     @State private var choice = PhoneAccountWindow.five
     @State private var refresh: UUID?
@@ -53,15 +55,27 @@ struct PhoneHomeUsage: View {
     private var machineID: Binding<String?> { sharedMachine ?? $localID }
     private var scope: String { settings == nil ? "settings.accounts" : "home.usage" }
 
+    private func ready(_ record: String) -> PhoneUsageSource? {
+        guard let host = source(record) else { return nil }
+        guard settings != nil else { return host }
+        guard machines.count(where: { $0.id == record }) == 1, host.now.timeIntervalSince1970 > 0,
+              host.now < .distantFuture else { return nil }
+        if host.connectionID != nil {
+            guard let verified = host.homeLimits, verified.id.epoch != nil, verified.id.machine.recordID == record,
+                  verified.id.machine.connection == host.connectionID, verified.current() else { return nil }
+        }
+        return host
+    }
+
     private var selection: (PhoneMachineRow?, PhoneUsageSource?) {
         if let selectedID = machineID.wrappedValue {
             let machine = machines.first { $0.id == selectedID }
-            return (machine, shown && machine?.link == .connected ? source(selectedID) : nil)
+            return (machine, shown && machine?.link == .connected ? ready(selectedID) : nil)
         }
         // While Macs are reconnecting, wait for the first one with a current snapshot.
         if shown {
             for machine in machines where machine.link == .connected {
-                if let host = source(machine.id) { return (machine, host) }
+                if let host = ready(machine.id) { return (machine, host) }
             }
         }
         return (machines.first { $0.link == .connected } ?? machines.first, nil)
@@ -70,7 +84,10 @@ struct PhoneHomeUsage: View {
     var body: some View {
         let (machine, host) = selection
         let request = machine.flatMap { row in
-            host.map { PhoneUsageLoader.Request(recordID: row.id, period: nil, connectionID: $0.connectionID, refresh: refresh) }
+            host.map {
+                PhoneUsageLoader.Request(recordID: row.id, period: nil, connectionID: $0.connectionID, refresh: refresh,
+                                         identity: settings == nil ? nil : $0.homeLimits?.id)
+            }
         }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: H.gap) {
@@ -105,6 +122,13 @@ struct PhoneHomeUsage: View {
                     Text(verbatim: machine.machine.name).phoneFont(H.detailSize, .medium).foregroundStyle(C.soft)
                 }
                 if let request, let host {
+                    if settings != nil, let spend = spending[request.recordID]?.line(on: host, now: Date(), zone: zone) {
+                        Text(verbatim: spend)
+                            .phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("home.usage.today")
+                        PhoneHairline()
+                    }
                     if loader.request == request, let report = loader.report {
                         content(report, host: host, recordID: request.recordID)
                         if settings != nil {
@@ -140,7 +164,7 @@ struct PhoneHomeUsage: View {
     @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource, recordID: String) -> some View {
         let accounts = settings == nil
             ? PhoneHomeUsageAccount.claudeRows(report, organizations: host.organizations)
-            : PhoneHomeUsageAccount.rows(report, organizations: host.organizations)
+            : PhoneUsageWarning.homeAccounts(report, host: host)
         if let error = report.limitsError {
             message("Couldn’t load limits. " + error)
         } else if report.limitsCut {

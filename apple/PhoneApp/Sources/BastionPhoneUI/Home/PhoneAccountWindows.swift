@@ -103,7 +103,8 @@ extension PhoneHomeUsageAccount {
         let candidates = accounts.filter { account in
             account.id.kind == AgentKinds.claude.id && (host.activeClaude.map { account.id.name == $0 } ?? true)
         }
-        guard candidates.count == 1, let account = candidates.first, !account.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard candidates.count == 1, let account = candidates.first, account.usageNote == nil,
+              !account.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               host.organizations.flatMap(\.accounts).filter({
                   AgentKinds.orClaude($0.agent) == account.id.kind && $0.name == account.id.name
               }).count == 1 else { return nil }
@@ -145,6 +146,12 @@ struct PhoneAccountWindows: View {
                             .phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("usage.accounts.summary")
+                        if let week = PhoneUsageWarning.weekly(accounts, now: now) {
+                            Text(verbatim: week)
+                                .phoneFont(H.detailSize).foregroundStyle(C.body)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("usage.accounts.week")
+                        }
                     }
                     ForEach(accounts) { account in
                         PhoneHairline()
@@ -256,7 +263,7 @@ struct PhoneAccountWindows: View {
     @ViewBuilder private func title(_ account: PhoneHomeUsageAccount) -> some View {
         Text(verbatim: account.title).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
         if account.id.kind == AgentKinds.claude.id && account.id.name == host.activeClaude,
-           !showAllowances || account.organization != nil && account.usageNote == nil {
+           account.usageNote == nil, !showAllowances || account.organization != nil {
             Text("In use").phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
                 .padding(.horizontal, H.gap / 2)
                 .background(Capsule().fill(C.accent.opacity(0.12)))

@@ -17,11 +17,16 @@ extension UsageAllowance {
         }
         var rows = PhoneHomeUsageAccount.rows(report, organizations: [])
         var seen = Set(rows.map(\.id))
-        var owners: [ID: [(name: String, organization: String)]] = [:]
+        var owners: [ID: [(name: String, organization: String?)]] = [:]
+        let groups = Dictionary(grouping: host.organizations, by: \.organizationID)
+        let assignments = Dictionary(grouping: host.organizations.flatMap(\.accounts), by: \.accountID)
         for org in host.organizations {
             for account in org.accounts {
                 let id = ID(kind: AgentKinds.orClaude(account.agent), name: account.name)
-                owners[alias(id), default: []].append((account.name, org.name))
+                let clear = groups[org.organizationID]?.count == 1
+                    && (account.accountID.isEmpty || assignments[account.accountID]?.count == 1)
+                    && (host.connectionID == nil || (!account.accountID.isEmpty && !org.organizationID.isEmpty))
+                owners[alias(id), default: []].append((account.name, clear ? OrganizationAccounts.display(org.name) : nil))
                 if seen.insert(id).inserted {
                     let title = PhoneUsageReport.Window(kind: id.kind, account: id.name, name: "").title
                     rows.append(.init(id: id, title: title, organization: nil, windows: []))
@@ -32,7 +37,7 @@ extension UsageAllowance {
         let current = report.limitOwners?.elementsEqual(host.organizations) {
             $0.organizationID == $1.organizationID && $0.createdMs == $1.createdMs && $0.accounts == $1.accounts
         }
-        let stale = current == false || report.limitSource != host.models?.id
+        let stale = current == false || report.limitSource != (host.models?.id ?? host.homeLimits?.id)
         return rows.map { row in
             let key = alias(row.id)
             let candidates = owners[key] ?? []
@@ -41,6 +46,7 @@ extension UsageAllowance {
                 && candidates.allSatisfy { $0.name.utf8.elementsEqual(row.id.name.utf8) }
             var windows = row.windows.compactMap { window -> PhoneUsageReport.Limit? in
                 guard !report.uncertainWindows.contains(window.id),
+                      let point = window.point, point.tsMs > 0, Date(timeIntervalSince1970: Double(point.tsMs) / 1000) <= host.now,
                       !window.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       !window.id.name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || $0.properties.isBidiControl })
                 else { return nil }
@@ -65,9 +71,35 @@ extension UsageAllowance {
             }
             return PhoneHomeUsageAccount(
                 id: row.id, title: valid ? row.title : "Unverified account",
-                organization: unique ? candidates.first.flatMap { OrganizationAccounts.display($0.organization) } : nil,
+                organization: unique ? candidates.first?.organization : nil,
                 windows: windows, usageNote: note)
         }
+    }
+
+    static func homeAccounts(_ report: PhoneUsageReport, host: PhoneUsageSource) -> [PhoneHomeUsageAccount] {
+        accounts(report, host: host).map { account in
+            guard account.organization == nil else { return account }
+            var unknown = account
+            unknown.windows = []
+            unknown.usageNote = unknown.usageNote ?? "This account couldn’t be matched to an organization."
+            return unknown
+        }
+    }
+
+    /// Highlight the most used verified all-model week. A model-specific
+    /// ceiling and a five-hour sample say nothing about the weekly balance.
+    @MainActor static func weekly(_ accounts: [PhoneHomeUsageAccount], now: Date) -> String? {
+        let readings = accounts.compactMap { account -> (used: Double, text: String)? in
+            guard let organization = account.organization, account.usageNote == nil,
+                  let week = account.windows.first(where: { $0.id.name == PhoneAccountWindow.week.rawValue }),
+                  let point = week.point, point.tsMs > 0, Date(timeIntervalSince1970: Double(point.tsMs) / 1000) <= now,
+                  point.kind == account.id.kind,
+                  point.account.utf8.elementsEqual(account.id.name.utf8), point.window == week.id.name,
+                  let used = week.percent, let allowance = Self(week, now: now) else { return nil }
+            let reset = PhoneHomeUsageMeter(limit: week, now: now).reset
+            return (used, "\(account.title) · \(organization) · This week · \(allowance.text) · \(reset)")
+        }
+        return readings.max { $0.used < $1.used }?.text
     }
 
     static func summary(_ accounts: [PhoneHomeUsageAccount], now: Date) -> String {

@@ -134,6 +134,7 @@ struct PhoneHomeScreen: View {
     @State private var selectedAgent: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
+    @State private var spending: [String: PhoneToday.Spend] = [:]
 
     @Environment(\.phoneDrawerMenu) private var menu
     @Environment(\.dynamicTypeSize) private var textSize
@@ -200,7 +201,7 @@ struct PhoneHomeScreen: View {
                     if let source = actions.usageSource {
                         PhoneHomeUsage(
                             machines: values.machines, shown: shown && browser == nil && !showingActivity,
-                            source: source, settings: actions.openSettings)
+                            source: source, settings: actions.openSettings, spending: spending)
                         .padding(.top, H.sectionTop)
                     }
                     let listed = Set(values.shipping.map(\.id))
@@ -214,7 +215,7 @@ struct PhoneHomeScreen: View {
                         let now = Date()
                         VStack(alignment: .leading, spacing: 0) {
                             if let hosts {
-                                PhoneTodaySection(hosts: hosts, now: now)
+                                PhoneTodaySection(hosts: hosts, now: now, publish: { spending = $0 })
                                     .padding(.top, H.sectionTop)
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")

@@ -47,6 +47,7 @@ struct PhoneUsageSource: Sendable {
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
     var tools: PhoneToolActivity.Source?
     var models: PhoneModelSpendSource?
+    var homeLimits: (id: PhoneModelSpendSource.ID, current: @MainActor @Sendable () -> Bool)?
     var split: PhoneUsageSplitSource?
     var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
     var waiting: (@MainActor @Sendable () -> [UsageWaitAction.Target]?)?
@@ -101,7 +102,12 @@ struct PhoneUsageSource: Sendable {
         } else if let paired = host.record.firstHostID, !paired.isEmpty {
             let identity = PhoneToolActivity.Identity(
                 recordID: recordID, hostID: paired, connection: ObjectIdentifier(connection),
-                generation: model.modelListsConnection[recordID, default: 0])
+                generation: model.modelListsConnection[recordID, default: 0], epoch: host.host.epoch)
+            // Reuse the same generation check as Usage, without exposing a
+            // model query or loading a token report on the Home limits path.
+            if let verified = PhoneModelSpendSource.live(model, recordID: recordID) {
+                source.homeLimits = (.init(machine: identity, epoch: identity.epoch), verified.current)
+            }
             source.tools = .init(
                 identity: identity,
                 query: { window in
@@ -271,22 +277,25 @@ final class PhoneUsageLoader {
         guard let next, let source, next.connectionID == source.connectionID else { return }
         func currentHost() -> Bool {
             guard let identity = next.identity else { return true }
-            return identity.machine.recordID == next.recordID && identity.machine.connection == source.connectionID
-                && identity == source.models?.id && source.models?.current() == true
+            guard identity.machine.recordID == next.recordID, identity.machine.connection == source.connectionID else { return false }
+            if next.period == nil {
+                return identity == source.homeLimits?.id && source.homeLimits?.current() == true
+            }
+            return identity == source.models?.id && source.models?.current() == true
         }
         guard currentHost() else { return }
         let range = PhoneUsageRange(next.period ?? .today, now: source.now, timeZone: timeZone)
         var result = PhoneUsageReport()
+        result.limitOwners = source.organizations
+        result.limitSource = next.period == nil ? next.identity : source.models?.id
         if next.period != nil {
-            result.limitOwners = source.organizations
             // At midnight the token interval may be empty. Limits still have a full week.
-            result.limitSource = source.models?.id
             result.historyRevision = attempt
         }
         do {
             let history = try await source.limits(range)
             guard !Task.isCancelled, current == attempt else { return }
-            result.read(history, now: source.now, range: next.period == nil ? nil : range)
+            result.read(history, now: source.now, range: range)
         } catch {
             guard !Task.isCancelled, current == attempt else { return }
             Self.log.error("limit_history failed: \(String(describing: error), privacy: .private)")
