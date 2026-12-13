@@ -484,6 +484,11 @@ final class SidebarView: FlippedView {
 
     // MARK: New workspace
 
+    /// The project ID belongs to the item. The Mac that offered it belongs to the menu.
+    private final class NewWorkspaceMenu: NSMenu {
+        var hostID: String?
+    }
+
     var newWorkspaceProjects: [ProjectSection] {
         if let project { return project.isGit ? [project] : [] }
         return organization?.projects.filter(\.isGit) ?? []
@@ -492,7 +497,8 @@ final class SidebarView: FlippedView {
     /// The menu of New workspace: the git projects of `organization`, each with its face, then "Add a project…".
     /// A pick sends what the old list's "+" and "Add a project" send.
     func newWorkspaceMenu(in group: BNWorkspaceGroup? = nil) -> NSMenu {
-        let menu = NSMenu()
+        let menu = NewWorkspaceMenu()
+        menu.hostID = hostID
         if let group {
             menu.autoenablesItems = false
             menu.title = "New workspace in " + group.name
@@ -513,7 +519,7 @@ final class SidebarView: FlippedView {
             } else {
                 item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
                 item.target = self
-                item.representedObject = ProjectChoice(hostID: hostID, projectID: project.id)
+                item.representedObject = project.id
             }
             item.image = ProjectIconRender.image(of: ProjectFaces.face(of: project.id) ?? ProjectFace.letter(of: project.name), side: M.glyph)
             item.identifier = NSUserInterfaceItemIdentifier(SidebarID.newWorkspaceItem(project.id))
@@ -542,8 +548,8 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func pickProject(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID,
-              let projectID = choice.projectID, newWorkspaceProjects.contains(where: { $0.id == projectID }) else { return }
+        guard let menu = item.menu as? NewWorkspaceMenu, menu.hostID == hostID,
+              let projectID = item.representedObject as? String, newWorkspaceProjects.contains(where: { $0.id == projectID }) else { return }
         onAction?(.newWorkspace(projectID: projectID))
     }
 
