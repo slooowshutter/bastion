@@ -170,6 +170,7 @@ public final class DockAppHost: AppHost {
     /// Brings the tab Workspaces forward: the menu item "Workspaces", and
     /// "Show workspaces" of a drawer.
     func showWorkspaces() {
+        dock.setSidebarVisible(true)
         dock.change { $0.add(DockWorkShell.panelID) }
     }
 

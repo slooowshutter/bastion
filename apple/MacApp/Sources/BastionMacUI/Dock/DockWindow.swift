@@ -256,7 +256,9 @@ final class DockRootView: NSView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if keyEquivalent?(event) == true { return true }
-        return super.performKeyEquivalent(with: event)
+        // Give editors their own bindings before using ⌘B for the Sidebar.
+        if super.performKeyEquivalent(with: event) { return true }
+        return (window?.windowController as? DockWindowController)?.sidebarKey(event) ?? false
     }
 
     override func layout() {

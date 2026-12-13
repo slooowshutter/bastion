@@ -363,6 +363,7 @@ extension PaletteController {
         if owner.dock.panel(DockWorkShell.panelID) != nil {
             list.append(
                 PaletteCommand(id: "view.workspaces", title: "View: Show or hide the workspaces", keys: ["⇧", "⌘", "L"]) { [weak owner] in
+                    owner?.dock.setSidebarVisible(true)
                     owner?.dock.change { $0.add(DockWorkShell.panelID) }
                 })
         }

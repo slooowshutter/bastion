@@ -67,6 +67,9 @@ public final class DockView: NSView {
     private let overlay = DockDropOverlay()
     private var drag: TabDrag?
     private var sashDrag: (sash: DockSash, start: DockLayout, from: CGPoint)?
+    /// A3181. A window-only override. True lets the Sidebar show beside a
+    /// maximized panel without changing the saved maximization.
+    private var sidebarVisible: Bool?
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. A tab whose panel is not in `panels` is closed.
@@ -118,6 +121,38 @@ public final class DockView: NSView {
     /// Where the dragged tab would land now.
     public var dropTarget: DockDropTarget? { drag?.target }
 
+    private var hiddenSidebar: String? {
+        sidebarVisible == false ? model.group(holding: DockWorkShell.panelID)?.id : nil
+    }
+
+    private func visiblePlacement() -> DockPlacement {
+        var layout = model
+        if sidebarVisible == true { layout.restore() }
+        return layout.placement(in: rootRect, gap: tokens.groupGap, hiding: hiddenSidebar)
+    }
+
+    /// Keep every tab in the model. In particular a terminal must never see
+    /// its tab close just because the person hid the group.
+    @discardableResult
+    func setSidebarVisible(_ visible: Bool) -> Bool {
+        guard drag == nil, sashDrag == nil, renameField == nil,
+            let group = model.group(holding: DockWorkShell.panelID), model.groups.count > 1,
+            (placement.rect(of: group.id) != nil) != visible
+        else { return false }
+        let previous = sidebarVisible
+        let normallyVisible = model.maximized == nil || model.maximized == group.id
+        sidebarVisible = normallyVisible == visible ? nil : visible
+        if let window, let focused = window.firstResponder as? NSView,
+            let group = groupViews.first(where: { focused.isDescendant(of: $0.value) }),
+            visiblePlacement().rect(of: group.key) == nil, !window.makeFirstResponder(nil)
+        {
+            sidebarVisible = previous
+            return false
+        }
+        place()
+        return true
+    }
+
     // MARK: Changes
 
     /// Applies one operation of the model, then draws and reports the result.
@@ -125,6 +160,16 @@ public final class DockView: NSView {
         var next = model
         body(&next)
         guard next != model else { return }
+        if sidebarVisible != nil {
+            let before = model.group(holding: DockWorkShell.panelID)
+            let after = next.group(holding: DockWorkShell.panelID)
+            if before?.id != after?.id || next.groups.count < 2
+                || (sidebarVisible == false && before?.active != after?.active)
+                || (sidebarVisible == true && next.maximized != model.maximized)
+            {
+                sidebarVisible = nil
+            }
+        }
         model = next
         place()
         onChange?(model)
@@ -235,6 +280,7 @@ public final class DockView: NSView {
     public func use(_ layout: DockLayout) {
         let known = DockView.known(layout, in: byID)
         guard !known.groups.isEmpty else { return }
+        sidebarVisible = nil
         model = known
         place()
     }
@@ -242,12 +288,21 @@ public final class DockView: NSView {
     /// Goes back to the layout given at the start.
     public func reset() {
         cancelDrag()
+        sidebarVisible = nil
+        if model == standard { return place() }
         change { $0 = standard }
     }
 
     func toggleMaximize(_ group: String) {
+        // A temporarily revealed Sidebar can leave several groups on screen
+        // while the saved layout still has a maximized group.
+        let maximize = model.maximized == nil || sidebarVisible == true || model.maximized == hiddenSidebar
+        if sidebarVisible == true {
+            sidebarVisible = nil
+            if model.maximized == group { return place() }
+        }
         change { layout in
-            if layout.maximized == nil { layout.maximize(group) } else { layout.restore() }
+            if maximize { layout.maximize(group) } else { layout.restore() }
         }
     }
 
@@ -328,7 +383,7 @@ public final class DockView: NSView {
     }
 
     private func place() {
-        placement = model.placement(in: rootRect, gap: tokens.groupGap)
+        placement = visiblePlacement()
         let shown = Set(placement.groups.map(\.id))
         for (id, view) in groupViews where !shown.contains(id) {
             // A field that leaves the window ends its editing: it keeps nothing then.
@@ -424,12 +479,8 @@ public final class DockView: NSView {
     override public func mouseDragged(with event: NSEvent) {
         guard let (sash, start, from) = sashDrag else { return }
         let point = convert(event.locationInWindow, from: nil)
-        var next = start
-        // The room lets two shares move too: without it they cannot become points.
-        next.resize(
-            at: sash.path, sash: sash.index, by: sash.axis == .row ? point.x - from.x : point.y - from.y, minimum: DockLayout.minimumGroup,
-            room: sash.length)
-        model = next
+        let delta = sash.axis == .row ? point.x - from.x : point.y - from.y
+        model = start.resized(sash, by: delta, hiding: hiddenSidebar)
         place()
     }
 

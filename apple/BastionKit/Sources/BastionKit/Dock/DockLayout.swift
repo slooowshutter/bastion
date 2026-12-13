@@ -157,7 +157,7 @@ public struct DockPlaced: Equatable, Sendable {
 public struct DockSash: Equatable, Sendable {
     /// The child indices from the root down to the split.
     public let path: [Int]
-    /// The sash sits between child `index` and child `index + 1`.
+    /// The sash sits between visible children `index` and `index + 1`.
     public let index: Int
     public let axis: DockAxis
     public let rect: CGRect
@@ -279,14 +279,34 @@ public struct DockLayout: Codable, Equatable, Sendable {
     /// Where each group and sash goes in `rect`, with `gap` points between
     /// groups. Edges fall on whole points. A maximized group takes all of it.
     public func placement(in rect: CGRect, gap: Double) -> DockPlacement {
+        placement(in: rect, gap: gap, hiding: nil)
+    }
+
+    /// Projects the visible groups without closing tabs or collapsing their
+    /// parents. Sash paths still address the original tree.
+    public func placement(in rect: CGRect, gap: Double, hiding hidden: String?) -> DockPlacement {
         var out = DockPlacement()
         guard let root else { return out }
-        if let maximized, group(maximized) != nil {
+        if let maximized, maximized != hidden, group(maximized) != nil {
             out.groups = [DockPlaced(id: maximized, rect: rect)]
             return out
         }
-        root.place(in: rect, path: [], gap: gap, into: &out)
+        root.place(in: rect, path: [], gap: gap, hiding: hidden, into: &out)
         return out
+    }
+
+    /// Sizes the two visible neighbors and puts back the hidden child's
+    /// original extent, even when that child sits between the two.
+    public func resized(_ sash: DockSash, by delta: Double, hiding hidden: String?) -> DockLayout {
+        var result = self
+        result.root = root?.updatingSplit(at: sash.path[...]) { original in
+            let (shown, skipped) = original.omitting(hidden)
+            var visible = shown
+            visible.resize(sash: sash.index, by: delta, minimum: Self.minimumGroup, room: sash.length)
+            if let skipped { visible.extents.insert(original.extents[skipped], at: skipped) }
+            original.extents = visible.extents
+        }
+        return result
     }
 
     // MARK: Changing
@@ -432,6 +452,14 @@ public struct DockLayout: Codable, Equatable, Sendable {
 }
 
 extension DockSplit {
+    fileprivate func omitting(_ id: String?) -> (DockSplit, Int?) {
+        guard let id, children.count == extents.count, let index = children.firstIndex(where: { $0.isGroup(id) }) else { return (self, nil) }
+        var copy = self
+        copy.children.remove(at: index)
+        copy.extents.remove(at: index)
+        return (copy, index)
+    }
+
     /// The extents as placement reads them: when no child is a `share`, the
     /// last one takes the rest. Always as many as the children.
     var effective: [DockExtent] {
@@ -553,7 +581,7 @@ extension DockNode {
         return .split(split)
     }
 
-    private func isGroup(_ id: String) -> Bool {
+    fileprivate func isGroup(_ id: String) -> Bool {
         if case .group(let group) = self { group.id == id } else { false }
     }
 
@@ -617,11 +645,13 @@ extension DockNode {
         }
     }
 
-    func place(in rect: CGRect, path: [Int], gap: Double, into out: inout DockPlacement) {
+    func place(in rect: CGRect, path: [Int], gap: Double, hiding hidden: String?, into out: inout DockPlacement) {
         switch self {
         case .group(let group):
+            guard group.id != hidden else { return }
             out.groups.append(DockPlaced(id: group.id, rect: rect))
-        case .split(let split):
+        case .split(let original):
+            let (split, skipped) = original.omitting(hidden)
             let row = split.axis == .row
             let room = max(Double(row ? rect.width : rect.height) - gap * Double(split.children.count - 1), 0)
             let lengths = split.lengths(room: room)
@@ -632,7 +662,8 @@ extension DockNode {
                 let part = row
                     ? CGRect(x: start, y: rect.minY, width: end - start, height: rect.height)
                     : CGRect(x: rect.minX, y: start, width: rect.width, height: end - start)
-                child.place(in: part, path: path + [index], gap: gap, into: &out)
+                let slot = skipped.map { index >= $0 ? index + 1 : index } ?? index
+                child.place(in: part, path: path + [slot], gap: gap, hiding: hidden, into: &out)
                 position += lengths[index] + gap
                 guard index < split.children.count - 1 else { continue }
                 let next = position.rounded()
