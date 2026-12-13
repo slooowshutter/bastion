@@ -238,6 +238,7 @@ private struct NeedsYouList: View {
     var body: some View {
         let look = model.look
         let chief = filter.chief, waiting = filter.waiting, failed = filter.failed
+        let notion = model.layout() == .notion
         let tests = filter.tests, todos = filter.todos
         let noAgents = waiting.isEmpty && failed.isEmpty
         VStack(alignment: .leading, spacing: 0) {
@@ -264,35 +265,38 @@ private struct NeedsYouList: View {
             .padding(.horizontal, 16)
             VStack(alignment: .leading, spacing: 0) {
                 if !chief.isEmpty {
-                    NeedsYouGroupHead(title: NeedsYouChiefWords.head, count: chief.count, look: look, chief: true).padding(.top, 6)
+                    NeedsYouGroupHead(title: NeedsYouChiefWords.head, count: chief.count, look: look, chief: true, tone: notion ? .gray : nil).padding(.top, 6)
                     ForEach(chief) { item in
                         NeedsYouOwnRow(model: model, work: work, entry: .chief(item), isOn: front?.id == item.id) { select(item.id) }
                             .focusable().focused($focused, equals: item.id)
                     }
                 }
                 if !waiting.isEmpty {
-                    NeedsYouGroupHead(title: "Needs you", count: waiting.count, look: look).padding(.top, chief.isEmpty ? 6 : 12)
+                    NeedsYouGroupHead(title: "Needs you", count: waiting.count, look: look, tone: notion ? HomeNeedKind.decide.tone : nil)
+                        .padding(.top, chief.isEmpty ? 6 : 12)
                     ForEach(waiting) { item in
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id) { select(item.id) }
                             .focusable().focused($focused, equals: item.id)
                     }
                 }
                 if !failed.isEmpty {
-                    NeedsYouGroupHead(title: "Failed", count: failed.count, look: look).padding(.top, chief.isEmpty && waiting.isEmpty ? 6 : 12)
+                    NeedsYouGroupHead(title: "Failed", count: failed.count, look: look, tone: notion ? .red : nil)
+                        .padding(.top, chief.isEmpty && waiting.isEmpty ? 6 : 12)
                     ForEach(failed) { item in
                         NeedsYouRow(model: model, item: item, isOn: front?.id == item.id) { select(item.id) }
                             .focusable().focused($focused, equals: item.id)
                     }
                 }
                 if !tests.isEmpty {
-                    NeedsYouGroupHead(title: "To test", count: tests.count, look: look).padding(.top, chief.isEmpty && noAgents ? 6 : 12)
+                    NeedsYouGroupHead(title: "To test", count: tests.count, look: look, tone: notion ? HomeNeedKind.test.tone : nil)
+                        .padding(.top, chief.isEmpty && noAgents ? 6 : 12)
                     ForEach(tests) { test in
                         NeedsYouOwnRow(model: model, work: work, entry: .test(test), isOn: front?.id == test.id) { select(test.id) }
                             .focusable().focused($focused, equals: test.id)
                     }
                 }
                 if !todos.isEmpty {
-                    NeedsYouGroupHead(title: "To do", count: todos.count, look: look)
+                    NeedsYouGroupHead(title: "To do", count: todos.count, look: look, tone: notion ? HomeNeedKind.todo.tone : nil)
                         .padding(.top, chief.isEmpty && noAgents && tests.isEmpty ? 6 : 12)
                     ForEach(todos) { todo in
                         NeedsYouOwnRow(model: model, work: work, entry: .todo(todo), isOn: front?.id == todo.id) { select(todo.id) }
@@ -302,7 +306,7 @@ private struct NeedsYouList: View {
                 // Card A1712: what was answered here, the agents' and the tests' and to-dos', the newest first.
                 let done = (model.needsYouDone + work.doneToday).sorted { $0.at > $1.at }
                 if !done.isEmpty {
-                    NeedsYouGroupHead(title: "Done today", count: done.count, look: look).padding(.top, 12)
+                    NeedsYouGroupHead(title: "Done today", count: done.count, look: look, tone: notion ? .green : nil).padding(.top, 12)
                     VStack(spacing: 0) {
                         ForEach(done) { done in DoneRow(model: model, done: done) }
                     }
@@ -330,11 +334,16 @@ struct NeedsYouGroupHead: View {
     let look: DashboardLook
     /// Card A3003. Chief's group: Chief's mark before its title.
     var chief = false
+    var tone: NotionTone?
 
     var body: some View {
         HStack(spacing: 6) {
             if chief { ChiefMark(color: look.accent, size: NeedsYouChiefMetrics.headMark) }
-            Text(title)
+            if let tone {
+                NotionStatus(title, tone: tone).environment(\.notionTokens, look.tokens)
+            } else {
+                Text(title)
+            }
             Text("\(count)").monospacedDigit().opacity(0.7)
         }
         .font(look.ui(12))
@@ -358,7 +367,11 @@ private struct NeedsYouRow: View {
         let later = model.needsYou.later.contains(item.id)
         Button(action: select) {
             HStack(alignment: .top, spacing: 10) {
-                DashboardAgentMark(id: item.agent.id, look: look, size: 20).padding(.top, 2)
+                if model.layout() == .notion {
+                    NeedsYouNotionTile(entry: .agent(item)).padding(.top, 2)
+                } else {
+                    DashboardAgentMark(id: item.agent.id, look: look, size: 20).padding(.top, 2)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title)
                         .font(look.ui(13)).foregroundStyle(later ? look.soft : look.strong)
@@ -404,7 +417,11 @@ private struct NeedsYouOwnRow: View {
         let look = model.look
         Button(action: select) {
             HStack(alignment: .top, spacing: 10) {
-                mark(look).padding(.top, 2)
+                if model.layout() == .notion {
+                    NeedsYouNotionTile(entry: entry).padding(.top, 2)
+                } else {
+                    mark(look).padding(.top, 2)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title)
                         .font(look.ui(13)).foregroundStyle(look.strong)
@@ -466,9 +483,18 @@ private struct DoneRow: View {
     var body: some View {
         let look = model.look
         HStack(spacing: 10) {
-            DashboardGlyph(icon: .check, size: 14, color: look.green)
+            if model.layout() == .notion {
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Color(NotionButton<EmptyView>.onAccent(look.tokens)))
+                    .frame(width: 14, height: 14)
+                    .background(RoundedRectangle(cornerRadius: 3).fill(look.accent))
+                    .accessibilityLabel("Done")
+            } else {
+                DashboardGlyph(icon: .check, size: 14, color: look.green)
+            }
             VStack(alignment: .leading, spacing: 1) {
-                Text(done.title).font(look.ui(12.5)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
+                Text(done.title).strikethrough(model.layout() == .notion)
+                    .font(look.ui(12.5)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
                 Text(model.doneWords(done)).font(look.ui(12)).foregroundStyle(look.soft).opacity(0.8).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 0)
@@ -501,6 +527,7 @@ private struct NeedsYouPane: View {
                 case .chief(let item): NeedsYouChiefFront(model: model, work: work, chief: item)
                 }
             }
+            .environment(\.needsYouTone, model.layout() == .notion ? front.notionTone : nil)
             .id(front.id)
             .frame(maxWidth: NeedsYouMetrics.front)
             .frame(maxWidth: .infinity)
