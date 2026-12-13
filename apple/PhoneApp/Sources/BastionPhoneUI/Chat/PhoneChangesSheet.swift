@@ -110,7 +110,7 @@ private struct PhoneChangedFiles: View {
                         Text(verbatim: diff.base.isEmpty ? "Workspace" : "Against " + diff.base)
                             .phoneFont(S.subSize).foregroundStyle(C.soft)
                         Spacer(minLength: 0)
-                        counts(diff.added, diff.removed)
+                        PhoneChangeCounts(added: diff.added, removed: diff.removed)
                     }
                     if diff.cut {
                         note("Only part of the list is shown. Totals include all changed files.")
@@ -157,14 +157,6 @@ private struct PhoneChangedFiles: View {
     }
 
     private func row(_ file: BNDiffEntry, index: Int) -> some View {
-        let label: String = switch file.status {
-        case .added: "Added"
-        case .modified: "Modified"
-        case .deleted: "Deleted"
-        case .renamed: "Renamed from " + file.oldPath
-        case .typeChanged: "Type changed"
-        default: "Changed"
-        }
         return Button {
             open = open == index ? nil : index
         } label: {
@@ -174,12 +166,14 @@ private struct PhoneChangedFiles: View {
                     .foregroundStyle(C.text)
                     .multilineTextAlignment(.leading)
                 HStack(spacing: S.gap) {
-                    Text(verbatim: label).phoneFont(S.subSize).foregroundStyle(C.soft).multilineTextAlignment(.leading)
+                    Text(verbatim: file.phoneChangeStatus).phoneFont(S.subSize).foregroundStyle(C.soft).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     if file.binary {
                         Text("Binary").phoneFont(S.subSize).foregroundStyle(C.soft)
                     } else {
-                        if file.hasAdded && file.hasRemoved { counts(UInt64(file.added), UInt64(file.removed)) }
+                        if file.hasAdded && file.hasRemoved {
+                            PhoneChangeCounts(added: UInt64(file.added), removed: UInt64(file.removed))
+                        }
                         Image(systemName: open == index ? "chevron.down" : "chevron.right")
                             .phoneFont(S.subSize).foregroundStyle(C.soft)
                     }
@@ -191,17 +185,6 @@ private struct PhoneChangedFiles: View {
         .disabled(file.binary)
         .accessibilityValue(file.binary ? "No text diff" : open == index ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("changes.file.\(index)")
-    }
-
-    private func counts(_ added: UInt64, _ removed: UInt64) -> some View {
-        HStack(spacing: S.gap) {
-            Text(DiffCount.addedText(added)).foregroundStyle(C.add)
-            Text(DiffCount.removedText(removed)).foregroundStyle(C.del)
-        }
-        .phoneFont(S.subSize, .medium, mono: true)
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(added) added, \(removed) removed")
     }
 
     private func note(_ text: String) -> some View {
@@ -261,5 +244,34 @@ private struct PhoneDiffLines: View {
         let text = number.map(String.init) ?? ""
         return Text(verbatim: String(repeating: " ", count: changes.columns - text.count) + text)
             .foregroundStyle(C.soft)
+    }
+}
+
+extension BNDiffEntry {
+    var phoneChangeStatus: String {
+        switch status {
+        case .added: "Added"
+        case .modified: "Modified"
+        case .deleted: "Deleted"
+        case .renamed: "Renamed from " + oldPath
+        case .typeChanged: "Type changed"
+        default: "Changed"
+        }
+    }
+}
+
+struct PhoneChangeCounts: View {
+    let added: UInt64
+    let removed: UInt64
+
+    var body: some View {
+        HStack(spacing: S.gap) {
+            Text(DiffCount.addedText(added)).foregroundStyle(C.add)
+            Text(DiffCount.removedText(removed)).foregroundStyle(C.del)
+        }
+        .phoneFont(S.subSize, .medium, mono: true)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(added) added, \(removed) removed")
     }
 }

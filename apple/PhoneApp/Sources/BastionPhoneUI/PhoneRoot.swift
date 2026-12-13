@@ -1537,10 +1537,12 @@ private struct PhoneChatLive: View {
             if let values = PhoneRoot.chatValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 let key = PhoneGitKey(recordID: recordID, workspaceID: workspaceID)
                 let chips = PhoneRoot.chatChips(of: model, key, values: values)
+                let changes = PhoneChangesEntry.live(model, key)
                 ChatScreen(
                     values: values, actions: actions, focusOnOpen: madeFirst,
                     stage: PhoneRoot.chatStage(of: model, key, values: values),
-                    ship: chips.ship, changes: PhoneChangesEntry.live(model, key), counts: chips.counts)
+                    ship: chips.ship, changes: changes, counts: chips.counts,
+                    preview: visible ? PhoneChangesPreview.live(model, entry: changes, values: values) : nil)
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,

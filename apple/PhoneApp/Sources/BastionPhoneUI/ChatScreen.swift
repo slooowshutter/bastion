@@ -56,6 +56,7 @@ struct ChatScreen: View {
     var ship: PhoneShipEntry? = nil
     var changes: PhoneChangesEntry? = nil
     var counts: PhoneShipTrack.Changes? = nil
+    var preview: PhoneChangesPreview? = nil
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
 
@@ -86,7 +87,7 @@ struct ChatScreen: View {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             if live.map({ PhoneChatStarter.shows($0.values) }) != true {
-                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps)
+                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps, preview: preview)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                     .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
@@ -282,7 +283,7 @@ extension ChatScreen {
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
         editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
-        counts: PhoneShipTrack.Changes? = nil
+        counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -291,6 +292,7 @@ extension ChatScreen {
         self.ship = ship
         self.changes = changes
         self.counts = counts
+        self.preview = preview
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -687,6 +689,10 @@ private struct ChatList: View {
     var dockedID: String?
     var openSteps: Set<String> = []
 
+    var preview: PhoneChangesPreview?
+    @State private var changes: (id: PhoneChangesPreview.ID, summary: PhoneChangesSummary)?
+    @State private var sheet: PhoneChangesEntry?
+
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
     @State private var scroll = ChatScroll()
 
@@ -730,6 +736,16 @@ private struct ChatList: View {
                 guard shown, let last = blocks.last?.id, scroll.atBottom(newest: last) else { return }
                 proxy.scrollTo(last, anchor: .bottom)
             }
+            .task(id: preview?.id) {
+                changes = nil
+                guard let preview, let summary = await preview.read(), !Task.isCancelled else { return }
+                changes = (preview.id, summary)
+            }
+            .sheet(item: $sheet) { PhoneChangesSheet(entry: $0) }
+            .onChange(of: changes?.id) { _, shown in
+                guard shown != nil, let last = blocks.last?.id, scroll.atBottom(newest: last) else { return }
+                proxy.scrollTo(last, anchor: .bottom)
+            }
             // Another chat opens at its newest (`ChatScroll.chatChanged`).
             .onChange(of: live?.values.chatID) { _, _ in scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
             // So does the history that lands after the replay: its rows
@@ -770,6 +786,11 @@ private struct ChatList: View {
                         attachmentNames: live?.values.attachmentNames[entry.id] ?? []
                     )
                     .equatable()
+                }
+                if index == blocks.indices.last, let preview, let changes, preview.id == changes.id {
+                    PhoneChangesCard(summary: changes.summary) {
+                        if preview.entry.source() != nil { sheet = preview.entry }
+                    }
                 }
                 if index == blocks.indices.last, let activity { PhoneWorkingLine(label: activity) }
             }
