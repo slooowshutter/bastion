@@ -88,13 +88,24 @@ final class SidebarOwnerHeading: SidebarButton {
 /// A confirmation never shares a button with the menu item that opened it.
 @MainActor
 final class SidebarOwnerForm: FlippedView {
-    let name = NSTextField()
+    let name: NSTextField
+    let rename: DockRenameField?
+    let renameID: String?
     let cancel = SidebarQuietButton(title: "Cancel", id: "sidebar.group.cancel")
     let accept: SidebarQuietButton
     private let note: NSTextField
     var height: CGFloat { M.rowHeight * 2 + (note.isHidden ? 0 : M.detailSize + M.headingGap) }
 
     init(group: BNWorkspaceGroup?, removing: Bool) {
+        renameID = removing ? nil : group?.groupID
+        if let group, !removing {
+            let field = DockRenameField(text: group.name, tokens: Theme.style, font: SidebarColors.font(M.nameSize), placeholder: "Group name")
+            name = field.field
+            rename = field
+        } else {
+            name = NSTextField()
+            rename = nil
+        }
         accept = SidebarQuietButton(title: removing ? "Remove" : group == nil ? "Create" : "Save", id: "sidebar.group.save")
         note = shellLabel("All workspaces will be kept.", font: SidebarColors.font(M.detailSize), color: SidebarColors.soft)
         super.init(frame: .zero)
@@ -104,6 +115,15 @@ final class SidebarOwnerForm: FlippedView {
         name.placeholderString = "Group name"
         name.setAccessibilityLabel("Group name")
         name.stringValue = group?.name ?? ""
+        if let rename {
+            addSubview(rename)
+            rename.onEnd = { [weak self] commit in
+                guard let self else { return }
+                if commit { accept.onClick?() }
+                else { cancel.onClick?() }
+            }
+            return
+        }
         if removing, let group {
             name.isEditable = false
             name.isSelectable = false
@@ -126,6 +146,11 @@ final class SidebarOwnerForm: FlippedView {
 
     override func layout() {
         super.layout()
+        if let rename {
+            rename.frame = bounds
+            rename.tokens = Theme.style
+            return
+        }
         let width = max(0, bounds.width - 2 * M.headingPaddingX)
         let fieldHeight = fittedSize(name).height
         name.frame = NSRect(x: M.headingPaddingX, y: (M.rowHeight - fieldHeight) / 2, width: width, height: fieldHeight)

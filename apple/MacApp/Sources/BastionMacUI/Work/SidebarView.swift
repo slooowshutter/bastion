@@ -70,7 +70,14 @@ final class SidebarView: FlippedView {
     }
 
     var owner = SidebarOwnerGroups() {
-        didSet { if owner != oldValue { invalidate() } }
+        didSet {
+            guard owner != oldValue else { return }
+            if ownerForm?.rename != nil, owner.groups != oldValue.groups || owner.hostID != oldValue.hostID {
+                ownerForm = nil
+                ownerError = "Groups changed. Open the menu again."
+            }
+            invalidate()
+        }
     }
     var byOwner = false {
         didSet {
@@ -93,15 +100,22 @@ final class SidebarView: FlippedView {
     }
     var ownerBusy = false {
         didSet {
-            if ownerBusy { cancelWorkspacePress() }
+            if ownerBusy {
+                cancelWorkspacePress()
+                if ownerForm?.rename != nil { ownerForm = nil }
+            }
             if ownerBusy != oldValue { needsLayout = true }
         }
     }
     var ownerForm: SidebarOwnerForm? {
         didSet {
             if ownerForm != nil { cancelWorkspacePress() }
+            oldValue?.rename?.detach()
             oldValue?.removeFromSuperview()
-            if let ownerForm { addSubview(ownerForm) }
+            if let ownerForm {
+                if ownerForm.rename != nil { content.addSubview(ownerForm) }
+                else { addSubview(ownerForm) }
+            }
             needsLayout = true
         }
     }
@@ -292,13 +306,19 @@ final class SidebarView: FlippedView {
 
     // MARK: Home (CONTRACTS-22.md 6.1)
 
+    @objc private func closeOwnerRename(_ note: Notification) {
+        if ownerForm?.rename != nil { ownerForm = nil }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         cancelWorkspacePress()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: HomeEvents.didChange, object: nil)
         NotificationCenter.default.removeObserver(self, name: ChiefEvents.didChange, object: nil)
         guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(closeOwnerRename(_:)), name: NSWindow.willCloseNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(cancelWorkspacePress(_:)), name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(homeChanged(_:)), name: HomeEvents.didChange, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(chiefChanged(_:)), name: ChiefEvents.didChange, object: window)
@@ -582,7 +602,7 @@ final class SidebarView: FlippedView {
         grouping.showGrouping(byOwner: byOwner, busy: ownerBusy)
         grouping.frame = NSRect(x: M.inset, y: y, width: inner, height: M.headingHeight)
         y += M.headingHeight
-        if let ownerForm {
+        if let ownerForm, ownerForm.rename == nil {
             ownerForm.frame = NSRect(x: M.inset, y: y, width: inner, height: ownerForm.height)
             y += ownerForm.height
         }
@@ -615,6 +635,10 @@ final class SidebarView: FlippedView {
             }
             y += block.gap
             block.view.frame = NSRect(x: M.inset, y: y, width: max(0, width - 2 * M.inset), height: block.height)
+            if let heading = block.view as? SidebarOwnerHeading, let form = ownerForm, heading.groupID == form.renameID {
+                heading.isHidden = true
+                form.frame = heading.frame
+            }
             if dragging, let group {
                 dropSections[group] = (dropSections[group] ?? .null).union(block.view.frame)
             }

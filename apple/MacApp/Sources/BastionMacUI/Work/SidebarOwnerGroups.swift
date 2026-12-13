@@ -150,6 +150,10 @@ extension SidebarView {
 
     private func edit(_ group: BNWorkspaceGroup?, in source: SidebarOwnerGroups, removing: Bool = false) {
         guard source.hostID == hostID, !ownerBusy else { return }
+        if group != nil, !removing, source.groups != owner.groups {
+            ownerError = "Groups changed. Open the menu again."
+            return
+        }
         byOwner = true
         ownerError = nil
         let form = SidebarOwnerForm(group: group, removing: removing)
@@ -166,6 +170,10 @@ extension SidebarView {
                 return
             }
             let name = form.name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if group != nil && (name.isEmpty || name == group?.name) {
+                form.cancel.onClick?()
+                return
+            }
             guard !name.isEmpty, name.unicodeScalars.count <= Limits.workspaceGroupNameMax,
                   !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
                 self.ownerError = "Use 1–\(Limits.workspaceGroupNameMax) characters without control characters."
@@ -174,6 +182,10 @@ extension SidebarView {
             var value = group ?? BNWorkspaceGroup.with { $0.groupID = BastionID.make() }
             value.name = name
             self.saveGroup(value, in: source)
+        }
+        if form.rename != nil {
+            layoutSubtreeIfNeeded()
+            form.scrollToVisible(form.bounds)
         }
         if !removing, window?.isKeyWindow == true { form.name.selectText(nil) }
     }
