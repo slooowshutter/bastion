@@ -35,6 +35,20 @@ enum DataLook {
     }
 }
 
+extension View {
+    func dataProductionFrame(_ tag: BNDataTag?, cornerRadius: CGFloat) -> some View {
+        overlay {
+            if tag == .production {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .strokeBorder(DataLook.red, lineWidth: 2)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Production connection")
+                    .accessibilityIdentifier("data.production")
+            }
+        }
+    }
+}
+
 struct DataTagMark: View {
     let tag: BNDataTag
 

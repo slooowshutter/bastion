@@ -250,7 +250,11 @@ struct DataConsoleView: View {
         var facts = [result.tag, "\(result.elapsedMs) ms"]
         if result.more {
             let rows = Limits.dataQueryRowsMax.formatted(.number.locale(Locale(identifier: "en_US")))
-            facts.append("First \(rows) rows")
+            if result.rows.count < Limits.dataQueryRowsMax {
+                facts.append("\(result.rows.count.formatted()) shown  ·  First \(rows) rows at most")
+            } else {
+                facts.append("First \(rows) rows")
+            }
         }
         return facts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }

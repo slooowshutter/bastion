@@ -201,8 +201,9 @@ struct DataHomeView: View {
         .foregroundStyle(DataLook.mute).padding(12)
     }
 
-    private func inspector(_ c: BNDataConnection) -> some View {
+    func inspector(_ c: BNDataConnection) -> some View {
         let failure = model.failures[c.connectionID]
+        let radius: CGFloat = 12
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 12) {
@@ -241,7 +242,8 @@ struct DataHomeView: View {
             }
             .padding(20)
         }
-        .background(DataLook.text.opacity(0.032), in: RoundedRectangle(cornerRadius: 12))
+        .background(DataLook.text.opacity(0.032), in: RoundedRectangle(cornerRadius: radius))
+        .dataProductionFrame(c.tag, cornerRadius: radius)
     }
 
     private func fact(_ title: String, _ value: String, code: Bool = false) -> some View {

@@ -18,15 +18,7 @@ struct DataBrowserView: View {
         .buttonStyle(.plain)
         .background(DataLook.work)
         .environment(\.colorScheme, AgentsMetrics.isLight(Theme.style) ? .light : .dark)
-        .overlay {
-            if model.browsing && model.selected?.tag == .production {
-                RoundedRectangle(cornerRadius: CGFloat(Theme.style.panelRadius))
-                    .strokeBorder(DataLook.red, lineWidth: 2)
-                    .allowsHitTesting(false)
-                    .accessibilityLabel("Production connection")
-                    .accessibilityIdentifier("data.production")
-            }
-        }
+        .dataProductionFrame(model.browsing ? model.selected?.tag : nil, cornerRadius: CGFloat(Theme.style.panelRadius))
     }
 
     private func browser(width: CGFloat) -> some View {
@@ -84,17 +76,7 @@ struct DataBrowserView: View {
                     Text(verbatim: pageTitle)
                         .font(DataLook.ui(14.5, .semibold)).lineLimit(1)
                     if model.page == .rows, let object = model.object {
-                        if let count = model.count {
-                            Text("\(count) \(count == "1" ? "row" : "rows")")
-                                .monospacedDigit().foregroundStyle(DataLook.mute)
-                        } else {
-                            if object.hasEstimate_p {
-                                Text("About \(object.rowEstimate.formatted()) rows")
-                                    .monospacedDigit().foregroundStyle(DataLook.mute)
-                            }
-                            Button("Count") { model.requestCount() }.foregroundStyle(DataLook.soft)
-                                .disabled(model.busy).accessibilityIdentifier("data.count")
-                        }
+                        DataTableSummary(model: model, object: object)
                     }
                     if model.busy { ProgressView().controlSize(.small) }
                 }

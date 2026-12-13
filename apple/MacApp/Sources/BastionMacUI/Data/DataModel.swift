@@ -55,6 +55,7 @@ final class DataModel: ObservableObject {
     private var runID: String?
     private var readingCell = false
     private var discovering = false
+    private(set) var counting = false
     var isRunning: Bool { runID != nil }
 
     init(hostID: String, hostName: String, workspaceID: String, history: DataHistory, request: @escaping Request) {
@@ -274,7 +275,7 @@ final class DataModel: ObservableObject {
     }
 
     func requestCount() {
-        guard let object else { return }
+        guard page == .rows, !busy, let object else { return }
         query(Connection.dataCountSQL(namespace: namespace, name: object.name), isCount: true)
     }
 
@@ -332,9 +333,13 @@ final class DataModel: ObservableObject {
         ask(.runDataQuery(query), run: query.runID) { model, answer in
             guard case .dataResult(let result) = answer else { throw DataModel.unexpected }
             if isCount {
-                if result.hasError { model.error = result.error.message }
-                else if let value = result.rows.first?.cells.first { model.count = value.text }
-                else { model.error = "The count returned no value." }
+                guard !result.more, result.rows.count == 1, let row = result.rows.first,
+                      row.cells.count == 1, let value = row.cells.first, !value.isNull, !value.cut,
+                      let total = UInt64(value.text) else {
+                    model.error = "The count did not return a complete number."
+                    return
+                }
+                model.count = String(total)
             } else {
                 model.consoleStatement = source
                 model.console = result
@@ -405,6 +410,7 @@ final class DataModel: ObservableObject {
         pending?.cancel()
         pending = nil
         requestedSort = nil
+        counting = false
         busy = false
         discovering = false
         readingCell = false
@@ -425,6 +431,7 @@ final class DataModel: ObservableObject {
                      receive: @escaping @MainActor (DataModel, BNCommandResult.OneOf_Result) throws -> Void) {
         stop()
         if case .listDataConnections = body { discovering = true }
+        if case .runDataQuery = body, page == .rows { counting = true }
         if case .readDataCell = body { readingCell = true }
         if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending) }
         runID = run
@@ -450,6 +457,7 @@ final class DataModel: ObservableObject {
             guard let self, ticket == current else { return }
             pending = nil
             requestedSort = nil
+            counting = false
             runID = nil
             readingCell = false
             discovering = false
