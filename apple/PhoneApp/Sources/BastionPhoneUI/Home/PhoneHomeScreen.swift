@@ -64,16 +64,22 @@ struct PhoneHomeValues: Equatable, Sendable {
         return syncedRecordIDs?.contains(row.recordID) ?? (waiting?.stale != true)
     }
 
-    /// "2 agents are working, and 1 needs you."
-    var summary: String {
+    var workingCount: Int { rows.reduce(0) { $0 + $1.chats.count { $0.state == .working } } }
+
+    var summary: String { summary(includingAgents: true) }
+
+    func summary(includingAgents: Bool) -> String {
         if waiting?.stale == true { return "Showing the last known activity. Some updates may be missing." }
-        let working = rows.reduce(0) { $0 + $1.chats.count { $0.state == .working } }
         let pending = waiting?.total ?? needsYou
         var parts: [String] = []
-        parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
+        if includingAgents {
+            let working = workingCount
+            parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
+        }
         if pending > 0 { parts.append(pending == 1 ? "1 item needs you" : "\(pending) items need you") }
         let ready = ship.count
         if ready > 0 { parts.append(ready == 1 ? "1 is ready to ship" : "\(ready) are ready to ship") }
+        if parts.isEmpty { return "" }
         return parts.count == 1 ? parts[0] + "." : parts.dropLast().joined(separator: ", ") + ", and " + (parts.last ?? "") + "."
     }
 
@@ -134,6 +140,7 @@ struct PhoneHomeScreen: View {
 
     var body: some View {
         let details = controls?.details(in: values) ?? PhoneAgentDetails()
+        let overview = PhoneHomeOverview(values, details: details, available: controls != nil && approvalSource != nil)
         VStack(spacing: 0) {
             HStack {
                 if let menu {
@@ -168,20 +175,23 @@ struct PhoneHomeScreen: View {
                         .phoneFont(H.titleSize, .bold)
                         .foregroundStyle(C.text)
                         .accessibilityAddTraits(.isHeader)
-                    Text(values.summary)
-                        .phoneFont(H.summarySize, lineHeight: 22)
-                        .foregroundStyle(C.soft)
-                        .padding(.top, 6)
-                    PhoneCommandCard()
-                    talk
-                    waitingChats
-                    TimelineView(.everyMinute) { _ in
-                        let now = Date()
-                        let cards = values.continuations(at: now)
-                        if !cards.isEmpty {
-                            VStack(alignment: .leading, spacing: 0) {
+                    TimelineView(.everyMinute) { context in
+                        let cards = values.continuations(at: context.date)
+                        let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0)
+                        VStack(alignment: .leading, spacing: 0) {
+                            PhoneHomeOverviewHeader(date: context.date, active: overview.active)
+                            if !summary.isEmpty {
+                                Text(summary)
+                                    .phoneFont(H.summarySize, lineHeight: 22)
+                                    .foregroundStyle(C.soft)
+                                    .padding(.top, 6)
+                            }
+                            PhoneCommandCard()
+                            talk
+                            waitingChats(clear: overview.clear)
+                            if !cards.isEmpty {
                                 heading("Continue")
-                                PhoneHomeContinue(cards: cards, now: now, shown: shown, open: actions.openAgent)
+                                PhoneHomeContinue(cards: cards, now: context.date, shown: shown, open: actions.openAgent)
                             }
                         }
                     }
@@ -243,10 +253,16 @@ struct PhoneHomeScreen: View {
         }
     }
 
-    @ViewBuilder private var waitingChats: some View {
+    @ViewBuilder private func waitingChats(clear: Bool) -> some View {
         let visible = shown && browser == nil && !showingActivity
         if let waiting = values.waiting, waiting.total > 0 {
-            PhoneHomeNeedsHeader(count: waiting.total, open: actions.openNeedsYou)
+            PhoneHomeNeedsHeader(count: waiting.total, counts: waiting.counts, open: actions.openNeedsYou)
+        } else if clear {
+            Text("Nothing waits on you.")
+                .phoneFont(H.summarySize)
+                .foregroundStyle(C.soft)
+                .padding(.top, H.talkTop)
+                .accessibilityIdentifier("home.needsYou.empty")
         } else if values.waiting == nil && values.needsYou > 0 {
             needs
         }
@@ -259,7 +275,7 @@ struct PhoneHomeScreen: View {
             }
         }
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
-            PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou)
+            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, open: actions.openNeedsYou)
         }
     }
 
