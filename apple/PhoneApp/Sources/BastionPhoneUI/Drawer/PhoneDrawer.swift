@@ -289,12 +289,16 @@ struct PhoneDrawer: View {
         }
         // Keep grouping and search state alive while the rail covers the drawer.
         VStack(spacing: 0) {
-            if !railCovered { controls }
+            if visible, let attention = rail?.attention {
+                attention.transition(.identity)
+            } else if !railCovered {
+                controls
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(cancelCommand == nil ? "drawer" : "commands")
+        .accessibilityIdentifier(visible && rail?.attention != nil ? "rail.needs.panel" : (cancelCommand == nil ? "drawer" : "commands"))
         .onAppear { if cancelCommand != nil { searching = true } }
         .onChange(of: visible) {
             if !visible {
@@ -1197,8 +1201,8 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
         let progress = shift / width
         let reveal = min(1, shift / R.width)
         let panel = rail == nil ? 1 : min(1, max(0, (shift - R.width) / R.fade))
-        let project = rail?.panel != nil
-        let leading = project ? R.width : 0
+        let split = rail?.hasPanel == true
+        let leading = split ? R.width : 0
         let dim = (scheme == .dark ? D.dimDark : D.dimLight) * progress
         let amount = R.dim * reveal * (1 - panel) + dim * panel
         ZStack(alignment: .leading) {
@@ -1213,9 +1217,9 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
             if let rail {
                 rail
                     .offset(x: -R.lag * (1 - reveal))
-                    .opacity(project ? 1 : 1 - panel)
-                    .allowsHitTesting(peek || project)
-                    .accessibilityHidden(!peek && !project)
+                    .opacity(split ? 1 : 1 - panel)
+                    .allowsHitTesting(peek || split)
+                    .accessibilityHidden(!peek && !split)
             }
             screen
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }

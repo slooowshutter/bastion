@@ -140,6 +140,8 @@ struct PhoneRail: View {
     var target: PhoneWorkspaceProject?
     var owner = PhoneDrawerValues()
     var usage: PhoneDrawerUsage?
+    var attention: PhoneRailNeeds?
+    var hasPanel: Bool { panel != nil || attention != nil }
 
     var body: some View {
         VStack(spacing: R.spacing) {
@@ -147,7 +149,7 @@ struct PhoneRail: View {
                 places
             }
             .scrollIndicators(.hidden)
-            if shown || panel != nil {
+            if shown || hasPanel {
                 machines
                 PhoneDrawerAccount(values: owner, usage: usage, open: { pick(.settings) }, rail: true)
                     .id(usage?.id)
@@ -169,13 +171,13 @@ struct PhoneRail: View {
     private var places: some View {
         VStack(spacing: 0) {
             place("Home", "house", "home", .home)
-            place("Needs you", "hand.raised", "needs", .needs, count: needs)
+            place("Needs you", "hand.raised", "needs", .needs, count: needs, active: attention != nil)
             place("Ideas", "lightbulb", "ideas", .ideas)
             Capsule().fill(C.lineStrong)
                 .frame(width: R.divider, height: PhoneTheme.Metric.hairline * 2)
                 .padding(.vertical, R.news)
             ForEach(projects) { project in
-                let active = panel.map { $0 == project.id } ?? project.selected
+                let active = attention == nil && (panel.map { $0 == project.id } ?? project.selected)
                 let fresh = project.state == .needsYou || project.state == .failed || project.state == .unread
                 Button { pick(.project(project)) } label: {
                     PhoneProjectBadge(face: project.face, size: PhoneTheme.Metric.tap, state: project.state)
@@ -244,7 +246,7 @@ struct PhoneRail: View {
         .accessibilityIdentifier("rail.machines")
     }
 
-    private func place(_ name: String, _ symbol: String, _ id: String, _ target: Pick, count: Int = 0) -> some View {
+    private func place(_ name: String, _ symbol: String, _ id: String, _ target: Pick, count: Int = 0, active: Bool = false) -> some View {
         Button { pick(target) } label: {
             Image(systemName: symbol)
                 .phoneFont(R.icon, .medium)
@@ -264,10 +266,14 @@ struct PhoneRail: View {
                 }
                 .frame(width: R.width)
                 .padding(.vertical, R.spacing)
+                .overlay(alignment: .leading) {
+                    if active { Capsule().fill(C.text).frame(width: R.marker, height: R.selected) }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel(count > 0 ? "\(name), \(count)" : name)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("rail.\(id)")
     }
 }

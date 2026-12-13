@@ -40,13 +40,14 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
     var detail: String { available ? status.label : "Last known · \(status.label)" }
     var context: String { [project, source.machine].filter { !$0.isEmpty }.joined(separator: " · ") }
 
-    @MainActor static func live(_ rows: [PhoneDrawerRow], model: PhoneModel) -> [Self] {
-        cards(rows, hosts: model.hosts, sources: PhoneDrawerGroups.live(model), failed: model.dashboardFailures, preview: true)
+    @MainActor static func live(_ rows: [PhoneDrawerRow], model: PhoneModel, allWaiting: Bool = false) -> [Self] {
+        cards(rows, hosts: model.hosts, sources: PhoneDrawerGroups.live(model), failed: model.dashboardFailures, preview: true,
+              allWaiting: allWaiting)
     }
 
-    @MainActor func current(_ model: PhoneModel) -> Bool {
+    @MainActor func current(_ model: PhoneModel, allWaiting: Bool = false) -> Bool {
         guard available, let host = row.currentHost(source, in: model) else { return false }
-        let current = Self.cards([row], hosts: [host], sources: [source], failed: model.dashboardFailures, preview: true)
+        let current = Self.cards([row], hosts: [host], sources: [source], failed: model.dashboardFailures, preview: true, allWaiting: allWaiting)
         return current.contains(self)
     }
 
@@ -73,7 +74,7 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
 
     static func cards(
         _ rows: [PhoneDrawerRow], hosts: [PhoneHost], sources: [PhoneDrawerGroups],
-        failed: [PhoneChatRef: PhoneWorkspaceRead], preview: Bool = false
+        failed: [PhoneChatRef: PhoneWorkspaceRead], preview: Bool = false, allWaiting: Bool = false
     ) -> [Self] {
         let byRecord = Dictionary(grouping: rows, by: \.recordID)
         var cards: [PhoneChatRef: Self] = [:]
@@ -103,11 +104,16 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
                 }
             }
         }
+        let ordered = cards.values.sorted { $0.before($1) }
+        return allWaiting ? ordered : shortlist(ordered, preview: preview)
+    }
+
+    static func shortlist(_ ordered: [Self], preview: Bool) -> [Self] {
         // The dashboard answers two chats, even when both belong to one workspace.
         // Failures keep their single route per workspace below the waiting chats.
         var represented = Set<PhoneGitKey>()
         var waiting = 0
-        return cards.values.sorted { $0.before($1) }.filter { card in
+        return ordered.filter { card in
             let first = represented.insert(card.id).inserted
             guard preview && card.status != .failed else { return first }
             waiting += 1
@@ -124,6 +130,8 @@ struct PhoneHomeNeedsChats: View {
     var asks: [PhoneChatRef: NeedsYouAsk] = [:]
     var source: LocalNotifier?
     var report: @MainActor (String) -> Void = { _ in }
+    /// The narrow rail shows every wait, but only Home's preview can load inline actions.
+    var railActions: Set<PhoneChatRef>?
     let open: @MainActor (PhoneHomeNeedsChat) -> Bool
 
     @State private var unavailable = false
@@ -139,9 +147,17 @@ struct PhoneHomeNeedsChats: View {
                         .accessibilityLabel(Text(verbatim: [card.row.workspace.name, card.title, card.detail, card.context]
                             .filter { !$0.isEmpty }.joined(separator: ", ")))
                         .accessibilityHint(card.available ? "Opens this chat" : "Wait for the Mac to reconnect")
-                        .accessibilityIdentifier("home.waiting.\(card.row.id).\(card.chatID)")
-                    if let source, let ask = asks[card.ref], card.current(source.model) {
+                        .accessibilityIdentifier("\(railActions == nil ? "home" : "rail").waiting.\(card.row.id).\(card.chatID)")
+                    if let source, let ask = asks[card.ref], railActions?.contains(card.ref) != false, card.current(source.model) {
                         NeedsYouChatActions(ask: ask, source: source, open: { openChat(card) }, report: report)
+                    } else if railActions != nil, let ask = asks[card.ref] {
+                        let reason = ask.stoppedAtLimit.map {
+                            NeedsYouLimitCard.explanation($0, now: source?.model.hostNow(of: ask.recordID) ?? Date())
+                        } ?? ask.line
+                        Text(verbatim: reason)
+                            .phoneFont(H.detailSize)
+                            .foregroundStyle(C.soft)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(H.gap)
@@ -162,11 +178,13 @@ struct PhoneHomeNeedsChats: View {
     private func label(_ card: PhoneHomeNeedsChat) -> some View {
         let color = card.status == .failed ? C.del : C.orange
         return HStack(spacing: H.gap) {
-            Image(systemName: card.status.symbol)
-                .phoneFont(H.talkIcon, .medium)
-                .foregroundStyle(color)
-                .frame(width: H.needsSize, height: H.needsSize)
-                .background(RoundedRectangle(cornerRadius: PhoneTheme.Metric.cardRadius).fill(color.opacity(0.12)))
+            if railActions == nil {
+                Image(systemName: card.status.symbol)
+                    .phoneFont(H.talkIcon, .medium)
+                    .foregroundStyle(color)
+                    .frame(width: H.needsSize, height: H.needsSize)
+                    .background(RoundedRectangle(cornerRadius: PhoneTheme.Metric.cardRadius).fill(color.opacity(0.12)))
+            }
             VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
                 Text(verbatim: card.row.workspace.name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
                 Text(verbatim: card.detail).phoneFont(H.detailSize, .medium).foregroundStyle(color)
@@ -175,7 +193,7 @@ struct PhoneHomeNeedsChats: View {
                 }
                 Text(verbatim: card.context).phoneFont(H.detailSize).foregroundStyle(C.soft)
             }
-            .lineLimit(size.isAccessibilitySize || asks[card.ref] != nil ? nil : 2)
+            .lineLimit(size.isAccessibilitySize || railActions != nil || asks[card.ref] != nil ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             if card.available {
