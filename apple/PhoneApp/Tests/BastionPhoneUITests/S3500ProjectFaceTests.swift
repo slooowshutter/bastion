@@ -12,20 +12,20 @@ import Testing
     let office = PhoneTestHost()
     let image = Data("project image".utf8)
     var records: [HostRecord] = []
-    for (name, host) in [("home", home), ("office", office)] {
+    for (name, port, host) in [("home", 7433, home), ("office", 7434, office)] {
         var snapshot = phoneSnapshot()
         snapshot.projects[0].kind = .git
         snapshot.projects[0].icon.image = image
         snapshot.projects[0].icon.pick = name == "home" ? "upload" : "letter"
         await host.set(snapshot: snapshot)
         await host.set(session: phoneSession(), for: "chat-1")
-        let url = try #require(URL(string: "ws://\(name).invalid:7433/v1/socket"))
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)/v1/socket"))
         records.append(try await pairedRecord(id: name, url: url, host: host, keys: keys))
     }
     try folder.records.save(records)
     let model = PhoneModel(
         records: folder.records, pairing: folder.pairing, keys: keys, life: FakeLife(), names: FakeName(), colorFor: { _ in "#4ade80" },
-        build: "test", makeDialer: { PhoneTestDialer(host: $0.host == "home.invalid" ? home : office, url: $0) },
+        build: "test", makeDialer: { PhoneTestDialer(host: $0.port == 7433 ? home : office, url: $0) },
         hasTailnet: { true }, timing: phoneTestTiming)
     model.start()
     let draft = PhoneWorkspaceStart(model: model)
