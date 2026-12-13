@@ -1,5 +1,37 @@
 import Foundation
 
+/// Places and commands share word boundaries, including multi-word and accented names.
+struct PhoneDrawerSearchTerms {
+    private let terms: [Substring]
+
+    init?(_ query: String) {
+        terms = Self.words(query)
+        if terms.isEmpty { return nil }
+    }
+
+    private static func words(_ text: String) -> [Substring] {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .split { !$0.isLetter && !$0.isNumber }
+    }
+
+    func matches<T>(_ items: [T], title: (T) -> String, detail: (T) -> String, requireTitleWord: Bool = false) -> [T] {
+        guard let first = terms.first else { return [] }
+        var titles: [T] = []
+        var details: [T] = []
+        for item in items {
+            let name = Self.words(title(item))
+            let text = name + Self.words(detail(item))
+            guard terms.allSatisfy({ term in text.contains { $0.hasPrefix(term) } }) else { continue }
+            if name.contains(where: { $0.hasPrefix(first) }) {
+                titles.append(item)
+            } else if !requireTitleWord || terms.contains(where: { term in name.contains { $0.hasPrefix(term) } }) {
+                details.append(item)
+            }
+        }
+        return titles + details
+    }
+}
+
 struct PhoneDrawerSearchPlace: Identifiable, Equatable, Sendable {
     enum ID: String, Sendable {
         case dashboard, needsYou, ideas, settings, machines
@@ -11,12 +43,7 @@ struct PhoneDrawerSearchPlace: Identifiable, Equatable, Sendable {
     let detail: String
 
     static func find(_ query: String, in values: PhoneDrawerValues, loadedIdeas: Int) -> [Self] {
-        func words(_ text: String) -> [Substring] {
-            text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-                .split { !$0.isLetter && !$0.isNumber }
-        }
-        let terms = words(query)
-        guard let first = terms.first else { return [] }
+        guard let terms = PhoneDrawerSearchTerms(query) else { return [] }
         let names = values.groupHosts.isEmpty ? values.machines.map(\.machine.name) : values.groupHosts.map(\.machine)
         let ideas = loadedIdeas == 1 ? "1 idea loaded" : "\(loadedIdeas) ideas loaded"
         let places = [
@@ -27,16 +54,7 @@ struct PhoneDrawerSearchPlace: Identifiable, Equatable, Sendable {
             Self(id: .machines, title: "Machines", symbol: "desktopcomputer", detail: names.joined(separator: ", ")),
         ]
         // A title (including the Home alias) outranks a matching detail like “Home Mac”.
-        var titles: [Self] = []
-        var details: [Self] = []
-        for place in places {
-            let title = words(place.title + (place.id == .dashboard ? " Home" : ""))
-            let text = title + words(place.detail)
-            guard terms.allSatisfy({ term in text.contains { $0.hasPrefix(term) } }) else { continue }
-            if title.contains(where: { $0.hasPrefix(first) }) { titles.append(place) }
-            else { details.append(place) }
-        }
-        return titles + details
+        return terms.matches(places, title: { $0.title + ($0.id == .dashboard ? " Home" : "") }, detail: \.detail)
     }
 }
 

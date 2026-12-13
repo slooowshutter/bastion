@@ -240,6 +240,7 @@ struct PhoneAgentsScreen: View {
 
 struct PhoneAgentsTree: View {
     let items: [PhoneAgentsTreeRow]
+    @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @Binding var filter: PhoneAgentsFilter
     let open: @MainActor (PhoneDrawerRow, String) -> Void
 
@@ -274,6 +275,9 @@ struct PhoneAgentsTree: View {
                 }
                 .accessibilityHint("Opens this agent’s chat")
                 .accessibilityIdentifier("agent." + key)
+                if let controls, let turn = controls.target(item) {
+                    PhoneAgentStop(controls: controls, item: item, turn: turn)
+                }
                 if let parent = item.parent {
                     Button { open(row, parent.id) } label: {
                         Label("Started by " + parent.title, systemImage: "arrow.turn.down.right")

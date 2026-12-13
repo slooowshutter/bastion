@@ -639,6 +639,7 @@ struct PhoneLiveRoot: View {
         dictation: Dictation
     ) {
         _homeStart = State(initialValue: PhoneWorkspaceStart(model: model))
+        _agentControls = State(initialValue: PhoneAgentControls(model))
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         _network = State(initialValue: PhoneNetwork.live(model))
         let bridge = PhoneBridgeManager(deviceName: { model.names.name })
@@ -678,9 +679,11 @@ struct PhoneLiveRoot: View {
     @State private var drawerOpen = false
     @State private var showing: PhoneRootSheet?
     @State private var homeStart: PhoneWorkspaceStart
+    @State private var searchStart: PhoneWorkspaceStart?
     @State private var archiveUndo = PhoneArchiveUndo()
     @State private var savedSearchIdea: PhoneIdea?
     @State private var usageMachineID: String?
+    @State private var agentControls: PhoneAgentControls
     @State private var pins = PhonePins()
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
     @AppStorage("phone.lastChat") private var lastChat = ""
@@ -925,6 +928,7 @@ struct PhoneLiveRoot: View {
                                     guard onDashboard, showing == nil, scenePhase == .active else { return }
                                     showing = .homeStart
                                 })
+                            .environment(agentControls)
                             .environment(\.phoneUsageMachine, $usageMachineID)
                         }
                     }
@@ -1001,7 +1005,10 @@ struct PhoneLiveRoot: View {
                 showing = nil
             }
         }
-        .sheet(item: $showing, onDismiss: { homeStart = homeStart.nextHomeStart() }) { shown in
+        .sheet(item: $showing, onDismiss: {
+            searchStart = nil
+            homeStart = homeStart.nextHomeStart()
+        }) { shown in
             switch shown {
             case .homeStart:
                 NewWorkspaceMessage(start: homeStart, open: { key, chatID in
@@ -1015,10 +1022,21 @@ struct PhoneLiveRoot: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("sheet.homeStart")
             case .newWorkspace:
-                NewWorkspaceSheet(
-                    projects: values.projects, hostsAway: values.hostRows.map(\.name), hosts: values.machines.map(\.machine.name),
-                    make: { [actions] in try await actions.makeWorkspace($0) }, model: model,
-                    open: openFirstChat)
+                if let start = searchStart {
+                    NewWorkspaceMessage(start: start, open: { key, chatID in
+                        guard showing == .newWorkspace, searchStart === start else { return }
+                        tab = .workspaces
+                        openFirstChat(key, chatID)
+                    })
+                    .presentationDetents([.large])
+                    .presentationBackground(PhoneTheme.Color.surface)
+                    .interactiveDismissDisabled(start.busy || !start.draft.isEmpty)
+                } else {
+                    NewWorkspaceSheet(
+                        projects: values.projects, hostsAway: values.hostRows.map(\.name), hosts: values.machines.map(\.machine.name),
+                        make: { [actions] in try await actions.makeWorkspace($0) }, model: model,
+                        open: openFirstChat)
+                }
             case .machines:
                 MachinesSheet(machines: values.machines, actions: actions)
             case .ship(let key):
@@ -1222,6 +1240,16 @@ struct PhoneLiveRoot: View {
                 confirm: { idea in
                     drawerOpen = false
                     savedSearchIdea = idea
+                }),
+            searchActions: PhoneDrawerActionSearch(
+                model: model, talkReady: { talk.phase == .idle && ideas.hostReady && !dictation.isRunning },
+                start: { project in
+                    let start = PhoneWorkspaceStart(model: model)
+                    start.select(project)
+                    guard start.target == project else { return }
+                    searchStart = start
+                    drawerOpen = false
+                    showing = .newWorkspace
                 }))
     }
 

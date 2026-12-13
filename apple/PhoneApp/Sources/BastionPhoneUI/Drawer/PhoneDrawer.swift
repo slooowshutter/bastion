@@ -174,6 +174,7 @@ struct PhoneDrawerActions {
     var openResult: @MainActor (PhoneDrawerResult) -> Void = { _ in }
     var canOpenPlaces: @MainActor () -> Bool = { false }
     var searchIdea: PhoneDrawerSearchIdea?
+    var searchActions: PhoneDrawerActionSearch?
 }
 
 // MARK: The drawer
@@ -251,8 +252,11 @@ struct PhoneDrawer: View {
                         }
                     }
                     if !term.isEmpty {
+                        let commands = actions.searchActions?.find(term, in: values) ?? []
                         let found = actions.searchIdeas(term)
                         let matches = PhoneDrawerSearchPlace.find(term, in: values, loadedIdeas: found.loadedIdeas)
+                        // Keep a place such as Dashboard above actions on similarly named workspaces.
+                        if matches.isEmpty && !commands.isEmpty { actionResults(commands, term: term) }
                         if let note = found.note {
                             Text(verbatim: note)
                                 .phoneFont(D.detailSize)
@@ -271,7 +275,7 @@ struct PhoneDrawer: View {
                                     }
                                 }
                             }
-                        } else if shown.isEmpty && matches.isEmpty {
+                        } else if shown.isEmpty && matches.isEmpty && chats.isEmpty && commands.isEmpty {
                             Text(verbatim: "Nothing matches “\(query)”.")
                                 .phoneFont(D.detailSize)
                                 .foregroundStyle(C.soft)
@@ -290,6 +294,7 @@ struct PhoneDrawer: View {
                                 }
                                 .disabled(!visible || !actions.canOpenPlaces())
                             }
+                            if !commands.isEmpty { actionResults(commands, term: term) }
                         }
                         if let source = actions.searchIdea, PhoneDrawerSearchIdea.offered(term) {
                             PhoneDrawerSearchIdeaRow(source: source, term: term, query: $query, searching: $searching) {
@@ -333,6 +338,20 @@ struct PhoneDrawer: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: mover.failure ?? "")
+        }
+    }
+
+    @ViewBuilder private func actionResults(_ commands: [PhoneDrawerSearchAction], term: String) -> some View {
+        section("Actions")
+        ForEach(commands) { result in
+            PhoneDrawerSearchRow(action: result) {
+                guard visible else { return }
+                actions.searchActions?.open(result, query: query, term: term, actions: actions) {
+                    searching = false
+                    query = ""
+                }
+            }
+            .disabled(!visible || !actions.canOpenPlaces())
         }
     }
 
