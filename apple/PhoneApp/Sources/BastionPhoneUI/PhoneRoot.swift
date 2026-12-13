@@ -955,6 +955,8 @@ struct PhoneLiveRoot: View {
                 MachinesSheet(machines: values.machines, actions: actions)
             case .ship(let key):
                 PhoneShipLive(model: model, key: key)
+            case .archive(let target):
+                PhoneArchiveSheet(target: target, actions: .live(model))
             case .settings:
                 let account = PhoneRoot.drawerAccount(hosts: model.hosts)
                 PhoneSettingsSheet(
@@ -1018,7 +1020,7 @@ struct PhoneLiveRoot: View {
             rows: rows, place: place, needsYou: needs, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil,
-            machines: values.machines)
+            machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count })
     }
 
     private var drawerActions: PhoneDrawerActions {
@@ -1062,6 +1064,14 @@ struct PhoneLiveRoot: View {
             openMachines: {
                 drawerOpen = false
                 showing = .machines
+            },
+            archive: { target in
+                drawerOpen = false
+                showing = .archive(target)
+            },
+            openArchived: {
+                drawerOpen = false
+                showing = .archive(nil)
             })
     }
 
@@ -1199,6 +1209,7 @@ struct PhoneLiveRoot: View {
 /// The sheets the drawer opens over every place.
 enum PhoneRootSheet: Hashable, Identifiable {
     case newWorkspace, machines, settings
+    case archive(PhoneArchiveTarget?)
     /// The Ship sheet of a workspace, from a row of Ready to ship.
     case ship(PhoneGitKey)
     var id: Self { self }
@@ -1428,9 +1439,10 @@ private struct PhoneChatLive: View {
     var body: some View {
         Group {
             if let values = PhoneRoot.chatValues(of: model, recordID: recordID, workspaceID: workspaceID) {
+                let key = PhoneGitKey(recordID: recordID, workspaceID: workspaceID)
                 ChatScreen(
                     values: values, actions: actions, focusOnOpen: madeFirst,
-                    ship: PhoneRoot.shipEntry(of: model, PhoneGitKey(recordID: recordID, workspaceID: workspaceID)))
+                    ship: PhoneRoot.shipEntry(of: model, key), changes: PhoneChangesEntry.live(model, key))
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,

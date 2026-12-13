@@ -67,6 +67,7 @@ final class XStore {
     /// Every ask of the host, newest first.
     private(set) var asks: [BNAsk] = []
     private(set) var asksList: IdeasListState = .notLoaded
+    private(set) var retries: [String: AskRetryState] = [:]
     /// Grows each time a link asks for the Asks page.
     private(set) var asksRequest = 0
     /// Card A1805: every category in use on the host, by name, as the last
@@ -90,6 +91,7 @@ final class XStore {
     @ObservationIgnored private var listVersion = 0
     private(set) var listing = false
     @ObservationIgnored private var listingAsks = false
+    @ObservationIgnored private var askUpdates = 0
     private(set) var loadingMore = false
     /// The `seq` of the last post of the last page the host gave: the next
     /// page starts below it, whether that post read as a post or not.
@@ -162,6 +164,7 @@ final class XStore {
         syncFailure = nil
         markFlights = [:]
         asks = []
+        retries = [:]
         asksList = .notLoaded
         listingAsks = false
     }
@@ -536,16 +539,22 @@ final class XStore {
         }
         let owner = hostVersion
         listingAsks = true
+        let before = askUpdates
         defer { if owner == hostVersion { listingAsks = false } }
         if asksList != .loaded { asksList = .loading }
         do {
             let result = try await host.run(.listAsks(BNListAsks()))
-            guard owner == hostVersion else { return }
+            guard owner == hostVersion, before == askUpdates else { return }
             switch result.result {
             case .asks(let list)?:
                 olderHost = false
                 asks = list.asks
                 asksList = .loaded
+                let listed = Dictionary(asks.map { ($0.askID, $0) }, uniquingKeysWith: { first, _ in first })
+                retries = retries.filter { listed[$0.key] != nil }.mapValues { state in
+                    if case .unconfirmed(let start, _) = state, let ask = listed[start.askID], start.matchesRetry(ask) { return .sent }
+                    return state
+                }
             case .error(let error)?:
                 ideasLog.error("list_asks failed: \(error.message, privacy: .public)")
                 olderHost = IdeasStore.isOlderHost(error)
@@ -554,7 +563,7 @@ final class XStore {
                 asksList = .failed(IdeasError.unexpected.description)
             }
         } catch {
-            guard owner == hostVersion else { return }
+            guard owner == hostVersion, before == askUpdates else { return }
             ideasLog.error("list_asks failed: \(String(describing: error), privacy: .public)")
             asksList = .failed(IdeasStore.reason(error, host: host.name()))
         }
@@ -574,8 +583,10 @@ final class XStore {
     /// `askID` gets the stored ask.
     @discardableResult
     func startBuild(_ request: BuildRequest, askID: String) async throws -> BNAsk {
-        guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
-        let owner = hostVersion
+        try await submit(Self.build(request, askID: askID))
+    }
+
+    private static func build(_ request: BuildRequest, askID: String) -> BNStartBuild {
         var start = BNStartBuild()
         start.askID = askID
         switch request.source {
@@ -585,14 +596,24 @@ final class XStore {
         start.projectID = request.projectID
         start.agent = request.agent
         start.note = request.note
+        return start
+    }
+
+    private func submit(_ start: BNStartBuild, retrying: Bool = false) async throws -> BNAsk {
+        guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
+        let owner = hostVersion
         let result = try await host.run(.startBuild(start))
         guard owner == hostVersion else { throw Self.hostChanged }
         switch result.result {
-        case .ask(let ask)?:
+        case .ask(let ask)? where ask.askID == start.askID:
+            if retrying {
+                guard start.matchesRetry(ask) else { throw IdeasError.unexpected }
+                askUpdates += 1
+            }
             asks.removeAll { $0.askID == ask.askID }
             asks.insert(ask, at: 0)
-            defaults.set(request.projectID, forKey: Self.lastProject)
-            defaults.set(request.agent, forKey: Self.lastAgent)
+            defaults.set(start.projectID, forKey: Self.lastProject)
+            defaults.set(start.agent, forKey: Self.lastAgent)
             return ask
         case .error(let error)?:
             ideasLog.error("start_build refused: \(error.message, privacy: .public)")
@@ -611,6 +632,79 @@ final class XStore {
 
     nonisolated static let lastProject = "build.lastProject"
     nonisolated static let lastAgent = "build.lastAgent"
+
+    // MARK: A3127 Try again
+
+    private func canReview(_ id: String) -> Bool {
+        retries[id]?.canReview ?? true
+    }
+
+    private func currentFailure(_ id: String) -> BNAsk? {
+        guard !olderHost, !listingAsks, asksList == .loaded, host.isReady() else { return nil }
+        return asks.first { $0.askID == id && $0.state == "failed" }
+    }
+
+    private var retryChoices: BuildItChoices {
+        var work = host.work()
+        work.projects.removeAll(where: \.chief)
+        return BuildItChoices.of(work, host: host.name(), ready: host.isReady(), lastProject: nil, lastAgent: nil)
+    }
+
+    func retryDraft(_ id: String) -> AskRetryDraft? {
+        guard canReview(id) else { return nil }
+        guard let ask = currentFailure(id), let draft = AskRetryDraft(ask, owner: hostVersion, choices: retryChoices) else {
+            retries[id] = .problem("Check the connection and refresh Asks before trying again.")
+            return nil
+        }
+        retries[id] = nil
+        return draft
+    }
+
+    func startRetry(_ draft: AskRetryDraft, request: BuildRequest, askID: String) async throws {
+        guard draft.owner == hostVersion else { throw Self.hostChanged }
+        guard canReview(draft.id), currentFailure(draft.id) == draft.failed,
+              request.source == draft.source.command, BastionID.isValid(askID), !asks.contains(where: { $0.askID == askID })
+        else { throw IdeasError.refused("Close this sheet and refresh Asks before trying again.") }
+        guard BuildItSheet.canStart(retryChoices, project: request.projectID, agent: request.agent) else {
+            throw IdeasError.refused("The project or agent is no longer available. Reopen this sheet to choose another.")
+        }
+        var start = Self.build(request, askID: askID)
+        if let saved = host.newChatModel(), saved.agent == start.agent { start.model = saved.model }
+        await sendRetry(start, from: draft.failed)
+    }
+
+    func resendRetry(_ id: String) async {
+        guard case .unconfirmed(let start, _) = retries[id] else { return }
+        guard let failed = currentFailure(id), start.hasSource(failed),
+              BuildItSheet.canStart(retryChoices, project: start.projectID, agent: start.agent)
+        else {
+            retries[id] = .unconfirmed(start, "Check the Mac, project and agent, then refresh Asks.")
+            return
+        }
+        await sendRetry(start, from: failed)
+    }
+
+    private func sendRetry(_ start: BNStartBuild, from failed: BNAsk) async {
+        let id = failed.askID
+        let owner = hostVersion
+        let first = canReview(id)
+        retries[id] = .sending
+        do {
+            _ = try await submit(start, retrying: true)
+            guard owner == hostVersion else { return }
+            retries[id] = .sent
+        } catch {
+            guard owner == hostVersion else { return }
+            if first, case IdeasError.refused(let reason) = error {
+                retries[id] = .problem(reason)
+            } else if asks.contains(where: start.matchesRetry) {
+                retries[id] = .sent
+            } else {
+                // A missing answer is not proof the request failed.
+                retries[id] = .unconfirmed(start, IdeasStore.reason(error, host: host.name()))
+            }
+        }
+    }
 
     // MARK: Pictures and videos (4.5, 6.2)
 

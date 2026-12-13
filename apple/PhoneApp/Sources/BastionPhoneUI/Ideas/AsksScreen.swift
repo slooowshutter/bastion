@@ -18,6 +18,9 @@ struct AsksScreen: View {
     var olderHost = false
     var open: @MainActor @Sendable (_ askID: String) -> Void = { _ in }
     var refresh: @MainActor @Sendable () async -> Void = {}
+    var retries: [String: AskRetryState] = [:]
+    var review: (@MainActor @Sendable (String) -> Void)?
+    var resend: @MainActor @Sendable (String) async -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -33,17 +36,38 @@ struct AsksScreen: View {
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                 WorkspaceGroupHead(title: section.title, count: section.rows.count, first: index == 0)
                 ForEach(Array(section.rows.enumerated()), id: \.element.id) { place, row in
-                    Button { open(row.id) } label: { AskRowView(row: row) }
+                    ask(row)
                         .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == section.rows.count - 1, inset: X.askBadge + X.avatarGap))
-                        .disabled(!row.opens)
                         .accessibilityLabel(Self.spoken(row))
-                        .accessibilityHint(row.opens ? "Opens its workspace" : "")
                         .accessibilityIdentifier("ask.\(row.id)")
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ideas.asks")
+    }
+
+    @ViewBuilder private func ask(_ row: AskRow) -> some View {
+        if case .failed = row.state, let review, !olderHost {
+            let retry = retries[row.id]
+            let title = retry?.actionTitle ?? "Try again"
+            Button {
+                if case .unconfirmed = retry {
+                    Task { await resend(row.id) }
+                } else {
+                    review(row.id)
+                }
+            } label: {
+                AskRowView(row: row, feedback: retry?.feedback, action: title)
+            }
+            .disabled(title.isEmpty)
+            .accessibilityValue([retry?.feedback, title].compactMap { $0 }.joined(separator: " "))
+            .accessibilityHint((retry?.canReview ?? true) ? "Review and start a new build" : "")
+        } else {
+            Button { open(row.id) } label: { AskRowView(row: row) }
+                .disabled(!row.opens)
+                .accessibilityHint(row.opens ? "Opens its workspace" : "")
+        }
     }
 
     private func line(_ text: String) -> some View {
@@ -69,6 +93,8 @@ struct AsksScreen: View {
 /// and what it became.
 struct AskRowView: View {
     var row: AskRow
+    var feedback: String?
+    var action = ""
 
     var body: some View {
         HStack(alignment: .top, spacing: X.avatarGap) {
@@ -104,6 +130,18 @@ struct AskRowView: View {
                 }
                 state
                     .padding(.top, 2)
+                if let feedback {
+                    Text(verbatim: feedback)
+                        .phoneFont(W.detailSize)
+                        .foregroundStyle(C.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !action.isEmpty {
+                    Label(action, systemImage: "arrow.clockwise")
+                        .phoneFont(W.detailSize, .medium)
+                        .foregroundStyle(C.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.vertical, W.rowVertical)

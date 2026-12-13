@@ -169,10 +169,31 @@ struct ChatsSheet: View {
     /// The row of the workspace's pull request, and the Ship sheet it opens over this one. Nil: no row (a project
     /// with no GitHub, a plain folder).
     var ship: PhoneShipEntry? = nil
+    var changes: PhoneChangesEntry? = nil
 
     @State private var showingShip = false
+    @State private var showingChanges: PhoneChangesEntry?
 
     var body: some View {
+        ScrollView { content }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(C.bg.ignoresSafeArea())
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(S.radius)
+            .presentationBackground(C.bg)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("sheet.chats")
+            .sheet(isPresented: $showingShip) { ship?.sheet() }
+            .sheet(item: $showingChanges) { entry in
+                PhoneChangesSheet(entry: entry.id == changes?.id ? entry : nil)
+            }
+            .onAppear { ship?.watch(true) }
+            .onDisappear { ship?.watch(false) }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: S.gap) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(workspace.name)
@@ -207,6 +228,24 @@ struct ChatsSheet: View {
                 .accessibilityIdentifier("open-terminal")
             }
             if let ship { shipRow(ship.summary) }
+            if let changes {
+                Button { showingChanges = changes } label: {
+                    HStack(spacing: S.gap) {
+                        Image(systemName: "doc.text.magnifyingglass").foregroundStyle(C.accent)
+                        Text("Changes").foregroundStyle(C.text)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").phoneFont(S.subSize, .semibold).foregroundStyle(C.faint)
+                    }
+                    .phoneFont(S.rowSize, .medium)
+                    .padding(.horizontal, PhoneTheme.Metric.cardInside)
+                    .frame(minHeight: S.rowHeight)
+                    .background(RoundedRectangle(cornerRadius: S.actionRadius).fill(C.surface))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityHint("Shows this workspace’s file changes")
+                .accessibilityIdentifier("chats.changes")
+            }
             VStack(spacing: 0) {
                 ForEach(tabs) { tab in row(tab) }
             }
@@ -222,17 +261,6 @@ struct ChatsSheet: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PhoneTheme.Metric.side + 4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(C.bg.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(S.radius)
-        .presentationBackground(C.bg)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("sheet.chats")
-        .sheet(isPresented: $showingShip) { ship?.sheet() }
-        .onAppear { ship?.watch(true) }
-        .onDisappear { ship?.watch(false) }
     }
 
     /// The pull request of the workspace: where it stands, and a tap opens the Ship sheet.
