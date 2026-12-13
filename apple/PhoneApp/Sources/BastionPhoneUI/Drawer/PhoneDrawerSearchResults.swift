@@ -116,14 +116,7 @@ enum PhoneDrawerSelection {
         case .place(let place):
             actions.openPlace(place.id, query: query, term: term, dismissSearch: dismiss)
         case .workspace(let row, let source, let chat):
-            guard let model = actions.searchActions?.model, let host = row.currentHost(source, in: model),
-                  host.work.workspaces.filter({ $0.workspaceID == row.workspace.id }).count == 1 else { return }
-            if let chat {
-                guard host.work.chats.filter({ $0.chatID == chat.id }).count == 1,
-                      row.containsChat(chat.id, on: [host]) else { return }
-            }
-            dismiss()
-            actions.openWorkspace(row, chat?.id)
+            row.openSelection(chat, source: source, actions: actions, dismiss: dismiss)
         case .command(let action):
             switch action.target {
             case .workspace(.ship, _), .project:
@@ -135,5 +128,20 @@ enum PhoneDrawerSelection {
             dismiss()
             actions.openResult(result)
         }
+    }
+}
+
+extension PhoneDrawerRow {
+    @MainActor func openSelection(
+        _ chat: PhoneDrawerChat?, source: PhoneDrawerGroups, actions: PhoneDrawerActions, dismiss: () -> Void
+    ) {
+        guard let model = actions.searchActions?.model, let host = currentHost(source, in: model),
+              host.work.workspaces.filter({ $0.workspaceID == workspace.id }).count == 1 else { return }
+        if let chat {
+            guard host.work.chats.filter({ $0.chatID == chat.id }).count == 1,
+                  containsChat(chat.id, on: [host]) else { return }
+        }
+        dismiss()
+        actions.openWorkspace(self, chat?.id)
     }
 }

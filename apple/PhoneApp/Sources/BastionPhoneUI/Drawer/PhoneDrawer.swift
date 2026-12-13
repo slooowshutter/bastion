@@ -183,6 +183,7 @@ struct PhoneDrawer: View {
     var values: PhoneDrawerValues
     var actions: PhoneDrawerActions
     var usage: PhoneDrawerUsage?
+    var cancelCommand: (@MainActor () -> Void)?
 
     @State private var query = ""
     @State private var selection: PhoneDrawerSelection?
@@ -204,17 +205,34 @@ struct PhoneDrawer: View {
         let current = results.first(mergedExpanded: searchMergedExpanded)
         let mark = visible && selection?.matches(current) == true && actions.canOpenPlaces() ? current?.mark : nil
         VStack(spacing: 0) {
-            search(current: current, term: results.term)
-                .padding(.horizontal, D.side)
-                .padding(.bottom, D.rowInset)
+            HStack(spacing: D.rowInset) {
+                search(current: current, term: results.term)
+                if let cancelCommand {
+                    Button("Cancel", action: cancelCommand)
+                        .buttonStyle(PhonePlainStyle())
+                        .phoneFont(D.searchSize, .medium)
+                        .foregroundStyle(C.accent)
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("commands.cancel")
+                }
+            }
+            .padding(.horizontal, D.side)
+            .padding(.top, cancelCommand == nil ? 0 : D.rowInset)
+            .padding(.bottom, D.rowInset)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if results.term.isEmpty { places }
-                    if !values.groupHosts.isEmpty {
-                        PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
+                    if cancelCommand != nil && results.term.isEmpty {
+                        commandSuggestions
+                    } else {
+                        if results.term.isEmpty { places }
+                        if !values.groupHosts.isEmpty {
+                            PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
+                        }
+                        searchResults(results, mark: mark)
                     }
-                    searchResults(results, mark: mark)
-                    if let count = values.archivedCount {
+                    if cancelCommand == nil, let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
                             .padding(.horizontal, D.rowInset)
                             .padding(.top, D.sectionTop)
@@ -223,12 +241,13 @@ struct PhoneDrawer: View {
                 .padding(.bottom, D.sectionTop)
             }
             .scrollIndicators(.hidden)
-            foot
+            if cancelCommand == nil { foot }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("drawer")
+        .accessibilityIdentifier(cancelCommand == nil ? "drawer" : "commands")
+        .onAppear { if cancelCommand != nil { searching = true } }
         .onChange(of: visible) {
             if !visible {
                 swiped = nil
@@ -317,15 +336,49 @@ struct PhoneDrawer: View {
         }
         if !results.commands.isEmpty {
             section("Actions")
-            ForEach(results.commands) { result in
-                PhoneDrawerSearchRow(action: result, marked: mark == .command(result.id)) {
-                    guard visible else { return }
-                    actions.searchActions?.open(result, query: query, term: term, actions: actions, dismissSearch: clearSearch)
+            commandRows(results.commands, term: term, mark: mark)
+        }
+        if !term.isEmpty { searchContent(results, mark: mark) }
+    }
+
+    @ViewBuilder private var commandSuggestions: some View {
+        let suggested = actions.searchActions?.suggestions(in: values) ?? []
+        if !suggested.isEmpty {
+            section("Suggested")
+            commandRows(suggested, term: "", mark: nil)
+        }
+        let recent = PhoneCommandRecent.list(in: values, at: Date())
+        if !recent.isEmpty {
+            section("Recent")
+            ForEach(recent) { item in
+                PhoneDrawerSearchRow(recent: item) {
+                    guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          actions.canOpenPlaces() else { return }
+                    item.row.openSelection(item.chat, source: item.source, actions: actions, dismiss: clearSearch)
                 }
                 .disabled(!visible || !actions.canOpenPlaces())
             }
         }
-        if !term.isEmpty { searchContent(results, mark: mark) }
+        Label("Try “merge”, “talk”, “terminal” or a workspace’s name", systemImage: "sparkles")
+            .phoneFont(D.detailSize)
+            .foregroundStyle(C.soft)
+            .padding(.horizontal, D.sectionSide)
+            .padding(.vertical, D.workspaceVertical)
+            .accessibilityIdentifier("commands.tip")
+    }
+
+    private func commandRows(
+        _ commands: [PhoneDrawerSearchAction], term: String, mark: PhoneDrawerSelection.Mark?
+    ) -> some View {
+        ForEach(commands) { result in
+            PhoneDrawerSearchRow(action: result, marked: mark == .command(result.id)) {
+                guard visible else { return }
+                actions.searchActions?.open(
+                    result, query: query, term: term, actions: actions, suggestedAt: term.isEmpty ? values.place : nil,
+                    dismissSearch: clearSearch)
+            }
+            .disabled(!visible || !actions.canOpenPlaces())
+        }
     }
 
     @ViewBuilder private func searchContent(_ results: PhoneDrawerSearchResults, mark: PhoneDrawerSelection.Mark?) -> some View {
@@ -384,19 +437,24 @@ struct PhoneDrawer: View {
                 .foregroundStyle(C.text)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .onKeyPress(.escape) {
+                    guard visible, let cancelCommand else { return .ignored }
+                    cancelCommand()
+                    return .handled
+                }
                 .onSubmit {
                     guard visible else { return }
                     selection?.submit(current: current, query: query, term: term, actions: actions, dismiss: clearSearch)
                 }
                 .accessibilityLabel("Search workspaces, chats, ideas, bookmarks and places or run a command")
-                .accessibilityIdentifier("drawer.search")
+                .accessibilityIdentifier(cancelCommand == nil ? "drawer.search" : "commands.search")
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(C.faint)
                 }
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityLabel("Clear")
-                .accessibilityIdentifier("drawer.clear")
+                .accessibilityIdentifier(cancelCommand == nil ? "drawer.clear" : "commands.clear")
             } else {
                 Button { if visible { searching = true } } label: {
                     Text("/").phoneFont(D.searchSize, .medium).foregroundStyle(C.soft)
@@ -406,7 +464,7 @@ struct PhoneDrawer: View {
                 .keyboardShortcut(visible && !searching && actions.canOpenPlaces() ? KeyboardShortcut("/", modifiers: []) : nil)
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityLabel("Focus search")
-                .accessibilityIdentifier("drawer.search.focus")
+                .accessibilityIdentifier(cancelCommand == nil ? "drawer.search.focus" : "commands.search.focus")
             }
         }
         .padding(.horizontal, D.searchRadius)
@@ -975,6 +1033,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     @Binding var open: Bool
     /// A drag opens the drawer only from the first screen of a place: on a pushed screen it goes back.
     var dragOpens = true
+    var commands: PhoneCommandOverlay?
     @ViewBuilder var screen: Screen
     @ViewBuilder var drawer: Drawer
 
@@ -985,7 +1044,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     @State private var held = false
 
     private func drags(from start: CGPoint) -> Bool {
-        open ? !swipeFrames.contains(where: { $0.contains(start) }) : dragOpens && !held
+        commands == nil && (open ? !swipeFrames.contains(where: { $0.contains(start) }) : dragOpens && !held)
     }
 
     private var shift: CGFloat {
@@ -1004,7 +1063,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
             screen
                 .environment(\.phoneDrawerMenu, { open = true })
                 .environment(\.phoneDrawerHold, { held = $0 })
-                .allowsHitTesting(!open)
+                .allowsHitTesting(!open && commands == nil)
                 .overlay {
                     Color.black
                         .opacity((scheme == .dark ? D.dimDark : D.dimLight) * progress)
@@ -1018,6 +1077,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
                 .offset(x: shift)
                 .ignoresSafeArea()
                 .accessibilityAction(named: "Show the drawer") { open = true }
+            if let commands { commands }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(C.drawer.ignoresSafeArea())

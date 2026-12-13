@@ -36,7 +36,7 @@ struct PhoneDrawerSearchAction: Identifiable {
     }
 
     static func find(
-        _ terms: PhoneDrawerSearchTerms, rows: [PhoneDrawerRow], hosts: [PhoneDrawerGroups],
+        _ terms: PhoneDrawerSearchTerms?, rows: [PhoneDrawerRow], hosts: [PhoneDrawerGroups],
         projects: [PhoneWorkspaceProject], talk: Bool
     ) -> [Self] {
         let available = Dictionary(grouping: hosts, by: \.recordID).compactMapValues { matches -> PhoneDrawerGroups? in
@@ -66,6 +66,7 @@ struct PhoneDrawerSearchAction: Identifiable {
                 result.append(item("merge", "Merge \(name)", "arrow.triangle.merge", .ship))
             default: break
             }
+            guard terms != nil else { continue }
             if menu.terminalID != nil {
                 tools.append(item("terminal", "Open terminal of \(name)", "apple.terminal", .terminal))
             }
@@ -85,7 +86,7 @@ struct PhoneDrawerSearchAction: Identifiable {
             result.append(Self("new", project.id.projectID, "New workspace in \(name)…", "square.and.pencil", source, .project(project)))
         }
         // A Mac name alone should find Machines, not every action on that Mac.
-        let matches = terms.matches(result + tools, title: \.title, detail: \.detail, requireTitleWord: true)
+        let matches = terms?.matches(result + tools, title: \.title, detail: \.detail, requireTitleWord: true) ?? result
         // Do not guess which of two identically labelled targets the owner intended.
         let labels = Dictionary(grouping: matches, by: \.spoken)
         return matches.filter { labels[$0.spoken]?.count == 1 }
@@ -119,19 +120,42 @@ struct PhoneDrawerActionSearch {
 
     func find(_ query: String, in values: PhoneDrawerValues) -> [PhoneDrawerSearchAction] {
         guard let terms = PhoneDrawerSearchTerms(query) else { return [] }
-        let projects = PhoneRoot.projects(of: model.hosts).compactMap { PhoneWorkspaceProject($0, model: model) }
+        return available(terms, in: values)
+    }
+
+    func suggestions(in values: PhoneDrawerValues) -> [PhoneDrawerSearchAction] {
+        available(nil, in: values).filter { result in
+            switch result.target {
+            case .workspace(.ship, let row): row.stage == .readyForPr || row.stage == .readyToMerge
+            case .talk, .project: true
+            case .workspace: false
+            }
+        }
+    }
+
+    private func available(_ terms: PhoneDrawerSearchTerms?, in values: PhoneDrawerValues) -> [PhoneDrawerSearchAction] {
+        var projects = PhoneRoot.projects(of: model.hosts).compactMap { PhoneWorkspaceProject($0, model: model) }
+        if terms == nil {
+            if case .workspace(let record, let id, _) = values.place {
+                let rows = values.rows.filter { $0.recordID == record && $0.workspace.id == id && $0.fromSyncedHost }
+                projects = projects.filter { rows.count == 1 && $0.id.recordID == record && $0.id.projectID == rows.first?.projectID }
+            }
+            if projects.count != 1 { projects = [] }
+        }
         return PhoneDrawerSearchAction.find(
             terms, rows: values.rows, hosts: values.groupHosts, projects: projects, talk: !values.talking && talkReady())
     }
 
     func open(
-        _ result: PhoneDrawerSearchAction, query: String, term: String, actions: PhoneDrawerActions, dismissSearch: () -> Void
+        _ result: PhoneDrawerSearchAction, query: String, term: String, actions: PhoneDrawerActions,
+        suggestedAt: PhoneDrawerPlace? = nil, dismissSearch: () -> Void
     ) {
         guard query.trimmingCharacters(in: .whitespacesAndNewlines) == term, actions.canOpenPlaces() else { return }
         let current = PhoneDrawerValues(
             rows: PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date()),
-            groupHosts: PhoneDrawerGroups.live(model))
-        guard find(term, in: current).contains(where: { $0.stillOffers(result) }) else { return }
+            place: suggestedAt ?? .dashboard, groupHosts: PhoneDrawerGroups.live(model))
+        let candidates = suggestedAt != nil && term.isEmpty ? suggestions(in: current) : find(term, in: current)
+        guard candidates.contains(where: { $0.stillOffers(result) }) else { return }
         dismissSearch()
         switch result.target {
         case .talk: actions.talk()

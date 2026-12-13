@@ -96,6 +96,16 @@ struct PhoneDrawerSearchRow: View {
     let open: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
+    init(recent: PhoneCommandRecent, open: @escaping @MainActor () -> Void) {
+        marked = false
+        title = recent.title
+        detail = recent.detail
+        symbol = recent.sibling ? "bubble.left" : "folder"
+        spoken = "Recent, \(recent.title), \(recent.detail)"
+        id = "commands.recent.\(recent.source.recordID).\(recent.row.workspace.id).\(recent.chat.id)"
+        self.open = open
+    }
+
     init(action: PhoneDrawerSearchAction, marked: Bool = false, open: @escaping @MainActor () -> Void) {
         self.marked = marked
         title = action.title

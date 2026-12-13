@@ -676,7 +676,12 @@ struct PhoneLiveRoot: View {
     /// The answers of the test items sent from this phone.
     @State private var answers = NeedsYouAnswers()
     /// The drawer of the Drawer design, and the sheets it opens.
-    @State private var drawerOpen = false
+    private enum DrawerMode { case menu, commands }
+    @State private var drawer: DrawerMode?
+    private var drawerOpen: Bool {
+        get { drawer != nil }
+        nonmutating set { drawer = newValue ? .menu : nil }
+    }
     @State private var showing: PhoneRootSheet?
     @State private var homeStart: PhoneWorkspaceStart
     @State private var searchStart: PhoneWorkspaceStart?
@@ -897,7 +902,12 @@ struct PhoneLiveRoot: View {
         let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
-        return PhoneDrawerShell(open: $drawerOpen, dragOpens: atRoot) {
+        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
+        let menu = Binding(get: { drawer == .menu }, set: { if drawer != .commands { drawerOpen = $0 } })
+        let overlay = drawer == .commands
+            ? PhoneCommandOverlay(values: contents, actions: drawerActions(for: contents)) { drawer = nil }
+            : nil
+        return PhoneDrawerShell(open: menu, dragOpens: atRoot, commands: overlay) {
             ZStack {
                 NavigationStack(path: Binding(get: { Array(path.dropFirst()) }, set: { path = Array(path.prefix(1)) + $0 })) {
                     Group {
@@ -991,13 +1001,19 @@ struct PhoneLiveRoot: View {
             }
             // Any screen of any place asks for Chief, a thread or a plan through this.
             .environment(\.phoneChief, chiefActions)
+            .environment(\.phoneCommandOpen, {
+                guard !drawerOpen, atRoot, showing == nil, scenePhase == .active else { return }
+                drawer = .commands
+            })
         } drawer: {
-            let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
             PhoneDrawer(
                 values: contents, actions: drawerActions(for: contents),
                 usage: PhoneDrawerUsage(
-                    shown: drawerOpen && scenePhase == .active && showing == nil, hosts: model.hosts,
+                    shown: drawer == .menu && scenePhase == .active && showing == nil, hosts: model.hosts,
                     source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) }))
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase != .active && drawer == .commands { drawer = nil }
         }
         .onChange(of: onDashboard) {
             if !onDashboard && showing == .homeStart {
@@ -1117,8 +1133,7 @@ struct PhoneLiveRoot: View {
         }
     }
 
-    /// What the drawer shows, with the place in front.
-    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool) -> PhoneDrawerValues {
+    private var drawerPlace: PhoneDrawerPlace {
         let place: PhoneDrawerPlace
         switch tab {
         case .chief: place = .chief
@@ -1131,6 +1146,12 @@ struct PhoneLiveRoot: View {
                 place = .dashboard
             }
         }
+        return place
+    }
+
+    /// What the drawer shows, with the place in front.
+    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool) -> PhoneDrawerValues {
+        let place = drawerPlace
         let account = PhoneRoot.drawerAccount(hosts: model.hosts)
         return PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs.count,
@@ -1182,6 +1203,7 @@ struct PhoneLiveRoot: View {
                     if pins.ids.contains(row.id) != pin { pins.toggle(row.id) }
                 case .read:
                     model.markRead(row, on: source)
+                    if drawer == .commands { drawer = nil }
                 case .terminal:
                     guard let routes = row.terminalPath(on: host), let chatRoute = routes.first else { return }
                     madeHere.remove(chatRoute)
@@ -1228,6 +1250,7 @@ struct PhoneLiveRoot: View {
             },
             canOpenPlaces: {
                 drawerOpen && showing == nil && scenePhase == .active
+                    && (drawer != .commands || (atRoot && contents.place == drawerPlace))
                     && PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen) == .workspaces
                     && contents.samePlaces(hosts: model.hosts, ideasVersion: ideas.x.hostVersion)
             },

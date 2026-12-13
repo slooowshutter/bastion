@@ -108,6 +108,7 @@ struct ChatHead: View {
         } else {
             HStack(spacing: 2) {
                 if inline, let level { LevelChip(level: level, open: openLevel) }
+                if menu != nil { PhoneCommandButton(id: "chat.commands") }
                 if let onCompose {
                     iconButton("square.and.pencil", label: "New chat", id: "chat.compose", off: composeOff) { onCompose() }
                 } else {

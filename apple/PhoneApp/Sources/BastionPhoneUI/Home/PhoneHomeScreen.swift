@@ -151,6 +151,7 @@ struct PhoneHomeScreen: View {
                         .padding(.horizontal, 4)
                         .accessibilityIdentifier("home." + page.rawValue.lowercased())
                 }
+                PhoneCommandButton(id: "home.commands")
             }
             .padding(.horizontal, 4)
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
@@ -166,6 +167,7 @@ struct PhoneHomeScreen: View {
                         .phoneFont(H.summarySize, lineHeight: 22)
                         .foregroundStyle(C.soft)
                         .padding(.top, 6)
+                    PhoneCommandCard()
                     talk
                     waitingChats
                     TimelineView(.everyMinute) { _ in

@@ -694,6 +694,7 @@ private struct IdeasHead: View {
             }
             .padding(.leading, W.orgGap)
             Spacer(minLength: W.orgGap)
+            PhoneCommandButton(id: "ideas.commands")
             HostPill(machine: values.host, muted: values.hostMuted)
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
