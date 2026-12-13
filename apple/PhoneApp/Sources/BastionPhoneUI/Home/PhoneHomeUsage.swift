@@ -143,7 +143,11 @@ struct PhoneHomeUsage: View {
         } else if accounts.isEmpty {
             message(settings == nil ? "No Claude accounts reported on this Mac." : "No account limits reported in the past week.")
         }
-        if !accounts.isEmpty { PhoneAccountWindows(accounts: accounts, host: host, scope: scope, choice: $choice) }
+        if !accounts.isEmpty {
+            PhoneAccountWindows(
+                accounts: accounts, host: host, scope: scope, choice: $choice,
+                settings: report.limitsCut || report.limitsError != nil ? nil : settings)
+        }
     }
 
     private func message(_ text: String) -> some View {
@@ -158,6 +162,7 @@ struct PhoneHomeUsageMeter: View {
     let now: Date
     var prominent = false
     var scope = "home.usage"
+    var settings: (@MainActor () -> Void)? = nil
 
     var title: String {
         switch limit.id.name {
@@ -187,7 +192,44 @@ struct PhoneHomeUsageMeter: View {
         return C.accent
     }
 
+    var remaining: String? {
+        guard limit.id.name == PhoneAccountWindow.five.rawValue, let percent, percent.isFinite, percent >= 0,
+              let reset = limit.reset, reset > now else { return nil }
+        return "\(max(0, 100 - percent).formatted())% left"
+    }
+
     var body: some View {
+        if let settings, let remaining, let percent {
+            Button(action: settings) {
+                HStack(spacing: H.gap) {
+                    VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                        label.phoneFont(H.detailSize, .medium)
+                        Text(verbatim: remaining)
+                            .phoneFont(H.titleSize, .bold)
+                            .monospacedDigit()
+                            .foregroundStyle(C.text)
+                        Text(reset).phoneFont(H.detailSize).foregroundStyle(C.soft)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(spacing: PhoneTheme.Workspaces.rowLineGap) {
+                        PhoneUsageRing(used: percent / 100)
+                        Text("used").phoneFont(H.detailSize, .medium).foregroundStyle(C.soft)
+                    }
+                    .fixedSize()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel(Text(verbatim: [limit.id.title, title, remaining, reading, reset].joined(separator: ", ")))
+            .accessibilityHint("Opens Settings on this Mac’s accounts")
+            .accessibilityIdentifier(scope + ".window")
+        } else {
+            meter
+        }
+    }
+
+    private var meter: some View {
         VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
             ViewThatFits(in: .horizontal) {
                 HStack { label; Spacer(minLength: H.gap); value }

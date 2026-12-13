@@ -88,13 +88,29 @@ extension PhoneHomeUsageAccount {
 }
 
 /// A single local choice changes the emphasis on every account, never the limits request.
+extension PhoneHomeUsageAccount {
+    /// A reported account is not proof of the active login. Only the chat can supply that badge.
+    static func highlightedSession(_ accounts: [Self], host: PhoneUsageSource) -> PhoneUsageReport.Window? {
+        let candidates = accounts.filter { account in
+            account.id.kind == AgentKinds.claude.id && (host.activeClaude.map { account.id.name == $0 } ?? true)
+        }
+        guard candidates.count == 1, let account = candidates.first, !account.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              host.organizations.flatMap(\.accounts).filter({
+                  AgentKinds.orClaude($0.agent) == account.id.kind && $0.name == account.id.name
+              }).count == 1 else { return nil }
+        return account.windows.first { $0.id.name == PhoneAccountWindow.five.rawValue }?.id
+    }
+}
+
 struct PhoneAccountWindows: View {
     let accounts: [PhoneHomeUsageAccount]
     let host: PhoneUsageSource
     let scope: String
     @Binding var choice: PhoneAccountWindow
+    var settings: (@MainActor () -> Void)? = nil
 
     var body: some View {
+        let highlighted = settings == nil || choice != .five ? nil : PhoneHomeUsageAccount.highlightedSession(accounts, host: host)
         let local = Date()
         let offset = host.now.timeIntervalSince(local)
         let resets = accounts.flatMap(\.windows).compactMap(\.reset).filter { $0 > host.now }.map { $0.addingTimeInterval(-offset) }.sorted()
@@ -115,7 +131,8 @@ struct PhoneAccountWindows: View {
                         ForEach(account.windows(first: choice)) { limit in
                             PhoneHomeUsageMeter(
                                 limit: limit, now: time.date.addingTimeInterval(offset),
-                                prominent: limit.id.name == choice.rawValue, scope: scope)
+                                prominent: limit.id.name == choice.rawValue, scope: scope,
+                                settings: highlighted == limit.id ? settings : nil)
                         }
                     }
                 }
