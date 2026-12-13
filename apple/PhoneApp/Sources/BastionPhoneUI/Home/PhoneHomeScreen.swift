@@ -14,6 +14,8 @@ extension PhoneTheme {
         static let sectionSize: CGFloat = 18
         static let sectionTop: CGFloat = 28
         static let cardRadius: CGFloat = 18
+        static let continueCount = 6
+        static let continueWidth: CGFloat = 214
         static let rowHeight: CGFloat = 56
         static let rowSize: CGFloat = 15.5
         static let detailSize: CGFloat = 13
@@ -160,6 +162,16 @@ struct PhoneHomeScreen: View {
                     if let waiting = values.waiting {
                         if waiting.total > 0 { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
                     } else if values.needsYou > 0 { needs }
+                    TimelineView(.everyMinute) { _ in
+                        let now = Date()
+                        let cards = values.continuations(at: now)
+                        if !cards.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                heading("Continue")
+                                PhoneHomeContinue(cards: cards, now: now, shown: shown, open: actions.openAgent)
+                            }
+                        }
+                    }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
                     if let source = actions.usageSource {

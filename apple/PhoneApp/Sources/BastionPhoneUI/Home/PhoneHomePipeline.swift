@@ -38,10 +38,7 @@ struct PhoneHomePipeline: Equatable {
     var total: Int { counts.values.reduce(0, +) }
 
     init(_ values: PhoneHomeValues) {
-        let current = Set(values.machines.compactMap { machine in
-            machine.link == .connected && (values.syncedRecordIDs?.contains(machine.recordID) ?? (values.waiting?.stale != true))
-                ? machine.recordID : nil
-        })
+        let current = values.currentRecordIDs
         var seen = Set<PhoneGitKey>()
         var result: [BNWorkspaceStage: Int] = [:]
         for row in values.rows {
