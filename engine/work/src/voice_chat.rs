@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bastion_core::limits::VOICE_AZURE_WAIT;
-use bastion_net::mcp_http::{self, HttpWaits, SseReader};
+use bastion_net::mcp_http::{HttpWaits, SseReader};
 use bastion_net::voice_tools::{ToolCall, ToolSpec};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -32,6 +32,7 @@ pub(crate) struct ChatSetup {
     pub url: String,
     /// The header that carries the key, and its value. Never logged.
     pub auth: (String, String),
+    pub keys: crate::voice_providers::requests::Keys,
     pub model: String,
     /// The fields of the provider: the cap of the answer and the effort.
     pub extra: Map<String, Value>,
@@ -129,6 +130,15 @@ struct Called {
     arguments: String,
 }
 
+fn chat_delta(event: &Value) -> Result<Option<&Value>, &'static str> {
+    let choice = &event["choices"][0];
+    // Providers can echo parts of the request in streamed error messages.
+    if !event["error"].is_null() || !choice["error"].is_null() || choice["finish_reason"] == "error" {
+        return Err("the model reported an error while streaming its answer");
+    }
+    Ok(choice.get("delta"))
+}
+
 impl Turn {
     async fn run(self) {
         let error = match self.rounds().await {
@@ -173,26 +183,26 @@ impl Turn {
         if let Some(object) = body.as_object_mut() {
             object.extend(self.setup.extra.clone());
         }
-        let headers = [
-            (self.setup.auth.0.as_str(), self.setup.auth.1.as_str()),
-            ("content-type", "application/json"),
-        ];
         let waits = HttpWaits {
             connect: VOICE_AZURE_WAIT,
             answer: VOICE_AZURE_WAIT * 3,
         };
-        let mut answer = mcp_http::request_streamed("POST", &self.setup.url, &headers, Some(body.to_string().into_bytes()), waits, false)
-            .await
-            .map_err(|error| format!("{error:?}"))?;
-        if answer.status != 200 {
-            let status = answer.status;
-            let said = answer.rest(2_000).await.unwrap_or_default();
-            return Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&said).trim()));
-        }
+        let mut answer = self
+            .setup
+            .keys
+            .stream(
+                &self.setup.url,
+                &self.setup.auth.0,
+                &self.setup.auth.1,
+                body.to_string().into_bytes(),
+                waits,
+                false,
+            )
+            .await?;
         let mut reader = SseReader::new();
         let (mut text, mut called) = (String::new(), Vec::<Called>::new());
         while let Some(piece) = answer.chunk().await {
-            let bytes = piece.map_err(|error| format!("{error:?}"))?;
+            let bytes = piece.map_err(|error| error.to_string())?;
             for data in reader.push(&bytes) {
                 if data.trim() == "[DONE]" {
                     continue;
@@ -200,13 +210,7 @@ impl Turn {
                 let Ok(event) = serde_json::from_str::<Value>(&data) else {
                     continue;
                 };
-                if let Some(error) = event.get("error") {
-                    return Err(format!(
-                        "the model: {}",
-                        error.get("message").and_then(Value::as_str).unwrap_or("an error")
-                    ));
-                }
-                let Some(delta) = event.pointer("/choices/0/delta") else { continue };
+                let Some(delta) = chat_delta(&event)? else { continue };
                 if let Some(words) = delta.get("content").and_then(Value::as_str).filter(|words| !words.is_empty()) {
                     if text.len() + words.len() > TEXT_MAX_BYTES {
                         return Err(format!("the answer is longer than {TEXT_MAX_BYTES} bytes"));
@@ -266,6 +270,26 @@ impl Turn {
             Ok((text, true)) => format!("Error: {text}"),
             Ok((text, false)) => text,
             Err(_) => "The talk has ended.".to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e3121_streamed_model_error_never_echoes_a_provider_message() {
+        let marker = bastion_protocol::ids::new_id();
+        let delta = json!({"content": "first words"});
+        let words = json!({"choices": [{"delta": delta}]});
+        assert_eq!(chat_delta(&words), Ok(Some(&delta)));
+        for event in [
+            json!({"error": {"message": marker}}),
+            json!({"choices": [{"error": {"message": marker}, "delta": delta}]}),
+            json!({"choices": [{"finish_reason": "error", "delta": {"content": marker}}]}),
+        ] {
+            assert!(chat_delta(&event).is_err_and(|cause| !cause.contains(&marker)));
         }
     }
 }

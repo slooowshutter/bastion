@@ -1114,6 +1114,7 @@ impl Engine {
             // Vault and the sign-in to X are the Mac app's; a phone lists and
             // syncs, never sets a key.
             Body::SetVaultKey(_)
+            | Body::ChangeVaultPool(_)
             | Body::RemoveVaultKey(_)
             | Body::BeginXLogin(_)
             | Body::FinishXLogin(_)
@@ -1386,6 +1387,7 @@ impl Engine {
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
+            Body::ChangeVaultPool(change) => self.change_vault_pool(change).await.map(Outcome::Vault),
             Body::ListVault(_) => self.list_vault().await.map(Outcome::Vault),
             Body::SetVaultKey(set) => self.set_vault_key(set).await.map(Outcome::Vault),
             Body::RemoveVaultKey(remove) => self.remove_vault_key(remove).await.map(Outcome::Vault),

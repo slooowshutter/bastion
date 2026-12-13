@@ -131,10 +131,20 @@ private struct VaultShown: View {
                     }
                 }
                 .settingsRow(VaultPageRows.add, model: model)
+                .disabled(facts.poolBusy != nil)
             }
             if found == nil, let hostID = facts.hostID, let app = model.app {
                 // Part 23: the providers of the voice agent, kept on the same host.
                 VaultVoiceProviders(model: model, feed: VoiceProvidersFeed.of(app), hostID: hostID, hostName: facts.hostName)
+                    .disabled(facts.poolBusy != nil || facts.host?.isReady != true)
+            }
+            if !facts.pools.isEmpty, let hostID = facts.hostID, found?.contains(VaultPageRows.priorities) ?? true {
+                VaultPools(feed: feed, hostID: hostID, tokens: tokens)
+                    .settingsRow(VaultPageRows.priorities, model: model)
+            }
+            if let error = facts.refreshError {
+                AgentsErrorLine(text: "Could not refresh the Vault. \(PairSheetModel.shown(error))", tokens: tokens)
+                AgentsButton(title: "Try again", small: true, tokens: tokens) { feed.reload() }
             }
             if found == nil {
                 VaultNote(text: "Kept on \(facts.hostName). A key is never shown again.", tokens: tokens)
@@ -169,6 +179,7 @@ private struct VaultRowView<More: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 VaultControls(tokens: tokens, row: row, feed: feed, open: open)
+                    .disabled(feed.facts.poolBusy != nil)
             }
             .frame(minHeight: VaultMetrics.rowHeight)
             if row.question != nil || row.error != nil || hasMore || open {
@@ -179,6 +190,7 @@ private struct VaultRowView<More: View>: View {
                         } remove: {
                             feed.confirmRemove(row.id, hostID: row.hostID)
                         }
+                        .disabled(feed.facts.poolBusy != nil)
                     }
                     if let error = row.error {
                         AgentsErrorLine(text: PairSheetModel.shown(error), tokens: tokens)
@@ -311,7 +323,7 @@ struct VaultField: View {
 }
 
 /// The question of Remove, in the row: Keep, or Remove in red.
-private struct VaultQuestion: View {
+struct VaultQuestion: View {
     let text: String
     let tokens: StyleTokens
     let keep: () -> Void

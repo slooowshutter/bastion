@@ -25,6 +25,7 @@ extension SettingsPage {
 /// The rows of the page for the window's search and the command bar ("Vault: X").
 enum VaultPageRows {
     static let add = "vault.add"
+    static let priorities = "vault.priorities"
 
     /// The row of a key, by its `key_id`.
     static func key(_ id: String) -> String { "vault.key.\(id)" }
@@ -34,12 +35,17 @@ enum VaultPageRows {
         let keys = (facts?.keys ?? []).map { row in
             SettingsPage.Row(id: key(row.id), label: row.name, description: row.use, keywords: "vault key api secret token")
         }
-        return [
+        var rows = [
             SettingsPage.Row(
                 id: key(VaultX.keyID), label: "X", description: "Bookmarks from X",
                 keywords: "vault key client id sign in sign out twitter bookmarks account oauth callback"),
             SettingsPage.Row(
                 id: key(VaultX.elevenLabsID), label: "ElevenLabs", description: "Talk, the voice agent", keywords: "vault key api voice talk"),
         ] + keys + [SettingsPage.Row(id: add, label: "Add a key", description: "A key of yours, by name", keywords: "vault new api key secret token")]
+        if let pools = facts?.pools, !pools.isEmpty {
+            rows.append(SettingsPage.Row(id: priorities, label: "API key priority", description: "Order and manage alternative keys",
+                                        keywords: "vault priorities fallback backup " + pools.map(\.name).joined(separator: " ")))
+        }
+        return rows
     }
 }

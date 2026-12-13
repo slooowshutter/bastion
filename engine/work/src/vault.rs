@@ -11,6 +11,10 @@
 //! A value is a `Secret` in memory: never logged, never in an error, never
 //! in an answer, which holds its masked text only.
 
+mod pools;
+
+pub(crate) use pools::{guard_primary, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -52,6 +56,8 @@ static ONE: Mutex<()> = Mutex::new(());
 #[derive(Default, Serialize, Deserialize)]
 struct VaultFile {
     keys: Vec<StoredKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pools: Vec<pools::Pool>,
 }
 
 /// One key of `vault.json`: X's Client ID, or a key of the owner's.
@@ -156,7 +162,10 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
         if !voice::is_token(value) {
             return Err(EngineError::invalid(BAD_CHARACTER));
         }
-        voice::set_key_from_vault(paths, Some(value))?;
+        {
+            let _guard = guard_primary(paths, ELEVENLABS, "", value)?;
+            voice::set_key_from_vault(paths, Some(value))?;
+        }
         return Ok((listed(paths)?, false));
     }
     let _one = lock();
@@ -170,7 +179,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
         }
         "" => {
             let name = checked_name(&vault, &set.name, "")?;
-            if vault.keys.iter().filter(|key| is_owners(key)).count() >= VAULT_KEYS_MAX {
+            if pools::stored_count(&vault) >= VAULT_KEYS_MAX {
                 return Err(EngineError::new(ErrorCode::LimitExceeded, FULL));
             }
             vault.keys.push(stored(&new_id(), name, value));
@@ -183,6 +192,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
                 "" => vault.keys[index].name.clone(),
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
             };
+            pools::check_primary(&vault, key_id, "", value)?;
             vault.keys[index] = stored(key_id, &name, value);
         }
     }
@@ -208,6 +218,7 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
         return Err(EngineError::not_found(NOT_IN_VAULT));
     };
     vault.keys.remove(index);
+    vault.pools.retain(|pool| pool.provider_id != key_id);
     write(paths, &vault)?;
     Ok((answer(paths, &vault)?, key_id == X))
 }
@@ -274,7 +285,10 @@ fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
             .filter(|key| is_owners(key))
             .map(|key| row(&key.key_id, &key.name, "Added by you", Some((&key.value, key.set_ms)), false)),
     );
-    Ok(pb::Vault { keys })
+    Ok(pb::Vault {
+        keys,
+        pools: pools::listed(paths, vault)?,
+    })
 }
 
 fn row(key_id: &str, name: &str, use_: &str, value: Option<(&Secret, i64)>, builtin: bool) -> pb::VaultKey {

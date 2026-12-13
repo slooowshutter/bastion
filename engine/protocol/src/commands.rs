@@ -281,6 +281,7 @@ impl Body {
             // app's; the rest is the owner's, by the rule of part 10. A sync
             // can read X for up to `X_SYNC_WAIT`, and a sign-in waits for X.
             Body::ListVault(_) => v2("list_vault").app_only(),
+            Body::ChangeVaultPool(_) => v2("change_vault_pool").approver(),
             Body::SetVaultKey(_) => v2("set_vault_key").approver(),
             Body::RemoveVaultKey(_) => v2("remove_vault_key").approver(),
             Body::BeginXLogin(_) => v2("begin_x_login").approver(),

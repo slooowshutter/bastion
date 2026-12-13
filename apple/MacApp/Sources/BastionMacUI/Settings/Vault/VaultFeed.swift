@@ -203,6 +203,12 @@ struct VaultPageFacts: Equatable {
     var builtins: [VaultRow] = []
     /// The owner's keys, in the order they were added.
     var keys: [VaultRow] = []
+    var pools: [BNVaultPool] = []
+    var poolEdit: VaultPoolEdit?
+    var poolEnabled = false
+    var poolBusy: String?
+    var poolErrors: [String: String] = [:]
+    var refreshError: String?
     /// Nil while the account is read.
     var account: VaultAccountLine?
     /// Why the host refused the last sign-in, sign-out or read of the account.
@@ -237,6 +243,16 @@ final class VaultFeed: ObservableObject {
 
     static let newName = "vault.new.name"
     static let newValue = "vault.new.value"
+    static let poolName = "vault.pool.name"
+    static let poolValue = "vault.pool.value"
+    private var poolEdit: VaultPoolEdit?
+    private var poolBusy: String?
+    private var poolErrors: [String: String] = [:]
+    lazy var providers: VoiceProvidersFeed = {
+        let feed = VoiceProvidersFeed(send: source.send)
+        feed.vault = self
+        return feed
+    }()
 
     /// The host chosen in the picker; nil: the window's.
     private var chosen: String?
@@ -357,6 +373,10 @@ final class VaultFeed: ObservableObject {
 
     private func switchTo(_ id: String?) {
         stopSignIn()
+        poolEdit = nil
+        poolBusy = nil
+        poolErrors = [:]
+        if hostID != nil { providers.leaveHost() }
         visit += 1
         hostID = id
         vault = nil
@@ -378,13 +398,25 @@ final class VaultFeed: ObservableObject {
         if hostReady { read() }
     }
 
-    private func read() {
+    private func read(includeAccount: Bool = true) {
         guard let hostID, hosts.first(where: { $0.id == hostID })?.isReady == true else { return }
         reading = asked + 1
         sendForVault(.listVault(BNListVault()), to: hostID) { [weak self] failure in
             self?.listError = failure
         }
-        readAccount()
+        if includeAccount { readAccount() }
+    }
+
+    /// Azure and OpenRouter answer with provider metadata. Their priority lists come from the Vault.
+    func providerChanged(on host: String, refresh: Bool) {
+        guard host == hostID else { return }
+        if refresh {
+            clearPoolEdit()
+            poolErrors = [:]
+            vault?.pools = []
+            read(includeAccount: false)
+        }
+        publish()
     }
 
     private func readAccount() {
@@ -431,7 +463,7 @@ final class VaultFeed: ObservableObject {
 
     /// Save of a row: what its field holds goes to the host the row was drawn for, and leaves the field at once.
     func save(_ row: String, hostID: String) {
-        guard hostID == self.hostID, let shown = facts.row(row), !shown.isSet || shown.editing, busy[row] == nil else { return }
+        guard poolBusy == nil, hostID == self.hostID, let shown = facts.row(row), !shown.isSet || shown.editing, busy[row] == nil else { return }
         let value = Self.trimmed(draft(row))
         guard !value.isEmpty else { return }
         drafts[row] = nil
@@ -473,7 +505,7 @@ final class VaultFeed: ObservableObject {
 
     /// The answer to the question: sent to the host it was asked for, if the page still shows it.
     func confirmRemove(_ row: String, hostID: String) {
-        guard confirming == row else { return }
+        guard poolBusy == nil, confirming == row else { return }
         confirming = nil
         guard hostID == self.hostID, facts.row(row)?.isSet == true, busy[row] == nil else {
             publish()
@@ -512,6 +544,103 @@ final class VaultFeed: ObservableObject {
         value.utf8.count > Limits.vaultValueMaxBytes ? "This key is too long." : nil
     }
 
+    // MARK: API key priority
+
+    private func accepts(_ pool: BNVaultPool, hostID: String) -> Bool {
+        hostID == self.hostID && facts.poolEnabled && facts.pools.contains(pool) && poolBusy == nil
+    }
+
+    func editPool(_ mode: VaultPoolEdit.Mode, keyID: String = "", in pool: BNVaultPool, hostID: String) {
+        guard accepts(pool, hostID: hostID), poolEdit == nil else { return }
+        if mode == .add {
+            guard keyID.isEmpty else { return }
+        } else {
+            guard !keyID.isEmpty, pool.keys.contains(where: { $0.keyID == keyID }),
+                  keyID != "primary" || mode == .rename else { return }
+        }
+        let edit = VaultPoolEdit(hostID: hostID, pool: pool, keyID: keyID, mode: mode)
+        poolEdit = edit
+        poolErrors[pool.providerID] = nil
+        if mode == .rename { drafts[Self.poolName] = edit.name }
+        publish()
+    }
+
+    func typePool(_ text: String, secure: Bool, edit: VaultPoolEdit) {
+        guard poolEdit == edit, poolBusy == nil, secure ? edit.needsValue : edit.needsName else { return }
+        type(text, row: secure ? Self.poolValue : Self.poolName, hostID: edit.hostID)
+    }
+
+    private func clearPoolEdit() {
+        poolEdit = nil
+        drafts[Self.poolValue] = nil
+        drafts[Self.poolName] = nil
+    }
+
+    func cancelPoolEdit(_ edit: VaultPoolEdit) {
+        guard poolEdit == edit, poolBusy == nil else { return }
+        clearPoolEdit()
+        poolErrors[edit.pool.providerID] = nil
+        publish()
+    }
+
+    func canSavePoolEdit(_ edit: VaultPoolEdit) -> Bool {
+        poolEdit == edit && accepts(edit.pool, hostID: edit.hostID)
+            && (!edit.needsName || !Self.trimmed(draft(Self.poolName)).isEmpty)
+            && (!edit.needsValue || !Self.trimmed(draft(Self.poolValue)).isEmpty)
+    }
+
+    func savePoolEdit(_ edit: VaultPoolEdit) {
+        guard canSavePoolEdit(edit) else { return }
+        if edit.mode == .remove {
+            changePool(.removeID(edit.keyID), pool: edit.pool, hostID: edit.hostID)
+            return
+        }
+        var set = BNSetVaultKey()
+        set.keyID = edit.keyID
+        set.name = edit.needsName ? Self.trimmed(draft(Self.poolName)) : edit.name
+        if edit.needsValue {
+            set.value = Self.trimmed(draft(Self.poolValue))
+            drafts[Self.poolValue] = nil
+        }
+        if let reason = set.name.utf8.count > Limits.vaultNameMaxBytes ? "This name is too long." : Self.refusal(value: set.value) {
+            poolErrors[edit.pool.providerID] = reason
+            publish()
+            return
+        }
+        changePool(.save(set), pool: edit.pool, hostID: edit.hostID)
+    }
+
+    func movePoolKey(_ id: String, up: Bool, in pool: BNVaultPool, hostID: String) {
+        guard accepts(pool, hostID: hostID), poolEdit == nil, let index = pool.keys.firstIndex(where: { $0.keyID == id }) else { return }
+        let target = index + (up ? -1 : 1)
+        guard pool.keys.indices.contains(target) else { return }
+        var order = BNVaultKeyOrder()
+        order.previousIds = pool.keys.map(\.keyID)
+        order.keyIds = order.previousIds
+        order.keyIds.swapAt(index, target)
+        changePool(.order(order), pool: pool, hostID: hostID)
+    }
+
+    private func changePool(_ action: BNChangeVaultPool.OneOf_Action, pool: BNVaultPool, hostID: String) {
+        var command = BNChangeVaultPool()
+        command.providerID = pool.providerID
+        command.endpoint = pool.endpoint
+        command.action = action
+        poolBusy = pool.providerID
+        poolErrors[pool.providerID] = nil
+        sendForVault(.changeVaultPool(command), to: hostID) { [weak self] failure in
+            self?.poolErrors[pool.providerID] = failure
+        } done: { [weak self] taken in
+            self?.poolBusy = nil
+            if taken {
+                self?.clearPoolEdit()
+            } else if case .order = action {
+                self?.read(includeAccount: false)
+            }
+        }
+        publish()
+    }
+
     // MARK: Add a key
 
     func add() {
@@ -532,7 +661,7 @@ final class VaultFeed: ObservableObject {
 
     /// Save of "Add a key": its name and value go to the host the row was drawn for.
     func saveNew(hostID: String) {
-        guard hostID == self.hostID, adding, addBusy == nil else { return }
+        guard poolBusy == nil, hostID == self.hostID, adding, addBusy == nil else { return }
         let name = Self.trimmed(draft(Self.newName))
         let value = Self.trimmed(draft(Self.newValue))
         guard !name.isEmpty, !value.isEmpty else { return }
@@ -737,6 +866,9 @@ final class VaultFeed: ObservableObject {
     /// sign-in goes on: the browser holds it, and it ends on Cancel, at its end, or after `X_LOGIN_WAIT`.
     func windowWillClose() {
         drafts = [:]
+        poolEdit = nil
+        poolErrors = [:]
+        if let hostID { providers.cancel(hostID) }
         editing = []
         focusing = []
         confirming = nil
@@ -768,27 +900,42 @@ final class VaultFeed: ObservableObject {
     ) {
         let number = nextNumber()
         let visit = visit
+        let commandName = Self.name(of: command)
+        let secret: String
+        switch command {
+        case .setVaultKey(let set): secret = set.value
+        case .changeVaultPool(let change): secret = change.save.value
+        default: secret = ""
+        }
         source.send(hostID, command) { [weak self] answer in
             guard let self, self.visit == visit, self.hostID == hostID else { return }
             if self.reading == number { self.reading = nil }
+            guard number > self.applied else {
+                done(false)
+                self.publish()
+                return
+            }
             switch answer {
             case .success(.vault(let vault)):
-                if number > self.applied {
-                    self.applied = number
-                    self.vault = vault
-                    self.listError = nil
-                }
+                self.applied = number
+                self.vault = vault
+                self.listError = nil
                 done(true)
             case .success:
                 failed(DashboardCommandFailure.unexpected.text)
                 done(false)
             case .failure(let failure):
-                vaultLogger.error("\(Self.name(of: command), privacy: .public) failed on \(hostID, privacy: .private): \(failure.text, privacy: .private)")
-                failed(failure.text)
+                vaultLogger.error("\(commandName, privacy: .public) failed on \(hostID, privacy: .private)")
+                failed(Self.redactedFailure(failure.text, value: secret))
                 done(false)
             }
             self.publish()
         }
+    }
+
+    /// A refusal must never echo what was just pasted into a secure field.
+    static func redactedFailure(_ text: String, value: String) -> String {
+        value.isEmpty ? text : text.replacingOccurrences(of: value, with: "••••")
     }
 
     /// Sends a command whose answer is the account, as `sendForVault`. A refusal shows under the X row.
@@ -839,6 +986,7 @@ final class VaultFeed: ObservableObject {
         switch command {
         case .listVault: "list_vault"
         case .setVaultKey: "set_vault_key"
+        case .changeVaultPool: "change_vault_pool"
         case .removeVaultKey: "remove_vault_key"
         case .readXAccount: "read_x_account"
         case .signOutX: "sign_out_x"
@@ -861,11 +1009,23 @@ final class VaultFeed: ObservableObject {
             return
         }
         facts.phase = .shown
+        facts.pools = vault.pools.filter { pool in
+            pool.providerID != VaultX.keyID && pool.keys.contains { $0.keyID == "primary" && !$0.masked.isEmpty }
+        }
+        if let poolEdit, !host.isReady || !facts.pools.contains(poolEdit.pool) {
+            clearPoolEdit()
+        }
+        facts.refreshError = listError
+        facts.poolEnabled = host.isReady && reading == nil && listError == nil && busy.isEmpty && addBusy == nil
+            && poolBusy == nil && providers.state(hostID).busy == nil
+        facts.poolBusy = poolBusy
+        facts.poolEdit = poolEdit
+        facts.poolErrors = poolErrors
         let rows = vault.keys.map { key in
             VaultRow(
                 id: key.keyID, hostID: hostID, name: key.name, use: key.use, masked: key.masked, builtin: key.builtin,
                 editing: (key.builtin && key.masked.isEmpty) || editing.contains(key.keyID), focusesField: focusing.contains(key.keyID),
-                busy: busy[key.keyID], error: rowErrors[key.keyID], question: key.keyID == confirming ? Self.question(id: key.keyID, name: key.name) : nil)
+                busy: busy[key.keyID], error: rowErrors[key.keyID], question: key.keyID == confirming ? removalQuestion(key) : nil)
         }
         facts.builtins = rows.filter(\.builtin)
         facts.keys = rows.filter { !$0.builtin }
@@ -875,6 +1035,12 @@ final class VaultFeed: ObservableObject {
         facts.adding = adding
         facts.addBusy = addBusy
         facts.addError = addError
+    }
+
+    private func removalQuestion(_ key: BNVaultKey) -> String {
+        let question = Self.question(id: key.keyID, name: key.name)
+        guard vault?.pools.contains(where: { $0.providerID == key.keyID && $0.keys.count > 1 }) == true else { return question }
+        return question + (key.builtin ? " Its alternatives stay saved but inactive." : " This also deletes its alternatives.")
     }
 
     private func accountLine(clientSet: Bool) -> VaultAccountLine? {

@@ -702,6 +702,8 @@ message Command {
     MergePullRequest merge_pull_request = 280;
     ReadPullRequest read_pull_request = 281;
     RefreshPullRequest refresh_pull_request = 282;
+    // Mac approvers only. Returns the Vault after the change.
+    ChangeVaultPool change_vault_pool = 310;
   }
 }
 
@@ -4877,6 +4879,37 @@ message VaultKey {
 
 message Vault {
   repeated VaultKey keys = 1;
+  // Configured API keys only. Older hosts leave this empty.
+  repeated VaultPool pools = 2;
+}
+
+message VaultPool {
+  // azure, openrouter, elevenlabs or the UUID of an owner-defined key.
+  string provider_id = 1;
+  string name = 2;
+  // In priority order. "primary" refers to the original key. Others are UUIDs.
+  repeated VaultKey keys = 3;
+  // Azure resource endpoint. Empty for other providers.
+  string endpoint = 4;
+}
+
+message VaultKeyOrder {
+  repeated string key_ids = 1;
+  // Require the order the owner saw. A second device might already have moved a key.
+  repeated string previous_ids = 2;
+}
+
+message ChangeVaultPool {
+  string provider_id = 1;
+  // Echo the endpoint from VaultPool. Reject edits after a resource change.
+  string endpoint = 2;
+  oneof action {
+    // Empty key_id adds. Empty value renames. Replace the original through its existing controls.
+    SetVaultKey save = 3;
+    string remove_id = 4;
+    // Every ID including "primary", exactly once, highest priority first.
+    VaultKeyOrder order = 5;
+  }
 }
 
 // Approver only. Begins a sign-in to X (CONTRACTS-18.md 3.2). Answers

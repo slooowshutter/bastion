@@ -23,6 +23,7 @@ struct VoiceProvidersState: Equatable {
     var key = ""
     /// The provider being checked or removed by the host.
     var busy: String?
+    var confirming: String?
     /// The host's refusal of the last change, by provider.
     var refused: [String: String] = [:]
 }
@@ -33,22 +34,20 @@ final class VoiceProvidersFeed: ObservableObject {
 
     @Published private(set) var states: [String: VoiceProvidersState] = [:]
     private let send: Send
-    private weak var app: AppModel?
-    private static var feeds: [ObjectIdentifier: VoiceProvidersFeed] = [:]
+    weak var vault: VaultFeed?
+    private var visit = 0
 
     init(send: @escaping Send) {
         self.send = send
     }
 
     static func of(_ app: AppModel) -> VoiceProvidersFeed {
-        feeds = feeds.filter { $0.value.app != nil }
-        if let feed = feeds[ObjectIdentifier(app)], feed.app === app { return feed }
-        let feed = VoiceProvidersFeed(send: { [weak app] hostID, command, done in
-            DashboardCommands.send(command, on: app?.work.connection(hostID), done: done)
-        })
-        feed.app = app
-        feeds[ObjectIdentifier(app)] = feed
-        return feed
+        VaultFeed.of(app).providers
+    }
+
+    func leaveHost() {
+        visit += 1
+        states = [:]
     }
 
     /// The pictures' feed: these states, and nothing sent.
@@ -61,15 +60,25 @@ final class VoiceProvidersFeed: ObservableObject {
     func state(_ hostID: String) -> VoiceProvidersState { states[hostID] ?? VoiceProvidersState() }
 
     func read(_ hostID: String) {
-        guard !state(hostID).reading else { return }
+        guard !state(hostID).reading, state(hostID).busy == nil else { return }
+        let visit = visit
         change(hostID) { $0.reading = true }
         send(hostID, .listVoiceProviders(BNListVoiceProviders())) { [weak self] answer in
-            self?.took(answer, hostID: hostID, provider: nil)
+            guard let self, self.visit == visit else { return }
+            self.took(answer, hostID: hostID, provider: nil)
         }
     }
 
+    private func ready(_ hostID: String, _ provider: String) -> Bool {
+        let state = state(hostID)
+        if let vault, vault.facts.hostID != hostID || vault.facts.host?.isReady != true || vault.facts.poolBusy != nil { return false }
+        return state.busy == nil && !state.reading && state.providers.contains { $0.providerID == provider && !$0.builtIn }
+    }
+
     func edit(_ hostID: String, provider: BNVoiceProvider) {
+        guard ready(hostID, provider.providerID), state(hostID).providers.contains(provider) else { return }
         change(hostID) {
+            $0.confirming = nil
             $0.editing = provider.providerID
             $0.endpoint = provider.endpoint
             $0.key = ""
@@ -80,11 +89,14 @@ final class VoiceProvidersFeed: ObservableObject {
     func cancel(_ hostID: String) {
         change(hostID) {
             $0.editing = nil
+            $0.confirming = nil
+            $0.endpoint = ""
             $0.key = ""
         }
     }
 
     func type(_ hostID: String, endpoint: String? = nil, key: String? = nil) {
+        guard state(hostID).editing != nil, state(hostID).busy == nil else { return }
         change(hostID) {
             if let endpoint { $0.endpoint = endpoint }
             if let key { $0.key = key }
@@ -94,29 +106,56 @@ final class VoiceProvidersFeed: ObservableObject {
     /// Sends the key: the host checks it with the provider before it keeps it.
     func save(_ hostID: String, provider: String) {
         let state = self.state(hostID)
+        guard ready(hostID, provider), state.editing == provider else { return }
         var ask = BNSetVoiceProvider()
         ask.providerID = provider
         ask.endpoint = state.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         ask.key = state.key.trimmingCharacters(in: .whitespacesAndNewlines)
-        change(hostID) {
-            $0.busy = provider
-            $0.refused[provider] = nil
-        }
-        send(hostID, .setVoiceProvider(ask)) { [weak self] answer in
-            self?.took(answer, hostID: hostID, provider: provider)
-        }
+        guard !ask.key.isEmpty, !ask.endpoint.isEmpty || state.providers.first(where: { $0.providerID == provider })?.needsEndpoint != true else { return }
+        submit(.setVoiceProvider(ask), hostID: hostID, provider: provider, secret: ask.key)
+    }
+
+    func askRemove(_ hostID: String, provider: String) {
+        guard ready(hostID, provider) else { return }
+        cancel(hostID)
+        change(hostID) { $0.confirming = provider }
+    }
+
+    func removalQuestion(_ provider: BNVoiceProvider) -> String {
+        let question = "Remove the \(provider.name) key?"
+        guard vault?.facts.pools.contains(where: { $0.providerID == provider.providerID && $0.keys.count > 1 }) == true else { return question }
+        let scope = provider.needsEndpoint ? "the same Azure resource" : provider.name
+        return question + " Its alternatives stay saved but inactive until you set up \(scope) again."
     }
 
     func remove(_ hostID: String, provider: String) {
+        guard ready(hostID, provider), state(hostID).confirming == provider else { return }
         var ask = BNRemoveVoiceProvider()
         ask.providerID = provider
-        change(hostID) { $0.busy = provider }
-        send(hostID, .removeVoiceProvider(ask)) { [weak self] answer in
-            self?.took(answer, hostID: hostID, provider: provider)
+        submit(.removeVoiceProvider(ask), hostID: hostID, provider: provider, secret: "")
+    }
+
+    private func submit(_ command: BNCommand.OneOf_Body, hostID: String, provider: String, secret: String) {
+        change(hostID) {
+            $0.key = ""
+            $0.confirming = nil
+            $0.busy = provider
+            $0.refused[provider] = nil
+        }
+        vault?.providerChanged(on: hostID, refresh: false)
+        let visit = visit
+        send(hostID, command) { [weak self] answer in
+            guard let self, self.visit == visit else { return }
+            self.took(answer, hostID: hostID, provider: provider, secret: secret)
+            if case .success(.voiceProviders) = answer {
+                self.vault?.providerChanged(on: hostID, refresh: true)
+            } else {
+                self.vault?.providerChanged(on: hostID, refresh: false)
+            }
         }
     }
 
-    private func took(_ answer: DashboardCommands.Answer, hostID: String, provider: String?) {
+    private func took(_ answer: DashboardCommands.Answer, hostID: String, provider: String?, secret: String = "") {
         switch answer {
         case .success(.voiceProviders(let list)):
             change(hostID) {
@@ -127,12 +166,16 @@ final class VoiceProvidersFeed: ObservableObject {
                     $0.key = ""
                 }
             }
-        case .success:
-            change(hostID) { $0.error = DashboardCommandFailure.unexpected.text }
-        case .failure(let failure):
-            providersLogger.error("a change of the voice providers was not done: \(failure.text, privacy: .public)")
+        case .success, .failure:
+            providersLogger.error("A voice provider request failed")
+            let reason: String
+            if case .failure(let failure) = answer {
+                reason = VaultFeed.redactedFailure(failure.text, value: secret)
+            } else {
+                reason = DashboardCommandFailure.unexpected.text
+            }
             change(hostID) {
-                if let provider { $0.refused[provider] = failure.text } else { $0.error = failure.text }
+                if let provider { $0.refused[provider] = reason } else { $0.error = reason }
             }
         }
         change(hostID) {
@@ -205,10 +248,18 @@ private struct VaultProviderRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 controls(editing: editing, isSet: isSet)
+                    .disabled(state.busy != nil || state.reading)
             }
             .frame(minHeight: VaultMetrics.rowHeight)
             VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
-                if editing {
+                if state.confirming == id {
+                    VaultQuestion(text: feed.removalQuestion(provider), tokens: tokens) {
+                        feed.cancel(hostID)
+                    } remove: {
+                        feed.remove(hostID, provider: id)
+                    }
+                }
+                if editing && state.busy == nil {
                     fields
                 }
                 if !provider.found.isEmpty {
@@ -253,7 +304,7 @@ private struct VaultProviderRow: View {
                     .truncationMode(.middle)
                     .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
                 AgentsButton(title: "Replace", tokens: tokens) { feed.edit(hostID, provider: provider) }
-                AgentsButton(title: "Remove", tokens: tokens) { feed.remove(hostID, provider: id) }
+                AgentsButton(title: "Remove", tokens: tokens) { feed.askRemove(hostID, provider: id) }
             } else {
                 AgentsButton(title: "Add", kind: .main, tokens: tokens) { feed.edit(hostID, provider: provider) }
             }

@@ -5,7 +5,7 @@
 //! written to a new file of mode 0600 and renamed:
 //! `{"api_key":"…","agent_id":"…"}`. The key is a secret: it is never
 //! logged and never in a reply or an error text. It leaves the host only in
-//! the `xi-api-key` header of the one request of `start_voice`, through the
+//! the `xi-api-key` header of an ElevenLabs request, through the
 //! HTTPS client of the outside MCP servers (`bastion_net::mcp_http`).
 //!
 //! Card E1101 (CONTRACTS-11.md): the same key, in the same header, gives a
@@ -15,6 +15,8 @@
 //! Card E1803 (CONTRACTS-18.md 2.1): the ElevenLabs row of the Vault is a
 //! view on the same file (`vault_view`, `set_key_from_vault`), written by the
 //! same writer (`write_state_file`), which also writes `vault.json`.
+//! Card E3123: the Vault orders this host's keys for each request.
+//! Only a provider rejection of a key allows trying another.
 
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
@@ -232,12 +234,12 @@ pub(crate) async fn conversation_summary(
 /// with ", ") and `preview_url`, at most `VOICES_MAX`. A voice with no
 /// `voice_id` is skipped; a 200 with no voices is an empty list. Anything
 /// but a 200 with JSON is `TOOL_FAILED`
-/// "ElevenLabs refused to list the voices (HTTP <status>).", and the body
-/// goes to the log (it holds no key).
+/// "ElevenLabs refused to list the voices (HTTP <status>).". A provider
+/// error can echo the request, so the body stays out of logs.
 fn voices_of(status: u16, body: &[u8]) -> Result<pb::VoiceList, EngineError> {
     let answered = (status == 200).then(|| serde_json::from_slice::<Value>(body).ok()).flatten();
     let Some(answered) = answered else {
-        tracing::warn!(status, body = %String::from_utf8_lossy(body), "ElevenLabs refused to list the voices");
+        tracing::warn!(status, "ElevenLabs refused to list the voices");
         return Err(EngineError::new(
             ErrorCode::ToolFailed,
             format!("ElevenLabs refused to list the voices (HTTP {status})."),
@@ -295,7 +297,18 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
         return Err(EngineError::new(ErrorCode::FailedPrecondition, LOCAL_ONLY));
     }
     let file = paths.voice_file();
-    // A panic of another call holds no state to fear: each call looks at the disk again.
+    // Take the Vault lock before the voice writer, as when changing a provider from Settings.
+    let api_key = set.api_key.trim();
+    let _guard = if api_key.is_empty() {
+        None
+    } else {
+        Some(crate::vault::guard_primary(
+            paths,
+            crate::voice_providers::ELEVENLABS_ID,
+            "",
+            api_key,
+        )?)
+    };
     let _one = lock(&WRITING);
     if caller.device_id == CLI_DEVICE_ID {
         match std::fs::symlink_metadata(&file) {
@@ -304,7 +317,6 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
             Err(error) => return Err(EngineError::internal(&format!("cannot look at {}", file.display()), error)),
         }
     }
-    let api_key = set.api_key.trim();
     if api_key.is_empty() {
         return remove_voice_file(&file);
     }
@@ -412,7 +424,7 @@ pub(crate) fn write_state_file(paths: &Paths, file: &Path, bytes: &[u8]) -> Resu
 /// the engine gives `SIGNED_URL` and false.
 ///
 /// No file: `NOT_FOUND` `VOICE_OFF`. A file that cannot be read or does not
-/// parse: `INTERNAL`, with no byte of it. Else one `GET` of
+/// parse: `INTERNAL`, with no byte of it. Else a `GET` of
 /// `<signed_url>?agent_id=<agent_id>` with the header `xi-api-key`, within
 /// `VOICE_START_TIMEOUT`, and its answer read by `session_of`. No answer
 /// (no connection, no TLS, too slow, a body too large): `TOOL_FAILED`
@@ -423,8 +435,9 @@ async fn start_voice_at(file: &Path, signed_url: &str, loopback: bool) -> Result
     session_of(answer.status, &answer.body)
 }
 
-/// One `GET` of ElevenLabs with the key of the voice file `file` in the
-/// header `xi-api-key`, within `VOICE_START_TIMEOUT`, and a body of at most
+/// A `GET` of ElevenLabs with this host's keys in Vault order. Only an
+/// explicit key refusal allows another attempt, within the original
+/// `VOICE_START_TIMEOUT` deadline. The body is limited to
 /// `max_bytes`. `url` gets the `agent_id` of the file. No file: `NOT_FOUND`
 /// `VOICE_OFF`. No answer (no connection, no TLS, too slow, a body too
 /// large): `TOOL_FAILED` `UNREACHABLE`, and the cause goes to the log.
@@ -435,33 +448,34 @@ async fn get_with_key(
     loopback: bool,
 ) -> Result<mcp_http::HttpAnswer, EngineError> {
     let (api_key, agent_id) = read_voice_file(file).await?;
+    let original = Secret::new(api_key);
+    let keys = crate::vault::keys_for_voice_file(file, original.expose()).await?;
     let url = url(&agent_id);
     let waits = HttpWaits {
         connect: VOICE_START_TIMEOUT,
         answer: VOICE_START_TIMEOUT,
     };
-    let headers = [("xi-api-key", api_key.as_str()), ("accept", "application/json")];
-    let call = mcp_http::request("GET", &url, &headers, None, max_bytes, waits, loopback);
-    match tokio::time::timeout(VOICE_START_TIMEOUT, call).await {
-        Ok(Ok(answer)) => Ok(answer),
-        Ok(Err(error)) => {
-            // `HttpError` holds the origin and the path, never the query or a header.
-            tracing::warn!(?error, "ElevenLabs could not be reached");
-            Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE))
+    let deadline = tokio::time::Instant::now() + VOICE_START_TIMEOUT;
+    let mut keys = keys.iter().peekable();
+    while let Some(key) = keys.next() {
+        let headers = [("xi-api-key", key.expose()), ("accept", "application/json")];
+        let call = mcp_http::request("GET", &url, &headers, None, max_bytes, waits, loopback);
+        match tokio::time::timeout_at(deadline, call).await {
+            Ok(Ok(answer)) if crate::vault::key_refused(answer.status) && keys.peek().is_some() => continue,
+            Ok(Ok(answer)) => return Ok(answer),
+            Ok(Err(error)) => tracing::warn!(%error, "ElevenLabs could not be reached"),
+            Err(_) => tracing::warn!(wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not answer in time"),
         }
-        Err(_) => {
-            tracing::warn!(wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not answer in time");
-            Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE))
-        }
+        return Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE));
     }
+    Err(EngineError::not_found(VOICE_OFF))
 }
 
 /// What an answer of ElevenLabs gives (section 4): a 200 with a JSON body
 /// whose `signed_url` is a text that starts with `wss://` is the session.
 /// Anything else is `TOOL_FAILED` "ElevenLabs refused the voice key (HTTP
-/// <status>).", and the body goes to the log (it holds no key: the key goes
-/// only in a header). The body of a good answer is not logged: the signed
-/// address lets anyone talk to the agent until it expires.
+/// <status>).". Never log the body: a signed address grants access,
+/// and an error might echo the request.
 fn session_of(status: u16, body: &[u8]) -> Result<pb::VoiceSession, EngineError> {
     if status == 200
         && let Ok(value) = serde_json::from_slice::<Value>(body)
@@ -472,7 +486,7 @@ fn session_of(status: u16, body: &[u8]) -> Result<pb::VoiceSession, EngineError>
             signed_url: signed_url.to_string(),
         });
     }
-    tracing::warn!(status, body = %String::from_utf8_lossy(body), "ElevenLabs refused to give a signed address");
+    tracing::warn!(status, "ElevenLabs refused to give a signed address");
     Err(EngineError::new(
         ErrorCode::ToolFailed,
         format!("ElevenLabs refused the voice key (HTTP {status})."),
@@ -827,5 +841,137 @@ mod tests {
     fn e1001_a_query_value_is_percent_encoded() {
         assert_eq!(query_value("agent_01-x.y~z"), "agent_01-x.y~z");
         assert_eq!(query_value("a&b=c#d%"), "a%26b%3Dc%23d%25");
+    }
+
+    // A real loopback request reads the Vault beside this host's voice file.
+    async fn voice_pool() -> Result<(tempfile::TempDir, Paths), EngineError> {
+        crate::helpers::blocking(|| {
+            let dir = tempfile::tempdir().map_err(|error| EngineError::internal("make test folder", error))?;
+            let paths = Paths::new(dir.path());
+            set_voice_key(&paths, &local(), &set(KEY, "test-agent"))?;
+            let vault = json!({
+                "keys": [],
+                "pools": [{
+                    "provider_id": "elevenlabs", "endpoint": "", "primary_name": "Primary",
+                    "order": ["second", "primary"],
+                    "backups": [{"key_id": "second", "name": "Second", "value": "stand-in", "set_ms": 1}]
+                }]
+            });
+            write_state_file(&paths, &paths.vault_file(), vault.to_string().as_bytes())?;
+            Ok((dir, paths))
+        })
+        .await
+    }
+
+    /// The loopback server records aliases only. No reply simulates losing the connection after a request.
+    async fn voice_replies<T>(
+        replies: Vec<Option<(u16, &'static str)>>,
+        run: impl AsyncFnOnce(String) -> T,
+    ) -> Result<(T, Vec<&'static str>), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncBufReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let api = format!("http://{}", listener.local_addr()?);
+        let (stop, mut end) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut replies = replies.into_iter();
+            loop {
+                let (mut stream, _) = tokio::select! {
+                    _ = &mut end => break,
+                    result = listener.accept() => result?,
+                };
+                let mut lines = tokio::io::BufReader::new(&mut stream).lines();
+                let mut alias = "missing";
+                while let Some(line) = lines.next_line().await? {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("xi-api-key")
+                    {
+                        alias = match value.trim() {
+                            KEY => "primary",
+                            "stand-in" => "second",
+                            _ => "other",
+                        };
+                    }
+                }
+                seen.push(alias);
+                if let Some((status, body)) = replies.next().flatten() {
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await?;
+                }
+            }
+            Ok::<_, std::io::Error>(seen)
+        });
+        let result = run(api).await;
+        drop(stop);
+        Ok((result, server.await??))
+    }
+
+    #[tokio::test]
+    async fn e3123_signed_address_uses_vault_order_and_stops_at_success() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        let signed = Some((200, r#"{"signed_url":"wss://example.test/talk"}"#));
+        let (session, seen) = voice_replies(vec![Some((401, "no")), signed], async |api| {
+            start_voice_at(&paths.voice_file(), &format!("{api}{SIGNED_PATH}"), true).await
+        })
+        .await?;
+        assert_eq!(seen, ["second", "primary"]);
+        assert_eq!(session?.signed_url, "wss://example.test/talk");
+
+        let (address, seen) = voice_replies(vec![signed], async |api| talk_address(&paths.voice_file(), &api, true).await).await?;
+        assert_eq!(address?, "wss://example.test/talk");
+        assert_eq!(seen, ["second"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3123_credits_list_and_summary_fall_back_only_on_refusal() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        let file = paths.voice_file();
+        let quota = r#"{"character_count":10,"character_limit":100}"#;
+        let (credit, seen) = voice_replies(vec![Some((403, "")), Some((200, quota))], async |api| {
+            credits(&file, &api, true).await
+        })
+        .await?;
+        assert_eq!(credit, Some((90, 100)));
+        assert_eq!(seen, ["second", "primary"]);
+        let list = r#"{"voices":[{"voice_id":"sample","name":"Sample"}]}"#;
+        let (response, seen) = voice_replies(vec![Some((402, "")), Some((200, list))], async |api| {
+            get_with_key(&file, |_| format!("{api}/v2/voices"), MCP_MESSAGE_MAX_BYTES, true).await
+        })
+        .await?;
+        let response = response?;
+        assert_eq!(voices_of(response.status, &response.body)?.voices.len(), 1);
+        assert_eq!(seen, ["second", "primary"]);
+        let text = r#"{"status":"done","analysis":{"call_summary_title":"Title","transcript_summary":"Summary"}}"#;
+        let (summary, seen) = voice_replies(vec![Some((429, "")), Some((200, text))], async |api| {
+            conversation_summary(&file, &api, true, "sample").await
+        })
+        .await?;
+        assert_eq!(summary?, Some(("Title".into(), "Summary".into())));
+        assert_eq!(seen, ["second", "primary"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3123_uncertain_or_unrelated_errors_do_not_rotate_and_exhaustion_is_private() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        for reply in [None, Some((200, "bad JSON")), Some((500, "stand-in"))] {
+            let (response, seen) = voice_replies(vec![reply], async |api| talk_address(&paths.voice_file(), &api, true).await).await?;
+            assert!(response.is_err());
+            assert_eq!(seen, ["second"]);
+        }
+        let (answer, seen) = voice_replies(vec![Some((401, "stand-in")), Some((403, KEY))], async |api| {
+            talk_address(&paths.voice_file(), &api, true).await
+        })
+        .await?;
+        assert_eq!(seen, ["second", "primary"]);
+        assert!(matches!(answer, Err(error) if error.message == "ElevenLabs refused the voice key (HTTP 403)."));
+        Ok(())
     }
 }

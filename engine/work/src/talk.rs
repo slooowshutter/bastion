@@ -465,12 +465,14 @@ impl Engine {
         };
         let opening = async {
             let socket = match own {
-                Some(setup) => {
+                Some((setup, ears_keys, voice_keys)) => {
                     let conversation = format!("{OWN_CONVERSATION}{}", bastion_protocol::ids::new_id());
-                    let started = LocalAgent::start(setup, conversation).await.map_err(|cause| {
-                        tracing::warn!(talk_id, %cause, "Bastion's own voice agent did not start");
-                        EngineError::new(ErrorCode::ToolFailed, format!("The voice agent could not start: {cause}"))
-                    })?;
+                    let started = LocalAgent::start(setup, conversation, ears_keys, voice_keys)
+                        .await
+                        .map_err(|cause| {
+                            tracing::warn!(talk_id, %cause, "Bastion's own voice agent did not start");
+                            EngineError::new(ErrorCode::ToolFailed, format!("The voice agent could not start: {cause}"))
+                        })?;
                     agent.insert(Socket::Local(started))
                 }
                 None => {

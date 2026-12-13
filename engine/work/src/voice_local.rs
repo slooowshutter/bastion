@@ -45,6 +45,7 @@ use crate::talk_todos::Scratch;
 use crate::voice_agents::{AccountChoice, AcpBrain, AcpBrainConfig, CodexBrain, CodexBrainConfig};
 use crate::voice_chat::{ChatBrain, ChatSetup};
 use crate::voice_out::{Piece, VoiceSetup};
+use crate::voice_providers::requests::Keys;
 
 /// The MCP server of the tools, as the brain names it: its tools are
 /// `mcp__voice__<name>`.
@@ -92,8 +93,17 @@ pub(crate) struct EarsSetup {
 }
 
 impl EarsSetup {
-    pub(crate) async fn open(&self) -> Result<Ears, azure_speech::SpeechError> {
-        azure_speech::listen(&self.site, &self.key, &self.languages, VOICE_SILENCE_MS, VOICE_AZURE_WAIT).await
+    pub(crate) async fn open(&self, keys: &Keys) -> Result<Ears, azure_speech::SpeechError> {
+        keys.attempt(&self.key.key, |value| async move {
+            let current = SpeechKey {
+                key: value.to_owned(),
+                region: self.key.region.clone(),
+            };
+            azure_speech::listen(&self.site, &current, &self.languages, VOICE_SILENCE_MS, VOICE_AZURE_WAIT)
+                .await
+                .map_err(|error| (error.status, error))
+        })
+        .await
     }
 }
 
@@ -149,8 +159,8 @@ enum Input {
 impl LocalAgent {
     /// Opens the ears, serves the tools and starts the brain. The first
     /// message is `Started`, then the agent says its first line.
-    pub(crate) async fn start(setup: LocalSetup, conversation_id: String) -> Result<LocalAgent, String> {
-        let ears = setup.ears.open().await.map_err(|error| match error.status {
+    pub(crate) async fn start(setup: LocalSetup, conversation_id: String, ears_keys: Keys, voice_keys: Keys) -> Result<LocalAgent, String> {
+        let ears = setup.ears.open(&ears_keys).await.map_err(|error| match error.status {
             Some(401) => "Azure Speech refused the key: check it in Settings, Vault.".to_string(),
             _ => format!("the ears did not open: {error}"),
         })?;
@@ -192,12 +202,17 @@ impl LocalAgent {
             last_said: String::new(),
             warned_mic: false,
         };
+        core.speaker.keys = voice_keys;
         core.say_line(&opening);
         Ok(LocalAgent {
             events: received,
             inputs,
             mic,
-            task: tokio::spawn(core.run()),
+            task: if ears_keys.is_single() {
+                tokio::spawn(core.run())
+            } else {
+                tokio::spawn(core.run_with_keys(ears_keys))
+            },
         })
     }
 
@@ -310,7 +325,11 @@ struct Core {
 }
 
 impl Core {
-    async fn run(mut self) {
+    async fn run(self) {
+        self.run_with_keys(Keys::default()).await
+    }
+
+    async fn run_with_keys(mut self, ears_keys: Keys) {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -330,7 +349,7 @@ impl Core {
                     self.hear(&pcm);
                     true
                 }
-                Step::Heard(heard) => self.heard(heard).await,
+                Step::Heard(heard) => self.heard(heard, &ears_keys).await,
                 Step::Brain(event) => self.thought(event).await,
                 Step::Call(call) => {
                     self.call(call);
@@ -343,7 +362,7 @@ impl Core {
                     true
                 }
                 #[cfg(test)]
-                Step::Input(Input::Heard(heard)) => self.heard(heard).await,
+                Step::Input(Input::Heard(heard)) => self.heard(heard, &ears_keys).await,
                 Step::Input(Input::Close) | Step::Stop => false,
                 Step::Tick => self.pace(),
                 Step::AskAgain => {
@@ -387,7 +406,7 @@ impl Core {
         }
     }
 
-    async fn heard(&mut self, heard: Heard) -> bool {
+    async fn heard(&mut self, heard: Heard, keys: &Keys) -> bool {
         match heard {
             Heard::Lost(cause) => {
                 tracing::warn!(%cause, "the ears of the voice agent were lost");
@@ -395,7 +414,7 @@ impl Core {
                 self.ears_started = None;
                 while self.reopens < VOICE_EARS_REOPENS {
                     self.reopens += 1;
-                    match self.setup.ears.open().await {
+                    match self.setup.ears.open(keys).await {
                         Ok(ears) => {
                             self.ears = Some(ears);
                             return true;
@@ -759,6 +778,7 @@ struct Span {
 /// The agent's voice: each sentence is asked of Azure as soon as it is
 /// written, and played in order, at most `VOICE_AHEAD` ahead of the phone.
 struct Speaker {
+    keys: Keys,
     queue: VecDeque<Pending>,
     buffer: VecDeque<u8>,
     /// When the first piece of this run of sound was sent: the zero of the
@@ -775,6 +795,7 @@ struct Speaker {
 impl Speaker {
     fn new() -> Speaker {
         Speaker {
+            keys: Keys::default(),
             queue: VecDeque::new(),
             buffer: VecDeque::new(),
             started: None,
@@ -796,7 +817,12 @@ impl Speaker {
             return;
         }
         let (pieces, taken) = mpsc::channel(256);
-        let task = tokio::spawn(crate::voice_out::speak_into(setup.voice.clone(), text.clone(), pieces));
+        let task = tokio::spawn(crate::voice_out::speak_into(
+            setup.voice.clone(),
+            self.keys.clone(),
+            text.clone(),
+            pieces,
+        ));
         self.queue.push_back(Pending {
             text,
             pieces: taken,
