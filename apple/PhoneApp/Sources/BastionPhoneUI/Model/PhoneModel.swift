@@ -52,6 +52,7 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     public var host: HostState
     /// The `host` stream, folded by `WorkStore.reduce`.
     public var work: WorkState
+    var toolServers: [String: PhoneToolServer]?
     /// True from a (re)connection until the `resume_reset` of its `host`
     /// stream is applied (section 10, "Catching up…").
     public var catchingUp: Bool
@@ -1038,7 +1039,10 @@ extension PhoneModel {
     private func folded(_ message: BNHostMessage, recordID: String) {
         guard let index = hosts.firstIndex(where: { $0.id == recordID }) else { return }
         var host = hosts[index]
-        if HostStore.reduce(&host.host, message) == .subscribeAgain {
+        let previousSequence = host.host.seq
+        let effect = HostStore.reduce(&host.host, message)
+        host.receiveTools(message, previousSequence: previousSequence, effect: effect)
+        if effect == .subscribeAgain {
             // The connection subscribes again by itself after a gap.
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }

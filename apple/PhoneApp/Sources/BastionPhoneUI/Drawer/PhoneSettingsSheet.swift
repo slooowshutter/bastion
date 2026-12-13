@@ -11,6 +11,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var actions: WorkspacesActions
     var usageSource: @MainActor (String) -> PhoneUsageSource?
     var limitsSource: @MainActor (String) -> PhoneUsageSource?
+    var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
     var shown = true
     @State var selectedID: String? = nil
     @ViewBuilder var voice: () -> Voice
@@ -20,7 +21,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     @State private var showing: Shown?
 
     private enum Shown: String, Identifiable {
-        case usage, voice, machines, network
+        case usage, tools, voice, machines, network
         var id: String { rawValue }
     }
 
@@ -58,6 +59,9 @@ struct PhoneSettingsSheet<Voice: View>: View {
                         .environment(\.phoneUsageMachine, $selectedID)
                     VStack(spacing: 0) {
                         row("Usage", symbol: "chart.bar", id: "usage") { showing = .usage }
+                        if tools != nil {
+                            row("Tools", symbol: "wrench.and.screwdriver", id: "tools") { showing = .tools }
+                        }
                         row("Voice", symbol: "waveform", id: "voice") { showing = .voice }
                         row("Machines", symbol: "desktopcomputer", id: "machines", detail: machineCount) { showing = .machines }
                         if actions.network != nil {
@@ -81,6 +85,8 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .sheet(item: $showing) { shown in
             switch shown {
             case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID)
+            case .tools:
+                if let tools { PhoneToolsSheet(machines: machines, source: tools, selectedID: selected?.id) }
             case .voice: voice()
             case .machines: MachinesSheet(machines: machines, actions: actions)
             case .network:
