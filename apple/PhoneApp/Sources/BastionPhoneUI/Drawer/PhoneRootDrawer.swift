@@ -11,6 +11,7 @@ extension PhoneRoot {
         var rows: [PhoneDrawerRow] = []
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
+            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0) }) { first, _ in first }
             for space in host.work.workspaces where isListed(space) {
                 let own = chats[space.workspaceID] ?? []
                 let progress = host.work.progress[space.workspaceID]
@@ -24,7 +25,7 @@ extension PhoneRoot {
                                 id: chat.chatID, title: chat.title.isEmpty ? "New chat" : chat.title,
                                 state: PhoneAgentState(dot(of: chat, facts: facts)),
                                 age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)))
-                        }))
+                        }, face: ProjectFace.of(projects[space.projectID])))
             }
         }
         rows.sort { before(($0.recordID, $0.workspace), ($1.recordID, $1.workspace)) }
@@ -57,9 +58,11 @@ enum PhoneDrawerSample {
                     PhoneDrawerChat(id: tab.id, title: tab.title, state: tab.state, age: ["now", "1m", "40m"][place % 3])
                 }
                 : [PhoneDrawerChat(id: space.id + "-chat", title: space.name, state: space.state, age: space.age)]
+            // The sample has no image: each project wears its letter tile.
+            let project = space.branch.contains("ide") ? "ide" : space.folder
             return PhoneDrawerRow(
-                recordID: "sample", workspace: space, projectID: space.branch.contains("ide") ? "p-ide" : "p-" + space.folder,
-                stage: stage, chats: chats)
+                recordID: "sample", workspace: space, projectID: "p-" + project, stage: stage, chats: chats,
+                face: ProjectFace.letter(of: project))
         }
     }
 

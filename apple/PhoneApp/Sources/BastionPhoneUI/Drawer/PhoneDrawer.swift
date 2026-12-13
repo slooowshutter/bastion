@@ -1,4 +1,5 @@
 import BastionKit
+import ImageIO
 import SwiftUI
 
 // The drawer of the Drawer design (1 Dec 2026, `testing-ui/app/phone/variants/d1-claude.tsx`): the app's places
@@ -8,6 +9,7 @@ import SwiftUI
 
 private typealias C = PhoneTheme.Color
 private typealias D = PhoneTheme.Drawer
+private typealias B = PhoneTheme.ProjectBadge
 
 extension PhoneTheme {
     /// The drawer and the shell that slides the screen aside (d1-claude.tsx `Drawer`, `DRAWER`).
@@ -85,6 +87,9 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     var projectID: String
     var stage: BNWorkspaceStage?
     var chats: [PhoneDrawerChat]
+    /// Card A3204 (CONTRACTS-32.md section 8): the face of its project (`ProjectFace.of`). nil: the host has not said
+    /// which project holds it.
+    var face: ProjectFace? = nil
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -339,7 +344,7 @@ struct PhoneDrawer: View {
             HStack(spacing: D.placeGap) {
                 Button { actions.openWorkspace(row, nil) } label: {
                     HStack(spacing: D.placeGap) {
-                        PhoneProjectBadge(projectID: row.projectID, size: D.project, state: row.workspace.state)
+                        PhoneProjectBadge(face: row.face, size: D.project, state: row.workspace.state)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(alignment: .firstTextBaseline, spacing: D.rowInset) {
                                 Text(row.workspace.name)
@@ -530,53 +535,92 @@ struct PhoneUsageRing: View {
     }
 }
 
-// MARK: The project's icon
+// MARK: The project's face
 
-/// A project's icon: the glyph and the color the Mac's Sidebar gives the same project (`ProjectIcon.of(projectID:)`
-/// in the Mac app), white on that color, with the state of its agent on the corner.
+extension PhoneTheme {
+    /// A project's face on a row (CONTRACTS-32.md section 6). Its shape, tint and letter are `ProjectFace`'s, so the
+    /// phone draws the tile the Mac draws.
+    enum ProjectBadge {
+        /// The page glyph of a project the host has not named, as a share of the side: as tall as the letter of a tile.
+        static let glyph: CGFloat = 0.44
+        /// The state of the agent: a dot of this share of the side, in a ring of the drawer's color, standing past
+        /// the lower right corner.
+        static let dot: CGFloat = 0.3
+        static let dotRing: CGFloat = 2
+        static let dotOut: CGFloat = 4
+    }
+}
+
+/// A project's face, as the Mac's Sidebar shows the same project, with the state of its agent on the corner.
 struct PhoneProjectBadge: View {
-    var projectID: String
+    var face: ProjectFace?
     var size: CGFloat
     var state: PhoneAgentState = .idle
 
-    var body: some View {
-        let icon = PhoneProjectBadge.icon(of: projectID)
-        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-            .fill(icon.color)
-            .frame(width: size, height: size)
-            .overlay {
-                Image(systemName: icon.symbol)
-                    .font(.system(size: size * 0.5, weight: .medium))
-                    .foregroundStyle(.white)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if state != .idle {
-                    PhoneDot(color: state.color, size: size * 0.3, pulses: state == .working)
-                        .padding(2)
-                        .background(Circle().fill(C.drawer))
-                        .offset(x: 4, y: 4)
-                }
-            }
-            .accessibilityHidden(true)
+    /// Card A3204 (CONTRACTS-32.md section 6): the project's face, `size` points square: its image fitted in a
+    /// rounded square, or its letter tile, with the state of its agent on the corner. nil: the page glyph in the
+    /// soft text, for a workspace whose project the host has not named.
+    init(face: ProjectFace?, size: CGFloat, state: PhoneAgentState = .idle) {
+        self.face = face
+        self.size = size
+        self.state = state
     }
 
-    /// The Mac's 30 glyphs and 9 colors, picked by FNV-1a over the project's ID, as `ProjectIcon.of` does, so a
-    /// project wears the same icon on both. ponytail: a copy of the Mac's table; move both into BastionKit when a
-    /// third place needs it.
-    static let symbols = [
-        "trophy", "building.columns", "waveform", "gauge.with.needle", "camera.filters", "paperplane",
-        "chevron.left.forwardslash.chevron.right", "terminal", "globe", "iphone", "cylinder.split.1x2", "cloud", "cpu",
-        "brain.head.profile", "brain", "square.3.layers.3d", "shippingbox", "bolt", "flame", "leaf", "star", "heart",
-        "music.note", "camera", "paintpalette", "gamecontroller", "dumbbell", "cart", "book", "map",
-    ]
-    static let colors: [UInt32] = [0x9B9B9B, 0xBA856F, 0xE99A5C, 0xCA9849, 0x64B886, 0x5E9BDD, 0xA57BD9, 0xD46A9F, 0xE0675F]
+    var body: some View {
+        let square = RoundedRectangle(cornerRadius: size * ProjectFace.cornerRatio, style: .continuous)
+        Group {
+            switch face {
+            case .image(let data):
+                if let picture = Self.picture(data) {
+                    // Fitted, never cut; the square only rounds its corners. No fill: the image keeps its own clear.
+                    Image(decorative: picture, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: size, height: size)
+                        .clipShape(square)
+                } else {
+                    // The bytes did not decode: the face of a project the phone cannot show.
+                    tile(square, color: C.soft) { page }
+                }
+            case .letter(let letter, let hex):
+                let color = Color(hex: hex)
+                tile(square, color: color) {
+                    Text(letter)
+                        .font(.system(size: size * ProjectFace.letterRatio, weight: .semibold))
+                        .foregroundStyle(color)
+                }
+            case nil:
+                tile(square, color: C.soft) { page }
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay(alignment: .bottomTrailing) {
+            if state != .idle {
+                PhoneDot(color: state.color, size: size * B.dot, pulses: state == .working)
+                    .padding(B.dotRing)
+                    .background(Circle().fill(C.drawer))
+                    .offset(x: B.dotOut, y: B.dotOut)
+            }
+        }
+        .accessibilityHidden(true)
+    }
 
-    static func icon(of projectID: String) -> (symbol: String, color: Color) {
-        guard !projectID.isEmpty else { return ("doc.text", C.soft) }
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in projectID.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
-        let glyphs = UInt64(symbols.count)
-        return (symbols[Int(hash % glyphs)], Color(hex: colors[Int((hash / glyphs) % UInt64(colors.count))]))
+    /// The rounded square in `color` at the face's tint, flat, with `mark` in its middle.
+    private func tile(_ square: RoundedRectangle, color: Color, @ViewBuilder mark: () -> some View) -> some View {
+        square.fill(color.opacity(ProjectFace.tintAlpha)).overlay(content: mark)
+    }
+
+    private var page: some View {
+        Image(systemName: "doc.text")
+            .font(.system(size: size * B.glyph, weight: .medium))
+            .foregroundStyle(C.soft)
+    }
+
+    /// The PNG a Mac drew for the project (`Project.icon.image`), decoded; nil when it is no image.
+    private static func picture(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }
 

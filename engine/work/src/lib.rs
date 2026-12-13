@@ -76,6 +76,9 @@ mod phone_tool;
 pub mod ports;
 pub mod progress;
 pub mod project_file;
+// Part 32 (CONTRACTS-32.md sections 3 to 5), card E3201: the icons of a
+// project.
+mod project_icons;
 pub mod pulls;
 mod starts;
 // Part 7 (CONTRACTS-7.md 7.3, 7.5): push. `push.rs` is card E707a,

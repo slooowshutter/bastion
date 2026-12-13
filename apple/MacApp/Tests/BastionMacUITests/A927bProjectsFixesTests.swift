@@ -24,9 +24,9 @@ private func bases(_ host: A927Host) async -> [String] {
     defer { window.finish() }
     let root = try window.root
 
-    // The picker: the edit ends before another project shows, so its text goes to the project it was typed for.
+    // The project tab strip: the edit ends before another project shows, so its text goes to the project it was typed for.
     try a927Typing(window, .baseBranch, "typed-for-fitfight")
-    try a927Menu(root, ProjectSettingsID.picker).performActionForItem(at: 2)
+    try a927PickProject(root, ProjectSettingsRef(hostID: "home", projectID: "p-voice"))
     window.layout()
     #expect(rig.content.ref?.projectID == "p-voice")
     #expect(text(root, ProjectsRow.baseBranch.id) == "main", "voice-agent's own value")
