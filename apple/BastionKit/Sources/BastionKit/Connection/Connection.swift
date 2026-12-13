@@ -666,20 +666,55 @@ public actor Connection {
         default:
             throw CommandError(code: .invalidArgument, message: "Choose a Vault command.")
         }
-        func checkTarget() throws {
-            guard generation == chatActionGeneration else { throw ConnectionError.stopped }
-            if let expectedHostID {
-                guard !expectedHostID.isEmpty, !expectedHostID.contains(where: \.isWhitespace),
-                      expectedHostID.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
-            }
-            guard connectionVersion == Limits.protocolVersion else {
-                throw CommandError(code: .failedPrecondition, message: "This command needs protocol 2.")
-            }
-        }
-        try checkTarget()
+        try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
-        try checkTarget()
+        try checkTarget(generation, expectedHostID)
         return reply
+    }
+
+    /// The browser callback and any reconnect belong to the same server on the same socket.
+    public func runHubCommand(
+        _ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String?
+    ) async throws -> BNCommandResult.OneOf_Result {
+        let serverID: String
+        switch command {
+        case .reconnectMcpServer(let request):
+            serverID = request.serverID
+        case .beginMcpLogin(let request) where request.redirectPort > 0 && UInt16(exactly: request.redirectPort) != nil:
+            serverID = request.serverID
+        case .finishMcpLogin(let request) where BastionID.isValid(request.flowID):
+            serverID = request.serverID
+        default:
+            throw CommandError(code: .invalidArgument, message: "Invalid MCP server action.")
+        }
+        guard BastionID.isValid(serverID) else {
+            throw CommandError(code: .invalidArgument, message: "Invalid MCP server ID.")
+        }
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac refused the MCP server action.")
+        }
+        if case .beginMcpLogin = command {
+            guard case .mcpLogin(let login) = reply.result, BastionID.isValid(login.flowID),
+                  !login.authorizeURL.isEmpty else { throw Self.otherKind }
+            return .mcpLogin(login)
+        }
+        guard case .mcpServer(let server) = reply.result,
+              server.serverID.utf8.elementsEqual(serverID.utf8) else { throw Self.otherKind }
+        return .mcpServer(server)
+    }
+
+    private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if let expectedHostID {
+            guard !expectedHostID.isEmpty, !expectedHostID.contains(where: \.isWhitespace),
+                  expectedHostID.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
+        }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "This command needs protocol 2.")
+        }
     }
 
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
