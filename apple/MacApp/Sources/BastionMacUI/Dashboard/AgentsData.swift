@@ -129,7 +129,8 @@ struct AgentsStep: Equatable, Sendable, Identifiable {
     /// "Ran npm test", "Read score-fight.ts".
     let label: String
     let tool: AgentsToolKind
-    let status: ToolLineStatus
+    let activity: AgentsToolActivity
+    var status: ToolLineStatus { activity.status }
     let atMs: UInt64?
 }
 
@@ -196,8 +197,10 @@ enum AgentsToolKind: Hashable, Sendable {
 /// A tool of the graph: how often the agent used it, and when last.
 struct AgentsTool: Equatable, Sendable, Identifiable {
     let kind: AgentsToolKind
-    let calls: Int
-    let lastMs: UInt64?
+    var calls = 0
+    var running = 0
+    var lastMs: UInt64?
+    var latest: AgentsToolActivity
     var id: String { kind.name }
 }
 
@@ -298,19 +301,28 @@ enum AgentsData {
         if case .approval(let row)? = rows.first(where: { if case .approval = $0 { true } else { false } }) {
             request = AgentsRequest(row: row, moved: moved, atMs: state.entries.first { $0.id == row.itemID }?.tsMs)
         }
-        let calls = AgentsToolSource.loaded(in: state, rows: rows).map { call in
-            AgentsStep(id: call.id, label: label(of: call.line), tool: call.kind, status: call.line.status, atMs: call.when)
-        }
-        var tools: [AgentsToolKind: (calls: Int, last: UInt64?)] = [:]
+        let calls = AgentsToolSource.loaded(in: state, rows: rows)
+        var tools: [AgentsToolKind: AgentsTool] = [:]
         var order: [AgentsToolKind] = []
-        for call in calls {
-            if tools[call.tool] == nil { order.append(call.tool) }
-            let last = [tools[call.tool]?.last, call.atMs].compactMap { $0 }.max()
-            tools[call.tool] = ((tools[call.tool]?.calls ?? 0) + 1, last)
+        var steps: [AgentsStep] = []
+        for (index, call) in calls.enumerated() {
+            let kind = call.kind
+            let activity = AgentsToolActivity(call)
+            if tools[kind] == nil { order.append(kind) }
+            var tool = tools[kind] ?? AgentsTool(kind: kind, latest: activity)
+            tool.calls += 1
+            if activity.running { tool.running += 1 }
+            if call.when > (tool.lastMs ?? 0) { tool.lastMs = call.when }
+            tool.latest = activity
+            tools[kind] = tool
+            if calls.count - index <= stepCount {
+                let title = call.line.name.isEmpty ? AgentsToolCall.name(kind) : label(of: call.line)
+                steps.append(AgentsStep(id: call.id, label: title, tool: kind, activity: activity,
+                                        atMs: call.when == 0 ? nil : call.when))
+            }
         }
-        let used = order.map { AgentsTool(kind: $0, calls: tools[$0]?.calls ?? 0, lastMs: tools[$0]?.last) }
-            .enumerated().sorted { $0.element.calls != $1.element.calls ? $0.element.calls > $1.element.calls : $0.offset < $1.offset }.map(\.element)
-        return AgentsDetail(agent: agent, known: true, request: request, steps: Array(calls.suffix(stepCount)), tools: used)
+        let used = order.compactMap { tools[$0] }.sorted { $0.calls > $1.calls }
+        return AgentsDetail(agent: agent, known: true, request: request, steps: steps, tools: used)
     }
 }
 
@@ -581,9 +593,12 @@ final class AgentsLink: ObservableObject {
 
     /// What says that the block of a chat is still the one kept: its last event, its entries, its requests, and
     /// what the block is read with.
-    // ponytail: a sample of the fixture (no events) that changes a call in place keeps the old block; the stream's
-    // states move `lastSeq` on each event.
+    // Samples can replace a row without an event. Only use this stamp for the host's stream.
     private struct Stamp: Equatable {
+        let owner: ObjectIdentifier
+        let connection: ObjectIdentifier?
+        let created: UInt64
+        let session: String
         let lastSeq: UInt64
         let entries: Int
         let approvals: [ChatApproval]
@@ -598,8 +613,10 @@ final class AgentsLink: ObservableObject {
         var detail = AgentsDetail(agent: agent, known: false, request: nil, steps: [], tools: [])
         if let chat, let state = held(agent, in: chat) {
             let moved = chat.movedReason(of: Self.shown(agent))
-            let stamp = Stamp(lastSeq: state.lastSeq, entries: state.entries.count, approvals: state.approvals, moved: moved, timeZone: timeZone, locale: locale)
-            if let kept, kept.agent == Self.key("", of: agent), kept.stamp == stamp {
+            let stamp = Stamp(owner: ObjectIdentifier(chat), connection: chat.connection(agent.hostID).map(ObjectIdentifier.init),
+                              created: state.chat.createdMs, session: state.chat.nativeSessionID, lastSeq: state.lastSeq,
+                              entries: state.entries.count, approvals: state.approvals, moved: moved, timeZone: timeZone, locale: locale)
+            if let kept, kept.agent == Self.key("", of: agent), kept.stamp == stamp, chat.sampleState(agent.id) == nil {
                 detail = AgentsDetail(agent: agent, known: true, request: kept.detail.request, steps: kept.detail.steps, tools: kept.detail.tools)
             } else {
                 detail = AgentsData.detail(of: agent, state: state, moved: moved, timeZone: timeZone, locale: locale)

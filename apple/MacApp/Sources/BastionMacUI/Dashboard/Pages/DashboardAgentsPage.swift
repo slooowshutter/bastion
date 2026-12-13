@@ -44,7 +44,8 @@ enum DashboardAgentsMetrics {
     static let toolWidth: CGFloat = 150
     static let toolGap: CGFloat = 12
     static let toolCenter: CGFloat = 184
-    /// The least width of the agent's card in the tool graph: a narrower graph takes from the tools' tiles.
+    static let toolBridge: CGFloat = 24
+    /// Below this card width the tools stack so a status and count still fit.
     static let centerLeast: CGFloat = 120
 }
 
@@ -120,16 +121,16 @@ struct DashboardAgentsPage: View {
     }
 
     /// Puts an agent in front.
-    private func choose(_ agent: DashboardAgent) {
+    private func choose(_ agent: DashboardAgent, scroll: Bool = true) {
         guard link.pin(agent, in: model.state) else { return }
-        reveal(agent)
+        reveal(agent, scroll: scroll)
     }
 
-    private func reveal(_ agent: DashboardAgent) {
+    private func reveal(_ agent: DashboardAgent, scroll: Bool = true) {
         let current = folded ?? AgentsData.foldedAtFirst(model.state)
         let revealed = AgentsData.revealing(agent.id, in: model.state, folded: current)
         if revealed != current { folded = revealed }
-        clicks += 1
+        if scroll { clicks += 1 }
     }
 
     private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
@@ -150,7 +151,8 @@ struct DashboardAgentsPage: View {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                 AgentsMonitor(model: model, link: link, detail: detail, visible: visible)
-                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0) }
+                // Keyboard navigation stays in the tool group, even in a stacked page.
+                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0, scroll: false) }
             }
         }
     }

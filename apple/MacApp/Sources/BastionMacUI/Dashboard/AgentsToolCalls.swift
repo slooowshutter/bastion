@@ -62,6 +62,7 @@ struct AgentsToolCalls: View {
     let back: () -> Void
     @State private var selected: String?
     @FocusState private var focus: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var look: DashboardLook { model.look }
 
@@ -101,12 +102,16 @@ struct AgentsToolCalls: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(calls.enumerated()), id: \.element.id) { index, call in
+                        let activity = AgentsToolActivity(call)
+                        let status = activity.pending ? "pending" : call.statusWithDuration
                         Button {
                             selected = call.id
                             focus = call.id
                         } label: {
                             HStack(spacing: 8) {
-                                if call.line.status == .running {
+                                if activity.pending || (activity.running && (reduced || !Motion.moves)) {
+                                    Image(systemName: activity.pending ? "clock" : "circle.dotted").foregroundStyle(look.accent)
+                                } else if activity.running {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: call.failed ? "exclamationmark.circle" :
@@ -114,14 +119,14 @@ struct AgentsToolCalls: View {
                                 }
                                 Text(verbatim: call.brief).lineLimit(1)
                                 Spacer(minLength: 0)
-                                Text(verbatim: call.statusWithDuration).foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
+                                Text(verbatim: status).foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
                             }
                             .padding(7)
                             .background(id == call.id ? look.accentWash : .clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(call.brief), \(call.statusWithDuration)")
+                        .accessibilityLabel("\(call.brief), \(status)")
                         .accessibilityAddTraits(id == call.id ? .isSelected : [])
                         .accessibilityIdentifier("dashboard.agents.call.\(index)")
                         .focused($focus, equals: call.id)
