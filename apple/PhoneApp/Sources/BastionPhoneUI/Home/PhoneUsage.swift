@@ -1,0 +1,163 @@
+import BastionKit
+import Foundation
+import Observation
+import os
+
+enum PhoneUsagePeriod: String, CaseIterable, Sendable {
+    case today = "Today"
+    case week = "This week"
+}
+
+/// Tokens belong to the calendar period on the phone. A current limit
+/// window can have started before this Monday, so read a full week for it.
+struct PhoneUsageRange: Sendable {
+    let tokensFromMs: UInt64
+    let limitsFromMs: UInt64
+    let toMs: UInt64
+    let offsetMinutes: Int
+
+    init(_ period: PhoneUsagePeriod, now: Date, timeZone: TimeZone) {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = timeZone
+        let day = calendar.startOfDay(for: now)
+        let week = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? day
+        func ms(_ date: Date) -> UInt64 { UInt64(max(0, date.timeIntervalSince1970 * 1000)) }
+        tokensFromMs = ms(period == .today ? day : week)
+        limitsFromMs = ms(calendar.date(byAdding: .weekOfYear, value: -1, to: now) ?? week)
+        toMs = ms(now)
+        offsetMinutes = timeZone.secondsFromGMT(for: now) / 60
+    }
+}
+
+struct PhoneUsageSource: Sendable {
+    var connectionID: ObjectIdentifier?
+    var now: Date
+    var workspaces: [BNWorkspace] = []
+    let limits: @Sendable (PhoneUsageRange) async throws -> BNLimitSamples
+    let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
+
+    @MainActor
+    static func live(recordID: String, model: PhoneModel) -> Self? {
+        guard let host = model.hosts.first(where: { $0.id == recordID }), PhoneMachineRow.link(of: host) == .connected,
+            let connection = model.connection(ofRecord: recordID)
+        else { return nil }
+        return Self(
+            connectionID: ObjectIdentifier(connection), now: model.hostNow(of: recordID), workspaces: host.work.workspaces,
+            limits: { range in
+                try await connection.limitHistory(fromMs: range.limitsFromMs, toMs: range.toMs)
+            },
+            tokens: { range in
+                try await connection.usageQuery(
+                    fromMs: range.tokensFromMs, toMs: range.toMs, groupBy: [.workspace], utcOffsetMinutes: range.offsetMinutes)
+            })
+    }
+}
+
+struct PhoneUsageReport: Sendable {
+    struct Window: Hashable, Sendable {
+        let kind: String
+        let account: String
+        let name: String
+
+        var title: String {
+            let vendor = AgentKinds.of(id: kind)?.name ?? kind
+            return [vendor, account.isEmpty ? "Account not reported" : account].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+    }
+
+    struct Limit: Identifiable, Sendable {
+        let id: Window
+        let percent: Double?
+        let reset: Date?
+        let expired: Bool
+    }
+
+    struct Workspace: Equatable, Sendable {
+        let name: String
+        let tokens: UInt64?
+    }
+
+    var limits: [Limit] = []
+    var workspaces: [Workspace] = []
+    var limitsCut = false
+    var tokensCut = false
+    var limitsError: String?
+    var tokensError: String?
+
+    mutating func read(_ history: BNLimitSamples, now: Date) {
+        limitsCut = history.cut
+        var latest: [Window: LimitPoint] = [:]
+        for sample in history.samples {
+            let point = LimitPoint(sample)
+            let key = Window(kind: point.kind, account: point.account, name: point.window)
+            if let previous = latest[key], previous.tsMs > point.tsMs { continue }
+            latest[key] = point
+        }
+        limits = latest.map { key, point in
+            let date = Date(timeIntervalSince1970: Double(point.resetsAtMs) / 1000)
+            let reset = point.resetsAtMs > 0 && date < .distantFuture ? date : nil
+            let expired = reset.map { $0 <= now } ?? false
+            let percent = point.usedPercent.flatMap { $0.isFinite && $0 >= 0 && !expired ? $0 : nil }
+            return Limit(id: key, percent: percent, reset: reset, expired: expired)
+        }.sorted { ($0.id.kind, $0.id.account, $0.id.name) < ($1.id.kind, $1.id.account, $1.id.name) }
+    }
+
+    mutating func read(_ report: BNUsageReport, workspaces known: [BNWorkspace]) {
+        tokensCut = report.cut
+        let names = Dictionary(known.map { ($0.workspaceID, $0.label) }, uniquingKeysWith: { first, _ in first })
+        workspaces = report.rows.map { raw in
+            let row = UsageRowValue(raw)
+            let id = row.keys.first ?? ""
+            let name = names[id] ?? (id.isEmpty ? "Unknown workspace" : id)
+            // A malformed host can overflow the sum of individually valid buckets.
+            var total: UInt64?
+            for bucket in row.buckets.compactMap({ $0 }) {
+                let (next, overflow) = (total ?? 0).addingReportingOverflow(bucket)
+                guard !overflow else {
+                    tokensError = "A token total was too large to display."
+                    return Workspace(name: name, tokens: nil)
+                }
+                total = next
+            }
+            return Workspace(name: name, tokens: total)
+        }.sorted { ($0.tokens ?? 0) > ($1.tokens ?? 0) }
+    }
+}
+
+@MainActor @Observable
+final class PhoneUsageLoader {
+    struct Request: Equatable {
+        let recordID: String
+        let period: PhoneUsagePeriod
+        var connectionID: ObjectIdentifier?
+        var refresh: UUID?
+    }
+
+    private(set) var request: Request?
+    private(set) var report: PhoneUsageReport?
+    private static let log = Logger(subsystem: "com.marclamy.bastion", category: "phone-usage")
+
+    func load(_ next: Request?, source: PhoneUsageSource?, timeZone: TimeZone = .current) async {
+        guard !Task.isCancelled else { return }
+        request = next
+        report = nil
+        guard let next, let source else { return }
+        let range = PhoneUsageRange(next.period, now: source.now, timeZone: timeZone)
+        var result = PhoneUsageReport()
+        do {
+            result.read(try await source.limits(range), now: source.now)
+        } catch {
+            Self.log.error("limit_history failed: \(String(describing: error), privacy: .private)")
+            result.limitsError = PhoneCreateError.of(error).message
+        }
+        guard !Task.isCancelled, request == next else { return }
+        do {
+            result.read(try await source.tokens(range), workspaces: source.workspaces)
+        } catch {
+            Self.log.error("usage_query failed: \(String(describing: error), privacy: .private)")
+            result.tokensError = PhoneCreateError.of(error).message
+        }
+        guard !Task.isCancelled, request == next else { return }
+        report = result
+    }
+}

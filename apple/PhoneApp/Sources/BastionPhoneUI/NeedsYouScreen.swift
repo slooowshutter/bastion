@@ -505,18 +505,29 @@ struct NeedsYouScreen: View {
 
     @State private var moved = false
     @State private var noting: NeedsYouNoting?
+    @State private var filter = NeedsYouFilter()
     @Environment(\.phoneChief) private var phoneChief
 
     private static let space = "needs-you.list"
 
     var body: some View {
+        let matches = filter.apply(to: values)
         VStack(spacing: 0) {
             NeedsYouHead(values: values)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if values.isEmpty { NothingWaits() }
-                    groups
+                    if values.isEmpty {
+                        NothingWaits()
+                    } else if matches.visible.isEmpty {
+                        Text("No items match these filters.")
+                            .phoneFont(N.emptyTitleSize, .semibold)
+                            .foregroundStyle(C.text)
+                            .padding(.horizontal, PhoneTheme.Metric.side)
+                            .padding(.top, N.emptyTop)
+                            .accessibilityIdentifier("needsYou.filteredEmpty")
+                    }
+                    groups(matches.visible)
                 }
                 .animation(.snappy, value: values.chief.map(\.id))
                 .animation(.snappy, value: values.tests.map(\.id))
@@ -530,6 +541,9 @@ struct NeedsYouScreen: View {
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
+            if !values.isEmpty || filter.isActive {
+                NeedsYouFilterBar(filter: $filter, matches: matches)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
@@ -547,7 +561,7 @@ struct NeedsYouScreen: View {
         .accessibilityIdentifier("screen.needsYou")
     }
 
-    @ViewBuilder private var groups: some View {
+    @ViewBuilder private func groups(_ values: NeedsYouValues) -> some View {
         let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty]
         let chief = !values.chief.isEmpty
         if chief {
@@ -615,15 +629,17 @@ private struct NeedsYouHead: View {
         let factor = PhoneTheme.factor(setting)
         HStack(spacing: 0) {
             PhoneDrawerMenuButton(id: "needsYou.menu")
-            RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
-                .fill(C.accent)
-                .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
-                .overlay {
-                    Image(systemName: "hand.raised.fill")
-                        .phoneFont(N.headIcon, .semibold)
-                        .foregroundStyle(C.bg)
-                }
-                .accessibilityHidden(true)
+            if !setting.isAccessibilitySize {
+                RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
+                    .fill(C.accent)
+                    .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
+                    .overlay {
+                        Image(systemName: "hand.raised.fill")
+                            .phoneFont(N.headIcon, .semibold)
+                            .foregroundStyle(C.bg)
+                    }
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text("Needs you")
                     .phoneFont(W.orgNameSize, .semibold)

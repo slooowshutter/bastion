@@ -12,13 +12,14 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var usage: Double?
     var machines: [PhoneMachineRow]
     var actions: WorkspacesActions
+    var usageSource: @MainActor (String) -> PhoneUsageSource?
     @ViewBuilder var voice: () -> Voice
 
     @Environment(\.dismiss) private var dismiss
     @State private var showing: Shown?
 
     private enum Shown: String, Identifiable {
-        case voice, machines, network
+        case usage, voice, machines, network
         var id: String { rawValue }
     }
 
@@ -51,6 +52,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
             }
             .padding(.bottom, 24)
             VStack(spacing: 0) {
+                row("Usage", symbol: "chart.bar", id: "usage") { showing = .usage }
                 row("Voice", symbol: "waveform", id: "voice") { showing = .voice }
                 row("Machines", symbol: "desktopcomputer", id: "machines", detail: machines.count == 1 ? "1 Mac" : "\(machines.count) Macs") {
                     showing = .machines
@@ -77,6 +79,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .presentationBackground(C.bg)
         .sheet(item: $showing) { shown in
             switch shown {
+            case .usage: PhoneUsageSheet(machines: machines, source: usageSource)
             case .voice: voice()
             case .machines: MachinesSheet(machines: machines, actions: actions)
             case .network:

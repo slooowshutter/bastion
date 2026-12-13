@@ -872,9 +872,15 @@ struct PhoneLiveRoot: View {
                         } else {
                             PhoneHomeScreen(
                                 values: PhoneHomeValues.of(
-                                    rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle),
+                                    rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
+                                    projects: PhoneRoot.dashboardProjects(model.hosts)),
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
+                                    openAgent: { row, chatID in
+                                        guard PhoneRoot.canOpenAgent(row, chatID: chatID, in: model.hosts) else { return false }
+                                        openRow(row, chatID: chatID)
+                                        return true
+                                    },
                                     openMachines: { showing = .machines },
                                     ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) }))
                         }
@@ -951,7 +957,10 @@ struct PhoneLiveRoot: View {
                 PhoneShipLive(model: model, key: key)
             case .settings:
                 let account = PhoneRoot.drawerAccount(hosts: model.hosts)
-                PhoneSettingsSheet(accountName: account.name, accountDetail: account.detail, usage: nil, machines: values.machines, actions: actions) {
+                PhoneSettingsSheet(
+                    accountName: account.name, accountDetail: account.detail, usage: nil, machines: values.machines, actions: actions,
+                    usageSource: { PhoneUsageSource.live(recordID: $0, model: model) }
+                ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
                 }
             }

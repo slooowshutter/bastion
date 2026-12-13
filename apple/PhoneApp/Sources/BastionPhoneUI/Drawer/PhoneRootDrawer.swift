@@ -11,7 +11,7 @@ extension PhoneRoot {
         var rows: [PhoneDrawerRow] = []
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
-            for space in host.work.workspaces where isListed(space) {
+            for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
                 let own = chats[space.workspaceID] ?? []
                 let progress = host.work.progress[space.workspaceID]
                 rows.append(
@@ -23,7 +23,8 @@ extension PhoneRoot {
                             PhoneDrawerChat(
                                 id: chat.chatID, title: chat.title.isEmpty ? "New chat" : chat.title,
                                 state: PhoneAgentState(dot(of: chat, facts: facts)),
-                                age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)))
+                                age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)),
+                                agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID)
                         }))
             }
         }

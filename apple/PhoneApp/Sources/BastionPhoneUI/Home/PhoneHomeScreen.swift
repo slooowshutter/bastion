@@ -39,11 +39,13 @@ struct PhoneHomeValues: Equatable, Sendable {
     var machines: [PhoneMachineRow]
     /// A talk with the voice agent runs.
     var talking = false
+    var rows: [PhoneDrawerRow] = []
+    var projects: [PhoneProject] = []
 
     /// "2 agents are working, and 1 needs you."
     var summary: String {
         if waiting?.stale == true { return "Showing the last known activity. Some updates may be missing." }
-        let working = self.working.count
+        let working = rows.reduce(0) { $0 + $1.chats.count { $0.state == .working } }
         let pending = waiting?.total ?? needsYou
         var parts: [String] = []
         parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
@@ -56,11 +58,13 @@ struct PhoneHomeValues: Equatable, Sendable {
         PhoneHomeValues(
             needsYou: needsYou,
             ship: rows.filter { $0.stage == .readyForPr || $0.stage == .readyToMerge },
-            working: rows.filter { $0.workspace.state == .working }, machines: machines, talking: talking)
+            working: rows.filter { $0.workspace.state == .working }, machines: machines, talking: talking, rows: rows)
     }
 
-    static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false) -> PhoneHomeValues {
+    static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false,
+                   projects: [PhoneProject] = []) -> PhoneHomeValues {
         var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
+        values.projects = projects
         values.waiting = PhoneHomeNeeds(needsYou, machines: machines)
         return values
     }
@@ -71,6 +75,7 @@ struct PhoneHomeActions {
     var talk: @MainActor () -> Void = {}
     var openNeedsYou: @MainActor () -> Void = {}
     var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
@@ -79,6 +84,7 @@ struct PhoneHomeActions {
 struct PhoneHomeScreen: View {
     var values: PhoneHomeValues
     var actions = PhoneHomeActions()
+    @State private var browser: PhoneAgentsPage?
 
     @Environment(\.phoneDrawerMenu) private var menu
 
@@ -98,6 +104,13 @@ struct PhoneHomeScreen: View {
                     .accessibilityIdentifier("home.menu")
                 }
                 Spacer()
+                ForEach(PhoneAgentsPage.allCases) { page in
+                    Button(page.rawValue) { browser = page }
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .padding(.horizontal, 4)
+                        .accessibilityIdentifier("home." + page.rawValue.lowercased())
+                }
             }
             .padding(.horizontal, 4)
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
@@ -129,6 +142,9 @@ struct PhoneHomeScreen: View {
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
+        .sheet(item: $browser) { page in
+            PhoneAgentsScreen(home: values, page: page, open: actions.openAgent)
+        }
     }
 
     /// The voice agent, one tap from the first screen: as the Talk button of Ideas, or the talk that runs.
