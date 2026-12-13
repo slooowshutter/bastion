@@ -345,7 +345,8 @@ public actor Connection {
         /// Its place among all commands of this connection object. Commands
         /// that wait are sent again in this order (CONTRACTS.md section 8.1).
         var number: UInt64
-        /// A delayed action could affect a different chat or turn. Like Vault writes, it leaves no frame to replay.
+        /// A delayed action could affect a different chat or turn. An unstored SQL query
+        /// could run twice. Like Vault writes, these leave no frame to replay.
         enum Delivery {
             case replay(Data)
             case vaultWrite
@@ -613,7 +614,8 @@ public actor Connection {
     }
 
     /// Sends a command and waits for its result. Replayable commands keep
-    /// their ID over a reconnect. Vault writes and checked chat actions require a ready connection
+    /// their ID over a reconnect. Vault writes, checked chat actions, and
+    /// explicit Data queries and cancellations require a ready connection
     /// and fail if it drops before the reply. A command whose frame
     /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
     /// once, and nothing of it is sent or kept. With
@@ -648,6 +650,9 @@ public actor Connection {
                 case .setVaultKey, .removeVaultKey, .changeVaultPool, .setVoiceProvider, .removeVoiceProvider:
                     guard state == .ready else { return waiter.resume(throwing: VaultWriteError.offline) }
                     delivery = .vaultWrite
+                case .runDataQuery, .stopDataRun:
+                    guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
+                    delivery = .connectionBound
                 case .checkedChatAction:
                     guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
                     guard connectionVersion == Limits.protocolVersion else {
