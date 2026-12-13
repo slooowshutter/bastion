@@ -51,6 +51,8 @@ final class DockRootView: NSView {
     /// the host chip and the review's state, in a window that has Home.
     let homeButton: HomeButtonView
     let commandCenter: DockCommandCenter
+    let settingsButton: DockTitleAction
+    let resetButton: DockTitleAction
     /// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 4). While Home is on, the
     /// title bar says "Home" with the house in place of the workspace's name
     /// and branch; what belongs to the workspace (the review's state, the
@@ -113,6 +115,8 @@ final class DockRootView: NSView {
         hostChip = DockHostChipView(style: style)
         homeButton = HomeButtonView(style: style)
         commandCenter = DockCommandCenter(style: style)
+        settingsButton = DockTitleAction(.settings, style: style)
+        resetButton = DockTitleAction(.reset, style: style)
         super.init(frame: .zero)
         addSubview(dock)
         hostChip.isHidden = true
@@ -120,6 +124,8 @@ final class DockRootView: NSView {
         homeButton.isHidden = true
         addSubview(homeButton, positioned: .above, relativeTo: dock)
         addSubview(commandCenter, positioned: .above, relativeTo: dock)
+        addSubview(settingsButton, positioned: .above, relativeTo: dock)
+        addSubview(resetButton, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
 
@@ -130,6 +136,8 @@ final class DockRootView: NSView {
 
     @objc private func styleChanged(_ note: Notification) {
         commandCenter.needsDisplay = true
+        settingsButton.needsDisplay = true
+        resetButton.needsDisplay = true
         needsLayout = true
         needsDisplay = true
     }
@@ -302,6 +310,9 @@ final class DockRootView: NSView {
         let left = DockMetrics.titleLead + titleRoom + DockMetrics.titleSpacing
         let previous = commandCenter.frame
         commandCenter.place(center: bounds.midX, after: left, before: controlsStart - DockMetrics.titleSpacing)
+        let afterSearch = commandCenter.isHidden ? bounds.midX : commandCenter.frame.maxX
+        settingsButton.place(after: afterSearch, before: controlsStart)
+        resetButton.place(after: afterSearch, before: settingsButton.frame.minX, allowed: !isPlace && !settingsButton.isHidden)
         if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
     }
@@ -645,6 +656,7 @@ public final class DockWindowController: NSWindowController {
         window.contentView = root
         window.center()
         super.init(window: window)
+        installTitleActions(style: style)
         root.commandCenter.target = self
         root.commandCenter.action = #selector(openFiles)
         root.onLayout = { [weak self] in self?.placeButtons() }
