@@ -706,6 +706,34 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    public func ownerMemories(generation: Int, expectedHostID: String?) async throws -> BNOwnerMemories {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.listOwnerMemories(.init()), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read Memory. Check that Bastion is up to date.")
+        }
+        guard case .ownerMemories(let book) = reply.result, try OwnerMemoryBook.valid(book) else { throw Self.otherKind }
+        return book
+    }
+
+    /// The receipt carries no note text. A new read supplies the saved words and revision.
+    public func changeOwnerMemory(_ change: BNChangeOwnerMemory, generation: Int, expectedHostID: String?) async throws {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.changeOwnerMemory(change), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let message: String
+            switch error.code {
+            case .limitExceeded: message = "Memory is full on this Mac."
+            case .failedPrecondition, .notFound, .alreadyExists: message = "Memory may have changed. Reload and review your edit."
+            default: message = "The Mac did not save this change. Check Memory before trying again."
+            }
+            throw CommandError(code: error.code, message: message)
+        }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
     private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if let expectedHostID {
