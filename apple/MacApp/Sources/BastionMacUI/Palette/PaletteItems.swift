@@ -323,8 +323,17 @@ extension PaletteController {
            selection.project?.chief != true {
             list.append(PaletteCommand(id: "feed.open", title: "Workspace: Show activity feed") { [weak owner] in owner?.feed.open() })
         }
-        if owner.data != nil, owner.search?.key != nil {
-            list.append(PaletteCommand(id: "data.open", title: "Data: Open the databases") { [weak owner] in owner?.data?.open() })
+        if let data = owner.data, let key = owner.search?.key {
+            let current = { [weak owner, weak data, weak model = data.model] () -> DataController? in
+                guard let owner, let data, let model, owner.data === data, owner.search?.key == key,
+                    data.model === model, owner.window?.attachedSheet == nil
+                else { return nil }
+                return data
+            }
+            list.append(PaletteCommand(id: "data.open", title: "Data: Open the databases") { current()?.open() })
+            if !data.model.connections.isEmpty && !data.model.isRunning {
+                list.append(PaletteCommand(id: "data.connections", title: "Data: Show every connection") { current()?.showConnections() })
+            }
         }
         // Card A923. The web's `search.files`, with a workspace to search.
         if owner.search?.key != nil {

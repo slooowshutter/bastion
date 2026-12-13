@@ -31,8 +31,7 @@ final class DataController {
         button.font = Theme.Font.ui(12)
         button.contentTintColor = Theme.Color.mute
         button.target = self
-        button.action = #selector(open)
-        button.toolTip = "Open the databases"
+        button.action = #selector(showConnections)
         owner.root.addSubview(button)
         setCount(0)
         owner.dock.onPlace.append { [weak self] in self?.placed() }
@@ -136,7 +135,23 @@ final class DataController {
     private func setCount(_ count: Int) {
         button.title = count == 0 ? "" : " \(count)"
         button.setAccessibilityLabel("Open the databases (\(count))")
+        let noun = count == 1 ? "connection" : "connections"
+        button.toolTip = "Data: \(count) \(noun) found in this workspace"
         owner?.root.updateDataButton()
+    }
+
+    @objc func showConnections() {
+        guard let owner, owner.data === self, !owner.root.hasSheet,
+            owner.window?.attachedSheet == nil, !model.connections.isEmpty
+        else { return }
+        // A running console belongs to its tab. Bring it forward without cancelling it.
+        if !model.isRunning {
+            model.home()
+            model.search = ""
+            model.kind = ""
+            model.tag = .unspecified
+        }
+        open()
     }
 
     @objc func open() {
