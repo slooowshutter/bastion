@@ -272,21 +272,20 @@ final class DockRootView: NSView {
                 x: bounds.width - DockMetrics.titleTrail - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
             if width > 0, !isPlace { right = headerRight.frame.minX - DockMetrics.hostGap }
         }
-        if let button = data?.button, !button.isHidden {
-            let width = button.fittingSize.width + DockMetrics.hostPaddingX
-            let height = DockMetrics.headerButton
-            button.frame = CGRect(x: right - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
-            right = button.frame.minX - DockMetrics.hostGap
-        }
         if !hostChip.isHidden {
             let size = hostChip.intrinsicContentSize
             hostChip.frame = CGRect(
                 x: right - size.width, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: size.width, height: size.height)
             right = hostChip.frame.minX - DockMetrics.hostGap
         }
-        // Card A2206. The house first among the buttons at the right, as the web's; alone there while Home is on.
+        // Keep Home, the host and its review actions together. Home stands alone when open.
         let side = DockMetrics.headerButton
         homeButton.frame = CGRect(x: right - side, y: ((DockMetrics.titleBar - side) / 2).rounded(), width: side, height: side)
+        if let button = data?.button, !button.isHidden {
+            if !homeButton.isHidden { right = homeButton.frame.minX - DockMetrics.hostGap }
+            let width = button.fittingSize.width + DockMetrics.hostPaddingX
+            button.frame = CGRect(x: right - width, y: homeButton.frame.minY, width: width, height: side)
+        }
         onLayout?()
     }
 
@@ -398,8 +397,9 @@ final class DockRootView: NSView {
             x += ceil(branchText(tokens).size().width) + DockMetrics.titleSpacing
         }
         var right = bounds.width - DockMetrics.titleTrail
-        if !homeButton.isHidden {
-            // Card A2206: the house is the first of the buttons at the right.
+        if let button = data?.button, !button.isHidden {
+            right = button.frame.minX
+        } else if !homeButton.isHidden {
             right = homeButton.frame.minX
         } else if !hostChip.isHidden {
             right = hostChip.frame.minX
