@@ -14,7 +14,8 @@ struct PhoneAgentsTreeRow: Identifiable {
     let parent: PhoneDrawerChat?
     let depth: Int
     let childCount: Int
-    let folded: Bool
+    let idleBranch: Bool
+    var folded: Bool
 
     /// Resolve parents against the full workspace before filtering. Cut one
     /// edge per cycle, so even a component without a root can be reached.
@@ -42,7 +43,7 @@ struct PhoneAgentsTreeRow: Identifiable {
 
     /// Keep the drawer's order among siblings. A hidden parent still has a
     /// link on its child, but cannot hide that child behind its fold.
-    static func tree(in row: PhoneDrawerRow, matches: [PhoneDrawerChat], folded: Set<ID>) -> [Self] {
+    static func tree(in row: PhoneDrawerRow, matches: [PhoneDrawerChat], folded: [ID: Bool]) -> [Self] {
         let parents = parents(in: row.chats)
         let included = Set(matches.map(\.id))
         var children: [String: [PhoneDrawerChat]] = [:]
@@ -54,15 +55,24 @@ struct PhoneAgentsTreeRow: Identifiable {
                 roots.append(chat)
             }
         }
+        // Walk up from each non-idle agent, stopping at an already marked
+        // path. Each edge is followed at most once, even in a deep chain.
+        var active = Set<String>()
+        for chat in matches where chat.state != .idle {
+            var current = chat.id
+            while active.insert(current).inserted, let parent = parents[current] {
+                current = parent.id
+            }
+        }
         var result: [Self] = []
         var stack = roots.reversed().map { ($0, 0) }
         while let (chat, depth) = stack.popLast() {
             let id = ID(recordID: row.recordID, projectID: row.projectID, workspaceID: row.workspace.id, chatID: chat.id)
             let next = children[chat.id] ?? []
-            let closed = !next.isEmpty && folded.contains(id)
+            let closed = !next.isEmpty && folded[id] == true
             result.append(Self(
                 id: id, workspace: row, chat: chat, parent: parents[chat.id],
-                depth: depth, childCount: next.count, folded: closed))
+                depth: depth, childCount: next.count, idleBranch: !active.contains(chat.id), folded: closed))
             if !closed {
                 for child in next.reversed() { stack.append((child, depth + 1)) }
             }

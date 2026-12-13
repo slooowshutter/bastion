@@ -201,25 +201,75 @@ final class PhoneAttachments {
 struct PhoneAttachmentButton: View {
     let files: PhoneAttachments
     let target: PhoneAttachmentTarget
+    let openTerminal: (@MainActor () -> Void)?
+    let changes: PhoneChangesEntry?
+    @Environment(\.isEnabled) private var enabled
+    @State private var choosingAction = false
+    @State private var picked: PhoneAttachmentAction?
+    @State private var showingChanges: PhoneChangesEntry?
     @State private var choosingFiles = false
     @State private var choosingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
+    #if os(iOS)
+    @State private var camera = PhoneCamera()
+    #endif
+
+    private func available(_ action: PhoneAttachmentAction) -> Bool {
+        action.available(on: target.route, thread: openTerminal == nil, changes: changes?.id)
+    }
+
+    /// Wait for dismissal so iOS never presents a picker over the outgoing sheet.
+    private func runPickedAction() {
+        defer { picked = nil }
+        guard let picked, enabled, available(picked) else { return }
+        switch picked {
+        case .camera:
+            #if os(iOS)
+            Task { await camera.open(for: target) }
+            #endif
+        case .photos: choosingPhotos = true
+        case .files: choosingFiles = true
+        case .terminal: openTerminal?()
+        case .changes: showingChanges = changes
+        }
+    }
 
     var body: some View {
-        Menu {
-            Button("Files", systemImage: "folder") { choosingFiles = true }
-            Button("Photos", systemImage: "photo") { choosingPhotos = true }
-        } label: {
+        Button { choosingAction = true } label: {
             Image(systemName: "paperclip")
                 .phoneFont(PhoneTheme.Composer.attachIcon)
                 .foregroundStyle(PhoneTheme.Color.mute)
                 .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Composer.rowHeight)
                 .contentShape(Rectangle())
         }
-        .menuIndicator(.hidden)
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel("Attach")
         .accessibilityIdentifier("composer.attach")
+        .sheet(isPresented: $choosingAction, onDismiss: runPickedAction) {
+            PhoneAttachmentSheet(terminal: available(.terminal), changes: available(.changes)) { action in
+                picked = action
+                choosingAction = false
+            }
+        }
+        .sheet(item: $showingChanges) { entry in
+            PhoneChangesSheet(entry: available(.changes) && entry.id == changes?.id ? entry : nil)
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $camera.isPresented) {
+            IdeaCamera(
+                taken: { image in camera.finish(in: files) { try IdeaCamera.jpeg(image) } },
+                canceled: { camera.isPresented = false }
+            )
+            .ignoresSafeArea()
+        }
+        .alert("Camera unavailable", isPresented: Binding(
+            get: { camera.problem != nil }, set: { if !$0 { camera.problem = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: camera.problem ?? "")
+        }
+        #endif
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):

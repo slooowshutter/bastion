@@ -51,19 +51,45 @@ struct ChatHead: View {
     /// Part 30 (11.1 rule 5): the level chip of the workspace, before the button on the right. Nil: none.
     var level: BNWorkspaceLevel? = nil
     var openLevel: @MainActor () -> Void = {}
+    var stage: PhoneStageChip? = nil
 
     @Environment(\.phoneDrawerMenu) private var menu
 
     var body: some View {
-        HStack(spacing: 0) {
-            leading
-            Spacer(minLength: 0)
-            title
-            Spacer(minLength: 0)
-            trailing
+        Group {
+            if let stage, !thread {
+                ViewThatFits(in: .horizontal) {
+                    bar(inline: true)
+                    VStack(spacing: 0) {
+                        bar(inline: false)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: S.gap) { status(stage) }
+                            VStack(spacing: 0) { status(stage) }
+                        }
+                    }
+                }
+            } else {
+                bar(inline: true)
+            }
         }
         .padding(.horizontal, 4)
         .frame(minHeight: S.headHeight)
+    }
+
+    /// Keep a full-width title between the buttons when the chips need their own row.
+    private func bar(inline: Bool) -> some View {
+        HStack(spacing: 0) {
+            leading
+            Spacer(minLength: 0)
+            title(inline: inline)
+            Spacer(minLength: 0)
+            trailing(inline: inline)
+        }
+    }
+
+    @ViewBuilder private func status(_ stage: PhoneStageChip) -> some View {
+        StageChipView(chip: stage)
+        if let level { LevelChip(level: level, open: openLevel) }
     }
 
     @ViewBuilder private var leading: some View {
@@ -74,13 +100,13 @@ struct ChatHead: View {
         }
     }
 
-    @ViewBuilder private var trailing: some View {
+    @ViewBuilder private func trailing(inline: Bool) -> some View {
         if thread {
             // As wide as the button on the left, so that "Chief" stays in the middle.
             Color.clear.frame(width: PhoneTheme.Metric.tap, height: 0)
         } else {
             HStack(spacing: 2) {
-                if let level { LevelChip(level: level, open: openLevel) }
+                if inline, let level { LevelChip(level: level, open: openLevel) }
                 if let onCompose {
                     iconButton("square.and.pencil", label: "New chat", id: "chat.compose", off: composeOff) { onCompose() }
                 } else {
@@ -92,7 +118,14 @@ struct ChatHead: View {
 
     private var selected: PhoneChatTab? { tabs.first(where: \.selected) ?? tabs.first }
 
-    private var title: some View {
+    var spokenTitle: String {
+        var words = [thread ? "Chief" : workspace.name]
+        if !thread, let stage { words.append(stage.spoken) }
+        if let selected { words += [selected.title, selected.state.spoken] }
+        return words.joined(separator: ", ")
+    }
+
+    private func title(inline: Bool) -> some View {
         Button { onTitle?() } label: {
             VStack(spacing: 2) {
                 if thread {
@@ -104,10 +137,13 @@ struct ChatHead: View {
                             .lineLimit(1)
                     }
                 } else {
-                    Text(workspace.name)
-                        .phoneFont(S.titleSize, .semibold)
-                        .foregroundStyle(C.text)
-                        .lineLimit(1)
+                    HStack(spacing: PhoneTheme.Stage.side) {
+                        Text(verbatim: workspace.name)
+                            .phoneFont(S.titleSize, .semibold)
+                            .foregroundStyle(C.text)
+                            .lineLimit(1)
+                        if inline, let stage { StageChipView(chip: stage) }
+                    }
                 }
                 HStack(spacing: 5) {
                     if let selected {
@@ -115,7 +151,7 @@ struct ChatHead: View {
                             PhoneDot(color: selected.state.color, size: S.subDot, pulses: selected.state == .working)
                         }
                         Text(selected.title).lineLimit(1)
-                        if tabs.count > 1 {
+                        if tabs.count > 1, inline {
                             Text("· \(tabs.count) chats").foregroundStyle(C.faint).fixedSize()
                         }
                     } else {
@@ -133,7 +169,7 @@ struct ChatHead: View {
         }
         .buttonStyle(PhonePlainStyle())
         .disabled(onTitle == nil)
-        .accessibilityLabel(selected.map { "\(thread ? "Chief" : workspace.name), \($0.title), \($0.state.spoken)" } ?? (thread ? "Chief" : workspace.name))
+        .accessibilityLabel(spokenTitle)
         .accessibilityHint(onTitle == nil ? "" : "Shows the chats of this workspace")
         .accessibilityIdentifier("chat.title")
     }

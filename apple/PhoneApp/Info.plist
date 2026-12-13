@@ -39,7 +39,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Bastion uses the camera to read the pairing code that your Mac shows.</string>
+	<string>Bastion uses the camera to scan your Mac’s pairing code and take photos you choose to attach to chats or ideas.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bastion listens while you talk to your voice agent.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
