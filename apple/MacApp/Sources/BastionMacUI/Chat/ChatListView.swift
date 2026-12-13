@@ -136,14 +136,15 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `.link` with that `URL`, the attribute `.toolTip` with the whole URL
 ///   as text, the color `text`, and a single line under it in
 ///   `linkUnderline` (set `linkTextAttributes` of the text view). Every
-///   other link (`file:`, `javascript:`, the scheme of an app, a relative
-///   URL) is plain text with no attribute: the list checks this again,
+///   other URL (`file:`, `javascript:`, the scheme of an app, a relative
+///   URL) is plain text with no web link: the list checks this again,
 ///   whatever made the row.
 ///
 ///   The delegate of each text view answers
 ///   `textView(_:clickedOnLink:at:)` with true, always, so AppKit never
 ///   opens a link by itself. It sends `.openLink(url)` when the link is a
-///   `URL` of one of the three schemes, and nothing else.
+///   `URL` of one of the three schemes. A3129 routes a known file separately
+///   as a `ChatFileReference` to the workspace editor.
 ///
 /// A label of one line is as wide as its `fittingSize`: its
 /// `intrinsicContentSize` is some points too narrow, and the text is then cut.
@@ -286,6 +287,59 @@ public final class ChatListView: NSView {
     /// or from a setter, except for `.loadOlder`.
     public var onAction: (@MainActor (ChatListAction) -> Void)?
 
+    var onFileReference: ((ChatFileReference) -> Void)?
+    private let fileViews = NSHashTable<ChatTextView>.weakObjects()
+    var fileListing: ChatFileListing? {
+        didSet {
+            guard oldValue !== fileListing else { return }
+            for view in fileViews.allObjects { _ = view.updateFileLinks(fileListing) }
+            guard look.notion else { return }
+            let changed = IndexSet(tableRows.indices.filter { index in
+                let row = tableRows[index]
+                return heightCache[cacheKey(row.id)] != nil && row.fileGlyphsChanged(from: oldValue, to: fileListing)
+            })
+            guard !changed.isEmpty else { return }
+            preservingFileSelection {
+                let bottom = isAtBottom
+                let anchor = currentAnchor()
+                for index in changed { heightCache.removeValue(forKey: cacheKey(tableRows[index].id)) }
+                table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+                noteHeights(changed)
+                layoutSubtreeIfNeeded()
+                if bottom { scrollToBottomStable() } else if let anchor { restoreAnchor(anchor) }
+            }
+        }
+    }
+
+    /// Remember the selected passage within its row, including when a
+    /// message contains two identical paragraphs. No range survives a text change.
+    private func preservingFileSelection(_ update: () -> Void) {
+        func texts(_ root: NSView) -> [ChatTextView] {
+            if let text = root as? ChatTextView { return [text] }
+            return root.subviews.flatMap { texts($0) }
+        }
+        func rowTexts(_ index: Int) -> [ChatTextView] {
+            guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) else { return [] }
+            return texts(cell)
+        }
+        let selection = fileViews.allObjects.compactMap { view -> (Int, String, Int, ChatTextView, [NSValue], Bool)? in
+            let focused = window?.firstResponder === view
+            guard focused || view.selectedRange().length > 0, view.isDescendant(of: table) else { return nil }
+            let index = table.row(for: view)
+            guard tableRows.indices.contains(index), let block = rowTexts(index).firstIndex(of: view) else { return nil }
+            return (index, tableRows[index].id, block, view, view.selectedRanges, focused)
+        }
+        update()
+        for (index, id, block, old, ranges, focused) in selection where tableRows.indices.contains(index) && tableRows[index].id == id {
+            let views = rowTexts(index)
+            guard views.indices.contains(block) else { continue }
+            let view = views[block]
+            guard view !== old, view.string.utf8.elementsEqual(old.string.utf8) else { continue }
+            if focused { window?.makeFirstResponder(view) }
+            view.selectedRanges = ranges
+        }
+    }
+
     /// Where "Copy" of a code block puts the code. A test gives its own.
     public var pasteboard: NSPasteboard = .general
 
@@ -318,6 +372,8 @@ public final class ChatListView: NSView {
         set {
             guard newValue != currentChatID else { return }
             currentChatID = newValue
+            chatChanged = true
+            if tableRows.isEmpty { needsLayout = true }
             hostDirty = true
             scheduleFrame()
         }
@@ -439,6 +495,7 @@ public final class ChatListView: NSView {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(settingsChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
             applySettings()
+            emptyLayoutChanged()
         }
     }
 
@@ -473,6 +530,8 @@ public final class ChatListView: NSView {
     /// Card A912. The web's title of an empty chat, above `emptyText`.
     static let emptyTitle = "What should we change?"
     private let emptyTitleLabel = NSTextField(labelWithString: "")
+    private let emptyMark = NSImageView()
+    private var starterButtons: [ChatStarterButton] = []
 
     /// The rows of the last `setRows`: not in the table yet.
     private var pendingRows: [ChatRow] = []
@@ -493,6 +552,8 @@ public final class ChatListView: NSView {
 
     private var currentHost: HostChip?
     private var currentChatID: String?
+    private var chatChanged = false
+    private let agentMark = ChatAgentMark()
     private var currentExpanded: Set<String> = []
     private var hostDirty = false
     private var currentOffReason: String?
@@ -587,17 +648,29 @@ public final class ChatListView: NSView {
         emptyTitleLabel.lineBreakMode = .byClipping
         emptyTitleLabel.drawsBackground = false
         addSubview(emptyTitleLabel)
+        emptyMark.isHidden = true
+        emptyMark.setAccessibilityElement(false)
+        addSubview(emptyMark)
+        NotificationCenter.default.addObserver(self, selector: #selector(emptyLayoutChanged), name: AppearanceSettings.layoutDidChange, object: nil)
         applyEmptyTitle()
+    }
+
+    @objc private func emptyLayoutChanged() {
+        applySettings()
+        applyEmptyTitle()
+        needsLayout = true
     }
 
     /// The title in the web's face: medium, a little tighter (612).
     private func applyEmptyTitle() {
         let size = Theme.Chat.emptyTitleSize
-        let centered = NSMutableParagraphStyle()
-        centered.alignment = .center
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = appearanceSettings.layout == .notion ? .left : .center
+        emptyLabel.alignment = paragraph.alignment
+        emptyTitleLabel.alignment = paragraph.alignment
         emptyTitleLabel.attributedStringValue = NSAttributedString(string: Self.emptyTitle, attributes: [
             .font: Theme.Font.ui(size, Theme.Chat.emptyTitleWeight), .foregroundColor: Theme.Color.text, .kern: size * Theme.Chat.emptyTitleTracking,
-            .paragraphStyle: centered,
+            .paragraphStyle: paragraph,
         ])
     }
 
@@ -627,6 +700,8 @@ public final class ChatListView: NSView {
         scroll.backgroundColor = Theme.Color.bg
         emptyLabel.textColor = Theme.Color.mute
         applyEmptyTitle()
+        for button in starterButtons { button.applyColors() }
+        if tableRows.isEmpty { needsLayout = true }
         guard didReload else { return }
         table.reloadData()
     }
@@ -671,7 +746,11 @@ public final class ChatListView: NSView {
         heightCache.removeAll()
         lookDirty = true
         guard didReload else { return }
-        applyPending()
+        if before.notion || now.notion {
+            preservingFileSelection { applyPending() }
+        } else {
+            applyPending()
+        }
     }
 
     /// Puts the rows of the last `setRows` in the table now, and reloads
@@ -742,6 +821,15 @@ public final class ChatListView: NSView {
             // Card A945d: the off state changes the buttons, not the heights:
             // those rows are drawn again with the heights they had.
             var drawIDs = Set<String>()
+            if chatChanged {
+                for row in newRows {
+                    switch row {
+                    case .turnEnd where look.showsTimes: drawIDs.insert(row.id)
+                    case .working(let work) where work.start == nil && work.retry == nil: drawIDs.insert(row.id)
+                    default: break
+                    }
+                }
+            }
             if offDirty {
                 for row in newRows {
                     switch row {
@@ -791,6 +879,7 @@ public final class ChatListView: NSView {
         lookDirty = false
         startDirty = false
         hostDirty = false
+        chatChanged = false
         offDirty = false
         noticeDirty = false
         keptDirty.removeAll()
@@ -1251,20 +1340,80 @@ public final class ChatListView: NSView {
 
     // MARK: - The empty text
 
+    var emptyForStarters: Bool {
+        !isCatchingUp && tableRows.isEmpty && pendingRows.isEmpty && !pendingHasOlder
+    }
+
+    func setStarters(_ choices: [ChatStarter], choose: @escaping @MainActor (ChatStarter) -> Void) {
+        guard starterButtons.map(\.starter) != choices else { return }
+        for button in starterButtons { button.removeFromSuperview() }
+        starterButtons = choices.map { ChatStarterButton($0, choose: choose) }
+        for button in starterButtons {
+            button.isHidden = true
+            addSubview(button)
+        }
+        needsLayout = true
+    }
+
     private func updateEmptyVisibility() {
         let hidden = !tableRows.isEmpty || isCatchingUp
         emptyLabel.isHidden = hidden
         emptyTitleLabel.isHidden = hidden
+        if hidden { emptyMark.isHidden = true }
+        else { needsLayout = true }
+        if !starterButtons.isEmpty {
+            if hidden { for button in starterButtons { button.isHidden = true } }
+            needsLayout = true
+        }
     }
 
     private func layoutEmpty() {
         // Card A912. The web centers the two lines in the list (610).
         let size = emptyLabel.fittingSize
         let titleHeight = ceil(emptyTitleLabel.fittingSize.height)
-        let total = titleHeight + Theme.Chat.emptyTitleGap + size.height
-        let top = ((bounds.height - Theme.Chat.bottomPadding - total) / 2).rounded()
-        emptyTitleLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: titleHeight)
-        emptyLabel.frame = NSRect(x: 0, y: top + titleHeight + Theme.Chat.emptyTitleGap, width: bounds.width, height: size.height)
+        let heading = titleHeight + Theme.Chat.emptyTitleGap + size.height
+        let available = bounds.height - Theme.Chat.bottomPadding
+        let notion = emptyLabel.alignment == .left
+        let width = min(bounds.width, max(size.width, emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
+        let x = notion ? ((bounds.width - width) / 2).rounded() : 0
+        let column = notion ? width : bounds.width
+        let side = DashboardAgentMark.large
+        let markHeight = side + Theme.Chat.emptyTitleGap
+        let controls = CGFloat(starterButtons.count) * ChatStarterButton.Metrics.height
+        if notion, emptyForStarters, let id = currentChatID, !id.isEmpty, column >= side,
+           available >= heading + controls + markHeight {
+            emptyMark.image = agentMark.image(for: id, side: side, scale: window?.backingScaleFactor ?? 1)
+            emptyMark.isHidden = emptyMark.image == nil
+        } else {
+            emptyMark.isHidden = true
+        }
+        let above = emptyMark.isHidden ? 0 : markHeight
+        let extra = layoutStarters(below: heading + above, available: available, column: notion ? column : nil)
+        let top = max(0, ((available - heading - above - extra) / 2).rounded())
+        if !emptyMark.isHidden { emptyMark.frame = NSRect(x: x, y: top, width: side, height: side) }
+        emptyTitleLabel.frame = NSRect(x: x, y: top + above, width: column, height: titleHeight)
+        emptyLabel.frame = NSRect(x: x, y: top + above + titleHeight + Theme.Chat.emptyTitleGap, width: column, height: size.height)
+    }
+
+    /// Compress the spacing first. When a full set cannot fit, keep the heading alone.
+    private func layoutStarters(below heading: CGFloat, available: CGFloat, column: CGFloat?) -> CGFloat {
+        guard !starterButtons.isEmpty else { return 0 }
+        typealias M = ChatStarterButton.Metrics
+        let count = CGFloat(starterButtons.count)
+        let gap = min(M.top, max(0, available - heading - M.height * count))
+        let rowHeight = min(M.height, floor((available - heading - gap) / count))
+        let width = column ?? min(bounds.width, max(emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
+        let fits = emptyForStarters && rowHeight >= (starterButtons.first?.minimumHeight ?? M.height)
+            && width > 2 * M.side + M.symbol + M.gap
+        let height = gap + count * rowHeight
+        let top = ((available - heading - height) / 2).rounded() + heading + gap
+        for (index, button) in starterButtons.enumerated() {
+            button.isHidden = !fits
+            if fits {
+                button.frame = NSRect(x: ((bounds.width - width) / 2).rounded(), y: top + CGFloat(index) * rowHeight, width: width, height: rowHeight)
+            }
+        }
+        return fits ? height : 0
     }
 
     // MARK: - The heights of the rows
@@ -1332,7 +1481,9 @@ public final class ChatListView: NSView {
     private func textBlockHeight(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat) -> CGFloat {
         switch block {
         case .paragraph, .heading, .listItem, .quote:
-            return measuredTextHeight(attributed(for: block, spec: spec), width: width)
+            let indent: CGFloat
+            if case .quote = block, look.notion { indent = Theme.Chat.quoteIndent } else { indent = 0 }
+            return measuredTextHeight(attributed(for: block, spec: spec), width: width - indent)
         case .code(_, let code):
             return codeBlockHeight(code)
         case .table(let header, let rows):
@@ -1368,7 +1519,13 @@ public final class ChatListView: NSView {
         switch row {
         case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
-        case .reasoning, .tools, .approval:
+        case .tools(let tools):
+            return ChatBlockViews.makeTools(
+                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, fileView: stepFileView
+            ) { [weak self] action in
+                self?.send(action)
+            }
+        case .reasoning, .approval:
             return ChatBlockViews.makeView(
                 for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
             ) { [weak self] action in
@@ -1972,7 +2129,9 @@ public final class ChatListView: NSView {
         let label = oneLineLabel("", font: font, color: Theme.Color.mute, truncating: true)
         label.attributedStringValue = text
         let size = label.fittingSize
-        label.frame = NSRect(x: 0, y: (height - size.height) / 2, width: min(width, size.width), height: size.height)
+        let x = agentMark.place(in: container, chat: look.showsTimes ? currentChatID : nil,
+                                gap: Theme.Chat.turnEndGap, scale: window?.backingScaleFactor ?? 1)
+        label.frame = NSRect(x: x, y: (height - size.height) / 2, width: min(width - x, size.width), height: size.height)
         label.toolTip = text.string
         container.addSubview(label)
         return container
@@ -2083,7 +2242,9 @@ public final class ChatListView: NSView {
         // slowly, still when the person asked for less motion, then the
         // text in `soft`.
         let size = Theme.Chat.workingDot
-        let arc = ChatFlipView(frame: NSRect(x: 0, y: ((height - size) / 2).rounded(), width: size, height: size))
+        let x = agentMark.place(in: container, chat: currentChatID, gap: Theme.Chat.workingGap,
+                                scale: window?.backingScaleFactor ?? 1, working: true)
+        let arc = ChatFlipView(frame: NSRect(x: x, y: ((height - size) / 2).rounded(), width: size, height: size))
         arc.wantsLayer = true
         let ring = CAShapeLayer()
         let line: CGFloat = 1.5
@@ -2091,7 +2252,7 @@ public final class ChatListView: NSView {
         ring.path = CGPath(ellipseIn: arc.bounds.insetBy(dx: line / 2, dy: line / 2), transform: nil)
         ring.fillColor = nil
         ring.lineWidth = line
-        ring.strokeColor = Theme.Color.soft.withAlphaComponent(0.28).cgColor
+        ring.strokeColor = Theme.Color.soft.withAlphaComponent(ChatAgentMark.trackAlpha).cgColor
         let head = CAShapeLayer()
         head.frame = arc.bounds
         head.path = ring.path
@@ -2105,15 +2266,20 @@ public final class ChatListView: NSView {
             let turn = CABasicAnimation(keyPath: "transform.rotation.z")
             turn.fromValue = 0
             turn.toValue = -2 * CGFloat.pi
-            turn.duration = 1.6
+            turn.duration = ChatAgentMark.turnDuration
             turn.repeatCount = .infinity
             head.add(turn, forKey: "turn")
         }
         arc.layer?.addSublayer(ring)
         arc.layer?.addSublayer(head)
         container.addSubview(arc)
-        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.soft)
-        label.frame.origin = NSPoint(x: size + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
+        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.soft, truncating: true)
+        let start = arc.frame.maxX + Theme.Chat.workingGap
+        label.frame.origin = NSPoint(x: start, y: (height - label.frame.height) / 2)
+        if label.frame.width > contentWidth - start {
+            label.frame.size.width = max(0, contentWidth - start)
+            label.toolTip = working.text
+        }
         container.addSubview(label)
         return container
     }
@@ -2163,7 +2329,7 @@ public final class ChatListView: NSView {
             var attrs: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: color, .paragraphStyle: paragraph]
             if run.style.contains(.code) {
                 attrs[.font] = Theme.Font.mono(spec.codeSize)
-                attrs[.foregroundColor] = Theme.Color.text
+                attrs[.foregroundColor] = look.notion ? Theme.Color.del : Theme.Color.text
                 attrs[inlineCodeKey] = true
             }
             if run.style.contains(.strike) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
@@ -2172,6 +2338,8 @@ public final class ChatListView: NSView {
                 attrs[.toolTip] = link
                 attrs[.foregroundColor] = Theme.Color.text
                 if Theme.Chat.linkWeight != .regular, !run.style.contains(.code) { attrs[.font] = Theme.Font.ui(size, Theme.Chat.linkWeight) }
+            } else if let source = run.chatFileSource {
+                attrs[.chatFileSource] = source
             }
             let start = result.length
             result.append(NSAttributedString(string: run.text, attributes: attrs))
@@ -2186,6 +2354,7 @@ public final class ChatListView: NSView {
                 result.addAttribute(.kern, value: side, range: text.rangeOfComposedCharacterSequence(at: result.length - 1))
             }
         }
+        if look.notion, let fileListing { result.reserveFileGlyphs(fileListing) }
         return result
     }
 
@@ -2215,7 +2384,28 @@ public final class ChatListView: NSView {
 
     // MARK: - Text views
 
-    private func makeTextView(_ attr: NSAttributedString, width: CGFloat, height: CGFloat, wrap: Bool) -> NSTextView {
+    private func stepFileView(_ source: String, name: NSTextField) -> NSView {
+        let attr = NSMutableAttributedString(attributedString: name.attributedStringValue)
+        attr.addAttribute(.chatFileSource, value: source, range: NSRange(location: 0, length: attr.length))
+        var space: CGFloat = 0
+        if look.notion, fileListing?.reference(source) != nil, attr.length > 0 {
+            let side = min(Theme.Bar.fileGlyph, name.frame.height)
+            if name.frame.width >= side + Theme.Chat.codeSideSpace {
+                space = side + Theme.Chat.codeSideSpace
+                let style = NSMutableParagraphStyle()
+                style.firstLineHeadIndent = space
+                attr.addAttributes([.chatFileGlyph: side, .paragraphStyle: style], range: NSRange(location: 0, length: attr.length))
+            }
+        }
+        let view = makeTextView(attr, width: min(name.frame.width, name.fittingSize.width + space), height: name.frame.height, wrap: true)
+        view.textContainer?.maximumNumberOfLines = 1
+        view.textContainer?.lineBreakMode = .byTruncatingTail
+        view.toolTip = source
+        view.isStepName = true
+        return view
+    }
+
+    private func makeTextView(_ attr: NSAttributedString, width: CGFloat, height: CGFloat, wrap: Bool) -> ChatTextView {
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: wrap ? max(width, 1) : CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
@@ -2240,6 +2430,10 @@ public final class ChatListView: NSView {
             .foregroundColor: Theme.Color.text,
         ]
         view.textStorage?.setAttributedString(attr)
+        if view.updateFileLinks(fileListing) {
+            view.drawsFileGlyphs = look.notion
+            fileViews.add(view)
+        }
         if !wrap {
             view.isHorizontallyResizable = true
             view.isVerticallyResizable = false
@@ -2408,7 +2602,11 @@ extension ChatListView: NSTableViewDataSource, NSTableViewDelegate {
 
 extension ChatListView: NSTextViewDelegate {
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        if let url = link as? URL, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
+        if let file = link as? ChatFileReference, file.workspace == fileListing?.workspace, textView.isDescendant(of: self),
+           let storage = textView.textStorage, (0..<storage.length).contains(charIndex),
+           storage.attribute(.link, at: charIndex, effectiveRange: nil) as? ChatFileReference === file {
+            onFileReference?(file)
+        } else if let url = link as? URL, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
             onAction?(.openLink(url))
         }
         return true
@@ -2419,6 +2617,7 @@ extension ChatListView: NSTextViewDelegate {
 
 /// What the Chat page changes in the rows, as `ChatSettings` said at its last change.
 private struct RowLook: Equatable {
+    var notion: Bool
     var showsThinking: Bool
     var opensTools: Bool
     var showsTimes: Bool
@@ -2429,6 +2628,7 @@ private struct RowLook: Equatable {
 
     @MainActor
     init(_ settings: ChatSettings, _ appearance: AppearanceSettings) {
+        notion = appearance.layout == .notion
         showsThinking = settings.showsThinking
         opensTools = settings.opensTools
         showsTimes = settings.showsTimes
@@ -2588,10 +2788,33 @@ private final class ListButton: NSButton {
 /// the taller line fragment, and pads it with `codePaddingX` and
 /// `codePaddingY`.
 final class ChatTextView: NSTextView {
+    var drawsFileGlyphs = false
+    var isStepName = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // A step without a verified file keeps the whole row for disclosure.
+        if isStepName, let storage = textStorage, storage.length > 0,
+           storage.attribute(.link, at: 0, effectiveRange: nil) == nil { return nil }
+        return super.hitTest(point)
+    }
+
     override func drawBackground(in rect: NSRect) {
         Theme.Chat.codeBackground.setFill()
         for box in inlineCodeBoxes() {
             NSBezierPath(roundedRect: box, xRadius: Theme.Chat.codeRadius, yRadius: Theme.Chat.codeRadius).fill()
+        }
+        for mark in fileGlyphs() where rect.intersects(mark.rect) {
+            PaletteGlyph.file(mark.file.path).draw(in: mark.rect, size: mark.rect.width, color: Theme.Color.soft, stroke: Theme.Bar.fileStroke)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if event.clickCount == 1, event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
+           let mark = fileGlyphs().first(where: { $0.rect.contains(point) }) {
+            clicked(onLink: mark.file, at: mark.index)
+        } else {
+            super.mouseDown(with: event)
         }
     }
 
@@ -2616,7 +2839,9 @@ final class ChatTextView: NSTextView {
                 // The room after the code (card A912) is a kern on its last
                 // character, and the bounding rect holds it: it is the padding.
                 let lastCharacter = layout.characterIndexForGlyph(at: NSMaxRange(part) - 1)
-                if lastCharacter == NSMaxRange(range) - 1, let kern = storage.attribute(.kern, at: lastCharacter, effectiveRange: nil) as? CGFloat {
+                if storage.attribute(.chatFileGlyph, at: lastCharacter, effectiveRange: nil) != nil {
+                    span.size.width -= Theme.Chat.codeSideSpace
+                } else if lastCharacter == NSMaxRange(range) - 1, let kern = storage.attribute(.kern, at: lastCharacter, effectiveRange: nil) as? CGFloat {
                     span.size.width -= kern
                 }
                 let top = baseline - font.ascender

@@ -504,6 +504,7 @@ public final class ChecksDrawerView: NSView {
     private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Color.amber)
     private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.quietTitleSize), color: Theme.Color.soft)
     private var rows: [CheckRowButton] = []
+    let activity = ReviewActivityView()
 
     public var model: ChecksDrawerModel {
         get { storedModel }
@@ -538,6 +539,8 @@ public final class ChecksDrawerView: NSView {
         addSubview(emptyLabel)
 
         quietLabel(emptyLabel, detail: false)
+        content.addSubview(activity)
+        activity.onResize = { [weak self] in self?.needsLayout = true }
         applyModel()
     }
 
@@ -558,8 +561,11 @@ public final class ChecksDrawerView: NSView {
         let noteHeight = storedModel.note.isEmpty ? 0 : Theme.Review.noteHeight
         let areaHeight = max(0, height - noteHeight)
         let rowsHeight = CGFloat(rows.count) * look.checkRowHeight
+        let extra = activity.place(width: contentWidth, top: rowsHeight)
+        scroll.isHidden = rows.isEmpty && activity.isHidden
+        emptyLabel.isHidden = !rows.isEmpty || activity.expanded
         scroll.frame = NSRect(x: look.listInset, y: 0, width: contentWidth, height: areaHeight)
-        content.frame = NSRect(x: 0, y: 0, width: contentWidth, height: max(rowsHeight, areaHeight))
+        content.frame = NSRect(x: 0, y: 0, width: contentWidth, height: max(rowsHeight + extra, areaHeight))
         for (index, row) in rows.enumerated() {
             row.frame = NSRect(x: 0, y: CGFloat(index) * look.checkRowHeight, width: contentWidth, height: look.checkRowHeight)
         }
@@ -567,7 +573,12 @@ public final class ChecksDrawerView: NSView {
             noteLabel.frame = NSRect(
                 x: look.listInset + look.rowPaddingX, y: height - noteHeight, width: max(0, contentWidth - look.rowPaddingX), height: noteHeight)
         }
-        placeQuiet(title: emptyLabel, in: bounds)
+        var emptyArea = bounds
+        if rows.isEmpty, extra > 0 {
+            emptyArea.origin.y += extra
+            emptyArea.size.height = max(0, areaHeight - extra)
+        }
+        placeQuiet(title: emptyLabel, in: emptyArea)
     }
 
     /// Card A908. The colors of `Theme.Color` again, after a change of the
@@ -575,6 +586,7 @@ public final class ChecksDrawerView: NSView {
     func applyColors() {
         noteLabel.textColor = Theme.Color.amber
         emptyLabel.textColor = Theme.Color.soft
+        activity.redraw()
         rebuildRows()
         needsLayout = true
     }
@@ -585,8 +597,8 @@ public final class ChecksDrawerView: NSView {
         noteLabel.stringValue = storedModel.note
         noteLabel.isHidden = storedModel.note.isEmpty
         emptyLabel.stringValue = storedModel.emptyText
-        emptyLabel.isHidden = !storedModel.checks.isEmpty
-        scroll.isHidden = storedModel.checks.isEmpty
+        emptyLabel.isHidden = !storedModel.checks.isEmpty || activity.expanded
+        scroll.isHidden = storedModel.checks.isEmpty && activity.isHidden
         rebuildRows()
     }
 

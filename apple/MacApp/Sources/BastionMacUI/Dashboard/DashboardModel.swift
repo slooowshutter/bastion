@@ -50,8 +50,16 @@ final class DashboardModel: ObservableObject {
     let style: StyleModel
     private let defaults: UserDefaults
     @Published private(set) var look: DashboardLook
+    /// The project opened from the workspace title is local to this visit to Home.
+    @Published var titleProject: AgentsProject.ID?
     @Published var page: DashboardPageID {
-        didSet { if page != oldValue { defaults.set(page.rawValue, forKey: Self.pageKey) } }
+        didSet {
+            if titleProject != nil {
+                if page == .overview && oldValue != .overview { return }
+                titleProject = nil
+            }
+            if page != oldValue { defaults.set(page.rawValue, forKey: Self.pageKey) }
+        }
     }
     @Published private(set) var state = DashboardState()
     @Published private(set) var now = Date()
@@ -139,6 +147,10 @@ final class DashboardModel: ObservableObject {
     func refresh() {
         let next = read()
         if next != state { state = next }
+        // An empty project can disappear without changing any entry in the queue.
+        if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
+            syncNeedsYouProject(NeedsYouProjects(work.source.hosts()))
+        }
         let time = clock()
         // The clock of the page moves by the minute: a draw a second would be for nothing.
         if Int(time.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) { now = time }

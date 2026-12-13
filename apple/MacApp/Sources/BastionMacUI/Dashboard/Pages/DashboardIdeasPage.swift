@@ -39,6 +39,8 @@ enum DashboardIdeasID {
     static let front = "ideas-item"
     static let empty = "ideas-empty"
     static let refresh = "ideas.refresh"
+    /// Newest first, or oldest first.
+    static let order = "ideas.order"
     static let transcript = "ideas.transcript"
     /// Card A1102. "From the talk of <date>".
     static let talk = "ideas.talk"
@@ -70,6 +72,7 @@ enum DashboardIdeasWords {
     static let noMatchText = "The search looks in the title and text of each idea, and in the text, name and @username of each post."
     static let searchPrompt = "Search ideas and posts"
     static let allFolders = "All folders"
+    static func order(oldestFirst: Bool) -> String { oldestFirst ? "Oldest first" : "Newest first" }
 
     /// Card A1802. A post's text in a row: its lines, with no empty one between them.
     static func plain(_ text: String) -> String {
@@ -185,6 +188,11 @@ private struct DashboardIdeasBody: View {
         .onAppear { refresh() }
         .onChange(of: model.forward) { _, _ in refresh() }
         .onChange(of: model.appGeneration) { _, _ in refresh() }
+        .sheet(item: Binding(get: { ideas.newIdea }, set: { value in
+            if value == nil, let draft = ideas.newIdea { ideas.cancelNewIdea(draft) }
+        })) { draft in
+            DashboardNewIdeaSheet(model: model, ideas: ideas, draft: draft)
+        }
     }
 
     /// Refresh (`again`) also asks again for the pictures that could not be read.
@@ -239,8 +247,19 @@ private struct IdeasTop: View {
 
     var body: some View {
         let look = model.look
-        let refreshButton = DashboardRefreshButton(
-            look: look, isLoading: ideas.lists.isLoading || x.isLoading, id: DashboardIdeasID.refresh, action: refresh)
+        let actions = HStack(spacing: 10) {
+            Button { ideas.beginNewIdea() } label: {
+                Label("New idea", systemImage: "plus")
+                    .font(look.ui(DashboardMetrics.bodyFont, .medium))
+            }
+            .buttonStyle(.bordered)
+            .disabled(!ideas.canBeginNewIdea)
+            .accessibilityIdentifier("ideas.new")
+            .help(ideas.canBeginNewIdea ? "Write a new idea" : "Connect a Mac to save an idea")
+            DashboardRefreshButton(
+                look: look, isLoading: ideas.lists.isLoading || x.isLoading, id: DashboardIdeasID.refresh, action: refresh)
+        }
+        .fixedSize()
         VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
@@ -248,21 +267,21 @@ private struct IdeasTop: View {
                     postFilters(look)
                     Spacer(minLength: 12)
                     DashboardIdeasSearch(ideas: ideas, look: look).frame(width: 230)
-                    refreshButton
+                    actions
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         kinds(look)
                         postFilters(look)
                         Spacer(minLength: 12)
-                        refreshButton
+                        actions
                     }
                     DashboardIdeasSearch(ideas: ideas, look: look)
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Spacer(minLength: 0)
-                        refreshButton
+                        actions
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
@@ -271,6 +290,16 @@ private struct IdeasTop: View {
                         }
                     }
                     DashboardIdeasSearch(ideas: ideas, look: look)
+                }
+            }
+            if ideas.kind == .x {
+                ForEach(x.order, id: \.self) { host in
+                    if let account = x.hosts[host]?.account, let words = DashboardXWords.bookmarks(account, in: model) {
+                        let name = x.manyMacs ? x.names[host] ?? "A Mac" : nil
+                        Text(verbatim: [name, words].compactMap { $0 }.joined(separator: " · "))
+                            .font(look.ui(12.5)).foregroundStyle(look.soft).padding(.leading, 4)
+                            .accessibilityIdentifier("ideas.bookmarks.\(host)")
+                    }
                 }
             }
             // The setup in the pane says it all: no line pointing to the Vault over it.
@@ -290,12 +319,28 @@ private struct IdeasTop: View {
     }
 
     /// The filters of the posts, while the list shows posts: the folder menu, and since card A1804 Unread and the
-    /// Category menu.
+    /// Category menu. Then the order of the list, always.
     @ViewBuilder
     private func postFilters(_ look: DashboardLook) -> some View {
         folders(look)
         if ideas.kind != .ideas && x.hasPosts { DashboardXUnreadFilter(ideas: ideas, x: x, look: look) }
         if ideas.kind != .ideas && (!x.categories.isEmpty || !x.filter.category.isEmpty) { DashboardXCategoryFilter(ideas: ideas, x: x, look: look) }
+        order(look)
+    }
+
+    /// Newest first, or oldest first: a click turns the list around.
+    private func order(_ look: DashboardLook) -> some View {
+        let oldest = ideas.oldestFirst
+        return Button {
+            ideas.oldestFirst.toggle()
+        } label: {
+            DashboardXFilterChip(
+                look: look, glyph: "arrow.up.arrow.down", title: DashboardIdeasWords.order(oldestFirst: oldest), count: nil, isOn: oldest, isMenu: false)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(oldest ? "Show the newest first" : "Show the oldest first")
+        .accessibilityIdentifier(DashboardIdeasID.order)
     }
 
     /// The folders of X, when a host has some, and the list shows posts.
@@ -386,6 +431,10 @@ private struct IdeasList: View {
                 if !notes.isEmpty {
                     DashboardHostNotes(notes: notes, look: look).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
                 }
+                // Oldest first: the older posts still being read go on top.
+                if x.hasMore && ideas.showsPosts && ideas.oldestFirst {
+                    IdeasOlderPosts(x: x, look: look).id(x.cutMs)
+                }
                 ForEach(Array(sections.enumerated()), id: \.element.title) { index, section in
                     // Card A1804. In line with the badges, past the gutter of a post's dot.
                     DashboardListHead(title: section.title, count: nil, look: look)
@@ -405,7 +454,7 @@ private struct IdeasList: View {
                     }
                 }
                 // Card A1802. Older posts are read when the end of the list comes in sight.
-                if x.hasMore && ideas.showsPosts {
+                if x.hasMore && ideas.showsPosts && !ideas.oldestFirst {
                     IdeasOlderPosts(x: x, look: look).id(x.cutMs)
                 }
             }
@@ -557,7 +606,7 @@ private struct IdeaFront: View {
                 // Card A1802. How and when it came, and Build it at the right.
                 DashboardItemBar(look: look) {
                     Image(systemName: source.glyph).font(.system(size: 11, weight: .semibold))
-                    Text("\(DashboardIdeasWords.came(row)), \(DashboardDates.long(row.idea.createdMs, in: model))")
+                    Text("\(row.idea.source == "typed" ? "Typed" : DashboardIdeasWords.came(row)), \(DashboardDates.long(row.idea.createdMs, in: model))")
                         .lineLimit(1).truncationMode(.tail)
                     // Card A1503. When the owner last changed it on the phone.
                     if let edited = DashboardIdeasWords.edited(idea.editedMs, in: model) {

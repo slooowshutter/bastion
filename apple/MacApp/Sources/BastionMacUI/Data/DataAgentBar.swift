@@ -1,0 +1,130 @@
+import BastionKit
+import SwiftUI
+
+struct DataAgentBar: View {
+    @ObservedObject var model: DataModel
+    let result: BNDataResult?
+    @State private var proposal: DataAgentProposal?
+    @State private var approved: DataAgentProposal?
+    @State private var work: Task<Void, Never>?
+    @State private var message: String?
+
+    private var title: String {
+        switch model.page {
+        case .rows: "Attach selection…"
+        case .console: "Attach result…"
+        case .structure, .sql: "Attach definition…"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 0) {
+                if let result { DataExportBar(model: model, result: result) }
+                if proposal == nil {
+                    Button(action: preview) {
+                        Label(title, systemImage: "paperclip")
+                    }
+                    .buttonStyle(.borderless).fixedSize().padding(.trailing, 12)
+                    .accessibilityIdentifier("data.agent.preview")
+                    .help("Preview what will be attached to this workspace’s chat.")
+                    .disabled(model.busy || work != nil || (model.page == .rows && model.selectedRows.isEmpty))
+                }
+            }
+            if let message {
+                Text(verbatim: message).foregroundStyle(DataLook.soft)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
+                    .accessibilityIdentifier("data.agent.status")
+            }
+        }
+        .font(DataLook.ui(12))
+        .sheet(item: $proposal, onDismiss: confirm) { preview in
+            DataAgentPreview(proposal: preview, confirm: {
+                guard proposal === preview else { return }
+                approved = preview
+                proposal = nil
+            }, cancel: clear)
+        }
+        .onChange(of: model.exportID) { clear() }
+        .onChange(of: model.selectedRows) { clear() }
+        .onDisappear(perform: clear)
+    }
+
+    private func preview() {
+        guard work == nil, proposal == nil else { return }
+        message = nil
+        work = Task {
+            do {
+                let ready = try await DataAgentProposal.prepare(model)
+                guard !Task.isCancelled else { return }
+                proposal = ready
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = (error as? DataAgentError ?? .invalid).rawValue
+            }
+            work = nil
+        }
+    }
+
+    private func confirm() {
+        guard let ready = approved, work == nil else { return }
+        approved = nil
+        work = Task {
+            do {
+                try await ready.confirm(from: model)
+                message = "Check the upload in “\(ready.target.title)” before sending. No message sent."
+            } catch {
+                guard !Task.isCancelled else { return }
+                message = (error as? DataAgentError ?? .changed).rawValue
+            }
+            work = nil
+        }
+    }
+
+    private func clear() {
+        work?.cancel()
+        work = nil
+        approved?.cancel()
+        approved = nil
+        proposal?.cancel()
+        proposal = nil
+        message = nil
+    }
+}
+
+struct DataAgentPreview: View {
+    let proposal: DataAgentProposal
+    let confirm: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        let target = proposal.target, file = proposal.file
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: "“\(target.title)” on \(target.machine) · \(target.agent.agentID) · \(target.model)")
+                .font(DataLook.ui(13, .medium)).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.agent.destination")
+            Text(verbatim: "\(file.label) · \(file.text.utf8.count.formatted()) of \(Limits.attachmentMaxBytes.formatted()) bytes. \(file.disclosure)")
+            ScrollView([.horizontal, .vertical]) {
+                Text(verbatim: file.text)
+                    .font(DataLook.mono()).fixedSize().padding(8)
+                    .accessibilityIdentifier("data.agent.contents")
+            }
+            .frame(minHeight: 64, idealHeight: 100, maxHeight: 170)
+            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 6))
+            Text(verbatim: "Check for personal or sensitive data. Removing the chip won’t delete the file from \(target.machine). Sending later may share it with a provider Bastion can’t verify.")
+                .foregroundStyle(DataLook.soft)
+                .accessibilityIdentifier("data.agent.warning")
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction).accessibilityIdentifier("data.agent.cancel")
+                Button("Upload to chat", action: confirm).buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("data.agent.confirm")
+            }
+        }
+        .font(DataLook.ui(12))
+        .foregroundStyle(DataLook.text)
+        .buttonStyle(.automatic)
+        .padding(12)
+        .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
+        .padding(16).frame(width: 520)
+    }
+}

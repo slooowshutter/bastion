@@ -135,8 +135,11 @@ struct IdeasVoiceValues: Equatable, Sendable {
 struct IdeasFilterRequest: Equatable, Sendable {
     var count = 0
     var filter = IdeasFilter.all
+    var page = IdeasPage.ideas
 
-    func next(_ filter: IdeasFilter) -> IdeasFilterRequest { IdeasFilterRequest(count: count + 1, filter: filter) }
+    func next(_ filter: IdeasFilter, page: IdeasPage = .ideas) -> IdeasFilterRequest {
+        IdeasFilterRequest(count: count + 1, filter: filter, page: page)
+    }
 }
 
 /// What the Ideas tab shows.
@@ -300,7 +303,7 @@ struct IdeasScreen: View {
     var values: IdeasValues
     var actions: IdeasActions = .none
     /// What the field holds at first: the pictures.
-    var draft = ""
+    @State var draft: String
 
     @State private var moved = false
     @State private var page: IdeasPage
@@ -319,7 +322,7 @@ struct IdeasScreen: View {
     init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
         self.values = values
         self.actions = actions
-        self.draft = draft
+        _draft = State(initialValue: draft)
         _page = State(initialValue: values.page)
         // The filters of the host are of posts: with one on, the posts alone show.
         _filter = State(initialValue: values.postFilter.isOn ? .x : values.filter)
@@ -339,7 +342,7 @@ struct IdeasScreen: View {
                         .padding(.top, T.switchTop)
                     switch page {
                     case .ideas:
-                        IdeaField(draft: draft, save: actions.save, compose: actions.compose)
+                        IdeaField(save: actions.save, compose: actions.compose, text: $draft)
                             .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.top, T.fieldTop)
                         IdeasFilterRow(
@@ -424,7 +427,8 @@ struct IdeasScreen: View {
         .onChange(of: values.filterRequest, initial: true) { _, request in
             guard request.count > 0 else { return }
             clearSwipe()
-            page = .ideas
+            page = request.page
+            guard page == .ideas else { return }
             filter = request.filter
             if request.filter != .x, values.postFilter.isOn {
                 Task { await actions.filterPosts(XPostFilter()) }
@@ -694,6 +698,7 @@ private struct IdeasHead: View {
             }
             .padding(.leading, W.orgGap)
             Spacer(minLength: W.orgGap)
+            PhoneCommandButton(id: "ideas.commands")
             HostPill(machine: values.host, muted: values.hostMuted)
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
@@ -935,15 +940,9 @@ private struct IdeaField: View {
     /// Card A1501: the editor, with the text of the field as the title.
     var compose: @MainActor @Sendable (String) -> Void
 
-    @State private var text: String
+    @Binding var text: String
     @FocusState private var focused: Bool
     @Environment(\.dynamicTypeSize) private var setting
-
-    init(draft: String, save: @escaping @MainActor @Sendable (String) -> Bool, compose: @escaping @MainActor @Sendable (String) -> Void) {
-        self.save = save
-        self.compose = compose
-        _text = State(initialValue: draft)
-    }
 
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 

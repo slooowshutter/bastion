@@ -48,7 +48,7 @@ struct PhoneNewChat: View {
         ScrollView {
             VStack(spacing: S.gap) {
                 if !values.projectID.isEmpty {
-                    PhoneProjectBadge(projectID: values.projectID, size: PhoneTheme.Metric.tap)
+                    PhoneProjectBadge(face: values.workspace.projectFace, size: PhoneTheme.Metric.tap)
                 }
                 Text(verbatim: "What next for \(values.workspace.name)?")
                     .phoneFont(S.sheetTitleSize, .semibold)
@@ -83,6 +83,12 @@ struct PhoneNewChat: View {
                     .disabled(!available)
                     .accessibilityLabel(choice.rawValue)
                     .accessibilityHint("Sends this prompt to the selected chat")
+                }
+                if values.recordID != nil, !values.thread {
+                    Text("Type / for commands")
+                        .phoneFont(S.subSize)
+                        .foregroundStyle(C.soft)
+                        .accessibilityLabel("Type slash for commands")
                 }
             }
             .padding(PhoneTheme.Metric.side)

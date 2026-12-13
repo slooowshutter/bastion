@@ -326,9 +326,10 @@ private struct AskNote: View {
 /// What an ask became: "Starting…", its workspace and what its agent does (a click opens its chat), or why it failed.
 private struct AskBecame: View {
     @ObservedObject var model: DashboardModel
-    let asks: DashboardAsks
+    @ObservedObject var asks: DashboardAsks
     let row: DashboardAskRow
     @State private var hovering = false
+    @State private var retryDraft: DashboardBuildDraft?
 
     var body: some View {
         let look = model.look
@@ -364,12 +365,31 @@ private struct AskBecame: View {
             case .gone:
                 Text(DashboardAsksWords.gone).font(look.ui(13)).foregroundStyle(look.muted).lineLimit(2)
             case .failed(let why):
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "exclamationmark.circle").font(.system(size: 11, weight: .medium))
-                    Text(DashboardAsksWords.failed(why)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(DashboardAsksWords.failed(why), systemImage: "exclamationmark.circle")
+                        .foregroundStyle(look.red).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        .help(DashboardAsksWords.failed(why))
+                    switch asks.retries[row.id] {
+                    case .sending:
+                        Text("Starting another build…")
+                    case .sent:
+                        Text("New build added to Asks")
+                    case .unconfirmed(_, let reason):
+                        Text("No confirmation. " + reason).foregroundStyle(look.amber)
+                        Button("Resend same request") { asks.resend(row) }
+                    case .stale, nil:
+                        if asks.retries[row.id] == .stale {
+                            Text("Check the Mac, project and agent. Refresh before retrying.").foregroundStyle(look.amber)
+                        }
+                        Button("Try again…") { retryDraft = asks.retryDraft(for: row) }
+                            .accessibilityIdentifier("ask.retry." + row.ask.askID)
+                    }
                 }
-                .font(look.ui(13)).foregroundStyle(look.red)
-                .help(DashboardAsksWords.failed(why))
+                .font(look.ui(12.5)).foregroundStyle(look.body).controlSize(.small)
+                .padding(.vertical, 6)
+                .sheet(item: $retryDraft) { draft in
+                    DashboardBuildSheet(look: look, draft: draft, hostName: asks.hostName(draft.source.hostID)) { asks.start($0) }
+                }
             }
         }
         .accessibilityIdentifier(DashboardAsksID.became(row.id))

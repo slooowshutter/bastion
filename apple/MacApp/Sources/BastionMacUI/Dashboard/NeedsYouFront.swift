@@ -37,7 +37,7 @@ struct NeedsYouFront: View {
                 .id(key)
             } else {
                 HStack(alignment: .top, spacing: 12) {
-                    DashboardAgentMark(id: item.agent.id, look: look, size: 32).padding(.top, 2)
+                    DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 1) {
                         WorkspaceLink(model: model, item: item)
                         Text(item.project.isEmpty ? "On \(item.hostName)" : "\(item.project), on \(item.hostName)")
@@ -51,6 +51,12 @@ struct NeedsYouFront: View {
                     StoppedCard(model: model, item: item, token: token)
                 }
                 .id(item.frontKey ?? item.id)
+            }
+            // Outside the watched request and buttons. A long history
+            // must never push a decision below its confirmation.
+            if let before = item.before {
+                NeedsYouStepsView(model: model, item: item, history: before)
+                    .padding(.top, NeedsYouMetrics.frontInset)
             }
         }
         .padding(.horizontal, NeedsYouMetrics.frontInset)
@@ -319,7 +325,7 @@ private struct PermissionCard: View {
         let preview = Self.preview(approval)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
-                DashboardAgentMark(id: item.agent.id, look: look, size: 32)
+                DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large)
                 VStack(alignment: .leading, spacing: 0) {
                     (Text(item.agent.name).fontWeight(.medium).foregroundColor(look.strong)
                         + Text(" wants to ").foregroundColor(look.muted)
@@ -398,7 +404,6 @@ private struct PermissionCard: View {
                 if let off = item.offReason {
                     Text(off).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                NeedsYouStatus(model: model, key: key)
                 if model.needsYou.tooTall.contains(key) {
                     NeedsYouTooShort(model: model, item: item)
                         .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
@@ -408,6 +413,8 @@ private struct PermissionCard: View {
                         .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
                     NeedsYouWait(model: model, key: key).frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                // A refused second click must not push the next answer below the visible area.
+                NeedsYouStatus(model: model, key: key)
                 if let note = approval.denyNote {
                     Text(note).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .trailing)
                 }

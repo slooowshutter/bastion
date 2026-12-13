@@ -180,6 +180,7 @@ pub(crate) struct Inner {
     pub(crate) machine: crate::machine::Machine,
     /// Cached model lists for Codex / OpenCode / Antigravity voice brains.
     pub(crate) voice_agents: crate::voice_providers::AgentBrainCache,
+    pub(crate) speech_voices: Mutex<Option<crate::voice::SpeechVoices>>,
     /// Part 30: the events of Chief's cards, the lines that wait for each
     /// thread, and what each card keeps (CONTRACTS-30.md, `chief/`).
     pub(crate) chief: crate::chief::Chief,
@@ -544,6 +545,7 @@ impl Engine {
                 progress: Default::default(),
                 machine: Default::default(),
                 voice_agents: Default::default(),
+                speech_voices: Mutex::new(None),
                 chief: Default::default(),
             }),
         };
@@ -833,7 +835,8 @@ impl Engine {
     /// A project as a client sees it, with the state of its project file.
     pub(crate) async fn pb_project(&self, row: &ProjectRow) -> pb::Project {
         let main = Path::new(&row.main_path);
-        let (source, error) = match project_file::read(main) {
+        let (state, file_pick) = project_file::read_with_icon(main);
+        let (source, error) = match state {
             project_file::FileState::Missing => (pb::SettingsSource::Engine, String::new()),
             project_file::FileState::Broken(reason) => (pb::SettingsSource::FileBroken, reason),
             project_file::FileState::Good(_) => {
@@ -878,6 +881,15 @@ impl Engine {
             },
             // Part 30 (CONTRACTS-30.md section 1).
             chief: row.chief,
+            // Part 32 (CONTRACTS-32.md section 5): the icon that the store
+            // keeps, and the path that the project file names.
+            icon: Some(pb::ProjectIcon {
+                file_pick,
+                ..self.store(|s| s.project_icon(&row.project_id)).unwrap_or_else(|error| {
+                    tracing::warn!(project = %row.project_id, %error, "the icon of the project could not be read");
+                    pb::ProjectIcon::default()
+                })
+            }),
         }
     }
 
@@ -1093,6 +1105,7 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
             // Part 30 (CONTRACTS-30.md section 3 rule 5 and 4.3): the command
             // line is not the owner for Chief, so no agent of a workspace
@@ -1114,6 +1127,7 @@ impl Engine {
             // Vault and the sign-in to X are the Mac app's; a phone lists and
             // syncs, never sets a key.
             Body::SetVaultKey(_)
+            | Body::ChangeVaultPool(_)
             | Body::RemoveVaultKey(_)
             | Body::BeginXLogin(_)
             | Body::FinishXLogin(_)
@@ -1213,6 +1227,10 @@ impl Engine {
                 }
             }
             Body::UpdateProject(update) => self.update_project(update).await.map(Outcome::Project),
+            // Part 32 (CONTRACTS-32.md): `project_icons.rs`.
+            Body::ListProjectIcons(list) => self.list_project_icons(list).await.map(Outcome::ProjectIcons),
+            Body::ReadProjectIconFile(read) => self.read_project_icon_file(read).await.map(Outcome::ProjectIconFile),
+            Body::SetProjectIcon(set) => self.set_project_icon(set).await.map(Outcome::Project),
             Body::RemoveProject(remove) => self.remove_project(&remove.project_id).await.map(|()| Outcome::Done(pb::Done {})),
             Body::CreateWorkspace(create) => self.create_workspace(create).await.map(Outcome::Workspace),
             Body::RetryWorkspace(retry) => self.retry_workspace(&retry.workspace_id).await.map(Outcome::Workspace),
@@ -1249,6 +1267,7 @@ impl Engine {
             Body::CancelPrompt(cancel) => self.cancel_prompt(cancel).await.map(done),
             Body::SteerPrompt(steer) => self.steer_prompt(steer).await.map(Outcome::Prompt),
             Body::InterruptChat(interrupt) => self.interrupt_chat(interrupt).await.map(done),
+            Body::CheckedChatAction(request) => self.checked_chat_action(request).await.map(done),
             Body::AnswerApproval(answer) => self.answer_approval(answer).await.map(done),
             Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
@@ -1386,6 +1405,13 @@ impl Engine {
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
+            Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::ConfigureElevenlabs(_))) => {
+                self.configure_elevenlabs(change, caller).await.map(Outcome::Vault)
+            }
+            Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::RemoveOriginal(_))) => {
+                self.remove_vault_original(change).await.map(Outcome::Vault)
+            }
+            Body::ChangeVaultPool(change) => self.change_vault_pool(change).await.map(Outcome::Vault),
             Body::ListVault(_) => self.list_vault().await.map(Outcome::Vault),
             Body::SetVaultKey(set) => self.set_vault_key(set).await.map(Outcome::Vault),
             Body::RemoveVaultKey(remove) => self.remove_vault_key(remove).await.map(Outcome::Vault),
@@ -3126,16 +3152,25 @@ mod part7_tests {
         use std::sync::atomic::Ordering;
         let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
         let (engine, _paths, _store) = s7d_engine(dir.path()).await;
-        let base = engine.registry().host_watchers();
+        // The push task sets its flag only after subscribing. Let it own that flag.
+        let ready = tokio::time::timeout(bastion_core::limits::APNS_TIMEOUT, async {
+            while !engine.inner.push_watches_host.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(ready.is_ok(), "the push task did not subscribe in time");
+        assert_eq!(engine.registry().host_watchers(), 1, "only push is subscribed");
+        let base = 0;
         assert_eq!(engine.host_clients(), base);
         let first = engine.registry().subscribe_host();
         assert_eq!(engine.host_clients(), base + 1, "a client");
-        engine.inner.push_watches_host.store(true, Ordering::SeqCst);
+        drop(first);
         assert_eq!(engine.host_clients(), base, "that one is the task of push");
         let client = engine.registry().subscribe_host();
         assert_eq!(engine.host_clients(), base + 1, "and one client");
-        drop((first, client));
-        engine.inner.push_watches_host.store(false, Ordering::SeqCst);
+        drop(client);
+        assert_eq!(engine.host_clients(), base, "the last client left");
     }
 
     /// The doc of `push_command`: after a task of push panicked while it held

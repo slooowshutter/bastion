@@ -26,6 +26,7 @@ struct PhoneWorkspaceMenu: Equatable, Sendable {
     let canShip: Bool
     let pull: UInt32?
     let changes: String
+    let stageAction: PhoneDrawerStageAction?
 
     @MainActor
     init(_ workspace: BNWorkspace, on host: PhoneHost, terminal: TerminalRecord?, progress: BNWorkspaceProgress?) {
@@ -38,6 +39,7 @@ struct PhoneWorkspaceMenu: Equatable, Sendable {
         if let progress, progress.hasLinesAdded { counts.append("+\(progress.linesAdded)") }
         if let progress, progress.hasLinesRemoved { counts.append("−\(progress.linesRemoved)") }
         changes = counts.joined(separator: " ")
+        stageAction = canShip ? PhoneDrawerStageAction(workspace, on: host, progress: progress, number: pull, changes: changes) : nil
     }
 
     func shipTitle(_ stage: BNWorkspaceStage?) -> String {
@@ -51,6 +53,12 @@ struct PhoneWorkspaceMenu: Equatable, Sendable {
 
     @MainActor @ViewBuilder
     func buttons(for row: PhoneDrawerRow, pinned: Bool, perform: @escaping @MainActor (Action) -> Void) -> some View {
+        if let action = row.stageAction {
+            Button { perform(.ship) } label: {
+                Label(shipTitle(action.stage), systemImage: PhoneStageChip.symbol(action.stage))
+            }
+            .accessibilityIdentifier("drawer.workspace.ship")
+        }
         Button { perform(.pin(!pinned)) } label: {
             Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
         }
@@ -64,9 +72,9 @@ struct PhoneWorkspaceMenu: Equatable, Sendable {
         }
         .disabled(terminalID == nil)
         .accessibilityIdentifier("drawer.workspace.terminal")
-        if canShip {
+        if canShip && row.stageAction == nil {
             Button { perform(.ship) } label: {
-                Label(shipTitle(row.stage), systemImage: "arrow.triangle.pull")
+                Label(row.stage == .merged ? shipTitle(row.stage) : "Pull request", systemImage: "arrow.triangle.pull")
             }
             .accessibilityIdentifier("drawer.workspace.ship")
         }
@@ -106,6 +114,14 @@ extension PhoneDrawerRow {
             progress?.workspaceID == nil || progress?.workspaceID == workspace.id,
             progress?.stage == stage, progress.flatMap(PhoneShip.reference(in:)) == menu.pull
         else { return nil }
+        if let stageAction {
+            guard let space = host.work.workspaces.first(where: { $0.workspaceID == workspace.id }),
+                  PhoneWorkspaceMenu(space, on: host, terminal: nil, progress: progress).stageAction == stageAction,
+                  !host.work.chats.contains(where: {
+                      $0.workspaceID == workspace.id && ($0.pendingApprovals > 0 || ($0.state != .idle && $0.state != .exited))
+                  })
+            else { return nil }
+        }
         return .ship(key)
     }
 }
@@ -122,13 +138,17 @@ struct PhoneWorkspacePreview: View {
         let summary = ["\(count) \(count == 1 ? "chat" : "chats")", changes, pull].filter { !$0.isEmpty }.joined(separator: " · ")
         VStack(alignment: .leading, spacing: PhoneTheme.Drawer.placeGap) {
             HStack {
-                PhoneProjectBadge(projectID: row.projectID, size: PhoneTheme.Drawer.project, state: space.state)
+                PhoneProjectBadge(face: row.face, size: PhoneTheme.Drawer.project, state: space.state)
                 VStack(alignment: .leading) {
                     Text(verbatim: space.name).phoneFont(PhoneTheme.Drawer.nameSize, .semibold)
                     if !space.branch.isEmpty {
                         Text(verbatim: space.branch).phoneFont(PhoneTheme.Drawer.detailSize).foregroundStyle(PhoneTheme.Color.soft)
                     }
                 }
+            }
+            if row.fromSyncedHost, row.menu?.canShip == true,
+               let progress = PhoneCompactProgress(row.stage, number: row.menu?.pull) {
+                PhoneCompactTrack(progress: progress)
             }
             Text(verbatim: space.detail).phoneFont(PhoneTheme.Drawer.detailSize)
             Text(verbatim: machine).phoneFont(PhoneTheme.Drawer.detailSize, .medium)

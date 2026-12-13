@@ -69,6 +69,8 @@ public final class ReviewController {
     /// card A28c's action button). It answers when the prompt was sent or
     /// refused.
     var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) async -> Void = { _, _ in }
+    weak var reviewChat: ChatController?
+    var openReviewChat: @MainActor (String, String) -> Void = { _, _ in }
     /// Card A28c. "Archive" of the action button: the archive sheet of the
     /// selected workspace, as the menu "Archive Workspace…" opens it.
     var archiveWorkspace: @MainActor () -> Void = {}
@@ -119,6 +121,17 @@ public final class ReviewController {
     final class EditorSession {
         var path: String
         var model = EditorModel()
+        var fileSource: EditorFileSource?
+        var binaryBytes: UInt64?
+
+        func recordBinary(_ content: BNFileContent, from source: EditorFileSource?) {
+            guard content.binary, content.offset == 0, content.path.utf8.elementsEqual(path.utf8) else {
+                fileSource = nil
+                return
+            }
+            fileSource = source
+            binaryBytes = content.bytes >= UInt64(content.data.count) ? content.bytes : nil
+        }
         /// Card A945c. The reason the editor is held (its workspace moves or moved) as it was last drawn: `nil`
         /// when it is not.
         var heldBy: String?
@@ -159,9 +172,21 @@ public final class ReviewController {
     public private(set) var git: BNGitState?
     private var gitEnded = ""
 
-    public private(set) var listing: FileListing?
+    public private(set) var listing: FileListing? {
+        didSet {
+            if let key, let listing {
+                chatFileListing = ChatFileListing(key, listing: listing)
+            } else {
+                chatFileListing = nil
+            }
+        }
+    }
+    private var chatFileListing: ChatFileListing?
     private var filesError = ""
-    private var expanded: Set<String> = []
+    private(set) var expanded: Set<String> = []
+    private var sawFiles = false
+    private var drawerPlaces: [Key: (expanded: Set<String>, sawFiles: Bool, selected: String?)] = [:]
+    private var history: [Key: [String]] = [:]
     private var filter = ""
     private var filesLoading = false
 
@@ -172,9 +197,17 @@ public final class ReviewController {
     public private(set) var diff: BNWorkspaceDiff?
     private var diffError = ""
     private var diffLoading = false
-    private var selectedChange: String?
+    private(set) var selectedChange: String?
     private var fileDiff: (path: String, text: String, cut: Bool)?
     private var fileDiffError = ""
+    // Files and Changes can share a refresh. A cached Files drawer from
+    // another visit does not establish the size of the selected binary.
+    private var diffPass = UUID()
+    private var filesPass: UUID?
+    private var fileDiffRequest: UUID?
+    private var editorVisit = UUID()
+    private var diffSource: EditorFileSource?
+    private var removedLinesPass: UUID?
 
     private var forwards: [Key: [UInt16: Forward]] = [:]
     /// The workspaces whose "Rebase" prompt is on its way: one at a time.
@@ -235,8 +268,10 @@ public final class ReviewController {
             if let old = key, let connection = connection(old.hostID) {
                 Task { await connection.unwatchGit(old.workspaceID) }
             }
+            if let key { drawerPlaces[key] = (expanded, sawFiles, selectedChange) }
             key = next
             generation += 1
+            editorVisit = UUID()
             watched = false
             git = nil
             gitEnded = ""
@@ -244,18 +279,30 @@ public final class ReviewController {
             filesError = ""
             filesLoading = false
             expanded = []
+            sawFiles = false
             filter = ""
             diff = nil
             diffError = ""
             diffLoading = false
+            filesPass = nil
+            fileDiffRequest = nil
             diffAsked = nil
             selectedChange = nil
             fileDiff = nil
             fileDiffError = ""
             shownDrawers = []
+            checksView?.activity.dismiss()
             filesView = nil
             changesView = nil
             if let sample, next != nil { seed(sample) }
+            if let next, let place = drawerPlaces.removeValue(forKey: next) {
+                expanded = place.expanded
+                sawFiles = place.sawFiles
+                if let path = place.selected, diff?.files.contains(where: { $0.path == path }) != false {
+                    selectedChange = path
+                    fileDiff = sample?.fileDiffs[path].map { (path, $0, false) }
+                }
+            }
         }
         // The connection of a host can come after its workspace is selected.
         // A stream that the host ended is not asked again here: only at a
@@ -274,10 +321,13 @@ public final class ReviewController {
     /// `follow` reads it again. For a window that gets another source (the
     /// fixture window that a test joins to a host).
     public func forget() {
+        checksView?.activity.dismiss()
         if let old = key, let connection = connection(old.hostID) {
             Task { await connection.unwatchGit(old.workspaceID) }
         }
         key = nil
+        drawerPlaces.removeAll()
+        history.removeAll()
     }
     private var sampleOpenFile: String?
 
@@ -285,6 +335,7 @@ public final class ReviewController {
         git = sample.git
         listing = sample.listing
         expanded = sample.expanded
+        sawFiles = true
         diff = sample.diff
         selectedChange = sample.selectedChange ?? sample.diff.files.first?.path
         sampleOpenFile = sample.openFile
@@ -315,6 +366,8 @@ public final class ReviewController {
     /// went out while the host was away).
     public func reconnected(_ hostID: String) {
         guard key?.hostID == hostID else { return }
+        editorVisit = UUID()
+        if let shownEditor, shownEditor.fileSource != nil { show(shownEditor) }
         if gitEnded.isEmpty == false {
             gitEnded = ""
             watched = false
@@ -343,8 +396,8 @@ public final class ReviewController {
     /// header always, the diff of the selected file with the Changes drawer).
     public func refresh() {
         guard key != nil else { return }
-        if shownDrawers.contains(.files) { loadFiles() }
         loadDiff()
+        if shownDrawers.contains(.files) { loadFiles() }
     }
 
     // MARK: - The shell
@@ -400,8 +453,12 @@ public final class ReviewController {
     /// for a GitHub origin with a login, on a connected host, else every
     /// step could only fail. `nil`: no button.
     private func nextAction(_ selection: WorkSelection) -> WorkspaceAction? {
-        guard let git, hasGitHubLogin(selection), isReady(selection.hostID) else { return nil }
+        guard let git, canReview(selection) else { return nil }
         return WorkspaceAction.next(git)
+    }
+
+    func canReview(_ selection: WorkSelection) -> Bool {
+        isReady(selection.hostID) && hasGitHubLogin(selection)
     }
 
     /// The base branch of the project as the prompts name it: "main" when
@@ -422,7 +479,7 @@ public final class ReviewController {
 
     /// The three forms of a GitHub origin (CONTRACTS-6.md 5.1).
     static func isGitHub(_ origin: String) -> Bool {
-        ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].contains { origin.hasPrefix($0) }
+        GitHubOrigin.matches(origin)
     }
 
     private func behindModel(_ selection: WorkSelection) -> BehindModel {
@@ -472,6 +529,11 @@ public final class ReviewController {
 
     // MARK: - The drawers
 
+    func activityTarget(_ view: ReviewActivityView) -> ReviewActivityTarget? {
+        guard checksView?.activity === view, gitEnded.isEmpty, shell.shownDrawers.contains(.checks) else { return nil }
+        return ReviewActivityTarget.current(self)
+    }
+
     /// The body of each drawer that the window shows (card A908: design 15
     /// shows one at most, the dock each tab in front).
     private func renderDrawer() {
@@ -481,6 +543,7 @@ public final class ReviewController {
         // A drawer that went lets go of its body first: in design 15 the
         // next drawer takes the same place.
         for drawer in before where !drawers.contains(drawer) {
+            if drawer == .checks { checksView?.activity.dismiss() }
             shell.setDrawerBody(nil, of: drawer)
         }
         for drawer in drawers {
@@ -491,6 +554,7 @@ public final class ReviewController {
     /// The body of one drawer that shows. `opened`: it did not show at the
     /// last render.
     private func renderDrawer(_ drawer: DrawerKind, opened: Bool) {
+        if drawer == .checks { checksView?.activity.refresh(self) }
         if drawer == .tools {
             renderTools(opened: opened)
             return
@@ -576,7 +640,9 @@ public final class ReviewController {
             }
             let model = changesModel()
             if let changesView {
-                if changesView.model != model { changesView.model = model }
+                if changesView.model != model || changesView.model.selectedPath?.utf8.elementsEqual((model.selectedPath ?? "").utf8) == false {
+                    changesView.model = model
+                }
             } else {
                 let view = ChangesDrawerView(model: model)
                 view.onAction = { [weak self] action in self?.send(action) }
@@ -626,6 +692,7 @@ public final class ReviewController {
                 let view = ChecksDrawerView(model: model)
                 view.onAction = { [weak self] action in self?.send(action) }
                 checksView = view
+                view.activity.refresh(self)
             }
             shell.setDrawerBody(checksView, of: .checks)
         case .terminal, .tools:
@@ -715,6 +782,7 @@ public final class ReviewController {
         var model = FilesDrawerModel.make(
             items: listing.items, expanded: expanded, filter: filter, selectedPath: shownEditor?.path ?? sampleOpenFile, cut: listing.cut,
             skippedNames: listing.skippedNames)
+        model.organizeWorkspaceTree(filter: filter)
         if !filesError.isEmpty {
             // The list is the last one that was read.
             model.note = ["The list could not be read again: \(filesError)", model.note].filter { !$0.isEmpty }.joined(separator: " ")
@@ -738,14 +806,24 @@ public final class ReviewController {
         }
         if !diffError.isEmpty { notes.append("The changes could not be read again: \(diffError)") }
         model.note = notes.joined(separator: " ")
-        guard let path = selectedChange, let file = model.files.first(where: { $0.path == path }) else { return model }
+        guard let path = selectedChange, let file = model.files.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) else { return model }
         model.selectedPath = path
-        if let fileDiff, fileDiff.path == path {
+        model.fileNote = WorkspaceDiffNote(file, completeText: nil)
+        if let fileDiff, fileDiff.path.utf8.elementsEqual(path.utf8) {
             model.hunks = UnifiedDiff.parse(fileDiff.text)
             if fileDiff.cut {
                 model.diffNote = "The diff is cut: the file changed too much."
             } else if model.hunks.isEmpty {
-                model.diffNote = file.binary ? "A binary file." : "No line of this file changed (its mode or its name did)."
+                let current = !diff.cut && !diffLoading && fileDiffRequest == nil && diffError.isEmpty && fileDiffError.isEmpty
+                    && (sample != nil || key.map { isReady($0.hostID) } == true)
+                if current { model.fileNote = WorkspaceDiffNote(file, completeText: fileDiff.text) }
+                if file.binary {
+                    let sized = current && fileDiff.text.isEmpty && !filesLoading && filesError.isEmpty
+                        && (sample != nil || filesPass == diffPass)
+                    model.diffNote = WorkspaceDiffNote.binary(file, listing: sized ? listing : nil)
+                } else if model.fileNote == nil || model.fileNote == .added {
+                    model.diffNote = "No line of this file changed (its mode or its name did)."
+                }
             }
         } else {
             model.diffNote = fileDiffError.isEmpty ? "Loading…" : "The diff was not read: \(fileDiffError)"
@@ -773,16 +851,31 @@ public final class ReviewController {
         }
         filesLoading = true
         let mine = generation
+        let pass = diffLoading ? diffPass : nil
         Task {
             let result = await Self.attempt { try await connection.listFiles(workspaceID: key.workspaceID) }
             guard mine == self.generation else { return }
             self.filesLoading = false
             switch result {
             case .success(let listing):
-                let changes = listing != self.listing || !self.filesError.isEmpty
-                self.listing = listing
+                let updatedPass = self.filesPass != pass
+                self.filesPass = pass
+                // Swift equates canonically equivalent spellings. The host can have two distinct paths.
+                let changes = listing != self.listing || !self.filesError.isEmpty ||
+                    zip(listing.items, self.listing?.items ?? []).contains { !$0.path.utf8.elementsEqual($1.path.utf8) }
                 self.filesError = ""
-                if changes { self.changed() }
+                if changes {
+                    if !self.sawFiles {
+                        if AppearanceSettings.current.layout == .notion {
+                            self.expanded.formUnion(FilesDrawerModel.changedFolders(listing.items))
+                        }
+                        self.sawFiles = true
+                    }
+                    self.listing = listing
+                    self.changed()
+                } else if updatedPass, self.shownDrawers.contains(.changes) {
+                    self.renderDrawer(.changes, opened: false)
+                }
             case .failure(let failure):
                 self.filesError = failure.message
                 self.changed()
@@ -818,6 +911,18 @@ public final class ReviewController {
 
     // MARK: - Opening a file
 
+    func chatFiles(for workspace: Key) -> ChatFileListing? {
+        guard !workspace.hostID.isEmpty, !workspace.workspaceID.isEmpty, key == workspace,
+              let ready, ready.hostID == workspace.hostID, ready.workspace.workspaceID == workspace.workspaceID,
+              chatFileListing?.workspace == workspace, filesError.isEmpty, isReady(workspace.hostID) else { return nil }
+        return chatFileListing
+    }
+
+    func openChatFile(_ file: ChatFileReference) {
+        guard let files = chatFiles(for: file.workspace), files.reference(file.path) != nil else { return }
+        openFile(file.path, line: file.line)
+    }
+
     /// Card A920, in place of design 15's peek. Opens a file in the editor,
     /// at a line when one is given: a file of Files, a line of a diff, a
     /// changed file, a link of the chat. The editor comes forward, also
@@ -825,8 +930,23 @@ public final class ReviewController {
     /// the owner is asked first; when he keeps it, that file comes forward
     /// and the line goes nowhere.
     public func openFile(_ path: String, line: Int?) {
+        openFile(path, line: line, goingBack: false)
+    }
+
+    var canGoBack: Bool {
+        guard let key, let ready, key.hostID == ready.hostID, key.workspaceID == ready.workspace.workspaceID,
+              movedReason(key) == nil, editors[key]?.model.isSaving != true else { return false }
+        return history[key]?.last != nil
+    }
+
+    func goBack() {
+        guard canGoBack, let key, let previous = history[key]?.last else { return }
+        openFile(previous, line: nil, goingBack: true)
+    }
+
+    private func openFile(_ path: String, line: Int?, goingBack: Bool) {
         // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
-        guard key != nil else { return }
+        guard let key else { return }
         let content = sample?.files[path].map { text in
             var content = BNFileContent()
             content.path = path
@@ -836,10 +956,23 @@ public final class ReviewController {
             content.text = true
             return content
         }
-        openEditor(path, content: content)
-        guard let session = shownEditor else { return }
+        openEditor(path, content: content, goingBack: goingBack)
+        guard self.key == key, let session = shownEditor else { return }
         shell.showCover()
-        if let line, session.path == path { session.view.show(line: line) }
+        guard session.path.utf8.elementsEqual(path.utf8), self.key == key, shownEditor === session else { return }
+        if let tab = session.view.superview as? EnvTab, tab.mode == .organized {
+            tab.jump(to: line)
+        } else if let line {
+            session.view.show(line: line)
+        }
+    }
+
+    /// A menu or a read can outlive the selected workspace and its file tab.
+    func showingEnv(_ tab: EnvTab) -> Bool {
+        guard let key, let ready, key.hostID == ready.hostID, key.workspaceID == ready.workspace.workspaceID,
+              let session = editors[key], session.view === tab.editor, tab.editor.superview === tab,
+              session.path.utf8.elementsEqual(tab.path.utf8) else { return false }
+        return movedReason(key) == nil
     }
 
     // MARK: - The editor
@@ -865,7 +998,8 @@ public final class ReviewController {
     /// command bar opened it. False when no file is open on the screen.
     @discardableResult
     public func focusEditor() -> Bool {
-        shownEditor?.view.takeKeyboard() ?? false
+        guard let view = shownEditor?.view, (view.superview as? EnvTab)?.mode != .organized else { return false }
+        return view.takeKeyboard()
     }
 
     /// True while the editor of the workspace on the screen has text that
@@ -875,15 +1009,70 @@ public final class ReviewController {
     /// Shows a file in the editor, in the place of the chat. With unsaved
     /// text of another file, the owner is asked first.
     public func openEditor(_ path: String, content: BNFileContent? = nil) {
+        openEditor(path, content: content, goingBack: false)
+    }
+
+    private func definition(_ name: String, from path: String, in session: EditorSession, key: Key) async -> CodeWorkspaceDefinition? {
+        let start = generation
+        let step = session.step
+        func current() -> Bool {
+            !Task.isCancelled && generation == start && self.key == key && shownEditor === session &&
+                session.step == step && session.path.utf8.elementsEqual(path.utf8) && !session.model.isSaving &&
+                session.model.conflict == nil && movedReason(key) == nil
+        }
+        guard current() else { return nil }
+        guard let files = chatFiles(for: key), files.reference(path) != nil,
+              let connection = connection(key.hostID), let epoch = await connection.chatActionGeneration
+        else { return .unavailable }
+
+        guard current(), chatFiles(for: key) === files else { return nil }
+        let answer: CodeWorkspaceDefinition
+        do {
+            let results = try await connection.searchFiles(workspaceID: key.workspaceID, query: name)
+            answer = await Task.detached(priority: .userInitiated) {
+                CodeWorkspaceDefinition.match(results, name: name, source: path)
+            }.value
+        } catch {
+            guard current(), self.connection(key.hostID) === connection else { return nil }
+            let code = (error as? CommandError)?.code ?? .unspecified
+            return .failed(code)
+        }
+        guard await connection.chatActionGeneration == epoch, current(), self.connection(key.hostID) === connection,
+              chatFiles(for: key) === files else { return nil }
+        return answer
+    }
+
+    private func openEditor(_ path: String, content: BNFileContent?, goingBack: Bool) {
         guard let key else { return }
         if let open = editors[key] {
-            if open.path == path {
+            if open.path.utf8.elementsEqual(path.utf8) {
                 changed()
                 return
             }
             if open.isDirty, !confirmDiscard(open.path) { return }
+            // A sheet may have serviced a workspace switch while asking about the old text.
+            guard key == self.key, editors[key] === open else { return }
+            if !goingBack { history[key, default: []].append(open.path) }
         }
+        if history[key]?.last?.utf8.elementsEqual(path.utf8) == true { history[key]?.removeLast() }
         let session = EditorSession(path: path)
+        session.view.onBack = { [weak self, weak session] in
+            guard let self, let session, self.key == key, self.editors[key] === session else { return }
+            self.goBack()
+        }
+        session.view.backEnabled = canGoBack
+        session.view.bindImports(files: { [weak self, weak session] in
+            guard let self, let session, self.shownEditor === session, self.key == key,
+                  self.movedReason(key) == nil, !session.model.isSaving, session.model.conflict == nil,
+                  session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true else { return nil }
+            return self.chatFiles(for: key)
+        }, search: { [weak self, weak session] name, path in
+            guard let self, let session else { return nil }
+            return await self.definition(name, from: path, in: session, key: key)
+        }, open: { [weak self, weak session] file in
+            guard let self, let session, self.shownEditor === session, file.workspace == key else { return }
+            self.openChatFile(file)
+        })
         session.view.identifier = NSUserInterfaceItemIdentifier(ReviewID.editor)
         session.view.onAction = { [weak self, weak session] action in
             guard let self, let session else { return }
@@ -896,7 +1085,8 @@ public final class ReviewController {
         editors[key] = session
         if let content {
             session.model.document = Self.document(path, content)
-            session.view.model = session.model
+            session.recordBinary(content, from: fileSource(key))
+            show(session)
         } else {
             session.view.model = session.model
             readForEditor(session, of: key, asked: true)
@@ -908,6 +1098,38 @@ public final class ReviewController {
         EditorDocument.open(path: path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary, isText: content.text)
     }
 
+    private func fileSource(_ key: Key) -> EditorFileSource? {
+        guard key == self.key, let selected = ready, selected.hostID == key.hostID,
+              selected.workspace.workspaceID == key.workspaceID, isReady(key.hostID),
+              movedReason(key) == nil, let host = connection(key.hostID) else { return nil }
+        return EditorFileSource(visit: editorVisit, connection: ObjectIdentifier(host), branch: Data(selected.workspace.branch.utf8))
+    }
+
+    private func fileState(_ session: EditorSession, of key: Key) -> EditorFileState? {
+        guard let source = session.fileSource, source == fileSource(key), !session.model.deleted,
+              !session.model.diskChanged, session.model.conflict == nil, !session.model.isSaving else { return nil }
+        if let document = session.model.document {
+            guard document.readOnly == .binary, session.model.error.isEmpty else { return nil }
+            return .binary(session.binaryBytes)
+        }
+        // Only a first NOT_FOUND records a source without a document.
+        guard !session.model.error.isEmpty, let selection = ready, isGit(selection), gitEnded.isEmpty,
+              git?.branch.utf8.elementsEqual(source.branch) != false, source == diffSource,
+              !diffLoading, diffError.isEmpty, let diff, !diff.cut,
+              !diff.skipped.contains(where: { $0.path.utf8.elementsEqual(session.path.utf8) }) else { return nil }
+        let matches = diff.files.filter { $0.path.utf8.elementsEqual(session.path.utf8) }
+        guard matches.count == 1, matches.first?.status == .deleted else { return nil }
+        let lines = removedLinesPass == diffPass && fileDiffRequest == nil && fileDiffError.isEmpty
+            && selectedChange?.utf8.elementsEqual(session.path.utf8) == true
+            && fileDiff?.path.utf8.elementsEqual(session.path.utf8) == true
+        return .deleted(path: session.path, removedLines: lines)
+    }
+
+    private func updateMissingFile() {
+        guard let session = shownEditor, session.fileSource != nil, session.model.document == nil else { return }
+        show(session)
+    }
+
     /// Draws the model of `session` in its view. Card A945c: while its workspace moves or moved, the reason is
     /// worked out here and drawn in the notice line (never kept in the model, so it goes with the move), the
     /// text cannot change but can be selected and copied, and each button that would send is off.
@@ -915,11 +1137,16 @@ public final class ReviewController {
         let key = editors.first { $0.value === session }?.key
         let reason = key.flatMap(movedReason)
         var shown = session.model
+        shown.fileState = key.flatMap { fileState(session, of: $0) }
         if let reason { shown.error = "\(reason). This copy is read-only: nothing is saved here, and your text stays to copy." }
         let released = session.heldBy != nil && reason == nil
         session.heldBy = reason
         // Released: drawn again in full, so the editor shows its own buttons again.
-        if released || session.view.model != shown { session.view.model = shown }
+        if released || session.view.model != shown {
+            session.view.model = shown
+            // A completed read can leave the code frame unchanged.
+            (session.view.superview as? EnvTab)?.needsLayout = true
+        }
         hold(session, reason: reason)
     }
 
@@ -947,6 +1174,11 @@ public final class ReviewController {
     /// or a save overtook changes nothing: it may be older than the file.
     @discardableResult
     private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) -> Task<Void, Never>? {
+        if session.fileSource != nil {
+            session.fileSource = nil
+            show(session)
+        }
+        let source = fileSource(key)
         guard let connection = connection(key.hostID) else {
             session.model.error = "The file was not read: no connection to this host"
             show(session)
@@ -966,6 +1198,7 @@ public final class ReviewController {
                     if content.revision != session.model.document?.revision { session.model.diskChanged = true }
                 } else {
                     session.model.document = Self.document(path, content)
+                    session.recordBinary(content, from: source)
                     session.model.diskChanged = false
                     session.model.deleted = false
                     session.model.conflict = nil
@@ -977,6 +1210,7 @@ public final class ReviewController {
                     session.model.deleted = true
                     session.model.conflict = nil
                 } else if asked || session.model.document == nil {
+                    if failure.code == .notFound { session.fileSource = source }
                     session.model.error = "The file was not read: \(failure.message)"
                 }
             }
@@ -1101,7 +1335,10 @@ public final class ReviewController {
 
     private func renderEditor() {
         // Card A945c: the hold of a move comes and goes with the state of the workspace.
-        if let shownEditor { show(shownEditor) }
+        if let shownEditor {
+            shownEditor.view.backEnabled = canGoBack
+            show(shownEditor)
+        }
         shell.setCover(shownEditor?.view, path: shownEditor?.path)
     }
 
@@ -1155,6 +1392,7 @@ public final class ReviewController {
             session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
             let path = session.path
+            let source = fileSource(key)
             session.isPolling = true
             Task {
                 defer { session.isPolling = false }
@@ -1162,6 +1400,10 @@ public final class ReviewController {
                 guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
                 switch result {
                 case .success(let now):
+                    if document.readOnly == .binary, let source, source == self.fileSource(key), now.revision == document.revision {
+                        session.recordBinary(now, from: source)
+                        self.show(session)
+                    }
                     guard now.revision != document.revision else { return }
                     if session.isDirty {
                         session.model.diskChanged = true
@@ -1171,6 +1413,10 @@ public final class ReviewController {
                     }
                 case .failure(let failure):
                     // Deleted on disk: said, with "Save as new file" and "Close".
+                    if document.readOnly == .binary, session.fileSource == source {
+                        session.fileSource = nil
+                        self.show(session)
+                    }
                     guard failure.code == .notFound else { return }
                     session.model.deleted = true
                     self.show(session)
@@ -1236,22 +1482,32 @@ public final class ReviewController {
         guard let key, sample == nil, !diffLoading, let selection = ready, isGit(selection) else { return }
         guard let connection = connection(key.hostID) else {
             diffError = "no connection to this host"
+            updateMissingFile()
             return
         }
+        let source = fileSource(key)
         diffLoading = true
+        diffPass = UUID()
+        updateMissingFile()
         if diff == nil { diffAsked = now() }
         let mine = generation
         Task {
             let result = await Self.attempt { try await connection.diffWorkspace(workspaceID: key.workspaceID) }
             guard mine == self.generation else { return }
             self.diffLoading = false
+            self.diffSource = nil
             switch result {
             case .success(let diff):
+                self.diffSource = source
+                let previous = self.diff?.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
+                let selected = diff.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 self.diff = diff
                 self.diffError = ""
-                if !diff.files.contains(where: { $0.path == self.selectedChange }) {
-                    self.selectedChange = diff.files.first?.path
+                if selected == nil || selected != previous {
+                    self.selectedChange = selected?.path ?? diff.files.first?.path
                     self.fileDiff = nil
+                    self.fileDiffError = ""
+                    self.fileDiffRequest = nil
                 }
                 if self.shownDrawers.contains(.changes) { self.loadFileDiff() }
             case .failure(let failure):
@@ -1262,30 +1518,42 @@ public final class ReviewController {
     }
 
     private func loadFileDiff() {
-        guard let key, sample == nil, let path = selectedChange, let file = diff?.files.first(where: { $0.path == path }) else { return }
+        removedLinesPass = nil
+        updateMissingFile()
+        let pass = diffLoading ? nil : diffPass
+        guard let key, sample == nil, let path = selectedChange,
+              let file = diff?.files.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) else { return }
         guard let connection = connection(key.hostID) else {
             fileDiffError = "no connection to this host"
             return
         }
         let mine = generation
+        let request = UUID()
+        fileDiffRequest = request
         Task {
             let result = await Self.attempt { try await connection.diffFile(workspaceID: key.workspaceID, path: path, oldPath: file.oldPath) }
-            guard mine == self.generation, self.selectedChange == path else { return }
+            guard mine == self.generation, self.fileDiffRequest == request, self.selectedChange?.utf8.elementsEqual(path.utf8) == true else { return }
+            self.fileDiffRequest = nil
             switch result {
-            case .success(let answer):
+            case .success(let answer) where answer.path.utf8.elementsEqual(path.utf8):
                 self.fileDiff = (path, answer.text, answer.cut)
+                if pass == self.diffPass, EditorFileState.completeDeletion(file, answer) { self.removedLinesPass = pass }
                 self.fileDiffError = ""
+            case .success:
+                self.fileDiff = nil
+                self.fileDiffError = "the host answered for another file"
             case .failure(let failure):
                 self.fileDiffError = failure.message
             }
             self.renderDrawer()
+            self.updateMissingFile()
         }
     }
 
     func send(_ action: ChangesDrawerAction) {
         switch action {
         case .select(let path):
-            guard path != selectedChange else { return }
+            guard selectedChange?.utf8.elementsEqual(path.utf8) != true else { return }
             selectedChange = path
             fileDiffError = ""
             if let text = sample?.fileDiffs[path] {
@@ -1444,6 +1712,7 @@ public final class ReviewController {
 
     /// Closes every forward: the app quits.
     public func stop() async {
+        checksView?.activity.dismiss()
         pollTask?.cancel()
         pollTask = nil
         forwards = [:]

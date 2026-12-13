@@ -152,6 +152,7 @@ struct NeedsYouAsk: Identifiable, Equatable, Sendable {
     /// How long it has waited: "now", "12m", "2h".
     var age: String
     var machine: PhoneMachine
+    var stoppedAtLimit: BNChat?
 
     var id: String { recordID + "/" + chatID }
 }
@@ -263,6 +264,7 @@ struct NeedsYouValues: Equatable, Sendable {
     var tests: [NeedsYouTest] = []
     var setups: [NeedsYouSetup] = []
     var merges: [NeedsYouMerge] = []
+    var projects: [PhoneGitKey: PhoneProject] = [:]
 
     /// The red count of the tab: Chief's items (CONTRACTS-30.md 10.4 rule
     /// 1) and the items that stop an agent.
@@ -306,12 +308,19 @@ struct NeedsYouValues: Equatable, Sendable {
         var asks: [(since: UInt64, ask: NeedsYouAsk)] = []
         var tests: [(created: UInt64, place: Int, test: NeedsYouTest)] = []
         var setups: [(created: UInt64, setup: NeedsYouSetup)] = []
+        var assignments: [PhoneGitKey: PhoneProject] = [:]
         for host in hosts {
             let machine = PhoneRoot.machine(of: host.record)
-            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0) }, uniquingKeysWith: { first, _ in first })
             for space in host.work.workspaces where PhoneRoot.isListed(space) {
                 let name = space.label
-                let project = projects[space.projectID] ?? ""
+                let project = projects[space.projectID]?.name ?? ""
+                if !host.id.isEmpty, !space.workspaceID.isEmpty, !space.projectID.isEmpty, !project.isEmpty {
+                    assignments[PhoneGitKey(recordID: host.id, workspaceID: space.workspaceID)] =
+                        PhoneProject(
+                            recordID: host.id, projectID: space.projectID, name: project, machine: machine,
+                            face: ProjectFace.of(projects[space.projectID]))
+                }
                 if WorkspaceList.status(space.state) == .failed {
                     let step = WorkspaceList.stepText(space.step)
                     let cause = space.error.message.isEmpty ? step : step + ": " + space.error.message
@@ -325,7 +334,8 @@ struct NeedsYouValues: Equatable, Sendable {
                         let ask = NeedsYouAsk(
                             recordID: host.id, workspaceID: space.workspaceID, chatID: chat.chatID, workspace: name,
                             chat: chat.title == name ? "" : chat.title, line: line(of: chat, tool: facts[chat.chatID]?.approvalTool ?? ""),
-                            age: age(since: chat.activeMs), machine: machine)
+                            age: age(since: chat.activeMs), machine: machine,
+                            stoppedAtLimit: chat.state == .limitWait && chat.pendingApprovals == 0 ? chat : nil)
                         asks.append((chat.activeMs, ask))
                     }
                 }
@@ -352,7 +362,7 @@ struct NeedsYouValues: Equatable, Sendable {
         return NeedsYouValues(
             host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
             hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
-            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup), merges: merges)
+            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup), merges: merges, projects: assignments)
     }
 
     /// The agent of `chat` waits on the owner: the "needs you" of its dot
@@ -503,10 +513,50 @@ private enum NeedsYouNoting: Identifiable {
     }
 }
 
+struct NeedsYouResponse: View {
+    @Binding var response: String?
+
+    var body: some View {
+        if let response {
+            Button { self.response = nil } label: {
+                HStack(spacing: N.buttonGap) {
+                    Text(verbatim: response).phoneFont(N.stepSize).foregroundStyle(C.text)
+                    Spacer(minLength: 0)
+                    Image(systemName: "xmark").foregroundStyle(C.soft)
+                }
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .background(C.surface)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Dismiss")
+            .accessibilityIdentifier("needsYou.response")
+        }
+    }
+}
+
+struct NeedsYouChatActions: View {
+    let ask: NeedsYouAsk
+    let source: LocalNotifier?
+    let open: @MainActor () -> Void
+    let report: @MainActor (String) -> Void
+    var review: NeedsYouSteps.Review?
+
+    var body: some View {
+        if let chat = ask.stoppedAtLimit {
+            NeedsYouLimitCard(ask: ask, chat: chat, model: source?.model, open: open, report: report)
+        } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model) {
+            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review)
+                .id(target)
+        }
+    }
+}
+
 struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
     var approvalSource: LocalNotifier?
+    var review: NeedsYouSteps.Review?
 
     @Environment(\.scenePhase) private var phase
     @State private var response: String?
@@ -520,27 +570,26 @@ struct NeedsYouScreen: View {
 
     var body: some View {
         let matches = filter.apply(to: values)
+        let source = phase == .active && noting == nil ? approvalSource : nil
+        let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
             NeedsYouHead(values: values)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
-            if let response {
-                Button { self.response = nil } label: {
-                    HStack(spacing: N.buttonGap) {
-                        Text(verbatim: response).phoneFont(N.stepSize).foregroundStyle(C.text)
-                        Spacer(minLength: 0)
-                        Image(systemName: "xmark").foregroundStyle(C.soft)
-                    }
-                    .padding(.horizontal, PhoneTheme.Metric.side)
-                    .frame(minHeight: PhoneTheme.Metric.tap)
-                    .background(C.surface)
-                }
-                .buttonStyle(PhonePlainStyle())
-                .accessibilityHint("Dismiss")
-                .accessibilityIdentifier("needsYou.response")
-            }
+            NeedsYouResponse(response: $response)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if values.isEmpty {
+                    if let stopped, stopped.matches(filter), let source, let review {
+                        VStack(alignment: .leading, spacing: N.buttonGap) {
+                            Text(verbatim: stopped.context)
+                                .phoneFont(N.stepSize, .medium)
+                                .foregroundStyle(C.text)
+                            NeedsYouStepsView(run: stopped) {
+                                guard phase == .active, noting == nil, stopped.matches(filter) else { return }
+                                stopped.open(in: source.model, review: review)
+                            }
+                        }
+                        .padding(PhoneTheme.Metric.side)
+                    } else if values.isEmpty {
                         NothingWaits()
                     } else if matches.visible.isEmpty {
                         Text("No items match these filters.")
@@ -614,11 +663,9 @@ struct NeedsYouScreen: View {
                     .accessibilityLabel(NeedsYouAskRow.spoken(ask, manyMachines: values.manyMachines))
                     .accessibilityHint("Opens the chat")
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
-                    if phase == .active, noting == nil, let source = approvalSource,
-                        let target = NeedsYouCommandTarget.current(ask, model: source.model) {
-                        NeedsYouCommandCard(source: source, ask: ask, target: target) { response = $0 }
-                            .id(target)
-                    }
+                    NeedsYouChatActions(
+                        ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
+                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review)
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }
@@ -627,8 +674,11 @@ struct NeedsYouScreen: View {
             WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0])
             VStack(spacing: N.cardGap) {
                 ForEach(values.tests) { test in
-                    TestCard(test: test, manyMachines: values.manyMachines, answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) })
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                    TestCard(
+                        test: test, project: values.projects[PhoneGitKey(recordID: test.recordID, workspaceID: test.workspaceID)],
+                        openWorkspace: opener(test), answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
         }
@@ -656,6 +706,16 @@ struct NeedsYouScreen: View {
 }
 
 extension NeedsYouScreen {
+    fileprivate func opener(_ test: NeedsYouTest) -> (@MainActor () -> Void)? {
+        guard phase == .active, noting == nil, let model = approvalSource?.model,
+            let open = actions.openWorkspace, let target = NeedsYouTestDestination.current(test, model: model)
+        else { return nil }
+        return {
+            guard NeedsYouTestDestination.current(test, model: model) == target else { return }
+            open(test.recordID, test.workspaceID)
+        }
+    }
+
     /// Card A3012. Opens the workspace that `item` names, when the root can.
     fileprivate func opener(_ item: NeedsYouChief) -> (@MainActor () -> Void)? {
         guard let open = actions.openWorkspace else { return nil }
@@ -848,7 +908,8 @@ private struct SetupRow: View {
 
 private struct TestCard: View {
     var test: NeedsYouTest
-    var manyMachines: Bool
+    var project: PhoneProject?
+    var openWorkspace: (@MainActor () -> Void)?
     var answer: @MainActor (BNTestAnswer) -> Void
     var note: @MainActor () -> Void
 
@@ -862,9 +923,11 @@ private struct TestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: W.detailGap) {
-                metaLine([test.workspace, test.project, manyMachines ? test.machine.name : ""])
+                NeedsYouProjectHeader(test: test, project: project, openWorkspace: openWorkspace)
+                    .accessibilityIdentifier(ids + ".workspace")
                 Spacer(minLength: 0)
                 LaterButton(sending: test.sending == .later, off: sending) { answer(.later) }
+                    .fixedSize()
                     .accessibilityIdentifier(ids + ".later")
             }
             opener
@@ -1438,6 +1501,10 @@ enum NeedsYouFixture {
         progress.tests = tests
         progress.idleSinceMs = idleSinceMs
         progress.updatedMs = updatedMs
+        if workspaceID == FixtureChanges.id {
+            progress.linesAdded = UInt32(FixtureChanges.summary.added)
+            progress.linesRemoved = UInt32(FixtureChanges.summary.removed)
+        }
         return progress
     }
 

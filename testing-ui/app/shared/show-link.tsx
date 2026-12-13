@@ -9,7 +9,7 @@
 //   /?show=data:postgres                         a page of the Data tab
 //   /?show=project:environment                   a tab inside the Settings tab of the dock (the project's settings)
 //   /?show=project:project.check                 the Settings tab of the dock, that setting's row lit up
-//   /?show=chat:chat-artifact                    the chat in front, its block with that data-demo lit up
+//   /?show=chat:chat-artifact                    the chat that has that block (its tab comes forward), the block lit up
 //   /?show=sidebar:group-ui                      the Sidebar (layout notion), its block with that data-demo lit up
 //   /?show=artifact:model-race                   that artifact open in its viewer, from the chat in front or Dashboard, Artifacts
 //   /?show=feed:feed-header                      the Feed tab of the workspace, its block with that data-demo lit up
@@ -22,7 +22,7 @@ import { openSettings } from "../variants/v11-palette";
 import { sections, settingById } from "../variants/v11-settings";
 import { isProjectTab, projectTabOf, setProjectTab } from "../variants/v11-project-settings";
 
-type Dock = { openDashboard: (page?: DashboardPageId) => void; openData: (page: string) => void; openProjectSettings: () => void; openFeed: () => void };
+type Dock = { api: { panels: { id: string; api: { setActive: () => void } }[] }; openDashboard: (page?: DashboardPageId) => void; openData: (page: string) => void; openProjectSettings: () => void; openFeed: () => void };
 
 /** Waits a frame at a time, up to 8 seconds, for something to exist. */
 async function until<T>(find: () => T | null | undefined, ms = 8000): Promise<T | null> {
@@ -31,6 +31,18 @@ async function until<T>(find: () => T | null | undefined, ms = 8000): Promise<T 
         const found = find();
         if (found) return found;
         await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    return null;
+}
+
+/** Finds a block in a chat: the chat in front first, then each chat tab of the dock brought forward in turn. */
+async function inChats<T>(dock: Dock, find: () => T | null): Promise<T | null> {
+    const found = await until(find, 1200);
+    if (found) return found;
+    for (const panel of dock.api.panels.filter((item) => item.id.startsWith("chat:"))) {
+        panel.api.setActive();
+        const there = await until(find, 1200);
+        if (there) return there;
     }
     return null;
 }
@@ -102,7 +114,7 @@ export async function show(link: string) {
     if (place === "artifact") {
         const find = () => document.querySelector<HTMLButtonElement>(`[data-artifact="${CSS.escape(rest)}"] button[aria-label^="Open"]`);
         // In the chat in front, or else on Dashboard, Artifacts, where every saved one is.
-        if (!(await until(find, 1500))) dock.openDashboard("artifacts");
+        if (!(await inChats(dock, find))) dock.openDashboard("artifacts");
         const open = await until(find);
         if (!open) throw new Error(`no artifact "${rest}" in the chat in front or in Dashboard, Artifacts`);
         open.scrollIntoView({ block: "center" });
@@ -118,8 +130,8 @@ export async function show(link: string) {
         return;
     }
     if (place === "chat") {
-        const target = await until(() => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(rest || "chat-artifact")}"]`));
-        if (!target) throw new Error(`no block "${rest}" in the chat in front`);
+        const target = await inChats(dock, () => document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(rest || "chat-artifact")}"]`));
+        if (!target) throw new Error(`no block "${rest}" in a chat of the workspace in front`);
         target.scrollIntoView({ block: "center", behavior: "smooth" });
         window.setTimeout(() => lightUp(target, true), 500);
         return;

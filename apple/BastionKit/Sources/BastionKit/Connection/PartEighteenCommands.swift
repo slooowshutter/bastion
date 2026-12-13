@@ -39,6 +39,12 @@ extension Connection {
         return vault
     }
 
+    /// Changes a provider's priority list and returns the host's masked Vault.
+    public func changeVaultPool(_ change: BNChangeVaultPool) async throws -> BNVault {
+        guard case .vault(let vault) = try await result(of: .changeVaultPool(change)) else { throw Self.otherKind }
+        return vault
+    }
+
     // MARK: X (sections 3 and 4)
 
     /// The address to open in the browser, for the loopback port of the Mac

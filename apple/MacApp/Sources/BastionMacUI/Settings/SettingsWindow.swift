@@ -174,7 +174,13 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         }
 
         @objc func open(_ sender: Any?) {
-            SettingsWindowController.show(style: style)
+            let controller = SettingsWindowController.shared(style: style)
+            if let window = controller.window, window.isKeyWindow {
+                guard window.attachedSheet == nil, NSApp?.modalWindow == nil else { return }
+                window.performClose(sender)
+            } else {
+                SettingsWindowController.show(style: style)
+            }
         }
     }
 }

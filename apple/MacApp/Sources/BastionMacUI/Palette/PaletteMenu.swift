@@ -17,7 +17,9 @@ public enum PaletteMenu {
         line.keyEquivalentModifierMask = .control
         let symbol = NSMenuItem(title: "Go to Symbol in File…", action: #selector(Opener.goToSymbol(_:)), keyEquivalent: "o")
         symbol.keyEquivalentModifierMask = [.command, .shift]
-        for item in [file, bar, line, symbol] {
+        let back = NSMenuItem(title: "Go Back", action: #selector(Opener.goBack(_:)), keyEquivalent: "-")
+        back.keyEquivalentModifierMask = .control
+        for item in [file, bar, line, symbol, back] {
             item.target = opener
             menu.addItem(item)
         }
@@ -43,6 +45,12 @@ public enum PaletteMenu {
             return DockWindowController.inFront
         }
 
+        @objc func goBack(_ sender: Any?) {
+            guard let dockWindow, !dockWindow.root.hasSheet,
+                  !PaletteController.terminalHasKeyboard(dockWindow.window) else { return }
+            dockWindow.review?.goBack()
+        }
+
         @objc func goToFile(_ sender: Any?) { open("") }
         @objc func commandBar(_ sender: Any?) { open(">") }
         @objc func goToLine(_ sender: Any?) { open(":") }
@@ -58,6 +66,9 @@ public enum PaletteMenu {
         /// "Go to Line…" (⌃G) is off while a terminal has the keyboard: there the key is the terminal's.
         func validateMenuItem(_ item: NSMenuItem) -> Bool {
             guard let dockWindow, !dockWindow.root.hasSheet else { return false }
+            if item.action == #selector(goBack(_:)) {
+                return dockWindow.review?.canGoBack == true && !PaletteController.terminalHasKeyboard(dockWindow.window)
+            }
             if item.action == #selector(goToLine(_:)) { return !PaletteController.terminalHasKeyboard(dockWindow.window) }
             return true
         }

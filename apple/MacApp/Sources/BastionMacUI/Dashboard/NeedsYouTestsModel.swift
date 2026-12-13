@@ -42,6 +42,7 @@ struct NeedsYouWorkSource {
     var startDevServer: @MainActor (_ hostID: String, _ workspaceID: String) async -> String? = { _, _ in nil }
     /// Shows a workspace that has no chat, as a click in the list of workspaces does.
     var openWorkspace: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
+    var canReview: @MainActor (WorkSelection) -> Bool = { _ in false }
     /// Card A3003. Shows a plan of a host on the Dashboard's page "Plans" (`ChiefActions.showPlan`).
     var openPlan: @MainActor (_ hostID: String, _ planID: String) -> Void = { _, _ in }
     /// "Update…" of a machine: "Add a machine", which updates Bastion there (CONTRACTS-17.md 2.4).
@@ -88,6 +89,7 @@ extension NeedsYouWorkSource {
                 }
             },
             openWorkspace: { [weak app] hostID, workspaceID in app?.work.show(workspaceID: workspaceID, onHost: hostID) },
+            canReview: { [weak app] selection in app?.review.canReview(selection) == true },
             update: { [weak app] _ in app?.openAddMachine() },
             follow: { [weak app] changed in app?.followChanges(changed) })
     }
@@ -315,7 +317,8 @@ final class NeedsYouWork: ObservableObject {
     /// Reads the hosts: true when what the page shows changed.
     @discardableResult
     private func read() -> Bool {
-        var next = NeedsYouWorkState.make(hosts: source.hosts(), machines: source.machines(), ports: source.ports)
+        var next = NeedsYouWorkState.make(
+            hosts: source.hosts(), machines: source.machines(), ports: source.ports, canReview: source.canReview)
         answered = answered.filter { _, mark in next.progress[mark.workspace]?.updatedMs == mark.updatedMs }
         next.tests.removeAll { answered[$0.id] != nil }
         answeredChief = answeredChief.filter { key in next.chief.contains { $0.id == key } }
@@ -573,6 +576,15 @@ final class NeedsYouWork: ObservableObject {
     func openPlan(_ chief: NeedsYouChief) {
         guard !chief.item.planID.isEmpty else { return }
         source.openPlan(chief.hostID, chief.item.planID)
+    }
+
+    /// The review bar gets the live checks when the workspace opens. Only that bar can send a prompt.
+    func review(_ row: NeedsYouStageRow) {
+        guard row.review != nil else { return }
+        refresh()
+        guard state.stages.contains(where: { $0.rows.contains(row) }) else { return }
+        model?.leaveHome()
+        source.openWorkspace(row.hostID, row.workspaceID)
     }
 
     /// Opens a workspace: its first chat, as a click on its agent does; else the workspace alone.

@@ -1,0 +1,133 @@
+import BastionKit
+import Foundation
+
+enum PhoneToday {
+    struct Window: Sendable {
+        let fromMs: UInt64
+        let toMs: UInt64
+        let offsetMinutes: Int
+        let start: Date
+        let now: Date
+        let zone: TimeZone
+        let today: Set<String>
+        let yesterday: Set<String>
+
+        init?(now: Date, zone: TimeZone) {
+            guard now > .init(timeIntervalSince1970: 0), now < .distantFuture else { return nil }
+            var local = Calendar(identifier: .iso8601)
+            local.timeZone = zone
+            let start = local.startOfDay(for: now)
+            let previous = local.startOfDay(for: start.addingTimeInterval(-1))
+            var utc = Calendar(identifier: .iso8601)
+            utc.timeZone = .gmt
+            guard let midnight = utc.date(from: local.dateComponents([.year, .month, .day], from: start)),
+                let offset = Int(exactly: midnight.timeIntervalSince(start) / 60),
+                let fixed = TimeZone(secondsFromGMT: offset * 60),
+                let begin = UInt64(exactly: (previous.timeIntervalSince1970 * 1000).rounded(.down)),
+                let end = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)),
+                begin < end
+            else { return nil }
+
+            // The host applies one fixed offset. Make its day boundary fall
+            // exactly at today's local start. A 25-hour day can span two keys.
+            let format = ISO8601DateFormatter()
+            format.formatOptions = [.withFullDate]
+            format.timeZone = fixed
+            let last = Date(timeIntervalSince1970: Double(end - 1) / 1000)
+            today = last < start ? [] : [format.string(from: start), format.string(from: last)]
+            yesterday = [format.string(from: previous), format.string(from: start.addingTimeInterval(-1))]
+            guard today.isDisjoint(with: yesterday) else { return nil }
+            self.start = start
+            self.now = now
+            self.zone = zone
+            fromMs = begin
+            toMs = end
+            offsetMinutes = offset
+        }
+    }
+
+    struct Totals: Equatable, Sendable {
+        private(set) var turns: UInt64 = 0
+        private(set) var durationMs: UInt64 = 0
+        private(set) var tokens: UInt64?
+        private(set) var spend: Double?
+        private(set) var yesterday: Double?
+        private var comparable = true
+
+        private init() {}
+
+        init?(_ report: BNUsageReport, window: Window) {
+            guard !report.cut else { return nil }
+            var seen: Set<String> = []
+            for raw in report.rows {
+                guard raw.keys.count == 1, let key = raw.keys.first, seen.insert(key).inserted,
+                    window.today.contains(key) || window.yesterday.contains(key),
+                    raw.turns > 0, raw.sharedTurns <= raw.turns, raw.tsMs == 0, raw.chatID.isEmpty, raw.turnID.isEmpty,
+                    raw.calls == 0, raw.failures == 0, raw.outputBytes == 0,
+                    raw.costReportedUsd.isFinite, raw.costReportedUsd >= 0,
+                    [raw.inputNew, raw.cacheRead, raw.cacheWrite, raw.output, raw.reasoning].allSatisfy({ $0.reported > 0 || $0.value == 0 })
+                else { return nil }
+                let row = UsageRowValue(raw)
+                var part = Self()
+                // Cost is a scalar with no presence flag. Zero does not
+                // establish that an agent reported a price.
+                let cost = row.costUsd > 0 ? row.costUsd : nil
+                part.comparable = cost != nil
+                if window.today.contains(key) {
+                    part.turns = row.turns
+                    part.durationMs = row.durationMs
+                    part.spend = cost
+                    // The host already disjoins cached input and reasoning.
+                    for amount in row.buckets.compactMap({ $0 }) {
+                        guard let sum = Self.plus(part.tokens ?? 0, amount) else { return nil }
+                        part.tokens = sum
+                    }
+                } else {
+                    part.yesterday = cost
+                }
+                guard include(part) else { return nil }
+            }
+        }
+
+        static func sum(_ hosts: [Self]) -> Self? {
+            guard !hosts.isEmpty else { return nil }
+            var total = Self()
+            for host in hosts {
+                guard total.include(host) else { return nil }
+            }
+            return total
+        }
+
+        private static func plus(_ lhs: UInt64, _ rhs: UInt64) -> UInt64? {
+            let (total, overflow) = lhs.addingReportingOverflow(rhs)
+            return overflow ? nil : total
+        }
+
+        private mutating func include(_ other: Self) -> Bool {
+            guard let turns = Self.plus(turns, other.turns), let duration = Self.plus(durationMs, other.durationMs) else { return false }
+            self.turns = turns
+            durationMs = duration
+            if let value = other.tokens {
+                guard let sum = Self.plus(tokens ?? 0, value) else { return false }
+                tokens = sum
+            }
+            if let amount = other.spend { spend = (spend ?? 0) + amount }
+            if let amount = other.yesterday { yesterday = (yesterday ?? 0) + amount }
+            comparable = comparable && other.comparable
+            return spend?.isFinite != false && yesterday?.isFinite != false
+        }
+
+        var spendText: String {
+            guard let spend else { return "Not reported" }
+            let formatted = UsageBoard.costText(spend)
+            return formatted == UsageBoard.costText(0) ? "<$0.01" : formatted
+        }
+
+        var comparison: String? {
+            guard comparable, let spend, let yesterday,
+                let change = Int(exactly: ((spend / yesterday - 1) * 100).rounded())
+            else { return nil }
+            return (change > 0 ? "+" : "") + "\(change)% vs yesterday"
+        }
+    }
+}

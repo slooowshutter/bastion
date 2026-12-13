@@ -5,13 +5,15 @@ import SwiftUI
 struct PhoneDrawerSearch {
     var rows: [PhoneDrawerResult] = []
     var note: String?
+    var loadedIdeas = 0
 
     @MainActor static func find(_ query: String, in ideas: IdeasStore) -> Self {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return Self() }
         let now = Date()
         let x = ideas.x
-        let sections = IdeasScreen.sections(ideas.all, pending: Set(ideas.pending.map(\.ideaID)), now: now)
+        let all = ideas.all
+        let sections = IdeasScreen.sections(all, pending: Set(ideas.pending.map(\.ideaID)), now: now)
         let posts = x.olderHost ? [] : x.posts.map { XPostRow.of($0, folders: [], now: now) }
         let feed = IdeasScreen.feed(sections: sections, posts: posts, filter: .all, folder: nil, morePosts: x.more, query: term)
         let rows = feed.flatMap(\.items).map { PhoneDrawerResult(item: $0, owner: x.hostVersion) }
@@ -21,7 +23,7 @@ struct PhoneDrawerSearch {
         if staleIdeas || stalePosts, let text = note {
             note = "\(text) \(IdeasValues.notUpToDate)."
         }
-        return Self(rows: rows, note: note)
+        return Self(rows: rows, note: note, loadedIdeas: all.count)
     }
 }
 
@@ -75,40 +77,105 @@ struct PhoneDrawerResult: Identifiable, Equatable, Sendable {
 private typealias C = PhoneTheme.Color
 private typealias D = PhoneTheme.Drawer
 
+struct PhoneDrawerReturnMark: View {
+    var body: some View {
+        Image(systemName: "return")
+            .phoneFont(D.noteSize, .semibold)
+            .foregroundStyle(C.accent)
+            .accessibilityHidden(true)
+    }
+}
+
 struct PhoneDrawerSearchRow: View {
-    let result: PhoneDrawerResult
+    let title: String
+    let detail: String
+    let symbol: String?
+    let spoken: String
+    let id: String
+    let marked: Bool
     let open: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var size
+
+    init(recent: PhoneCommandRecent, open: @escaping @MainActor () -> Void) {
+        marked = false
+        title = recent.title
+        detail = recent.detail
+        symbol = recent.sibling ? "bubble.left" : "folder"
+        spoken = "Recent, \(recent.title), \(recent.detail)"
+        id = "commands.recent.\(recent.source.recordID).\(recent.row.workspace.id).\(recent.chat.id)"
+        self.open = open
+    }
+
+    init(action: PhoneDrawerSearchAction, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
+        title = action.title
+        detail = action.detail
+        symbol = action.symbol
+        spoken = action.spoken
+        id = "drawer.action.\(action.id.action).\(action.id.record).\(action.id.item)"
+        self.open = open
+    }
+
+    init(chat result: PhoneDrawerSearchChat, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
+        title = result.chat.title
+        detail = "\(result.row.workspace.name) · \(result.machine)"
+        symbol = "bubble.left"
+        spoken = "Chat, \(title), \(detail), \(result.chat.state.spoken)"
+        id = "drawer.result.\(result.row.recordID).\(result.row.workspace.id).\(result.chat.id)"
+        self.open = open
+    }
+
+    init(result: PhoneDrawerResult, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
+        title = result.title
+        detail = result.detail
+        symbol = if case .idea = result.item { "lightbulb" } else { nil }
+        spoken = result.spoken
+        id = "drawer.\(result.id)"
+        self.open = open
+    }
+
+    init(place: PhoneDrawerSearchPlace, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
+        title = place.title
+        detail = place.detail
+        symbol = place.symbol
+        spoken = "Place, \(title), \(detail)"
+        id = "drawer.place.\(place.id.rawValue)"
+        self.open = open
+    }
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: D.placeGap) {
                 Group {
-                    switch result.item {
-                    case .idea: Image(systemName: "lightbulb").phoneFont(D.placeIcon).foregroundStyle(C.text)
-                    case .post: XLogo().mark(C.text)
-                    }
+                    if let symbol { Image(systemName: symbol).phoneFont(D.placeIcon).foregroundStyle(C.text) }
+                    else { XLogo().mark(C.text) }
                 }
                 .frame(width: D.placeIcon, height: D.placeIcon)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: result.title)
+                    PhoneDrawerMatch(text: title)
                         .phoneFont(D.nameSize, .medium)
                         .foregroundStyle(C.text)
-                    Text(verbatim: result.detail)
+                    PhoneDrawerMatch(text: detail)
                         .phoneFont(D.detailSize)
                         .foregroundStyle(C.soft)
                 }
                 .lineLimit(size.isAccessibilitySize ? nil : 1)
                 Spacer(minLength: 0)
+                if marked { PhoneDrawerReturnMark() }
             }
             .padding(.horizontal, D.sectionSide)
             .padding(.vertical, D.workspaceVertical)
             .frame(minHeight: D.placeHeight)
+            .background(RoundedRectangle(cornerRadius: D.rowRadius).fill(marked ? C.hover : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(Text(verbatim: result.spoken))
-        .accessibilityIdentifier("drawer.\(result.id)")
+        .accessibilityLabel(Text(verbatim: spoken))
+        .accessibilityHint(marked ? "Press Return to open" : "")
+        .accessibilityIdentifier(id)
     }
 }

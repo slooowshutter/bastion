@@ -52,6 +52,7 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     public var host: HostState
     /// The `host` stream, folded by `WorkStore.reduce`.
     public var work: WorkState
+    var toolServers: [String: PhoneToolServer]?
     /// True from a (re)connection until the `resume_reset` of its `host`
     /// stream is applied (section 10, "Catching up…").
     public var catchingUp: Bool
@@ -349,6 +350,11 @@ public final class PhoneModel {
     /// on screen. Kept after `unwatchChat`, for the run, until the `host`
     /// stream of its record, current, no longer lists the chat.
     public private(set) var chatFacts: [String: PhoneChatFacts] = [:]
+    // A verified failed start can still be offered after leaving that chat for Agents.
+    private(set) var previousStarts: [PhoneChatRef: PhoneAgentRetry] = [:]
+    /// Two Macs may report the same chat ID. Only a turn seen on this record
+    /// can put a failed chat on its Dashboard.
+    private(set) var dashboardFailures: [PhoneChatRef: PhoneWorkspaceRead] = [:]
 
     /// The answers of approvals that are on their way (card A716,
     /// CONTRACTS-7.md 9.1 and 10), by chat and request. `answer` sets one at
@@ -696,6 +702,7 @@ extension PhoneModel {
     /// Ends the link of a record: its queue is finished at once, its readers
     /// end, and its connection stops.
     private func drop(_ recordID: String) {
+        dashboardFailures = dashboardFailures.filter { $0.key.recordID != recordID }
         guard let link = links.removeValue(forKey: recordID) else { return }
         link.queue.finish()
         for reader in link.readers { reader.cancel() }
@@ -983,6 +990,7 @@ extension PhoneModel {
             modelLists.markStale(host: recordID)
             modelListsAsked = modelListsAsked.filter { !$0.hasPrefix("\(recordID)/") }
             modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
+            previousStarts = previousStarts.filter { $0.key.recordID != recordID }
             modelListsConnection[recordID, default: 0] += 1
             connectionReady?(recordID)
             ideasReady?(recordID)
@@ -1034,7 +1042,10 @@ extension PhoneModel {
     private func folded(_ message: BNHostMessage, recordID: String) {
         guard let index = hosts.firstIndex(where: { $0.id == recordID }) else { return }
         var host = hosts[index]
-        if HostStore.reduce(&host.host, message) == .subscribeAgain {
+        let previousSequence = host.host.seq
+        let effect = HostStore.reduce(&host.host, message)
+        host.receiveTools(message, previousSequence: previousSequence, effect: effect)
+        if effect == .subscribeAgain {
             // The connection subscribes again by itself after a gap.
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }
@@ -1057,7 +1068,13 @@ extension PhoneModel {
             refreshChatCatchingUp()
         }
         // A reset, or an event after it: the stream of this record is current.
-        if gone { forgetGone(of: recordID, listed: host.work.chats) }
+        if gone {
+            previousStarts = previousStarts.filter { $0.key.recordID != recordID }
+            forgetGone(of: recordID, listed: host.work.chats)
+        } else if case .hostEvent(let event)? = message.body, case .chatUpserted(let record)? = event.event {
+            let ref = PhoneChatRef(recordID: recordID, chatID: record.chatID)
+            if let previous = previousStarts[ref], previous.published != record { previousStarts[ref] = nil }
+        }
         notifyChanged?()
     }
 
@@ -1085,6 +1102,14 @@ extension PhoneModel {
     /// of other records stay: their own streams say when they are gone.
     private func forgetGone(of recordID: String, listed: [BNChat]) {
         let known = Set(listed.map(\.chatID))
+        if !dashboardFailures.isEmpty {
+            dashboardFailures = dashboardFailures.filter { key, failure in
+                key.recordID != recordID || listed.contains {
+                    $0.chatID == key.chatID && $0.workspaceID == failure.workspaceID &&
+                        $0.createdMs == failure.createdMs && $0.lastSeq <= failure.lastSeq
+                }
+            }
+        }
         let gone = chatRecords.filter { $0.value == recordID && !known.contains($0.key) }.map(\.key)
         for chatID in gone {
             chatRecords[chatID] = nil
@@ -1192,6 +1217,22 @@ extension PhoneModel {
     /// more than the event itself: a text delta costs nothing that grows
     /// with the chat.
     private func chatApplied(_ chat: ChatModel, _ event: BNAgentEvent, stored: Bool) {
+        if stored, let recordID = chatRecordID {
+            let key = PhoneChatRef(recordID: recordID, chatID: chat.chatID)
+            switch event.body {
+            case .turnCompleted(let turn) where turn.status == .failed:
+                var latest = chat.state.chat
+                latest.lastSeq = chat.state.lastSeq
+                dashboardFailures[key] = PhoneWorkspaceRead(latest)
+            case .turnCompleted, .turnStarted:
+                dashboardFailures[key] = nil
+            case .sessionExited where event.seq > 0 && dashboardFailures[key]?.lastSeq == event.seq - 1:
+                var latest = chat.state.chat
+                latest.lastSeq = chat.state.lastSeq
+                dashboardFailures[key] = PhoneWorkspaceRead(latest)
+            default: break
+            }
+        }
         switch event.body {
         case .turnCompleted(let completed)? where stored:
             updateFacts(of: chat) { facts, _ in facts.lastTurnFailed = completed.status == .failed }
@@ -1323,6 +1364,7 @@ extension PhoneModel {
             modelLog.error("a chat of a record with no connection is not watched: \(recordID, privacy: .public)")
             return
         }
+        previousStarts[PhoneChatRef(recordID: recordID, chatID: chatID)] = nil
         chat = ChatModel(chatID: chatID, connection: link.connection)
         chatRecordID = recordID
         chatQueue = link.queue
@@ -1343,6 +1385,9 @@ extension PhoneModel {
     /// `chatRecordID` are nil. A chat that the notifications still watch
     /// stays subscribed (card A710).
     public func unwatchChat() {
+        if let retry = watchedRetry() {
+            previousStarts[PhoneChatRef(recordID: retry.source.recordID, chatID: retry.published.chatID)] = retry
+        }
         if let chatID = chat?.chatID, let recordID = chatRecordID,
             !notifyWatched.contains(PhoneNotifyWatch(recordID: recordID, chatID: chatID))
         {

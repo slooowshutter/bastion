@@ -414,6 +414,8 @@ pub(crate) struct State {
     starting: Option<(u64, u64)>,
     /// The number of the newest start beside the lock.
     start_tokens: u64,
+    /// Only a failure witnessed on this host can authorize a Dashboard retry.
+    start_prompt: Option<StartPrompt>,
     /// The places below the workspace folder are listed beside the lock
     /// before the head of the queue goes to the live Claude process with
     /// this number (CONTRACTS-5.md 5.10, card E66c): the listing comes back
@@ -603,8 +605,15 @@ pub(super) struct AfterTurn {
     worked: bool,
 }
 
+struct StartPrompt {
+    prompt_id: String,
+    retryable: bool,
+}
+
 struct Turn {
     turn_id: String,
+    /// The stored TurnStarted event identifies this turn on the session stream.
+    first_seq: u64,
     /// The version of the agent before the turn.
     version: String,
     interrupted: bool,
@@ -1574,8 +1583,10 @@ impl Engine {
                 }
                 Some(EventBody::ApprovalResolved(resolved)) => st.pending.retain(|pending| pending.request_id != resolved.request_id),
                 Some(EventBody::TurnStarted(_)) if st.turn.is_none() => {
+                    st.start_prompt = None;
                     st.turn = Some(Turn {
                         turn_id: event.turn_id.clone(),
+                        first_seq: event.seq,
                         version: st.agent_version.clone(),
                         interrupted: false,
                     });
@@ -1680,7 +1691,14 @@ impl Engine {
             true => notes::notice(level, text),
             false => notes::notice_action(level, text, action, subject),
         };
-        if let Err(error) = self.record(chat, st, Source::Engine, &note) {
+        let recorded = self.record(chat, st, Source::Engine, &note);
+        if level == pb::NoticeLevel::Error
+            && let Some(prompt) = &mut st.start_prompt
+        {
+            prompt.retryable =
+                recorded.is_ok() && action == "retry" && st.starting.is_none() && st.run.as_ref().is_none_or(|run| !run.ready);
+        }
+        if let Err(error) = recorded {
             tracing::error!(%error, chat = %chat.chat_id, text, "a notice could not be written");
         }
     }
@@ -1807,6 +1825,10 @@ impl Engine {
     /// below of the listing); the stop of the owner is compared once more
     /// right before the program runs.
     fn begin_start(&self, chat: &Arc<Chat>, st: &mut State) {
+        st.start_prompt = st.queue.first().map(|head| StartPrompt {
+            prompt_id: head.row.prompt_id.clone(),
+            retryable: false,
+        });
         let again = st.starting.is_some();
         st.start_tokens += 1;
         let token = st.start_tokens;
@@ -3801,6 +3823,98 @@ impl Engine {
         Ok(())
     }
 
+    /// Dashboard actions follow one observed turn or failed start. Keep the
+    /// chat locked from the comparison through the ordinary command.
+    pub(crate) async fn checked_chat_action(&self, request: pb::CheckedChatAction) -> Result<(), EngineError> {
+        use pb::checked_chat_action::Action;
+
+        let (Some(expected), Some(action)) = (request.expected, request.action) else {
+            return Err(EngineError::invalid("a Dashboard action needs the observed chat and an action"));
+        };
+        let chat_id = match &action {
+            Action::Interrupt(stop) if stop.cancel_queued => {
+                return Err(EngineError::invalid("Dashboard Stop cannot cancel queued prompts"));
+            }
+            Action::Interrupt(stop) => &stop.chat_id,
+            Action::Retry(retry) => &retry.chat_id,
+        };
+        if !is_valid_id(chat_id) || chat_id != &expected.chat_id || expected.workspace_id.is_empty() || expected.last_seq == 0 {
+            return Err(EngineError::invalid(
+                "the action must identify the observed chat, workspace and event",
+            ));
+        }
+
+        let chat = self.chat(chat_id)?;
+        let mut st = chat.state.lock().await;
+        let workspace = self.workspace(&chat.workspace_id)?;
+        crate::chief::home::refuse_own(&self.project(&workspace.project_id)?)?;
+        self.not_archived(&workspace)?;
+        if workspace.state() != pb::WorkspaceState::Ready || !st.parent_chat_id.is_empty() || !st.pending.is_empty() {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "open a primary chat in a ready workspace and resolve any pending approval",
+            ));
+        }
+        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != st.stops_seen || st.next_account.is_some() {
+            return Err(failed(ErrorCode::FailedPrecondition, "the chat is stopping or changing account"));
+        }
+
+        // The host stream omits sequence and timestamp changes alone. The
+        // session stream may already have advanced within the running turn.
+        let mut actual = st.chat();
+        if st.published.as_ref().is_some_and(|last| last.active_ms == expected.active_ms) {
+            actual.active_ms = expected.active_ms;
+        }
+        if let Action::Interrupt(_) = action {
+            let live = st.session == pb::SessionState::Running
+                && st.process.is_some()
+                && st.run.as_ref().is_some_and(|run| run.ready && run.reason.is_none())
+                && st
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| !turn.interrupted && (turn.first_seq..=actual.last_seq).contains(&expected.last_seq));
+            if !live {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "the observed turn is no longer running or was already interrupted",
+                ));
+            }
+            actual.last_seq = expected.last_seq;
+        }
+        if actual != expected {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "the chat changed since it was shown. Refresh and try again",
+            ));
+        }
+        match action {
+            Action::Interrupt(_) => self.interrupt_chat_locked(&chat, &mut st).await,
+            Action::Retry(_) => {
+                let waiting = st.start_prompt.as_ref().zip(st.queue.first()).is_some_and(|(prompt, head)| {
+                    prompt.retryable && prompt.prompt_id == head.row.prompt_id && head.row.state == pb::PromptState::Accepted
+                });
+                if !waiting
+                    || st.session != pb::SessionState::Exited
+                    || st.process.is_some()
+                    || st.run.is_some()
+                    || st.turn.is_some()
+                    || st.starting.is_some()
+                    || st.loading
+                    || st.steer_holds()
+                    || st.again.is_some()
+                    || st.limit_wait().is_some()
+                {
+                    return Err(failed(
+                        ErrorCode::FailedPrecondition,
+                        "the failed start no longer has a prompt ready to retry",
+                    ));
+                }
+                self.retry_chat_locked(&chat, &mut st).await;
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) async fn interrupt_chat(&self, interrupt: pb::InterruptChat) -> Result<(), EngineError> {
         let chat = self.chat(&interrupt.chat_id)?;
         let mut st = chat.state.lock().await;
@@ -3821,11 +3935,15 @@ impl Engine {
             st.again_id = None;
             self.start_without_prompt(&chat, &mut st);
         }
+        self.interrupt_chat_locked(&chat, &mut st).await
+    }
+
+    async fn interrupt_chat_locked(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
         let open = st.turn.as_ref().filter(|turn| !turn.interrupted).map(|turn| turn.turn_id.clone());
         if let Some(turn_id) = open
             && st.process.is_some()
         {
-            self.interrupt_line(&chat, &mut st).await?;
+            self.interrupt_line(chat, st).await?;
             if let Some(turn) = st.turn.as_mut() {
                 turn.interrupted = true;
             }
@@ -3833,7 +3951,7 @@ impl Engine {
         }
         // Every call of the chat that waits ends (CONTRACTS-4.md 5.3).
         self.inner.hub_calls.end_chat(&chat.chat_id);
-        self.publish_chat(&mut st);
+        self.publish_chat(st);
         Ok(())
     }
 
@@ -4021,6 +4139,7 @@ impl Engine {
     /// the second, or a start that begins between them would hold after the
     /// second one returned (E61 second check, item 4).
     fn owner_stop(&self, chat: &Chat, st: &mut State, stop: u64) -> Option<AgentProcess> {
+        st.start_prompt = None;
         st.stops_seen = st.stops_seen.max(stop);
         // CONTRACTS-12.md 2.2: the step that ran is `FAILED`, and the start
         // is done.
@@ -4053,6 +4172,11 @@ impl Engine {
         let chat = self.chat(chat_id)?;
         self.not_archived(&self.workspace(&chat.workspace_id)?)?;
         let mut st = chat.state.lock().await;
+        self.retry_chat_locked(&chat, &mut st).await;
+        Ok(())
+    }
+
+    async fn retry_chat_locked(&self, chat: &Arc<Chat>, st: &mut State) {
         // The owner asks again: a server that started against the rule
         // gets its one more start again (CONTRACTS-5.md 5.8 rule 5).
         st.codex.server_stops = 0;
@@ -4062,12 +4186,11 @@ impl Engine {
         // again, as the automatic change of account starts it
         // (CONTRACTS-6.md 9.2), under the account that the chat has now.
         if st.limit_wait().is_some() && st.turn.is_none() && st.again.is_none() && !st.again_accepted() {
-            st.again = Some(self.again_of(&chat, &st));
+            st.again = Some(self.again_of(chat, st));
             self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
         }
-        self.start_head(&chat, &mut st, true).await;
-        self.publish_chat(&mut st);
-        Ok(())
+        self.start_head(chat, st, true).await;
+        self.publish_chat(st);
     }
 
     // ------------------------------------- the archive of a workspace
@@ -4648,6 +4771,7 @@ impl State {
             acp: acp::AcpState::default(),
             starting: None,
             start_tokens: 0,
+            start_prompt: None,
             listing: None,
             frame_check: None,
             stops_seen: 0,
@@ -5133,6 +5257,336 @@ mod tests {
 #[allow(clippy::duplicate_mod)]
 #[path = "../tests/common/mod.rs"]
 mod world;
+
+#[cfg(test)]
+mod e3201_tests {
+    use super::world::codex_world::{CodexWorld, notices};
+    use super::*;
+    use pb::checked_chat_action::Action;
+
+    async fn fixture(mode: &str) -> (CodexWorld, String) {
+        let c = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        c.set("mode", mode);
+        let id = c.chat().await.chat_id;
+        c.send(&id, "one").await;
+        (c, id)
+    }
+
+    fn stop(chat: &pb::Chat) -> pb::CheckedChatAction {
+        pb::CheckedChatAction {
+            expected: Some(chat.clone()),
+            action: Some(Action::Interrupt(pb::InterruptChat {
+                chat_id: chat.chat_id.clone(),
+                cancel_queued: false,
+            })),
+        }
+    }
+
+    fn retry(chat: &pb::Chat) -> pb::CheckedChatAction {
+        pb::CheckedChatAction {
+            expected: Some(chat.clone()),
+            action: Some(Action::Retry(pb::RetryChat {
+                chat_id: chat.chat_id.clone(),
+            })),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3201_stop_follows_only_the_observed_turn_and_keeps_the_queue() -> Result<(), EngineError> {
+        let (c, id) = fixture("held-turn").await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&id)?;
+        c.wait_listed(&id, "running", |listed| listed.state() == pb::SessionState::Running)
+            .await;
+        let before_queue = c.listed(&id);
+        let second = c.send(&id, "two").await;
+        let mut observed = c.listed(&id);
+        assert_eq!(observed.queued, 1);
+        assert!(engine.checked_chat_action(stop(&before_queue)).await.is_err());
+        let first = {
+            let mut st = chat.state.lock().await;
+            engine.notice(&chat, &mut st, pb::NoticeLevel::Info, "still working");
+            assert!(observed.last_seq < st.row.last_seq);
+            st.turn.as_ref().map(|turn| turn.first_seq).unwrap_or_default()
+        };
+        assert!(first > 1);
+        for stale in [
+            pb::Chat {
+                last_seq: first - 1,
+                ..observed.clone()
+            },
+            pb::Chat {
+                last_seq: u64::MAX,
+                ..observed.clone()
+            },
+            pb::Chat {
+                active_ms: u64::MAX,
+                ..observed.clone()
+            },
+            pb::Chat {
+                account: new_id(),
+                ..observed.clone()
+            },
+            pb::Chat {
+                workspace_id: new_id(),
+                ..observed.clone()
+            },
+            pb::Chat {
+                model: new_id(),
+                ..observed.clone()
+            },
+        ] {
+            assert!(engine.checked_chat_action(stop(&stale)).await.is_err());
+        }
+        assert!(engine.checked_chat_action(retry(&observed)).await.is_err());
+        assert!(c.sent_requests(&id, "turn/interrupt").is_empty());
+        observed.last_seq = first;
+        engine.checked_chat_action(stop(&observed)).await?;
+        assert!(engine.checked_chat_action(stop(&observed)).await.is_err());
+        c.set("release", "");
+        c.wait(&id, "next prompt began", |events| {
+            events
+                .iter()
+                .any(|e| matches!(&e.body, Some(EventBody::TurnStarted(turn)) if turn.prompt_id == second))
+        })
+        .await;
+        let current = chat.state.lock().await.chat();
+        let mut stale = current.clone();
+        stale.last_seq = observed.last_seq;
+        assert!(engine.checked_chat_action(stop(&stale)).await.is_err());
+        assert_eq!(c.sent_requests(&id, "turn/interrupt").len(), 1);
+        engine.checked_chat_action(stop(&current)).await?;
+        c.turns(&id, 2).await;
+        assert_eq!(c.sent_requests(&id, "turn/interrupt").len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3201_retry_is_once_per_failed_start_and_requires_latest_sequence() -> Result<(), EngineError> {
+        let (c, id) = fixture("ends-early").await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&id)?;
+        c.notice(&id, "ended before it answered the start request").await;
+        let mut first = chat.state.lock().await.chat();
+        first.active_ms = c.listed(&id).active_ms;
+        assert_eq!(first.queued, 1);
+        let mut stale = first.clone();
+        stale.last_seq -= 1;
+        assert!(engine.checked_chat_action(retry(&stale)).await.is_err());
+        let (a, b) = tokio::join!(engine.checked_chat_action(retry(&first)), engine.checked_chat_action(retry(&first)));
+        assert_ne!(a.is_ok(), b.is_ok());
+        c.wait(&id, "another failed start", |events| {
+            notices(events).iter().filter(|n| n.action == "retry").count() == 2
+        })
+        .await;
+        assert!(engine.checked_chat_action(retry(&first)).await.is_err());
+        let second = chat.state.lock().await.chat();
+        c.set("mode", "regular");
+        engine.checked_chat_action(retry(&second)).await?;
+        c.turns(&id, 1).await;
+        assert_eq!(c.chat_starts().len(), 3);
+        assert_eq!(c.sent_requests(&id, "turn/start").len(), 1);
+        assert_eq!(c.listed(&id).queued, 0);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3201_retry_cannot_start_the_prompt_behind_the_one_that_failed() -> Result<(), EngineError> {
+        let (c, id) = fixture("ends-early").await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&id)?;
+        c.notice(&id, "ended before it answered the start request").await;
+        let first = chat.state.lock().await.queue[0].row.prompt_id.clone();
+        let second = c.send(&id, "two").await;
+        c.wait(&id, "another failed start", |events| {
+            notices(events).iter().filter(|n| n.action == "retry").count() == 2
+        })
+        .await;
+        engine
+            .cancel_prompt(pb::CancelPrompt {
+                chat_id: id.clone(),
+                prompt_id: first,
+            })
+            .await?;
+        let current = chat.state.lock().await.chat();
+        assert_eq!(current.queued, 1);
+        assert!(engine.checked_chat_action(retry(&current)).await.is_err());
+        assert_eq!(c.chat_starts().len(), 2);
+        c.set("mode", "regular");
+        c.retry(&id).await;
+        let events = c.turns(&id, 1).await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(&e.body, Some(EventBody::TurnStarted(turn)) if turn.prompt_id == second))
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3201_registry_routes_checked_actions_only_from_apps_and_never_replays_a_success() -> Result<(), EngineError> {
+        use bastion_net::devices::CLI_DEVICE_ID;
+        use bastion_term::registry::Caller;
+        use pb::command::Body;
+        use pb::command_result::Result as Outcome;
+
+        let (c, id) = fixture("ends-early").await;
+        let engine = &c.w.engine;
+        let upper =
+            c.w.registry
+                .upper()
+                .ok_or_else(|| EngineError::internal("registry", "missing engine"))?;
+        let cli = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            ..Default::default()
+        };
+        let app = Caller {
+            device_id: new_id(),
+            ..Default::default()
+        };
+        let command = |request| pb::Command {
+            command_id: new_id(),
+            body: Some(Body::CheckedChatAction(request)),
+        };
+        let chief = engine.open_chief().await?;
+        let protected = engine
+            .create_chat(pb::CreateChat {
+                workspace_id: chief.workspace_id,
+                agent: "codex".into(),
+                ..Default::default()
+            })
+            .await?;
+        c.notice(&id, "ended before it answered the start request").await;
+        let observed = engine.chat(&id)?.state.lock().await.chat();
+        for action in [stop, retry] {
+            let request = command(action(&observed));
+            assert!(upper.takes(&request, cli.local) && upper.takes(&request, app.local));
+            let denied = upper.execute_from(request, &cli).await;
+            assert!(
+                matches!(denied.result, Some(Outcome::Error(e)) if e.code() == ErrorCode::FailedPrecondition && e.message == "Use the app.")
+            );
+            let denied = upper.execute_from(command(action(&protected)), &app).await;
+            assert!(
+                matches!(denied.result, Some(Outcome::Error(e)) if e.code() == ErrorCode::FailedPrecondition && e.message == "Open Chief to manage this chat.")
+            );
+        }
+        let missing = upper.execute_from(command(pb::CheckedChatAction::default()), &app).await;
+        assert!(matches!(missing.result, Some(Outcome::Error(e)) if e.code() == ErrorCode::InvalidArgument));
+        c.set("mode", "regular");
+        let request = command(retry(&observed));
+        let started = upper.execute_from(request.clone(), &app).await;
+        assert!(matches!(started.result, Some(Outcome::Done(_))));
+        c.turns(&id, 1).await;
+        let duplicate = upper.execute_from(request, &app).await;
+        assert!(matches!(duplicate.result, Some(Outcome::Error(e)) if e.code() == ErrorCode::FailedPrecondition));
+        assert_eq!(c.sent_requests(&id, "turn/start").len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3201_refuses_malformed_actions_approvals_archives_and_stopped_starts() -> Result<(), EngineError> {
+        let (c, id) = fixture("ends-early").await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&id)?;
+        c.notice(&id, "ended before it answered the start request").await;
+        let current = chat.state.lock().await.chat();
+        for bad in [
+            pb::CheckedChatAction {
+                expected: None,
+                ..retry(&current)
+            },
+            pb::CheckedChatAction {
+                action: None,
+                ..retry(&current)
+            },
+            pb::CheckedChatAction {
+                action: Some(Action::Retry(pb::RetryChat { chat_id: new_id() })),
+                ..retry(&current)
+            },
+            pb::CheckedChatAction {
+                action: Some(Action::Interrupt(pb::InterruptChat {
+                    chat_id: id.clone(),
+                    cancel_queued: true,
+                })),
+                ..stop(&current)
+            },
+            stop(&pb::Chat {
+                last_seq: 0,
+                ..current.clone()
+            }),
+        ] {
+            assert!(
+                engine
+                    .checked_chat_action(bad)
+                    .await
+                    .is_err_and(|e| e.code == ErrorCode::InvalidArgument)
+            );
+        }
+        let waiting = {
+            let mut st = chat.state.lock().await;
+            st.pending.push(Pending {
+                request_id: new_id(),
+                input: Value::Null,
+                request: Value::Null,
+                event: pb::AgentEvent::default(),
+            });
+            st.chat()
+        };
+        assert!(engine.checked_chat_action(retry(&waiting)).await.is_err());
+        chat.state.lock().await.pending.clear();
+        for state in [pb::WorkspaceState::Archived, pb::WorkspaceState::Moved] {
+            let workspace = pb::Workspace {
+                state: state as i32,
+                ..c.workspace.clone()
+            };
+            engine.store(|s| s.update_workspace(&workspace))?;
+            assert!(engine.checked_chat_action(retry(&current)).await.is_err());
+        }
+        engine.store(|s| s.update_workspace(&c.workspace))?;
+        c.stop_chat(&id).await;
+        let stopped = chat.state.lock().await.chat();
+        assert!(engine.checked_chat_action(retry(&stopped)).await.is_err());
+        assert_eq!(c.chat_starts().len(), 1);
+        assert_eq!(stopped.queued, 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3201_refuses_chief_helpers_and_failures_that_require_another_action() -> Result<(), EngineError> {
+        let (c, id) = fixture("ends-early").await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&id)?;
+        c.notice(&id, "ended before it answered the start request").await;
+        let corrected = {
+            let mut st = chat.state.lock().await;
+            engine.notice_with(&chat, &mut st, pb::NoticeLevel::Error, "check the host", "fix_on_host", "");
+            st.chat()
+        };
+        assert!(engine.checked_chat_action(retry(&corrected)).await.is_err());
+        let chief = engine.open_chief().await?;
+        for (workspace_id, parent, reason) in [
+            (chief.workspace_id, "", "Chief"),
+            (c.workspace.workspace_id.clone(), id.as_str(), "primary chat"),
+        ] {
+            let create = pb::CreateChat {
+                workspace_id,
+                agent: "codex".into(),
+                ..Default::default()
+            };
+            let mut protected = engine.create_chat_in(create, parent, String::new()).await?;
+            protected.last_seq = corrected.last_seq;
+            assert!(
+                engine
+                    .checked_chat_action(retry(&protected))
+                    .await
+                    .is_err_and(|e| { e.code == ErrorCode::FailedPrecondition && e.message.contains(reason) })
+            );
+        }
+        assert_eq!(c.chat_starts().len(), 1);
+        Ok(())
+    }
+}
 
 /// The second check of card E61 (16 Nov): the start and the stop of a
 /// chat's processes, at the moments that a test outside the crate cannot

@@ -95,6 +95,16 @@ struct DashboardXPostValues: Equatable {
 /// The words of the posts.
 @MainActor
 enum DashboardXWords {
+    /// Each Mac has a separate account and sync clock. The loaded page can be much smaller than the saved set.
+    static func bookmarks(_ account: BNXAccount, in model: DashboardModel) -> String? {
+        guard account.signedIn || account.postCount > 0 else { return nil }
+        let count = account.postCount == 1 ? "1 bookmark" : "\(account.postCount) bookmarks"
+        guard account.lastSyncMs > 0 else { return count }
+        let age = model.ago(UInt64(account.lastSyncMs)).lowercased()
+        return "\(count) · synced \(age)"
+    }
+
+
     /// X's own words for when a post was posted, beside its author: "45s", "12m", "3h" within a day, "Nov 24" this
     /// year, "Nov 24, 2025" before.
     static func when(_ date: Date, in model: DashboardModel) -> String {

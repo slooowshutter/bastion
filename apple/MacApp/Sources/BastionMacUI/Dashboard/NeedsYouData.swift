@@ -105,6 +105,7 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     let said: String
     /// Why its card is off: its workspace moves or moved, in the chat's words (A945b). `nil`: on.
     let offReason: String?
+    var before: NeedsYouAgentSteps?
 
     /// Host and chat: a chat ID is unique on its host only.
     var id: String { NeedsYouKey.item(agent.hostID, agent.id) }
@@ -300,19 +301,31 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
 final class NeedsYouReader {
     /// What tells that a chat's state changed: its newest event, its rows, its approvals.
     struct Signature: Equatable {
+        let chatID: String
+        let workspaceID: String
+        let createdMs: UInt64
+        let agent: String
         let lastSeq: UInt64
         let entries: Int
         let last: String?
         let streaming: Bool
         let approvals: [ChatApproval]
         let turnFailed: Bool
+        let session: BNSessionState
+        let hasQueueOrStart: Bool
 
         init(_ state: ChatState) {
+            chatID = state.chat.chatID
+            workspaceID = state.chat.workspaceID
+            createdMs = state.chat.createdMs
+            agent = state.chat.agent
             lastSeq = state.lastSeq
             entries = state.entries.count
             last = state.entries.last?.id
             streaming = state.entries.last?.isStreaming ?? false
             approvals = state.approvals
+            session = state.sessionState
+            hasQueueOrStart = !state.queue.isEmpty || state.startSteps != nil
             turnFailed = state.entries.last.map { if case .turn(let turn) = $0.body { turn.status == .failed } else { false } } ?? false
         }
     }
@@ -321,6 +334,7 @@ final class NeedsYouReader {
     struct Read {
         let rows: [ChatRow]
         let turnOf: [String: String]
+        let steps: [ChatBeforeStep]
     }
 
     private var known: [String: (signature: Signature, read: Read)] = [:]
@@ -332,7 +346,13 @@ final class NeedsYouReader {
         if let cached = known[key], cached.signature == signature { return cached.read }
         made += 1
         let rows = ChatRows.make(state, timeZone: timeZone, locale: locale)
-        let read = Read(rows: rows, turnOf: Dictionary(state.entries.map { ($0.id, $0.turnID) }, uniquingKeysWith: { first, _ in first }))
+        let steps: [ChatBeforeStep]
+        if case .approval(let ask)? = rows.first(where: { if case .approval = $0 { true } else { false } }) {
+            steps = ChatBeforeStep.beforeApproval(ask, in: state, rows: rows)
+        } else {
+            steps = ChatBeforeStep.beforeFailure(in: state, rows: rows)
+        }
+        let read = Read(rows: rows, turnOf: Dictionary(state.entries.map { ($0.id, $0.turnID) }, uniquingKeysWith: { first, _ in first }), steps: steps)
         known[key] = (signature, read)
         return read
     }
@@ -348,7 +368,7 @@ extension NeedsYouItem {
     /// ones that failed, each the longest wait first. `chat` gives the chat's state where it holds it.
     @MainActor
     static func items(of state: DashboardState, chat: ChatController?, hosts: [WorkHost], reader: NeedsYouReader = NeedsYouReader()) -> [NeedsYouItem] {
-        let items = state.needsYou.map { agent in item(agent, chat: chat, host: hosts.first { $0.chip.id == agent.hostID }, reader: reader) }
+        let items = state.needsYou.map { item($0, chat: chat, hosts: hosts, reader: reader) }
         reader.keep(Set(items.map(\.id)))
         return items.enumerated().sorted { a, b in
             if a.element.waits != b.element.waits { return a.element.waits }
@@ -372,7 +392,8 @@ extension NeedsYouItem {
     }
 
     @MainActor
-    private static func item(_ agent: DashboardAgent, chat: ChatController?, host: WorkHost?, reader: NeedsYouReader) -> NeedsYouItem {
+    private static func item(_ agent: DashboardAgent, chat: ChatController?, hosts: [WorkHost], reader: NeedsYouReader) -> NeedsYouItem {
+        let host = hosts.first { $0.chip.id == agent.hostID }
         let shown = ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id)
         let workspace = host?.work.workspaces.first { $0.workspaceID == agent.workspaceID }
         let project = host?.work.projects.first { $0.projectID == workspace?.projectID }?.name ?? ""
@@ -383,7 +404,11 @@ extension NeedsYouItem {
         let read = held.map { reader.read($0, key: NeedsYouKey.item(agent.hostID, agent.id), timeZone: chat?.timeZone ?? .current, locale: chat?.locale ?? .current) }
         let rows = read?.rows ?? []
         func make(_ kind: Kind, said: String = "") -> NeedsYouItem {
-            NeedsYouItem(agent: agent, kind: kind, hostName: hostName, project: project, said: said, offReason: offReason)
+            var item = NeedsYouItem(agent: agent, kind: kind, hostName: hostName, project: project, said: said, offReason: offReason)
+            if let read, !read.steps.isEmpty, let chat, let held, let record, let host {
+                item.before = NeedsYouAgentSteps(item: item, read: read, held: held, record: record, host: host, hosts: hosts, chat: chat)
+            }
+            return item
         }
         if agent.status == .failed {
             // The last turn that failed, and its words.

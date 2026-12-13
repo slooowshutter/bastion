@@ -16,33 +16,47 @@ struct NeedsYouFilter: Equatable, Sendable {
     struct Matches: Sendable {
         let visible: NeedsYouValues
         let machines: [Machine]
+        let projects: [NeedsYouProject]
         let counts: [Kind: Int]
     }
 
     var kind = Kind.all
     var recordID: String?
-    var isActive: Bool { kind != .all || recordID != nil }
+    var projectID: NeedsYouProject.ID?
+    var isActive: Bool { kind != .all || recordID != nil || projectID != nil }
 
-    /// The machine menu always covers the whole queue. Kind totals cover
-    /// just the chosen Mac, even if its last item has gone away.
+    mutating func selectMachine(_ id: String?) {
+        recordID = id
+        if let id, projectID?.recordID != id { projectID = nil }
+    }
+
+    /// Keep every Mac available, then offer the projects on the chosen Mac.
+    /// A vanished selection stays empty until the user changes it.
     func apply(to values: NeedsYouValues) -> Matches {
         var names: [String: String] = [:]
+        var projects: [NeedsYouProject.ID: PhoneProject] = [:]
         var counts: [Kind: Int] = [:]
-        func include(_ id: String, _ machine: PhoneMachine, _ category: Kind) -> Bool {
+        func include(_ id: String, _ workspace: String, _ machine: PhoneMachine, _ category: Kind) -> Bool {
             names[id] = machine.name.isEmpty ? "Mac" : machine.name
             guard recordID == nil || recordID == id else { return false }
+            if let project = values.projects[PhoneGitKey(recordID: id, workspaceID: workspace)] {
+                let key = NeedsYouProject.ID(recordID: id, projectID: project.projectID)
+                projects[key] = project
+                guard projectID == nil || projectID == key else { return false }
+            } else if projectID != nil { return false }
             counts[.all, default: 0] += 1
             counts[category, default: 0] += 1
             return kind == .all || kind == category
         }
 
         var visible = values
-        visible.chief = values.chief.filter { include($0.recordID, $0.machine, $0.item.kind == .test ? .test : .decide) }
-        visible.asks = values.asks.filter { include($0.recordID, $0.machine, .decide) }
-        visible.tests = values.tests.filter { include($0.recordID, $0.machine, .test) }
-        visible.setups = values.setups.filter { include($0.recordID, $0.machine, .do) }
-
-        visible.merges = values.merges.filter { include($0.id.recordID, $0.machine, .do) }
+        visible.chief = values.chief.filter {
+            include($0.recordID, $0.opensWorkspace ? $0.item.workspaceID : "", $0.machine, $0.item.kind == .test ? .test : .decide)
+        }
+        visible.asks = values.asks.filter { include($0.recordID, $0.workspaceID, $0.machine, .decide) }
+        visible.tests = values.tests.filter { include($0.recordID, $0.workspaceID, $0.machine, .test) }
+        visible.setups = values.setups.filter { include($0.recordID, $0.workspaceID, $0.machine, .do) }
+        visible.merges = values.merges.filter { include($0.id.recordID, $0.id.workspaceID, $0.machine, .do) }
 
         // Tie-break equal names by record, independent of the order of the items.
         let byName = Dictionary(grouping: names.keys, by: { names[$0, default: "Mac"] })
@@ -52,7 +66,7 @@ struct NeedsYouFilter: Equatable, Sendable {
                 Machine(id: id, label: ids.count == 1 ? name : "\(name) (\(index + 1))")
             }
         }
-        return Matches(visible: visible, machines: machines, counts: counts)
+        return Matches(visible: visible, machines: machines, projects: NeedsYouProject.options(projects, machines: machines), counts: counts)
     }
 }
 
@@ -68,8 +82,14 @@ struct NeedsYouFilterBar: View {
         VStack(spacing: 0) {
             PhoneHairline()
             HStack(spacing: N.buttonGap) {
+                let projects = NeedsYouProjectMenu(filter: $filter, projects: matches.projects)
                 if matches.machines.count > 1 || filter.recordID != nil {
-                    machineMenu
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: N.buttonGap) { projects; machineMenu }.fixedSize()
+                        VStack(alignment: .leading, spacing: 0) { projects; machineMenu }
+                    }
+                } else {
+                    projects
                 }
                 Spacer(minLength: 0)
                 if filter.isActive {
@@ -141,7 +161,7 @@ struct NeedsYouFilterBar: View {
         let selected = matches.machines.first { $0.id == filter.recordID }
         let label = filter.recordID == nil ? "All Macs" : selected?.label ?? "Selected Mac"
         return Menu {
-            Picker("Machine", selection: $filter.recordID) {
+            Picker("Machine", selection: Binding(get: { filter.recordID }, set: { filter.selectMachine($0) })) {
                 Text("All Macs").tag(String?.none)
                 if let id = filter.recordID, selected == nil {
                     Text("No items on this Mac").tag(Optional(id)).disabled(true)

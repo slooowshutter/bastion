@@ -145,6 +145,7 @@ impl HostNumbers {
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
             // Part 30 (CONTRACTS-30.md 2.3): version 1 knows no Chief.
+            // Part 32 (CONTRACTS-32.md section 2): version 1 gets no project icon.
             snapshot.projects.iter_mut().for_each(old_project);
             snapshot.chief = None;
             snapshot.chief_actions.clear();
@@ -308,9 +309,11 @@ fn old_workspace(workspace: &mut pb::Workspace) {
 }
 
 /// Part 30 (CONTRACTS-30.md 2.1): version 1 does not know Chief's project
-/// from another plain folder.
+/// from another plain folder. Part 32 (CONTRACTS-32.md section 2): the icon
+/// is of protocol 2.
 fn old_project(project: &mut pb::Project) {
     project.chief = false;
+    project.icon = None;
 }
 
 /// To-do 23 (CONTRACTS-6.md 9.4): version 1 knows no continue at a reset.

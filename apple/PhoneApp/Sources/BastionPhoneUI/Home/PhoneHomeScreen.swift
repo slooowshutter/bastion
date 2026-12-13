@@ -14,6 +14,8 @@ extension PhoneTheme {
         static let sectionSize: CGFloat = 18
         static let sectionTop: CGFloat = 28
         static let cardRadius: CGFloat = 18
+        static let continueCount = 6
+        static let continueWidth: CGFloat = 214
         static let rowHeight: CGFloat = 56
         static let rowSize: CGFloat = 15.5
         static let detailSize: CGFloat = 13
@@ -33,15 +35,26 @@ struct PhoneHomeValues: Equatable, Sendable {
     /// The drawer badge counts only urgent items.
     var needsYou: Int
     var waiting: PhoneHomeNeeds?
+    var attention: [PhoneHomeNeedsChat] = []
     /// The Dashboard also shows work in review, without counting it as ready.
     var shipping: [PhoneDrawerRow]
-    var ship: [PhoneDrawerRow] { shipping.filter(canShip) }
+    var ship: [PhoneDrawerRow] {
+        shipping.filter { row in
+            if canShip(row) { return true }
+            // A standalone snapshot can report a ready stage without a machine list.
+            // Only a matching live machine may enable the button.
+            guard waiting == nil, syncedRecordIDs == nil, row.fromSyncedHost,
+                  !machines.contains(where: { $0.recordID == row.recordID }) else { return false }
+            return row.stage == .readyForPr || row.stage == .readyToMerge
+        }
+    }
     var working: [PhoneDrawerRow]
     var machines: [PhoneMachineRow]
     /// A talk with the voice agent runs.
     var talking = false
     var rows: [PhoneDrawerRow] = []
     var projects: [PhoneProject] = []
+    var organizations = PhoneHomeOrganizations()
     /// The Needs you badge can be stale because of another Mac.
     var syncedRecordIDs: Set<String>?
 
@@ -77,10 +90,12 @@ struct PhoneHomeValues: Equatable, Sendable {
     }
 
     static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false,
-                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil) -> PhoneHomeValues {
+                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil, attention: [PhoneHomeNeedsChat] = []) -> PhoneHomeValues {
         var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
         values.projects = projects
-        values.waiting = PhoneHomeNeeds(needsYou, machines: machines)
+        if let hosts { values.organizations = PhoneHomeOrganizations(hosts, rows: rows) }
+        values.attention = attention
+        values.waiting = PhoneHomeNeeds(needsYou, machines: machines, attention: attention)
         values.syncedRecordIDs = hosts.map { hosts in
             Set(hosts.filter { PhoneMachineRow.link(of: $0) == .connected && !$0.catchingUp }.map(\.id))
         }
@@ -94,6 +109,7 @@ struct PhoneHomeActions {
     var openNeedsYou: @MainActor () -> Void = {}
     var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
+    var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
@@ -105,6 +121,9 @@ struct PhoneHomeScreen: View {
     var values: PhoneHomeValues
     var actions = PhoneHomeActions()
     var shown = true
+    var approvalSource: LocalNotifier?
+    var workspaceStart: PhoneHomeStart?
+    @State private var response: String?
     @State private var browser: PhoneAgentsPage?
     @State private var showingActivity = false
 
@@ -134,9 +153,11 @@ struct PhoneHomeScreen: View {
                         .padding(.horizontal, 4)
                         .accessibilityIdentifier("home." + page.rawValue.lowercased())
                 }
+                PhoneCommandButton(id: "home.commands")
             }
             .padding(.horizontal, 4)
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
+            NeedsYouResponse(response: $response)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
@@ -148,10 +169,20 @@ struct PhoneHomeScreen: View {
                         .phoneFont(H.summarySize, lineHeight: 22)
                         .foregroundStyle(C.soft)
                         .padding(.top, 6)
+                    PhoneCommandCard()
                     talk
-                    if let waiting = values.waiting {
-                        if !waiting.items.isEmpty { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
-                    } else if values.needsYou > 0 { needs }
+                    waitingChats
+                    TimelineView(.everyMinute) { _ in
+                        let now = Date()
+                        let cards = values.continuations(at: now)
+                        if !cards.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                heading("Continue")
+                                PhoneHomeContinue(cards: cards, now: now, shown: shown, open: actions.openAgent)
+                            }
+                        }
+                    }
+                    PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
                     if let source = actions.usageSource {
                         PhoneHomeUsage(
@@ -163,15 +194,34 @@ struct PhoneHomeScreen: View {
                     let working = values.working.filter { !listed.contains($0.id) }
                     if !working.isEmpty { section("Working now", rows: working) }
                     if !values.machines.isEmpty { machines }
-                    heading("Recent activity")
+                    let hosts = actions.usageSource.flatMap {
+                        PhoneToolActivity.hosts(values, shown: shown && browser == nil && !showingActivity, source: $0)
+                    }
                     TimelineView(.everyMinute) { _ in
-                        PhoneActivityCard(activity: PhoneActivity(home: values, now: Date())) { showingActivity = true }
+                        let now = Date()
+                        VStack(alignment: .leading, spacing: 0) {
+                            if let hosts {
+                                PhoneTodaySection(hosts: hosts, now: now)
+                                    .padding(.top, H.sectionTop)
+                            }
+                            heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
+                            let activity = PhoneActivity(home: values, now: now)
+                            PhoneActivityCard(activity: activity, toolHosts: hosts) {
+                                showingActivity = true
+                            }
+                            if activity.count > 0 {
+                                heading("Recent")
+                                PhoneRecent(updates: activity.recent, now: now, open: actions.openAgent)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, PhoneTheme.Metric.side + 4)
                 .padding(.bottom, H.sectionTop)
             }
             .scrollIndicators(.hidden)
+            workspaceStart
+                .disabled(!shown || browser != nil || showingActivity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.bg.ignoresSafeArea())
@@ -184,6 +234,26 @@ struct PhoneHomeScreen: View {
             TimelineView(.everyMinute) { _ in
                 PhoneActivityList(activity: PhoneActivity(home: values, now: Date()), open: actions.openAgent)
             }
+        }
+    }
+
+    @ViewBuilder private var waitingChats: some View {
+        let visible = shown && browser == nil && !showingActivity
+        if let waiting = values.waiting, waiting.total > 0 {
+            PhoneHomeNeedsHeader(count: waiting.total, open: actions.openNeedsYou)
+        } else if values.waiting == nil && values.needsYou > 0 {
+            needs
+        }
+        if !values.attention.isEmpty {
+            PhoneHomeNeedsChats(
+                cards: values.attention, asks: values.waiting?.asks ?? [:],
+                source: visible ? approvalSource : nil, report: { response = $0 }
+            ) { card in
+                visible && actions.current(card) && actions.openAgent(card.row, card.chatID)
+            }
+        }
+        if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
+            PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou)
         }
     }
 
@@ -277,11 +347,13 @@ struct PhoneHomeScreen: View {
                     stack {
                         Button { actions.open(row) } label: {
                             HStack(spacing: H.gap) {
-                                PhoneProjectBadge(projectID: row.projectID, size: H.project, state: row.workspace.state)
+                                PhoneProjectBadge(face: row.face, size: H.project, state: row.workspace.state)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                                         .lineLimit(shipping ? 2 : 1)
-                                    Text(verbatim: row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
+                                    let stage = row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail
+                                    let pull = shipping ? row.menu?.pull.map { " · PR #\($0)" } : nil
+                                    Text(verbatim: stage + (pull ?? ""))
                                         .phoneFont(H.detailSize)
                                         .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
                                         .lineLimit(shipping ? nil : 1)
@@ -358,11 +430,15 @@ struct PhoneHomeScreen: View {
                     ForEach(values.machines) { row in
                         HStack(spacing: H.gap) {
                             Circle().fill(row.link == .connected ? row.machine.color : C.faint).frame(width: 8, height: 8)
-                            Text(row.machine.name).phoneFont(H.rowSize).foregroundStyle(C.text)
-                            Spacer(minLength: 0)
-                            Text(row.workspaces == 1 ? "1 workspace" : "\(row.workspaces) workspaces")
-                                .phoneFont(H.detailSize)
-                                .foregroundStyle(C.soft)
+                            VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                                Text(verbatim: row.machine.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+                                Text(verbatim: values.machineSummary(row))
+                                    .phoneFont(H.detailSize)
+                                    .foregroundStyle(C.soft)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, H.gap)
                         }
                         .padding(.horizontal, H.gap + 2)
                         .frame(minHeight: 48)

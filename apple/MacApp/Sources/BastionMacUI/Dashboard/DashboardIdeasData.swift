@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import ImageIO
 import BastionKit
 
@@ -256,6 +257,8 @@ enum DashboardIdeasItem: Equatable, Identifiable {
 @MainActor
 final class DashboardIdeas: ObservableObject {
     @Published private(set) var lists = DashboardHostLists<BNIdea>()
+    /// A palette result belongs to the connection that supplied its list.
+    private(set) var loadedConnections: [String: ObjectIdentifier] = [:]
     /// The idea the owner picked; nil: the newest.
     @Published private(set) var picked: DashboardRowKey?
     /// The whole ideas read so far, by key. An idea changes only by an edit on the phone (CONTRACTS-15.md 2.2): a
@@ -280,6 +283,10 @@ final class DashboardIdeas: ObservableObject {
         didSet { readsAll() }
     }
     @Published private(set) var query = ""
+    /// The list oldest first; false: newest first. Oldest first reads every older post, so the oldest is on top.
+    @Published var oldestFirst = false {
+        didSet { readsAll() }
+    }
 
     private weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
@@ -294,9 +301,74 @@ final class DashboardIdeas: ObservableObject {
 
     private init(dashboard: DashboardModel) {
         self.dashboard = dashboard
+        // A connected Mac may appear or disappear without changing any row on this page.
+        watchHosts = dashboard.owner?.work?.objectWillChange.sink { [weak self] in
+            guard let self else { return }
+            let current = self.newIdeaHosts
+            if self.previousHosts != current {
+                self.previousHosts = current
+                if self.dashboard?.page == .ideas { self.objectWillChange.send() }
+            }
+        }
     }
 
+    private var watchHosts: AnyCancellable?
+    private var previousHosts: [DashboardNewIdeaHost]?
+
     var commands: DashboardCommands? { dashboard.flatMap(DashboardCommands.of) }
+
+    @Published private(set) var newIdea: DashboardNewIdea?
+
+    var newIdeaHosts: [DashboardNewIdeaHost] {
+        guard let commands else { return [] }
+        let chips = commands.hosts().map(\.chip)
+        let byName = Dictionary(grouping: chips, by: \.name)
+        let byID = Dictionary(grouping: chips, by: \.id)
+        return chips.compactMap { chip in
+            guard !chip.id.isEmpty, byID[chip.id]?.count == 1, commands.isReady(chip.id) else { return nil }
+            let name = chip.name.isEmpty ? chip.id : byName[chip.name]?.count == 1 ? chip.name : "\(chip.name) (\(chip.id))"
+            return DashboardNewIdeaHost(id: chip.id, name: PairSheetModel.shown(name), connection: commands.connectionID(chip.id))
+        }
+    }
+
+    var canBeginNewIdea: Bool { newIdea == nil && !newIdeaHosts.isEmpty }
+
+    private var ideasVisible: Bool {
+        guard let dashboard, dashboard.page == .ideas else { return false }
+        guard let owner = dashboard.owner else { return true }
+        return !owner.chief.isOn && (owner.home.isOn || owner.dashboard?.isInFront == true)
+    }
+
+    @discardableResult
+    func beginNewIdea(prefill: String = "") -> Bool {
+        guard ideasVisible, canBeginNewIdea else { return false }
+        if let owner = dashboard?.owner, owner.root.hasSheet || owner.window?.attachedSheet != nil || owner.palette.isOpen { return false }
+        newIdea = DashboardNewIdea(prefill)
+        return true
+    }
+
+    func cancelNewIdea(_ draft: DashboardNewIdea) {
+        if newIdea === draft, !draft.sending { newIdea = nil }
+    }
+
+    func saveNewIdea(_ draft: DashboardNewIdea, confirmed: Bool = false) {
+        guard let dashboard, ideasVisible, newIdea === draft, let commands,
+              let attempt = draft.start(hosts: newIdeaHosts, confirmed: confirmed) else { return }
+        let visit = dashboard.forward
+        let before = (selection, query, kind, x?.filter, dashboard.owner?.home.isOn)
+        let request = attempt.request
+        commands.send(attempt.host.id, .saveIdea(request)) { [weak self, weak dashboard] result in
+            guard let self, self.newIdea === draft,
+                  draft.finish(attempt, result: result, hosts: self.newIdeaHosts) else { return }
+            self.newIdea = nil
+            if let dashboard, self.ideasVisible, dashboard.forward == visit,
+               (self.selection, self.query, self.kind, self.x?.filter, dashboard.owner?.home.isOn) == before {
+                let key = DashboardRowKey(hostID: attempt.host.id, id: request.ideaID)
+                self.show(key)
+            }
+            self.refresh(again: true)
+        }
+    }
 
     /// Card A1802. The posts from X of the same page.
     var x: DashboardX? { dashboard.map(DashboardX.of) }
@@ -332,13 +404,14 @@ final class DashboardIdeas: ObservableObject {
             }
         }
         for hostID in ask {
+            let connection = commands.connectionID(hostID)
             commands.send(hostID, .listIdeas(BNListIdeas())) { [weak self] answer in
                 guard let self else { return }
                 let ideas = answer.flatMap { result -> Result<[BNIdea], DashboardCommandFailure> in
                     if case .ideas(let list) = result { return .success(list.ideas) }
                     return .failure(.unexpected)
                 }
-                _ = self.lists.take(hostID, read: number, ideas)
+                if self.lists.take(hostID, read: number, ideas) { self.loadedConnections[hostID] = connection }
             }
         }
     }
@@ -412,9 +485,9 @@ final class DashboardIdeas: ObservableObject {
         readsAll()
     }
 
-    /// Every older post is read while words are searched in a list that shows posts.
+    /// Every older post is read while words are searched, or the list is oldest first, in a list that shows posts.
     private func readsAll() {
-        x?.readsAll = kind != .ideas && !Self.folded(query).isEmpty
+        x?.readsAll = kind != .ideas && (oldestFirst || !Self.folded(query).isEmpty)
     }
 
     /// True when the list shows posts: the older ones are read as its end comes in sight.
@@ -425,16 +498,16 @@ final class DashboardIdeas: ObservableObject {
         text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
     }
 
-    /// The list: the ideas and the posts that the filters keep, newest first. While posts show, what is older than a
+    /// The list: the ideas and the posts that the filters keep, newest first (or oldest first). While posts show, what is older than a
     /// post not read yet waits for it (`DashboardX.cutMs`); the ideas alone never wait.
     var items: [DashboardIdeasItem] {
         let words = Self.folded(query)
         let filtered = x?.filter.isOn ?? false
         let ideas = kind == .x || filtered ? [] : rows.filter { $0.matches(words) }.map(DashboardIdeasItem.idea)
         let posts = kind == .ideas ? [] : (x?.rows ?? []).filter { $0.matches(words) }.map(DashboardIdeasItem.post)
-        let all = (ideas + posts).sorted(by: DashboardIdeasItem.newer)
-        guard showsPosts, let cut = x?.cutMs else { return all }
-        return all.filter { $0.ms >= cut }
+        var all = (ideas + posts).sorted(by: DashboardIdeasItem.newer)
+        if showsPosts, let cut = x?.cutMs { all = all.filter { $0.ms >= cut } }
+        return oldestFirst ? all.reversed() : all
     }
 
     /// The item in front: the one picked while the list holds it, else the newest.

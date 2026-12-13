@@ -108,6 +108,7 @@ struct ChatHead: View {
         } else {
             HStack(spacing: 2) {
                 if inline, let level { LevelChip(level: level, open: openLevel) }
+                if menu != nil { PhoneCommandButton(id: "chat.commands") }
                 if let onCompose {
                     iconButton("square.and.pencil", label: "New chat", id: "chat.compose", off: composeOff) { onCompose() }
                 } else {
@@ -173,6 +174,7 @@ struct ChatHead: View {
         .accessibilityLabel(spokenTitle)
         .accessibilityHint(onTitle == nil ? "" : "Shows the chats of this workspace")
         .accessibilityIdentifier("chat.title")
+        .modifier(ChatPullGesture())
     }
 
     private func iconButton(_ symbol: String, label: String, id: String, off: Bool = false, action: @escaping () -> Void) -> some View {
@@ -236,7 +238,7 @@ struct ChatsSheet: View {
         VStack(alignment: .leading, spacing: S.gap) {
             HStack(spacing: S.gap) {
                 if let projectID, !projectID.isEmpty {
-                    PhoneProjectBadge(projectID: projectID, size: S.project)
+                    PhoneProjectBadge(face: workspace.projectFace, size: S.project)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: workspace.name)

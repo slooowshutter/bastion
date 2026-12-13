@@ -25,9 +25,17 @@ struct DashboardXRow: Equatable, Identifiable {
     let id: DashboardRowKey
     let post: BNXPost
     let content: XPostContent
+    /// Older pages can remain in the list after reconnecting to a machine.
+    var loadedConnection: ObjectIdentifier?
+    /// When it came: as the host saved it, made no later than the post above it by `DashboardX.rows`.
+    var savedMs: Int64
 
-    /// When it was bookmarked, as the host saved it.
-    var savedMs: Int64 { post.savedMs }
+    init(id: DashboardRowKey, post: BNXPost, content: XPostContent) {
+        self.id = id
+        self.post = post
+        self.content = content
+        savedMs = post.savedMs
+    }
 
     /// Card A1804. Read by the owner (CONTRACTS-18.md 11.1): its row has no dot.
     var isRead: Bool { post.readMs > 0 }
@@ -218,6 +226,13 @@ final class DashboardX: ObservableObject {
         readLists(commands, thenSync: true)
     }
 
+    /// Opening Bookmarks after a folder selection is a visit. A filter-only read would suppress the page's sync.
+    func clearFiltersForBookmarks() {
+        guard filter.isOn else { return }
+        filter = DashboardXFilter()
+        refresh(again: true)
+    }
+
     /// Shows the posts of one folder (empty: every post): the lists are read again, with no sync.
     func choose(folder: String) {
         var next = filter
@@ -267,12 +282,13 @@ final class DashboardX: ObservableObject {
         listing.insert(hostID)
         let sync = syncRead
         let filter = filter
+        let connection = commands.connectionID(hostID)
         commands.send(hostID, .listXPosts(Self.request(filter))) { [weak self] answer in
             guard let self, number == self.hostReads[hostID] else { return }
             self.listing.remove(hostID)
             switch answer {
             case .success(.xPosts(let page)):
-                self.take(page, on: hostID, filter: filter)
+                self.take(page, on: hostID, filter: filter, connection: connection)
                 self.errors[hostID] = nil
                 if thenSync, sync == self.syncRead, page.account.signedIn { self.sync(hostID, commands) }
                 if self.readsAll { self.readOlder() }
@@ -299,17 +315,20 @@ final class DashboardX: ObservableObject {
     /// The first page of a host's list: it takes the place of the newest posts; the older pages read before stay under
     /// it (their JSON never changes, 4.1, and one of them may be in front), unless the filter changed; of those, the
     /// ones a mark took out of the filter go (card A1804).
-    private func take(_ page: BNXPosts, on hostID: String, filter: DashboardXFilter) {
+    private func take(_ page: BNXPosts, on hostID: String, filter: DashboardXFilter, connection: ObjectIdentifier?) {
         let last = page.posts.last?.seq
         var host = DashboardXHost(
-            rows: rows(page.posts, on: hostID), folders: page.folders, categories: page.categories, unread: Int(page.unread),
+            rows: rows(page.posts, on: hostID, connection: connection), folders: page.folders, categories: page.categories, unread: Int(page.unread),
             more: page.more && last != nil, account: page.account, filter: filter, cursor: last)
         if let before = hosts[hostID], before.filter == filter, host.more, let last {
             let kept = before.rows.filter { $0.post.seq < last && filter.keeps($0.post) }
             if !kept.isEmpty {
                 host.rows += kept
-                host.more = before.more
-                host.cursor = before.cursor
+                // Keep the new cursor when the fresh page has no overlap with the saved pages.
+                if let newest = before.rows.first, last <= newest.post.seq {
+                    host.more = before.more
+                    host.cursor = before.cursor
+                }
             }
         }
         hosts[hostID] = host
@@ -342,17 +361,20 @@ final class DashboardX: ObservableObject {
             hosts[hostID]?.readingOlder = true
             hosts[hostID]?.olderError = nil
             let number = hostReads[hostID] ?? 0
+            let connection = commands.connectionID(hostID)
             commands.send(hostID, .listXPosts(Self.request(host.filter, beforeSeq: cursor))) { [weak self] answer in
                 guard let self, number == self.hostReads[hostID], self.hosts[hostID] != nil else { return }
                 self.hosts[hostID]?.readingOlder = false
                 switch answer {
                 case .success(.xPosts(let page)):
-                    let known = Set(self.hosts[hostID]?.rows.map(\.id.id) ?? [])
-                    self.hosts[hostID]?.rows += self.rows(page.posts.filter { !known.contains($0.postID) }, on: hostID)
+                    var known = Set(self.hosts[hostID]?.rows.map(\.id.id) ?? [])
+                    let fillingGap = self.hosts[hostID]?.rows.last.map { $0.post.seq < cursor } ?? false
+                    self.hosts[hostID]?.rows += self.rows(page.posts.filter { known.insert($0.postID).inserted }, on: hostID, connection: connection)
+                    if fillingGap { self.hosts[hostID]?.rows.sort { $0.post.seq > $1.post.seq } }
                     // The next page starts under the last post X gave, read or not: a page of posts that do not
                     // read is never asked again.
                     let last = page.posts.last?.seq
-                    self.hosts[hostID]?.more = page.more && last != nil
+                    self.hosts[hostID]?.more = page.more && (last ?? cursor) < cursor
                     if let last { self.hosts[hostID]?.cursor = last }
                     self.hosts[hostID]?.folders = page.folders
                     self.hosts[hostID]?.categories = page.categories
@@ -369,13 +391,14 @@ final class DashboardX: ObservableObject {
     }
 
     /// The posts of a page as rows, each read from its JSON once; a JSON that is not a post is left out.
-    private func rows(_ posts: [BNXPost], on hostID: String) -> [DashboardXRow] {
+    private func rows(_ posts: [BNXPost], on hostID: String, connection: ObjectIdentifier?) -> [DashboardXRow] {
         posts.compactMap { post in
             let key = DashboardRowKey(hostID: hostID, id: post.postID)
-            if let content = contents[key] { return DashboardXRow(id: key, post: post, content: content) }
-            guard let content = XPostContent(json: post.json) else { return nil }
+            guard let content = contents[key] ?? XPostContent(json: post.json) else { return nil }
             contents[key] = content
-            return DashboardXRow(id: key, post: post, content: content)
+            var row = DashboardXRow(id: key, post: post, content: content)
+            row.loadedConnection = connection
+            return row
         }
     }
 
@@ -383,7 +406,20 @@ final class DashboardX: ObservableObject {
 
     /// Every post read, each host's in its order, the hosts in theirs.
     var rows: [DashboardXRow] {
-        order.flatMap { hosts[$0]?.rows ?? [] }
+        order.flatMap { hosts[$0].map { Self.inXOrder($0.rows) } ?? [] }
+    }
+
+    /// A host walks X's bookmarks newest first and stamps each post as it writes it, so the newest bookmark of a sync
+    /// has the earliest time. Each post is made no later than the one above it (`rows` is highest `seq` first): sorted
+    /// by time, the list keeps X's order.
+    static func inXOrder(_ rows: [DashboardXRow]) -> [DashboardXRow] {
+        var floor = Int64.max
+        return rows.map { row in
+            var row = row
+            floor = min(floor, row.post.savedMs)
+            row.savedMs = floor
+            return row
+        }
     }
 
     /// True when the host downloaded the medium `key`, for any post it lists: a quoted post's photo is often one of
@@ -401,8 +437,8 @@ final class DashboardX: ObservableObject {
     /// never shows an idea before a post that comes before it. Nil: every post is read.
     var cutMs: Int64? {
         order.compactMap { hostID -> Int64? in
-            guard let host = hosts[hostID], host.more, let last = host.rows.last else { return nil }
-            return last.savedMs
+            guard let host = hosts[hostID], host.more else { return nil }
+            return host.rows.map(\.post.savedMs).min()
         }.max()
     }
 

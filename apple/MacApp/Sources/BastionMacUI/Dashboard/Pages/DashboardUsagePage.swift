@@ -5,9 +5,9 @@ import SwiftUI
 // Card A955 (the stub), card A968 (built). The Dashboard's Usage page (testing-ui/app/dashboard/pages/usage.tsx),
 // from the app's own data only (`DashboardUsage`): the line that says how the week goes; one card for each Claude
 // account (affectUI's Usage Meter) with its 5-hour window or its week in large, its other windows and their
-// resets under it; the day's tokens by workspace and by chat, each row opening its workspace or its chat; and the
+// resets under it; reported usage by workspace and chat for today or the past week (A3116); and the
 // limit history of the week, A928's ledger, with "Show in Settings". What the app does not keep is left out, and
-// the page says so: which workspace took each window, what the day cost, the chats that go on by themselves at a
+// the page says so: which workspace took each window, the chats that go on by themselves at a
 // reset, and which account new chats use.
 
 extension DashboardPage {
@@ -46,20 +46,6 @@ enum DashboardUsageMetrics {
     static let shareWidth: CGFloat = 44
 }
 
-/// A card of the page's rows.
-private enum DashboardUsageCell: Identifiable {
-    case account(UsageAccountSection)
-    case workspaces, chats
-
-    var id: String {
-        switch self {
-        case .account(let section): "account-\(section.account.name)"
-        case .workspaces: "workspaces"
-        case .chats: "chats"
-        }
-    }
-}
-
 struct DashboardUsagePage: View {
     @ObservedObject var model: DashboardModel
 
@@ -76,7 +62,7 @@ private struct DashboardUsageBody: View {
 
     /// What the page leaves out, and why.
     static let leftOut =
-        "Left out, because Bastion does not keep them: which workspace took each window of an account, and what the day cost. The chats that wait for a reset are on Needs you, and which account new chats use is set in Settings, on the Account page."
+        "Bastion can’t attribute an account limit to a workspace. Chats waiting for a reset are on Needs you. Choose the account for new chats in Settings."
 
     var body: some View {
         if usage.data.notConnected {
@@ -87,6 +73,7 @@ private struct DashboardUsageBody: View {
                 .accessibilityIdentifier(DashboardUsageID.page)
         } else {
             page
+                .onChange(of: usage.hostChanged) { _, changed in if changed { usage.show() } }
         }
     }
 
@@ -122,7 +109,7 @@ private struct DashboardUsageBody: View {
 
     /// The line of the week, as Settings says it: on track, ahead of its week, or at its limit.
     private var summary: some View {
-        Text(usage.data.asked && !usage.data.isLoading || !usage.data.summary.points.isEmpty ? usage.data.weekLine : "Asking for the usage of each account…")
+        Text(usage.data.asked && !usage.data.loadingLimits || !usage.data.summary.points.isEmpty ? usage.data.weekLine : "Asking for the usage of each account…")
             .font(look.ui(DashboardUsageMetrics.lineFont))
             .foregroundStyle(look.strong)
             .lineSpacing(4)
@@ -133,41 +120,50 @@ private struct DashboardUsageBody: View {
             .accessibilityIdentifier(DashboardUsageID.summary)
     }
 
-    /// The accounts, then the day by workspace and by chat, in rows of three cards from 1040 points, of two from
-    /// 720, of one under: a row's cards are as tall as its tallest, and the last row's cards share its width, so a
-    /// third account sits beside the day by workspace and no cell stays empty. Two accounts keep a row of two.
     @ViewBuilder private func cards(width: CGFloat) -> some View {
         let sections = usage.data.sections
-        let wide = width >= DashboardUsageMetrics.threeFrom ? 3 : width >= DashboardUsageMetrics.twoFrom ? 2 : 1
-        let columns = sections.count == 2 ? min(wide, 2) : wide
-        let cells = sections.map(DashboardUsageCell.account) + [.workspaces, .chats]
-        let rows = stride(from: 0, to: cells.count, by: columns).map { Array(cells[$0 ..< min($0 + columns, cells.count)]) }
-        ForEach(rows.indices, id: \.self) { index in
+        let columns = width >= DashboardUsageMetrics.threeFrom ? 3 : width >= DashboardUsageMetrics.twoFrom ? 2 : 1
+        let starts = Array(stride(from: 0, to: sections.count, by: columns))
+        ForEach(starts, id: \.self) { start in
             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                ForEach(rows[index]) { cell in
-                    switch cell {
-                    case .account(let section): DashboardUsageAccountCard(section: section, window: $usage.window, look: look)
-                    case .workspaces: workspaces
-                    case .chats: chats
-                    }
+                ForEach(sections.dropFirst(start).prefix(columns), id: \.account.name) { section in
+                    DashboardUsageAccountCard(section: section, window: $usage.window, look: look)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
+        ViewThatFits(in: .horizontal) {
+            HStack { breakdownTitle; Spacer(); periods }
+            VStack(alignment: .leading) { breakdownTitle; periods }
+        }
+        let layout = columns > 1 ? AnyLayout(HStackLayout(alignment: .top, spacing: DashboardMetrics.gap))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: DashboardMetrics.gap))
+        layout {
+            DashboardUsageDayCard(
+                title: "By workspace", rows: usage.allWorkspaceRows, data: usage.data,
+                marks: false, look: look, id: DashboardUsageID.workspaces
+            ) { row in usage.open(row, isChat: false) }
+            DashboardUsageDayCard(
+                title: "By chat", rows: usage.allChatRows, data: usage.data, marks: true,
+                look: look, id: DashboardUsageID.chats
+            ) { row in usage.open(row, isChat: true) }
+        }
+        .id(usage.data.period)
+        .id(usage.data.hostID)
     }
 
-    private var workspaces: some View {
-        DashboardUsageDayCard(
-            title: "Today by workspace", note: "Where the day’s tokens went, since midnight.", rows: usage.workspaceRows, data: usage.data,
-            marks: false, look: look, id: DashboardUsageID.workspaces
-        ) { row in usage.open(row, isChat: false) }
+    private var breakdownTitle: some View {
+        Text("Reported usage")
+            .font(look.ui(DashboardMetrics.blockTitleFont, .medium))
+            .foregroundStyle(look.strong)
+            .fixedSize()
     }
 
-    private var chats: some View {
-        DashboardUsageDayCard(
-            title: "Today by agent", note: "Each chat’s tokens of the day, with its workspace.", rows: usage.chatRows, data: usage.data, marks: true,
-            look: look, id: DashboardUsageID.chats
-        ) { row in usage.open(row, isChat: true) }
+    private var periods: some View {
+        NotionSegmented(
+            "Usage period", options: DashboardUsagePeriod.allCases.map { .init($0, $0.rawValue) },
+            value: usage.data.period, onChange: usage.selectPeriod)
+            .environment(\.notionTokens, look.tokens)
     }
 }
 
@@ -357,13 +353,12 @@ private struct DashboardUsageBar: View {
     }
 }
 
-// MARK: - The day
+// MARK: - The selected period
 
-/// The day's tokens by workspace or by chat: the most first, each with its count, its share and its bar. A row
+/// Reported tokens by workspace or by chat: the most first, each with its count, its share and its bar. A row
 /// the app knows opens its workspace or its chat.
 private struct DashboardUsageDayCard: View {
     let title: String
-    let note: String
     let rows: [DashboardUsageShare]
     let data: DashboardUsageData
     /// Each row has its agent's face: the chats.
@@ -372,16 +367,28 @@ private struct DashboardUsageDayCard: View {
     let id: String
     let open: (DashboardUsageShare) -> Void
 
+    @State private var showAll = false
+    @State private var expanded: String?
+
     var body: some View {
+        let report = marks ? data.chats : data.workspaces
+        let preview = DashboardUsageData.preview(rows)
+        let visible = showAll || preview.isEmpty ? rows : preview
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(title).font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong)
                 Spacer(minLength: 0)
-                if let total = data.dayTokens, !rows.isEmpty {
-                    Text("\(UsageBoard.tokensText(total)) tokens").font(look.ui(DashboardMetrics.smallFont)).monospacedDigit().foregroundStyle(look.muted)
+                if let total = report.total {
+                    Text("\(UsageBoard.tokensText(total)) tokens")
+                        .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit().foregroundStyle(look.muted)
+                        .help(total.formatted())
                 }
             }
-            Text(note).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted).padding(.top, 2)
+            if !report.note.isEmpty {
+                Text(report.note)
+                    .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+            }
             if rows.isEmpty {
                 Text(empty)
                     .font(look.ui(DashboardMetrics.bodyFont))
@@ -389,13 +396,39 @@ private struct DashboardUsageDayCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 14)
             } else {
-                VStack(spacing: 2) {
-                    ForEach(rows) { row in
-                        DashboardUsageDayRow(row: row, marks: marks, look: look) { open(row) }
+                LazyVStack(spacing: 2) {
+                    ForEach(visible) { row in
+                        HStack(spacing: 0) {
+                            DashboardUsageDayRow(row: row, marks: marks, look: look) { open(row) }
+                            Button {
+                                expanded = expanded == row.id ? nil : row.id
+                            } label: {
+                                Image(systemName: expanded == row.id ? "chevron.down" : "chevron.right")
+                                    .font(look.ui(DashboardMetrics.smallFont))
+                                    .foregroundStyle(look.soft)
+                                    .frame(width: DashboardUsageMetrics.rowMark, height: DashboardUsageMetrics.rowMark)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Usage details for \(row.title)")
+                            .help("Show usage details")
+                        }
+                        if expanded == row.id {
+                            DashboardUsageDetails(row: row.value, look: look)
+                        }
                     }
                 }
                 .padding(.top, 10)
                 .padding(.horizontal, -8)
+                if !preview.isEmpty && rows.count > preview.count {
+                    Button(showAll ? "Show fewer" : "Show all \(rows.count)") {
+                        showAll.toggle()
+                        expanded = nil
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(look.accent)
+                    .padding(.top, 10)
+                }
             }
         }
         .padding(DashboardUsageMetrics.pad)
@@ -407,9 +440,9 @@ private struct DashboardUsageDayCard: View {
 
     /// While asked, after a refusal, or a day with no tokens yet.
     private var empty: String {
-        if data.isLoading { return "Asking for the day’s tokens…" }
+        if data.loadingRows { return "Reading usage…" }
         if !data.dayError.isEmpty { return data.dayError }
-        return data.asked ? "No tokens yet today." : "Not asked yet."
+        return data.asked ? "No usage for this period." : "Not asked yet."
     }
 }
 
@@ -433,20 +466,24 @@ private struct DashboardUsageDayRow: View {
                     }
                     Spacer(minLength: 8)
                     Text(UsageBoard.tokensText(row.tokens)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.strong)
-                    Text("\(row.share)%")
-                        .font(look.ui(DashboardMetrics.smallFont))
-                        .monospacedDigit()
-                        .foregroundStyle(look.muted)
-                        .frame(width: DashboardUsageMetrics.shareWidth, alignment: .trailing)
-                }
-                GeometryReader { room in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(look.wash)
-                        Capsule().fill(look.accent.opacity(0.8)).frame(width: max(3, room.size.width * CGFloat(row.share) / 100))
+                    if let share = row.share {
+                        Text("\(share)%")
+                            .font(look.ui(DashboardMetrics.smallFont))
+                            .monospacedDigit()
+                            .foregroundStyle(look.muted)
+                            .frame(width: DashboardUsageMetrics.shareWidth, alignment: .trailing)
                     }
                 }
-                .frame(height: 3)
-                .padding(.leading, marks ? DashboardUsageMetrics.rowMark + 10 : 0)
+                if let share = row.share {
+                    GeometryReader { room in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(look.wash)
+                            Capsule().fill(look.accent.opacity(0.8)).frame(width: room.size.width * CGFloat(share) / 100)
+                        }
+                    }
+                    .frame(height: 3)
+                    .padding(.leading, marks ? DashboardUsageMetrics.rowMark + 10 : 0)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
@@ -458,6 +495,34 @@ private struct DashboardUsageDayRow: View {
         .onHover { hovering = $0 }
         .help(row.opens ? (marks ? "Open this chat" : "Open this workspace") : "Bastion no longer knows it")
         .accessibilityIdentifier(DashboardUsageID.row(row.id))
+    }
+}
+
+private struct DashboardUsageDetails: View {
+    let row: UsageRowValue
+    let look: DashboardLook
+
+    var body: some View {
+        Grid(alignment: .leading) {
+            ForEach(UsageBoard.bucketNames.indices, id: \.self) { index in
+                line(UsageBoard.bucketNames[index], row.buckets[index]?.formatted() ?? "Not reported")
+            }
+            Divider()
+            line("Turns", row.turns.formatted())
+            line("Shared turns", row.sharedTurns.formatted())
+            line("Duration", ChatRows.duration(row.durationMs))
+            line("Reported cost", DashboardUsageBreakdown.cost(row.costUsd))
+        }
+        .font(look.ui(DashboardMetrics.smallFont))
+        .padding(DashboardUsageMetrics.pad)
+        .background(RoundedRectangle(cornerRadius: 8).fill(look.wash))
+    }
+
+    private func line(_ title: String, _ value: String) -> some View {
+        GridRow {
+            Text(title).foregroundStyle(look.soft)
+            Text(value).monospacedDigit().foregroundStyle(look.strong).frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
 }
 

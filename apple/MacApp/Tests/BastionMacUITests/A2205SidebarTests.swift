@@ -212,7 +212,7 @@ private func notionColors(_ scene: A905Scene) {
         let tab = try SidebarTab()
         defer { tab.scene.finish() }
         let standings = try tab.row(Fixture.chatWorkspaceID)
-        #expect(standings.icon.icon == ProjectIcon.of(projectID: "p-fitfight"))
+        #expect(standings.icon.face == ProjectFace.of(tab.work.hosts().flatMap(\.work.projects).first { $0.projectID == "p-fitfight" }))
         // The marks of the old list, on the icon's corner.
         #expect(standings.icon.mark?.accessibilityLabel() == "Needs you")
         #expect(try tab.row("ws-ide-rebuild").icon.mark?.accessibilityLabel() == "Working")
@@ -456,7 +456,7 @@ private func notionColors(_ scene: A905Scene) {
         #expect(press(tab.sidebar, SidebarID.group(SidebarGroup.archived.rawValue)))
         tab.layout()
         let row = try #require(find(tab.sidebar, SidebarID.archived("ws-onboarding")) as? SidebarArchivedRow)
-        #expect(row.icon.icon == ProjectIcon.of(projectID: "p-fitfight"))
+        #expect(row.icon.face == ProjectFace.of(tab.work.hosts().flatMap(\.work.projects).first { $0.projectID == "p-fitfight" }))
         #expect(text(tab.sidebar, SidebarID.archivedName("ws-onboarding")) == "Onboarding copy")
         // Restore with no host: the failure under the name, in red, and both buttons again.
         #expect(press(tab.sidebar, SidebarID.restore("ws-onboarding")))
@@ -530,17 +530,23 @@ private func notionColors(_ scene: A905Scene) {
 
 // MARK: - The icon and the hover
 
-@Test func a2205_aProjectsIconComesFromItsIDAndNeverChanges() {
-    // FNV-1a, not Swift's hash, which changes at each run: these are the same on every Mac and every day.
-    #expect(ProjectIcon.of(projectID: "p-fitfight") == ProjectIcon(symbol: "building.columns", color: NSColor(srgbHex: 0x5E9BDD)))
-    #expect(ProjectIcon.of(projectID: "p-pitlane") == ProjectIcon(symbol: "cart", color: NSColor(srgbHex: 0x9B9B9B)))
-    #expect(ProjectIcon.of(projectID: "p-ide") == ProjectIcon(symbol: "star", color: NSColor(srgbHex: 0xA57BD9)))
-    #expect(ProjectIcon.of(projectID: "p-voice") == ProjectIcon(symbol: "trophy", color: NSColor(srgbHex: 0x5E9BDD)))
-    #expect(ProjectIcon.symbols.count == 30)
-    #expect(ProjectIcon.colors.count == 9)
-    for symbol in ProjectIcon.symbols {
-        #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "\(symbol)")
+@MainActor @Test func a2205_theFixturesProjectsShowTheirLetterTiles() throws {
+    // CONTRACTS-32.md 12: the fixture's projects have no image, so each row wears its project's letter tile.
+    try withLayout(.notion) { _ in
+        let tab = try SidebarTab()
+        defer { tab.scene.finish() }
+        let names = Dictionary(tab.work.hosts().flatMap(\.work.projects).map { ($0.projectID, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let rows = findAll(tab.sidebar, prefix: "sidebar.row.").compactMap { $0 as? SidebarWorkspaceRow }
+        #expect(Set(rows.map(\.item.projectID)) == ["p-fitfight", "p-pitlane", "p-ide", "p-voice"])
+        for row in rows {
+            #expect(row.icon.face == names[row.item.projectID].map(ProjectFace.letter(of:)), "\(row.item.row.id)")
+        }
     }
+    // FNV-1a over the name, not Swift's hash, which changes at each run: the same on every Mac and every day.
+    #expect(ProjectFace.letter(of: "fitfight") == .letter("F", color: 0x9B9B9B))
+    #expect(ProjectFace.letter(of: "pitlane") == .letter("P", color: 0x64B886))
+    #expect(ProjectFace.letter(of: "ide") == .letter("I", color: 0xA57BD9))
+    #expect(ProjectFace.letter(of: "voice-agent") == .letter("V", color: 0xD46A9F))
 }
 
 @MainActor @Test func a2205_aHoverIsAFlatBackgroundAndTheTextColorAtOnce() throws {

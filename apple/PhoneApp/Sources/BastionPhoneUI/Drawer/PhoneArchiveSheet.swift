@@ -9,6 +9,8 @@ struct PhoneArchiveSheet: View {
     /// Nil opens the list of every host's archives.
     let target: PhoneArchiveTarget?
     let actions: PhoneArchiveActions
+    var completed: (@MainActor (PhoneArchiveTarget, PhoneArchiveConnection) -> Void)?
+    var restoring: PhoneArchiveTarget?
 
     @Environment(\.dismiss) private var dismiss
     @State private var flow = PhoneArchiveFlow()
@@ -85,7 +87,7 @@ struct PhoneArchiveSheet: View {
             switch intent {
             case .archive(let review):
                 Button("Archive workspace", role: .destructive) {
-                    check = Task { await flow.confirm(review, actions: actions) }
+                    check = Task { await flow.confirm(review, actions: actions, completed: completed) }
                 }
             case .restore(let item):
                 Button("Restore") { Task { await flow.restore(item, actions: actions) } }
@@ -118,8 +120,10 @@ struct PhoneArchiveSheet: View {
         case .checking: ProgressView("Checking the preview again…")
         case .archiving: ProgressView("Archiving on \(item.machine)…")
         case .archived(let saved):
-            line("Workspace archived. You can also restore it later from Archived in the drawer.")
-            action("Undo archive", id: "archive.undo") { confirmation = .restore(saved) }
+            if completed == nil {
+                line("Workspace archived. You can also restore it later from Archived in the drawer.")
+                action("Undo archive", id: "archive.undo") { confirmation = .restore(saved) }
+            }
         case .restoring: ProgressView("Restoring on \(item.machine)…")
         case .restored: line("Workspace restored. It’s back in the drawer.")
         case .idle:
@@ -229,10 +233,11 @@ struct PhoneArchiveSheet: View {
             if rows.isEmpty && connected { line("No archived workspaces.") }
             ForEach(rows) { item in
                 let space = host.work.workspaces.first { $0.workspaceID == item.id.workspaceID }
+                let project = host.work.projects.first { $0.projectID == item.projectID && !item.projectID.isEmpty }
                 let failure = space?.error.message ?? ""
                 VStack(alignment: .leading, spacing: H.gap) {
                     HStack(spacing: H.gap) {
-                        PhoneProjectBadge(projectID: item.projectID, size: PhoneTheme.Drawer.project)
+                        PhoneProjectBadge(face: ProjectFace.of(project), size: PhoneTheme.Drawer.project)
                             .saturation(0)
                         VStack(alignment: .leading, spacing: H.gap) {
                             workspace(item)
@@ -240,7 +245,7 @@ struct PhoneArchiveSheet: View {
                         }
                     }
                     if !failure.isEmpty { line(failure, color: C.del) }
-                    if flow.step == .restoring(item) || (space?.state == .restoring && failure.isEmpty) {
+                    if restoring == item || flow.step == .restoring(item) || (space?.state == .restoring && failure.isEmpty) {
                         ProgressView("Restoring…")
                     } else if connected && flow.step != .restored(item) {
                         action("Restore…", id: "archive.restore.\(host.id).\(item.id.workspaceID)") { confirmation = .restore(item) }

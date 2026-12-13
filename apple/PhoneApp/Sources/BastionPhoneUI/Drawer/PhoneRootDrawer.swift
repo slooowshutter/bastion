@@ -11,6 +11,8 @@ extension PhoneRoot {
         var rows: [PhoneDrawerRow] = []
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
+            let projects = Dictionary(host.work.projects.filter { !$0.projectID.isEmpty }.map { ($0.projectID, $0) }) { first, _ in first }
+            let synced = PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
             let terminals = Dictionary(grouping: host.host.terminals, by: \.workspaceID)
             for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
                 let own = chats[space.workspaceID] ?? []
@@ -27,9 +29,11 @@ extension PhoneRoot {
                                 state: state,
                                 age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)),
                                 agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID,
-                                activeMs: chat.activeMs, unread: state == .unread ? PhoneWorkspaceRead(chat) : nil)
+                                activeMs: chat.activeMs, unread: state == .unread ? PhoneWorkspaceRead(chat) : nil,
+                                createdMs: chat.createdMs)
                         }, archive: space.state == .ready ? PhoneArchiveTarget(space, on: host) : nil, groupID: space.groupID,
-                        menu: PhoneWorkspaceMenu(space, on: host, terminal: terminals[space.workspaceID]?.first, progress: progress)))
+                        menu: PhoneWorkspaceMenu(space, on: host, terminal: terminals[space.workspaceID]?.first, progress: progress),
+                        face: ProjectFace.of(projects[space.projectID]), fromSyncedHost: synced))
             }
         }
         rows.sort { before(($0.recordID, $0.workspace), ($1.recordID, $1.workspace)) }
@@ -62,9 +66,11 @@ enum PhoneDrawerSample {
                     PhoneDrawerChat(id: tab.id, title: tab.title, state: tab.state, age: ["now", "1m", "40m"][place % 3])
                 }
                 : [PhoneDrawerChat(id: space.id + "-chat", title: space.name, state: space.state, age: space.age)]
+            // The sample has no image: each project wears its letter tile.
+            let project = space.branch.contains("ide") ? "ide" : space.folder
             return PhoneDrawerRow(
-                recordID: "sample", workspace: space, projectID: space.branch.contains("ide") ? "p-ide" : "p-" + space.folder,
-                stage: stage, chats: chats)
+                recordID: "sample", workspace: space, projectID: "p-" + project, stage: stage, chats: chats,
+                face: ProjectFace.letter(of: project))
         }
     }
 

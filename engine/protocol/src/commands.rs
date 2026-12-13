@@ -131,6 +131,7 @@ impl Body {
             Body::SendPrompt(_) => v1("send_prompt"),
             Body::CancelPrompt(_) => v1("cancel_prompt"),
             Body::InterruptChat(_) => v1("interrupt_chat"),
+            Body::CheckedChatAction(_) => v2("checked_chat_action").app_only(),
             Body::AnswerApproval(_) => v1("answer_approval"),
             Body::StopChat(_) => v1("stop_chat").beside(),
             Body::RetryChat(_) => v1("retry_chat"),
@@ -281,6 +282,7 @@ impl Body {
             // app's; the rest is the owner's, by the rule of part 10. A sync
             // can read X for up to `X_SYNC_WAIT`, and a sign-in waits for X.
             Body::ListVault(_) => v2("list_vault").app_only(),
+            Body::ChangeVaultPool(_) => v2("change_vault_pool").beside().approver(),
             Body::SetVaultKey(_) => v2("set_vault_key").approver(),
             Body::RemoveVaultKey(_) => v2("remove_vault_key").approver(),
             Body::BeginXLogin(_) => v2("begin_x_login").approver(),
@@ -296,6 +298,12 @@ impl Body {
             Body::MarkXPost(_) => v2("mark_x_post").app_only(),
             // CONTRACTS-3.md section 18.
             Body::SteerPrompt(_) => v2("steer_prompt"),
+            // Part 32 (CONTRACTS-32.md section 2): the icon is the owner's
+            // arrangement, as `update_project`: any device may set it. A list
+            // runs `git ls-files`, and a read can be large: both beside.
+            Body::ListProjectIcons(_) => v2("list_project_icons").beside(),
+            Body::ReadProjectIconFile(_) => v2("read_project_icon_file").beside(),
+            Body::SetProjectIcon(_) => v2("set_project_icon"),
             // Part 19 (CONTRACTS-8.md 19.1): `sysctl`, `ps`, `pmset`,
             // `fdesetup` and `defaults`, each up to `MACHINE_READ_TIMEOUT`.
             // An agent on the host speaks as `cli`: it may read the health,

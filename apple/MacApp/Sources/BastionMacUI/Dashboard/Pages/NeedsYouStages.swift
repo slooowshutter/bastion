@@ -117,6 +117,26 @@ private struct NeedsYouStageRowView: View {
         .onHover { hovering = $0 }
         .help(row.project.isEmpty ? "On \(row.hostName)" : "\(row.project), on \(row.hostName)")
         .accessibilityIdentifier(NeedsYouID.stage(row.id))
+        if let title = row.reviewTitle, let review = row.review {
+            HStack(spacing: NeedsYouStagesMetrics.rowGap) {
+                Text(verbatim: review.workspace.branch)
+                    .font(look.ui(NeedsYouStagesMetrics.lineFont))
+                    .foregroundStyle(look.soft)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(title) { work.review(row) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(look.accent)
+                    .fixedSize()
+                    .help("Open the workspace to review checks and choose the next step.")
+                    .accessibilityLabel("\(title) \(row.name) on \(row.hostName)")
+                    .accessibilityIdentifier("needs-you.review.\(row.id)")
+            }
+            .padding(.leading, NeedsYouStagesMetrics.dot + NeedsYouStagesMetrics.rowGap)
+            .padding(.horizontal, NeedsYouStagesMetrics.rowInsetX)
+            .padding(.bottom, NeedsYouStagesMetrics.rowInsetY)
+        }
     }
 }
 

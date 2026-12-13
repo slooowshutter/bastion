@@ -208,7 +208,7 @@ type VariantId = (typeof VARIANTS)[number]["id"];
 const VARIANT_KEY = "artifact-keys.variant";
 
 /** The page of an artifact that uses a key, in the variant picked in the Designs tray. */
-export function KeysStage({ artifact, src, frame: given }: { artifact: Artifact; src: string; frame?: RefObject<HTMLIFrameElement | null> }) {
+export function KeysStage({ artifact, src, frame: given, inline = false }: { artifact: Artifact; src: string; frame?: RefObject<HTMLIFrameElement | null>; inline?: boolean }) {
     // The viewer passes its own frame when the page also reads Bastion (artifact-reads.tsx): both bridges answer it.
     const own = useRef<HTMLIFrameElement>(null);
     const frame = given ?? own;
@@ -227,6 +227,8 @@ export function KeysStage({ artifact, src, frame: given }: { artifact: Artifact;
         }
     };
     const page = <iframe ref={frame} src={src} title={artifact.title} sandbox="allow-scripts" className="size-full border-0" style={{ background: n.window }} />;
+    // In a chat the page is small: the bar across its top fits it, and the Designs tray belongs to the full screen.
+    if (inline) return <Infobar state={state} page={page} />;
     const View = { infobar: Infobar, sheet: Sheet, inspector: Inspector, pill: Pill, address: Address }[variant];
     return (
         <>

@@ -113,6 +113,7 @@ extension Fixture {
         search.sample = { [weak review] in review?.sample?.searchFiles }
         search.openLine = { [weak review] path, line in review?.openFile(path, line: line) }
         search.follow()
+        window.attachData(sample: true)
         window.statusBar = StatusBarSample(items: statusBarItems { [weak reviewHost] kind in reviewHost?.show(kind) })
         if newerHost {
             window.root.setNewerHost(AppModel.newerText(hosts[workHostID] ?? workHostID)) { [weak root = window.root] in

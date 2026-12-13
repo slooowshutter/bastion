@@ -186,36 +186,59 @@ private struct HomeOverviewPage: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     @ObservedObject var usage: DashboardUsage
+    @State private var presentation = HomeWorkspaceMode.overview
 
     var body: some View {
         let tokens = model.look.tokens
+        let mode = Binding<HomeWorkspaceMode>(
+            get: { model.titleProject == nil ? presentation : .projects },
+            set: { choice in
+                presentation = choice
+                if model.titleProject != nil { model.titleProject = nil }
+            })
         GeometryReader { proxy in
             let width = proxy.size.width
             let column = NotionPage<EmptyView>.column(width: width)
             // The page "Needs you"'s scroll view: the rows' places and the part of them in view are read as there.
             NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                 VStack(alignment: .leading, spacing: 0) {
-                    HomeOverviewTop(model: model)
-                    HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
-                        .padding(.top, M.partsTop)
+                    if model.layout() == .classic {
+                        HStack(spacing: M.headGap) {
+                            Text("Projects").font(tokens.ui(NotionMetrics.lineFont, .semibold)).foregroundStyle(Color(tokens.text))
+                            Spacer(minLength: 0)
+                            Button("Back to Overview") { model.titleProject = nil }
+                        }
+                    } else {
+                        HomeOverviewTop(model: model, presentation: mode)
+                    }
+                    Group {
+                        if mode.wrappedValue == .overview {
+                            HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
+                        } else {
+                            HomeWorkspaceViews(model: model, work: work, presentation: mode.wrappedValue, width: column)
+                        }
+                    }
+                    .padding(.top, M.partsTop)
                 }
                 .frame(width: column, alignment: .leading)
                 .padding(.top, NotionMetrics.pageTopTight)
                 .padding(.bottom, NotionMetrics.pageBottom)
                 .frame(maxWidth: .infinity)
             }
+            .id(model.titleProject != nil)
         }
         .notionTokens(tokens)
         .background(NeedsYouCoverWatch(model: model))
         .onAppear {
             work.watch(true)
-            usage.show()
+            if model.layout() == .notion { usage.show() }
         }
         // The page came forward (its tab, or Home): each row waits its delay anew, and the limits are asked again.
         .onChange(of: model.forward) {
             model.restartNeedsYouDelays()
-            usage.show()
+            if model.layout() == .notion { usage.show() }
         }
+        .onChange(of: mode.wrappedValue) { model.restartNeedsYouDelays() }
         .accessibilityIdentifier(HomeOverviewID.page)
     }
 }
@@ -223,6 +246,7 @@ private struct HomeOverviewPage: View {
 /// The day and the time, with the agents at work at the right; under it, "Since you looked" and its three tags.
 private struct HomeOverviewTop: View {
     @ObservedObject var model: DashboardModel
+    @Binding var presentation: HomeWorkspaceMode
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
@@ -234,10 +258,22 @@ private struct HomeOverviewTop: View {
                     day
                     Spacer(minLength: 0)
                     atWork(working)
+                    views
                 }
                 VStack(alignment: .leading, spacing: M.sinceTop) {
                     day
                     atWork(working)
+                    ViewThatFits(in: .horizontal) {
+                        views
+                        Picker("Home view", selection: $presentation) {
+                            ForEach(HomeWorkspaceMode.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("home.view")
+                    }
                 }
             }
             .accessibilityIdentifier(HomeOverviewID.top)
@@ -265,6 +301,19 @@ private struct HomeOverviewTop: View {
             .foregroundStyle(Color(tokens.text))
             .lineLimit(1)
             .fixedSize()
+    }
+
+    @ViewBuilder
+    private var views: some View {
+        Picker("Home view", selection: $presentation) {
+            ForEach(HomeWorkspaceMode.allCases, id: \.self) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+        .accessibilityIdentifier("home.view")
     }
 
     @ViewBuilder

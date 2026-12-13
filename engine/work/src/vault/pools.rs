@@ -1,0 +1,1082 @@
+use super::*;
+use crate::voice_providers::{self, AZURE, OPENROUTER_ID};
+use pb::change_vault_pool::Action;
+use pb::checked_vault_edit::Action as Edit;
+use std::collections::HashSet;
+
+const PRIMARY: &str = "primary";
+
+/// The original stays in the file its provider owns. Only its alias and place are stored here.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Pool {
+    pub(super) provider_id: String,
+    endpoint: String,
+    primary_name: String,
+    order: Vec<String>,
+    backups: Vec<StoredKey>,
+}
+
+struct Primary {
+    key: StoredKey,
+    endpoint: String,
+}
+
+fn provider_name(provider: &str, endpoint: &str) -> Option<&'static str> {
+    match provider {
+        AZURE if voice_providers::stored_endpoint(endpoint) => Some("Microsoft Azure"),
+        OPENROUTER_ID if endpoint.is_empty() => Some("OpenRouter"),
+        ELEVENLABS if endpoint.is_empty() => Some(ELEVENLABS_NAME),
+        _ => None,
+    }
+}
+
+/// Read under the Vault lock. An unavailable original is neither usable nor
+/// known to be absent, so its backups cannot be offered for deletion.
+#[derive(Default)]
+pub(super) struct Primaries {
+    rows: Vec<Primary>,
+    unavailable: HashSet<&'static str>,
+}
+
+impl Primaries {
+    pub(super) fn read(paths: &Paths, vault: &VaultFile) -> Self {
+        let mut current = Self::default();
+        match voice::vault_view(paths) {
+            Ok(Some((value, set_ms))) => current.rows.push(Primary {
+                key: StoredKey {
+                    key_id: ELEVENLABS.into(),
+                    name: ELEVENLABS_NAME.into(),
+                    value,
+                    set_ms,
+                },
+                endpoint: String::new(),
+            }),
+            Ok(None) if matches!(paths.voice_file().try_exists(), Ok(false)) => {}
+            _ => {
+                tracing::warn!("the ElevenLabs key file is unreadable or malformed");
+                current.unavailable.insert(ELEVENLABS);
+            }
+        }
+        if let Some(providers) = voice_providers::checked_vault_primaries(paths) {
+            for (provider, endpoint, value, set_ms) in providers {
+                let Some(name) = provider_name(provider, &endpoint).filter(|_| voice::is_token(value.expose())) else {
+                    tracing::warn!(provider, "invalid provider endpoint or key");
+                    current.unavailable.insert(provider);
+                    continue;
+                };
+                current.rows.push(Primary {
+                    key: StoredKey {
+                        key_id: provider.into(),
+                        name: name.into(),
+                        value,
+                        set_ms,
+                    },
+                    endpoint,
+                });
+            }
+        } else {
+            current.unavailable.extend([AZURE, OPENROUTER_ID]);
+        }
+        for owner in vault.keys.iter().filter(|key| is_owners(key)) {
+            current.rows.push(Primary {
+                key: StoredKey {
+                    key_id: owner.key_id.clone(),
+                    name: owner.name.clone(),
+                    value: Secret::new(owner.value.expose().to_owned()),
+                    set_ms: owner.set_ms,
+                },
+                endpoint: String::new(),
+            });
+        }
+        current
+    }
+
+    pub(super) fn original(&self, provider: &str, endpoint: &str) -> Option<&StoredKey> {
+        self.rows
+            .iter()
+            .find(|p| p.key.key_id == provider && p.endpoint == endpoint)
+            .map(|p| &p.key)
+    }
+
+    fn inactive(&self, provider: &str, endpoint: &str) -> Option<&'static str> {
+        if self.unavailable.contains(provider) || self.original(provider, endpoint).is_some() {
+            return None;
+        }
+        provider_name(provider, endpoint)
+    }
+}
+
+pub(super) fn stored_count(vault: &VaultFile) -> usize {
+    vault.keys.iter().filter(|key| is_owners(key)).count() + vault.pools.iter().map(|pool| pool.backups.len()).sum::<usize>()
+}
+
+fn selected<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Option<&'a Pool> {
+    vault.pools.iter().find(|p| p.provider_id == provider && p.endpoint == endpoint)
+}
+
+/// A CLI may supply the initial ElevenLabs agent only before any credentials exist.
+pub(crate) fn has_voice_backups(_guard: &MutexGuard<'_, ()>, paths: &Paths) -> Result<bool, EngineError> {
+    Ok(has_backups(&read(paths)?, ELEVENLABS))
+}
+
+pub(super) fn has_backups(vault: &VaultFile, provider: &str) -> bool {
+    vault
+        .pools
+        .iter()
+        .any(|pool| pool.provider_id == provider && !pool.backups.is_empty())
+}
+
+pub(super) fn check_primary(vault: &VaultFile, provider: &str, endpoint: &str, value: &str) -> Result<(), EngineError> {
+    if selected(vault, provider, endpoint).is_some_and(|p| p.backups.iter().any(|key| key.value.expose() == value)) {
+        return Err(EngineError::new(ErrorCode::AlreadyExists, "This key is already in the list."));
+    }
+    Ok(())
+}
+
+/// Keep the order and original consistent across a write to a separate provider file.
+pub(crate) fn guard_primary(paths: &Paths, provider: &str, endpoint: &str, value: &str) -> Result<MutexGuard<'static, ()>, EngineError> {
+    let guard = lock();
+    check_locked_primary(&guard, paths, provider, endpoint, value)?;
+    Ok(guard)
+}
+
+/// A CLI voice request must check the existing file before looking at any backups.
+pub(crate) fn check_locked_primary(
+    _guard: &MutexGuard<'_, ()>,
+    paths: &Paths,
+    provider: &str,
+    endpoint: &str,
+    value: &str,
+) -> Result<(), EngineError> {
+    match read(paths) {
+        Ok(vault) => check_primary(&vault, provider, endpoint, value)?,
+        // CONTRACTS-18 2.2 allows voice.json updates even when the Vault is unreadable.
+        Err(cause) if provider == ELEVENLABS => tracing::warn!(%cause, "could not check ElevenLabs alternatives"),
+        Err(cause) => return Err(cause),
+    }
+    Ok(())
+}
+
+impl Pool {
+    fn new(provider_id: String, endpoint: String) -> Self {
+        Self {
+            provider_id,
+            endpoint,
+            primary_name: "Primary".into(),
+            order: vec![PRIMARY.into()],
+            backups: Vec::new(),
+        }
+    }
+
+    fn entries<'a>(&'a self, primary: Option<&'a StoredKey>) -> impl Iterator<Item = (&'a str, &'a str, &'a StoredKey)> {
+        self.order.iter().filter_map(move |id| {
+            if id == PRIMARY {
+                primary.map(|key| (PRIMARY, self.primary_name.as_str(), key))
+            } else {
+                self.backups
+                    .iter()
+                    .find(|k| k.key_id == *id)
+                    .map(|key| (id.as_str(), key.name.as_str(), key))
+            }
+        })
+    }
+
+    fn checked(&self, primary: Option<&StoredKey>, edit: pb::CheckedVaultEdit) -> Result<Action, EngineError> {
+        let action = edit.action.ok_or_else(|| EngineError::invalid("Choose a key action."))?;
+        let key_id = match &action {
+            Edit::Save(save) => &save.key_id,
+            Edit::RemoveId(id) | Edit::RemoveInactiveId(id) => id,
+        };
+        let matches = self
+            .entries(primary)
+            .any(|(id, name, key)| id == key_id && name == edit.previous_name && key.set_ms == edit.previous_set_ms);
+        if key_id.is_empty() || !matches {
+            return Err(EngineError::invalid("This key changed. Refresh the Vault and try again."));
+        }
+        Ok(match action {
+            Edit::Save(save) => Action::Save(save),
+            Edit::RemoveId(id) => Action::RemoveId(id),
+            Edit::RemoveInactiveId(id) => Action::RemoveInactiveId(id),
+        })
+    }
+
+    fn remove_backup(&mut self, id: &str) -> Result<(), EngineError> {
+        if id == PRIMARY {
+            return Err(EngineError::invalid("Remove the original key from its provider."));
+        }
+        let index = self
+            .backups
+            .iter()
+            .position(|k| k.key_id == id)
+            .ok_or_else(|| EngineError::not_found(NOT_IN_VAULT))?;
+        self.backups.remove(index);
+        self.order.retain(|other| other != id);
+        Ok(())
+    }
+
+    fn apply(&mut self, primary: &StoredKey, action: Action, full: bool) -> Result<(), EngineError> {
+        match action {
+            Action::Checked(edit) => {
+                let action = self.checked(Some(primary), edit)?;
+                return self.apply(primary, action, full);
+            }
+            Action::Order(new) => {
+                let existing: HashSet<_> = self.order.iter().collect();
+                if self.order != new.previous_ids || existing.len() != new.key_ids.len() || existing != new.key_ids.iter().collect() {
+                    return Err(EngineError::invalid("The keys have changed. Refresh the Vault and try again."));
+                }
+                self.order = new.key_ids;
+            }
+            Action::RemoveCustom(_) | Action::RemoveOriginal(_) => return Err(EngineError::invalid("Confirm removal from the Vault.")),
+            Action::ConfigureElevenlabs(_) => return Err(EngineError::invalid("Set up ElevenLabs from the local Vault.")),
+            Action::RemoveId(id) => self.remove_backup(&id)?,
+            Action::RemoveInactiveId(_) => return Err(EngineError::invalid("This provider is active. Refresh the Vault.")),
+            Action::Save(save) => {
+                let name = save.name.trim();
+                let value = save.value.trim();
+                if name.is_empty() {
+                    return Err(EngineError::invalid(NO_NAME));
+                }
+                if name.len() > VAULT_NAME_MAX_BYTES {
+                    return Err(EngineError::invalid(NAME_TOO_LONG));
+                }
+                if name.chars().any(char::is_control) {
+                    return Err(EngineError::invalid("Use a single line for the name."));
+                }
+                if value.len() > VAULT_VALUE_MAX_BYTES {
+                    return Err(EngineError::invalid(TOO_LONG));
+                }
+                if value.chars().any(char::is_control)
+                    || (!value.is_empty()
+                        && matches!(self.provider_id.as_str(), AZURE | OPENROUTER_ID | ELEVENLABS)
+                        && !voice::is_token(value))
+                {
+                    return Err(EngineError::invalid(BAD_CHARACTER));
+                }
+                if is_owners(primary)
+                    && primary.name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY)
+                    && !value.is_empty()
+                    && !value.split_once(':').is_some_and(|(region, key)| {
+                        !region.is_empty()
+                            && region.chars().all(|c| c.is_ascii_alphanumeric())
+                            && primary.value.expose().split_once(':').is_some_and(|(target, _)| target == region)
+                            && voice::is_token(key)
+                    })
+                {
+                    return Err(EngineError::invalid("Use region:key with the original Azure Speech region."));
+                }
+                for (id, label, key) in self.entries(Some(primary)) {
+                    if id == save.key_id {
+                        continue;
+                    }
+                    if label.to_lowercase() == name.to_lowercase() {
+                        return Err(EngineError::new(ErrorCode::AlreadyExists, NAME_TAKEN));
+                    }
+                    if !value.is_empty() && key.value.expose() == value {
+                        return Err(EngineError::new(ErrorCode::AlreadyExists, "This key is already in the list."));
+                    }
+                }
+                match save.key_id.as_str() {
+                    "" => {
+                        if value.is_empty() {
+                            return Err(EngineError::invalid(EMPTY));
+                        }
+                        if full {
+                            return Err(EngineError::new(ErrorCode::LimitExceeded, FULL));
+                        }
+                        let id = new_id();
+                        self.backups.push(stored(&id, name, value));
+                        self.order.push(id);
+                    }
+                    PRIMARY if value.is_empty() => self.primary_name = name.to_string(),
+                    PRIMARY => return Err(EngineError::invalid("Replace the original key from its provider.")),
+                    id => {
+                        let key = self
+                            .backups
+                            .iter_mut()
+                            .find(|k| k.key_id == id)
+                            .ok_or_else(|| EngineError::not_found(NOT_IN_VAULT))?;
+                        if value.is_empty() {
+                            key.name = name.to_string();
+                        } else {
+                            // Two Macs can save in the same millisecond. An older
+                            // confirmation must never apply to the replacement.
+                            let next = key
+                                .set_ms
+                                .checked_add(1)
+                                .ok_or_else(|| EngineError::invalid("Invalid key timestamp."))?;
+                            *key = stored(id, name, value);
+                            key.set_ms = key.set_ms.max(next);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Pool {
+    fn listed(&self, name: &str, primary: Option<&StoredKey>) -> pb::VaultPool {
+        pb::VaultPool {
+            checked_edits: true,
+            provider_id: self.provider_id.clone(),
+            name: name.into(),
+            endpoint: self.endpoint.clone(),
+            keys: self
+                .entries(primary)
+                .map(|(id, label, entry)| row(id, label, name, Some((&entry.value, entry.set_ms)), id == PRIMARY))
+                .collect(),
+        }
+    }
+}
+
+impl Primaries {
+    pub(super) fn listed(&self, vault: &VaultFile) -> (Vec<pb::VaultPool>, Vec<pb::VaultPool>) {
+        let active = self
+            .rows
+            .iter()
+            .map(|Primary { key, endpoint }| {
+                let default = Pool::new(key.key_id.clone(), endpoint.clone());
+                selected(vault, &key.key_id, endpoint)
+                    .unwrap_or(&default)
+                    .listed(&key.name, Some(key))
+            })
+            .collect();
+        let inactive = vault
+            .pools
+            .iter()
+            .filter_map(|pool| {
+                let name = self.inactive(&pool.provider_id, &pool.endpoint)?;
+                let listing = pool.listed(name, None);
+                (!listing.keys.is_empty()).then_some(listing)
+            })
+            .collect();
+        (active, inactive)
+    }
+}
+
+fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb::Vault, EngineError> {
+    let _guard = lock();
+    let mut vault = read(paths)?;
+    let current = Primaries::read(paths, &vault);
+    let action = update.action.ok_or_else(|| EngineError::invalid("Choose a key action."))?;
+    let index = vault
+        .pools
+        .iter()
+        .position(|p| p.provider_id == update.provider_id && p.endpoint == update.endpoint);
+    let changed = || EngineError::not_found("This provider changed. Refresh the Vault and try again.");
+    if let Some(primary) = current.original(&update.provider_id, &update.endpoint) {
+        let full = stored_count(&vault) >= VAULT_KEYS_MAX;
+        let mut pool = match index {
+            Some(i) => vault.pools.remove(i),
+            None => Pool::new(update.provider_id, update.endpoint),
+        };
+        if let Action::RemoveCustom(expected) = action {
+            let at = vault
+                .keys
+                .iter()
+                .position(|key| is_owners(key) && key.key_id == pool.provider_id)
+                .ok_or_else(changed)?;
+            let ids: HashSet<_> = expected.keys.iter().map(|key| key.key_id.as_str()).collect();
+            if !bastion_protocol::ids::is_valid_id(&pool.provider_id)
+                || ids.len() != pool.backups.len() + 1
+                || pool.listed(&primary.name, Some(primary)) != expected
+                || has_backups(&vault, &pool.provider_id)
+            {
+                return Err(changed());
+            }
+            vault.keys.remove(at);
+        } else {
+            pool.apply(primary, action, full)?;
+            vault.pools.push(pool);
+        }
+    } else {
+        current.inactive(&update.provider_id, &update.endpoint).ok_or_else(changed)?;
+        let i = index.ok_or_else(changed)?;
+        let action = match action {
+            Action::Checked(edit) => vault.pools[i].checked(None, edit)?,
+            other => other,
+        };
+        let Action::RemoveInactiveId(id) = action else {
+            return Err(changed());
+        };
+        vault.pools[i].remove_backup(&id)?;
+        if vault.pools[i].backups.is_empty() {
+            vault.pools.remove(i);
+        }
+    }
+    if !commit {
+        return Ok(pb::Vault::default());
+    }
+    write(paths, &vault)?;
+    answer(paths, &vault)
+}
+
+fn configure(paths: &Paths, setup: pb::ConfigureElevenLabs) -> Result<pb::Vault, EngineError> {
+    let settings = setup
+        .settings
+        .ok_or_else(|| EngineError::invalid("Enter an ElevenLabs API key and agent ID."))?;
+    let value = settings.api_key.trim();
+    if value.len() > VAULT_VALUE_MAX_BYTES {
+        return Err(EngineError::invalid(TOO_LONG));
+    }
+    let guard = lock();
+    let changed = || EngineError::new(ErrorCode::FailedPrecondition, "The ElevenLabs keys changed. Refresh the Vault.");
+    let vault = parsed(paths)?.ok_or_else(changed)?;
+    let mut pools = vault.pools.iter().filter(|pool| pool.provider_id == ELEVENLABS);
+    let actual = if let Some(pool) = pools.next() {
+        let masked = pool.listed(ELEVENLABS_NAME, None);
+        let ids: HashSet<_> = pool.order.iter().map(String::as_str).collect();
+        if pools.next().is_some()
+            || !pool.endpoint.is_empty()
+            || masked.keys.len() != pool.backups.len()
+            || ids.len() != pool.order.len()
+            || ids.len() != pool.backups.len() + 1
+            || !ids.contains(PRIMARY)
+            || pool
+                .backups
+                .iter()
+                .any(|key| !ids.contains(key.key_id.as_str()) || !voice::is_token(key.value.expose()))
+        {
+            return Err(changed());
+        }
+        (!masked.keys.is_empty()).then_some(masked)
+    } else {
+        None
+    };
+    if actual != setup.inactive {
+        return Err(changed());
+    }
+    check_primary(&vault, ELEVENLABS, "", value)?;
+    voice::configure_from_vault(&guard, paths, &settings)?;
+    answer(paths, &vault)
+}
+
+impl Engine {
+    /// ChangeVaultPool already requires a current Mac approver. Setup also needs the local socket.
+    pub(crate) async fn configure_elevenlabs(
+        &self,
+        update: pb::ChangeVaultPool,
+        caller: &bastion_term::registry::Caller,
+    ) -> Result<pb::Vault, EngineError> {
+        if !caller.local || caller.device_id == bastion_net::devices::CLI_DEVICE_ID {
+            return Err(EngineError::new(ErrorCode::FailedPrecondition, "Set up ElevenLabs on this Mac."));
+        }
+        let Some(Action::ConfigureElevenlabs(setup)) = update.action else {
+            return Err(EngineError::invalid("Choose ElevenLabs setup."));
+        };
+        if update.provider_id != ELEVENLABS || !update.endpoint.is_empty() {
+            return Err(EngineError::invalid("Choose the ElevenLabs provider."));
+        }
+        let paths = self.paths().clone();
+        blocking("configure ElevenLabs", move || configure(&paths, setup)).await
+    }
+
+    pub(crate) async fn change_vault_pool(&self, update: pb::ChangeVaultPool) -> Result<pb::Vault, EngineError> {
+        let save = match &update.action {
+            Some(Action::Save(save))
+            | Some(Action::Checked(pb::CheckedVaultEdit {
+                action: Some(Edit::Save(save)),
+                ..
+            })) => Some(save),
+            _ => None,
+        };
+        if let Some(save) = save
+            && !save.value.trim().is_empty()
+            && matches!(update.provider_id.as_str(), AZURE | OPENROUTER_ID | ELEVENLABS)
+        {
+            // Validate the resource against the host before connecting. Recheck under the write lock afterwards.
+            let paths = self.paths().clone();
+            let check = update.clone();
+            blocking("check key", move || change(&paths, check, false)).await?;
+            voice_providers::check_backup(&update.provider_id, &update.endpoint, save.value.trim()).await?;
+        }
+        let paths = self.paths().clone();
+        blocking("change key order", move || change(&paths, update, true)).await
+    }
+}
+
+/// A rejection before any response stream starts. Do not retry transport errors or accepted work.
+pub(crate) fn key_refused(status: u16) -> bool {
+    matches!(status, 401 | 402 | 403 | 429)
+}
+
+/// The first version stored Speech as a named Vault entry, with a region on each secret.
+/// Never strip a region and forward the remaining key to a different resource.
+pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> Result<Vec<Secret>, EngineError> {
+    let _guard = lock();
+    let vault = read(paths)?;
+    if !voice_providers::legacy_speech_enabled(paths) {
+        return Err(EngineError::invalid("The Azure Speech provider changed. Start again."));
+    }
+    if !voice::is_token(primary) {
+        return Err(EngineError::invalid("Use region:key for the original Azure Speech key."));
+    }
+    let owner = vault
+        .keys
+        .iter()
+        .find(|k| {
+            is_owners(k)
+                && k.name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY)
+                && k.value.expose().split_once(':') == Some((region, primary))
+        })
+        .ok_or_else(|| EngineError::invalid("The Azure Speech key changed. Start again."))?;
+    let Some(pool) = selected(&vault, &owner.key_id, "") else {
+        return Ok(vec![Secret::new(primary.to_owned())]);
+    };
+    Ok(pool
+        .entries(Some(owner))
+        .filter_map(|(_, _, entry)| {
+            let (target, key) = entry.value.expose().split_once(':')?;
+            (target == region && voice::is_token(key)).then(|| Secret::new(key.to_owned()))
+        })
+        .collect())
+}
+
+pub(crate) fn ordered_keys(paths: &Paths, provider: &str, endpoint: &str, primary: &str) -> Result<Vec<Secret>, EngineError> {
+    let _guard = lock();
+    let vault = read(paths)?;
+    // A provider probe can outlive a settings edit. Never combine an obsolete
+    // original (or a removed resource) with another snapshot's alternatives.
+    let still_current = match provider {
+        ELEVENLABS => voice::vault_view(paths)?.is_some_and(|(key, _)| key.expose() == primary),
+        AZURE | OPENROUTER_ID => voice_providers::vault_primaries(paths)
+            .iter()
+            .any(|(id, target, key, _)| *id == provider && target == endpoint && key.expose() == primary),
+        _ => false,
+    };
+    if !still_current || provider_name(provider, endpoint).is_none() || !voice::is_token(primary) {
+        return Err(EngineError::invalid("The provider key changed. Start again."));
+    }
+    let original = stored(PRIMARY, "", primary);
+    let Some(pool) = selected(&vault, provider, endpoint) else {
+        return Ok(vec![original.value]);
+    };
+    let mut seen = HashSet::new();
+    let keys: Vec<_> = pool
+        .entries(Some(&original))
+        .filter_map(|(_, _, entry)| {
+            let value = entry.value.expose();
+            seen.insert(value).then(|| Secret::new(value.to_owned()))
+        })
+        .collect();
+    if keys.is_empty() {
+        return Err(EngineError::invalid("No key is available."));
+    }
+    Ok(keys)
+}
+
+pub(crate) async fn keys_for_voice_file(file: &Path, primary: &str) -> Result<Vec<Secret>, EngineError> {
+    let Some(root) = file.parent().and_then(Path::parent) else {
+        return Ok(vec![Secret::new(primary.to_owned())]);
+    };
+    let paths = Paths::new(root);
+    if paths.voice_file() != file {
+        return Ok(vec![Secret::new(primary.to_owned())]);
+    }
+    let primary = Secret::new(primary.to_owned());
+    blocking("read voice keys", move || ordered_keys(&paths, ELEVENLABS, "", primary.expose())).await
+}
+
+#[cfg(test)]
+mod e3152_tests {
+    use super::*;
+
+    fn pool(provider: &str, endpoint: &str) -> Pool {
+        let mut pool = Pool::new(provider.into(), endpoint.into());
+        for label in ["First", "Second"] {
+            let id = new_id();
+            pool.backups.push(stored(&id, label, &new_id()));
+            pool.order.push(id);
+        }
+        pool.order.reverse();
+        pool
+    }
+
+    fn request(provider: &str, endpoint: &str, action: Action) -> pb::ChangeVaultPool {
+        pb::ChangeVaultPool {
+            provider_id: provider.into(),
+            endpoint: endpoint.into(),
+            action: Some(action),
+        }
+    }
+
+    fn azure(paths: &Paths, endpoint: &str, key: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let settings = serde_json::json!({"azure": {"endpoint": endpoint, "key": key, "region": "test", "set_ms": 1}});
+        voice::write_state_file(paths, &paths.voice_providers_file(), &serde_json::to_vec(&settings)?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn e3223_the_exact_dormant_set_is_reenabled_in_its_existing_order() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let dormant = pool(ELEVENLABS, "");
+        let backups: Vec<_> = dormant.entries(None).map(|(_, _, key)| key.value.expose().to_owned()).collect();
+        write(
+            &paths,
+            &VaultFile {
+                pools: vec![dormant],
+                ..Default::default()
+            },
+        )?;
+        let original = new_id();
+        let agent = new_id();
+        let mut setup = pb::ConfigureElevenLabs {
+            settings: Some(pb::SetVoiceKey {
+                api_key: original.clone(),
+                agent_id: agent.clone(),
+            }),
+            inactive: None,
+        };
+        assert!(configure(&paths, setup.clone()).is_err());
+        let shown = listed(&paths)?.inactive_pools.remove(0);
+        let mut stale = shown.clone();
+        stale.keys.reverse();
+        setup.inactive = Some(stale);
+        assert!(configure(&paths, setup.clone()).is_err());
+        setup.inactive = Some(shown);
+        for (key, id) in [("", agent.as_str()), (&original, ""), (&original, "bad id"), (&backups[0], &agent)] {
+            let mut bad = setup.clone();
+            bad.settings = Some(pb::SetVoiceKey {
+                api_key: key.to_owned(),
+                agent_id: id.to_owned(),
+            });
+            assert!(configure(&paths, bad).is_err());
+        }
+        assert!(!paths.voice_file().try_exists()?);
+        let saved = configure(&paths, setup.clone())?;
+        assert!(saved.inactive_pools.is_empty());
+        assert_eq!(saved.pools[0].keys[2].key_id, PRIMARY);
+        let keys = ordered_keys(&paths, ELEVENLABS, "", &original)?;
+        assert!(keys[0].expose() == backups[0] && keys[1].expose() == backups[1] && keys[2].expose() == original);
+        assert!(!format!("{saved:?}").contains(&original) && !format!("{saved:?}").contains(&agent));
+        assert!(configure(&paths, setup).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e3223_invalid_existing_files_never_authorize_an_overwrite() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let setup = pb::ConfigureElevenLabs {
+            settings: Some(pb::SetVoiceKey {
+                api_key: new_id(),
+                agent_id: new_id(),
+            }),
+            inactive: None,
+        };
+        voice::write_state_file(&paths, &paths.voice_file(), b"{")?;
+        assert!(configure(&paths, setup.clone()).is_err());
+        assert!(std::fs::read(paths.voice_file())? == b"{");
+        std::fs::remove_file(paths.voice_file())?;
+        voice::write_state_file(&paths, &paths.vault_file(), b"{")?;
+        assert!(configure(&paths, setup).is_err());
+        assert!(std::fs::read(paths.vault_file())? == b"{" && !paths.voice_file().try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn e3189_cli_must_not_reactivate_dormant_voice_credentials() -> Result<(), Box<dyn std::error::Error>> {
+        use bastion_net::devices::CLI_DEVICE_ID;
+        use bastion_term::registry::Caller;
+
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let mut caller = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 1,
+            peer_pid: None,
+        };
+        let request_key = || pb::SetVoiceKey {
+            agent_id: new_id(),
+            api_key: new_id(),
+        };
+        voice::set_voice_key(&paths, &caller, &request_key())?;
+        write(
+            &paths,
+            &VaultFile {
+                pools: vec![pool(OPENROUTER_ID, ""), pool(ELEVENLABS, "")],
+                ..Default::default()
+            },
+        )?;
+        let (off, _) = remove_key(&paths, ELEVENLABS)?;
+        let saved = std::fs::read(paths.vault_file())?;
+        let refused = voice::set_voice_key(&paths, &caller, &request_key());
+        assert!(matches!(refused, Err(e) if e.code == ErrorCode::FailedPrecondition));
+        assert!(!paths.voice_file().try_exists()?);
+        assert!(std::fs::read(paths.vault_file())? == saved);
+
+        caller.device_id = new_id();
+        voice::set_voice_key(&paths, &caller, &request_key())?;
+        remove_key(&paths, ELEVENLABS)?;
+        for list in off.inactive_pools.iter().filter(|list| list.provider_id == ELEVENLABS) {
+            for key in &list.keys {
+                change(&paths, request(ELEVENLABS, "", Action::RemoveInactiveId(key.key_id.clone())), true)?;
+            }
+        }
+        caller.device_id = CLI_DEVICE_ID.into();
+        voice::set_voice_key(&paths, &caller, &request_key())?;
+        remove_key(&paths, ELEVENLABS)?;
+        assert_eq!(read(&paths)?.pools.len(), 1);
+        std::fs::remove_file(paths.vault_file())?;
+        std::fs::create_dir(paths.vault_file())?;
+        assert!(voice::set_voice_key(&paths, &caller, &request_key()).is_err());
+        assert!(!paths.voice_file().try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn e3190_custom_removal_checks_every_key_and_the_current_order() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let provider = new_id();
+        let other = new_id();
+        let mut vault = VaultFile {
+            keys: vec![stored(&provider, "Weather", &new_id()), stored(&other, "Other", &new_id())],
+            pools: vec![pool(&provider, "")],
+        };
+        write(&paths, &vault)?;
+        let current = super::super::listed(&paths)?.pools.remove(0);
+        let before = std::fs::read(paths.vault_file())?;
+        assert!(matches!(remove_key(&paths, &provider), Err(e) if e.code == ErrorCode::FailedPrecondition));
+        let remove = |list| change(&paths, request(&provider, "", Action::RemoveCustom(list)), true);
+        let mut stale = current.clone();
+        stale.keys.pop();
+        assert!(remove(stale).is_err());
+        let mut stale = current.clone();
+        stale.keys.reverse();
+        assert!(remove(stale).is_err());
+        let mut stale = current.clone();
+        stale.keys[0].set_ms += 1;
+        assert!(remove(stale).is_err());
+        let mut stale = current.clone();
+        stale.keys[0].name = "New name".into();
+        assert!(remove(stale).is_err());
+        assert!(change(&paths, request(&other, "", Action::RemoveCustom(current.clone())), true).is_err());
+        assert!(change(&paths, request(X, "", Action::RemoveCustom(current.clone())), true).is_err());
+        assert!(std::fs::read(paths.vault_file())? == before);
+
+        // A corrupt saved order must never make hidden keys eligible for deletion.
+        let order = vault.pools[0].order.clone();
+        vault.pools[0].order.remove(0);
+        write(&paths, &vault)?;
+        let partial = super::super::listed(&paths)?.pools.remove(0);
+        assert!(remove(partial).is_err());
+        vault.pools[0].order = order;
+        vault.keys[0].set_ms += 1;
+        write(&paths, &vault)?;
+        assert!(remove(current).is_err());
+        let refreshed = super::super::listed(&paths)?.pools.remove(0);
+        let after = remove(refreshed.clone())?;
+        assert!(remove(refreshed).is_err());
+        assert_eq!(after.pools.len(), 1);
+        assert_eq!(after.pools[0].provider_id, other);
+        assert!(read(&paths)?.pools.is_empty());
+        remove_key(&paths, &other)?;
+        Ok(())
+    }
+
+    #[test]
+    fn e3167_an_open_edit_cannot_rename_replace_or_delete_a_newer_credential() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let endpoint = "https://first.example.com";
+        let mut initial = pool(AZURE, endpoint);
+        // Model simultaneous writes even if the second Mac's clock went backwards.
+        let original = &mut initial.backups[0];
+        original.set_ms = i64::MAX - 1;
+        let old_ms = original.set_ms;
+        let id = original.key_id.clone();
+        let name = original.name.clone();
+        let order = initial.order.clone();
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![],
+                pools: vec![initial],
+            },
+        )?;
+        azure(&paths, endpoint, &new_id())?;
+        let update = |action, previous_set_ms| {
+            request(
+                AZURE,
+                endpoint,
+                Action::Checked(pb::CheckedVaultEdit {
+                    previous_name: name.clone(),
+                    previous_set_ms,
+                    action: Some(action),
+                }),
+            )
+        };
+        let save = |value: String| {
+            Edit::Save(pb::SetVaultKey {
+                key_id: id.clone(),
+                name: name.clone(),
+                value,
+            })
+        };
+        let replace = update(save(new_id()), old_ms);
+        change(&paths, replace.clone(), false)?;
+        let changed = change(&paths, replace.clone(), true)?;
+        assert!(changed.pools[0].checked_edits);
+        assert_eq!(changed.pools[0].keys.iter().map(|k| k.key_id.clone()).collect::<Vec<_>>(), order);
+        assert!(change(&paths, replace, true).is_err());
+        assert!(change(&paths, update(save(String::new()), old_ms), true).is_err());
+        assert!(change(&paths, update(Edit::RemoveId(id.clone()), old_ms), true).is_err());
+        let state = read(&paths)?;
+        let new_ms = state.pools[0].backups[0].set_ms;
+        assert!(new_ms > old_ms);
+        azure(&paths, "https://other.example.com", &new_id())?;
+        assert!(change(&paths, update(Edit::RemoveInactiveId(id.clone()), old_ms), true).is_err());
+        assert!(change(&paths, update(Edit::RemoveId(id.clone()), new_ms), true).is_err());
+        let removed = change(&paths, update(Edit::RemoveInactiveId(id), new_ms), true)?;
+        assert_eq!(removed.inactive_pools[0].keys.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn e3152_azure_endpoint_and_active_state_must_still_match_when_removing() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let first = "https://first.example.com";
+        let second = "https://second.example.com";
+        let key = new_id();
+        let a = pool(AZURE, first);
+        let b = pool(AZURE, second);
+        let backup = a.backups[1].key_id.clone();
+        let value = a.backups[1].value.expose().to_owned();
+        let first_value = b.backups[1].value.expose().to_owned();
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![],
+                pools: vec![a, b],
+            },
+        )?;
+        azure(&paths, second, &key)?;
+        let before = super::super::listed(&paths)?;
+        assert_eq!(before.pools.len(), 1);
+        assert_eq!(before.pools[0].endpoint, second);
+        assert_eq!(before.inactive_pools.len(), 1);
+        let list = &before.inactive_pools[0];
+        assert_eq!(list.endpoint, first);
+        assert_eq!(list.name, "Microsoft Azure");
+        assert_eq!(list.keys.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
+        assert_eq!(list.keys[0].masked, masked_text(&value));
+        assert!(!format!("{before:?}").contains(&value));
+        let removal = Action::RemoveInactiveId(backup.clone());
+        let inactive = request(AZURE, first, removal.clone());
+        for invalid in [
+            request(AZURE, first, Action::RemoveId(backup.clone())),
+            request(AZURE, first, Action::Save(pb::SetVaultKey::default())),
+            request(AZURE, first, Action::Order(pb::VaultKeyOrder::default())),
+            request(AZURE, first, Action::RemoveInactiveId(PRIMARY.into())),
+            request(AZURE, second, removal.clone()),
+            request(OPENROUTER_ID, first, removal),
+            request(AZURE, first, Action::RemoveInactiveId(before.pools[0].keys[0].key_id.clone())),
+        ] {
+            assert!(change(&paths, invalid, true).is_err());
+        }
+        azure(&paths, first, &key)?;
+        assert!(change(&paths, inactive.clone(), true).is_err());
+        assert!(ordered_keys(&paths, AZURE, first, &key)?[0].expose() == value);
+        azure(&paths, second, &key)?;
+        let after = change(&paths, inactive, true)?;
+        assert_eq!(after.pools, before.pools);
+        assert_eq!(after.inactive_pools[0].keys, list.keys[1..]);
+        let runtime = ordered_keys(&paths, AZURE, second, &key)?;
+        assert!(runtime[0].expose() == first_value && runtime[2].expose() == key);
+        Ok(())
+    }
+
+    #[test]
+    fn e3152_disabled_provider_keeps_capacity_until_its_last_backup_is_removed() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let dormant = pool(ELEVENLABS, "");
+        let keys = (dormant.backups.len()..VAULT_KEYS_MAX)
+            .map(|n| stored(&new_id(), &format!("Account {n}"), &new_id()))
+            .collect();
+        write(
+            &paths,
+            &VaultFile {
+                keys,
+                pools: vec![dormant],
+            },
+        )?;
+        let voice = serde_json::json!({"api_key": new_id(), "agent_id": new_id()});
+        voice::write_state_file(&paths, &paths.voice_file(), &serde_json::to_vec(&voice)?)?;
+        let snapshot = super::super::listed(&paths)?;
+        let active = &snapshot.pools[0];
+        assert_eq!(active.provider_id, ELEVENLABS);
+        assert!(snapshot.inactive_pools.is_empty());
+        let (off, _) = remove_key(&paths, ELEVENLABS)?;
+        assert_eq!(off.inactive_pools[0].keys, active.keys[..2]);
+        let add = pb::SetVaultKey {
+            name: "One more".into(),
+            value: new_id(),
+            key_id: String::new(),
+        };
+        assert!(matches!(set_key(&paths, &add), Err(e) if e.code == ErrorCode::LimitExceeded));
+        for backup in &off.inactive_pools[0].keys {
+            let remove = request(ELEVENLABS, "", Action::RemoveInactiveId(backup.key_id.clone()));
+            change(&paths, remove, true)?;
+        }
+        let saved = read(&paths)?;
+        assert!(saved.pools.is_empty());
+        assert_eq!(saved.keys.len(), VAULT_KEYS_MAX - 2);
+        let (after, _) = set_key(&paths, &add)?;
+        assert!(after.keys.starts_with(&off.keys));
+        Ok(())
+    }
+
+    #[test]
+    fn e3152_unsafe_or_unreadable_provider_data_never_proves_inactivity() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let marker = new_id();
+        let endpoint = format!("https://owner:{marker}@one.example.com");
+        let router = pool(OPENROUTER_ID, "");
+        let blocked = request(OPENROUTER_ID, "", Action::RemoveInactiveId(router.order[0].clone()));
+        let unsafe_pool = pool(AZURE, &endpoint);
+        let invalid = request(AZURE, &endpoint, Action::RemoveInactiveId(unsafe_pool.order[0].clone()));
+        let owner = new_id();
+        let vault = VaultFile {
+            keys: vec![stored(&owner, "My account", &new_id())],
+            pools: vec![unsafe_pool, router, pool(ELEVENLABS, "")],
+        };
+        write(&paths, &vault)?;
+        azure(&paths, &endpoint, &new_id())?;
+        let reply = super::super::listed(&paths)?;
+        assert!(!format!("{reply:?}").contains(&marker));
+        assert!(reply.pools.iter().all(|p| p.provider_id != AZURE));
+        assert!(change(&paths, invalid.clone(), true).is_err());
+        std::fs::remove_file(paths.voice_providers_file())?;
+        assert!(change(&paths, invalid, true).is_err());
+        assert!(!format!("{:?}", super::super::listed(&paths)?).contains(&marker));
+        for file in [paths.voice_file(), paths.voice_providers_file()] {
+            voice::write_state_file(&paths, &file, b"{")?;
+        }
+        for unreadable in [false, true] {
+            if unreadable {
+                for file in [paths.voice_file(), paths.voice_providers_file()] {
+                    std::fs::remove_file(&file)?;
+                    std::fs::create_dir(file)?;
+                }
+            }
+            let reply = super::super::listed(&paths)?;
+            assert_eq!(reply.pools.len(), 1);
+            assert_eq!(reply.pools[0].provider_id, owner);
+            assert!(reply.inactive_pools.is_empty());
+            assert!(change(&paths, blocked.clone(), true).is_err());
+        }
+        assert_eq!(stored_count(&read(&paths)?), stored_count(&vault));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e3120_a_slow_probe_cannot_use_a_removed_or_replaced_original() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let marker = new_id();
+        let other = new_id();
+        let endpoint = "https://resource.example.com";
+        let initial = serde_json::json!({
+            "azure": {"endpoint": endpoint, "key": marker, "region": "test", "set_ms": 1},
+            "openrouter": {"key": other, "set_ms": 1}
+        });
+        let file = paths.voice_providers_file();
+        voice::write_state_file(&paths, &file, &serde_json::to_vec(&initial)?)?;
+        assert_eq!(ordered_keys(&paths, AZURE, endpoint, &marker)?.len(), 1);
+        assert!(ordered_keys(&paths, AZURE, "https://other.example.com", &marker).is_err());
+        assert!(ordered_keys(&paths, OPENROUTER_ID, "", &marker).is_err());
+        assert_eq!(ordered_keys(&paths, OPENROUTER_ID, "", &other)?.len(), 1);
+        voice::write_state_file(&paths, &file, b"{}")?;
+        assert!(ordered_keys(&paths, AZURE, endpoint, &marker).is_err());
+        assert!(ordered_keys(&paths, OPENROUTER_ID, "", &other).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e3120_legacy_speech_uses_only_the_original_region() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let marker = new_id();
+        let next = new_id();
+        let name = voice_providers::LEGACY_AZURE_KEY;
+        let mut owner = stored(&id, name, &format!("region1:{marker}"));
+        let mut pool = Pool::new(id.clone(), String::new());
+        let add = |region: &str| {
+            Action::Save(pb::SetVaultKey {
+                key_id: String::new(),
+                name: "Alternate".into(),
+                value: format!("{region}:{next}"),
+            })
+        };
+        assert!(pool.apply(&owner, add("other"), false).is_err());
+        pool.apply(&owner, add("region1"), false)?;
+        pool.order.reverse();
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![owner],
+                pools: vec![pool],
+            },
+        )?;
+        let keys = legacy_speech_keys(&paths, "region1", &marker)?;
+        assert_eq!(keys.len(), 2);
+        assert!(keys[0].expose() == next && keys[1].expose() == marker);
+        let mut vault = read(&paths)?;
+        owner = stored(&id, name, &format!("region2:{marker}"));
+        vault.keys[0] = owner;
+        write(&paths, &vault)?;
+        assert!(legacy_speech_keys(&paths, "region1", &marker).is_err());
+        let keys = legacy_speech_keys(&paths, "region2", &marker)?;
+        assert_eq!(keys.len(), 1);
+        assert!(keys[0].expose() == marker);
+        for malformed in ["", "has spaces"] {
+            vault.keys[0] = stored(&id, name, &format!("region1:{malformed}"));
+            write(&paths, &vault)?;
+            assert!(legacy_speech_keys(&paths, "region1", malformed).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e3120_a_legacy_snapshot_expires_when_azure_changes() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let marker = new_id();
+        let owner = stored(&new_id(), voice_providers::LEGACY_AZURE_KEY, &format!("region:{marker}"));
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![owner],
+                pools: vec![],
+            },
+        )?;
+        let legacy = || legacy_speech_keys(&paths, "region", &marker);
+        assert_eq!(legacy()?.len(), 1);
+        let file = paths.voice_providers_file();
+        let unsafe_endpoint = "https://resource.example.com?test";
+        for state in [
+            serde_json::json!({"legacy_off": true}),
+            serde_json::json!({"azure": {"endpoint": "https://resource.example.com", "key": marker, "region": "region", "set_ms": 1}}),
+            serde_json::json!({"azure": {"endpoint": unsafe_endpoint, "key": marker, "region": "region", "set_ms": 1}}),
+        ] {
+            voice::write_state_file(&paths, &file, &serde_json::to_vec(&state)?)?;
+            assert!(legacy().is_err());
+            assert!(ordered_keys(&paths, AZURE, unsafe_endpoint, &marker).is_err());
+        }
+        Ok(())
+    }
+}

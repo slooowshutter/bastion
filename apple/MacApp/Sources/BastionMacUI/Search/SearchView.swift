@@ -14,6 +14,7 @@ struct SearchViewModel: Equatable {
     /// Under the field: the counts, "Nothing found.", "Type two letters or more.", the error of the last
     /// search, or nothing.
     var status = ""
+    var resultTicket = 0
     var files: [BNSearchFile] = []
     /// The lines that match beyond those shown: the note under the list.
     var more = 0
@@ -22,6 +23,7 @@ struct SearchViewModel: Equatable {
 /// The identifiers of the views of the tab.
 public enum SearchID {
     public static let field = "search.field"
+    public static let clear = "search.clear"
     public static let status = "search.status"
     public static let list = "search.list"
     public static let quiet = "search.quiet"
@@ -73,6 +75,7 @@ final class SearchView: NSView, NSTextFieldDelegate {
     private let box = FlippedView()
     private let ring = FlippedView()
     private let glyph = ReviewGlyphView()
+    private let clear = NSButton()
     private let status = shellLabel("", font: Theme.Font.ui(Theme.Search.statusSize), color: Theme.Review.mute)
     private let quiet = shellLabel("", font: Theme.Font.ui(Theme.Review.quietTitleSize), color: Theme.Color.soft)
     private let scroll = NSScrollView()
@@ -107,6 +110,18 @@ final class SearchView: NSView, NSTextFieldDelegate {
         field.delegate = self
         field.onFocus = { [weak self] in self?.showRing() }
         box.addSubview(field)
+
+        clear.identifier = NSUserInterfaceItemIdentifier(SearchID.clear)
+        clear.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)
+        clear.symbolConfiguration = .init(pointSize: Theme.Review.filterIcon, weight: .regular)
+        clear.isBordered = false
+        clear.imagePosition = .imageOnly
+        clear.toolTip = "Clear search (Esc)"
+        clear.setAccessibilityLabel("Clear search")
+        clear.target = self
+        clear.action = #selector(clearSearch)
+        clear.isHidden = true
+        box.addSubview(clear)
 
         status.identifier = NSUserInterfaceItemIdentifier(SearchID.status)
         addSubview(status)
@@ -145,12 +160,25 @@ final class SearchView: NSView, NSTextFieldDelegate {
         } else {
             field.stringValue = text
         }
+        updateClearButton()
+    }
+
+    private func updateClearButton() {
+        clear.isHidden = query.isEmpty
+        needsLayout = true
+    }
+
+    @objc private func clearSearch() {
+        guard model.quiet == nil, !query.isEmpty else { return }
+        setQuery("")
+        onQuery?("")
+        takeKeyboard()
     }
 
     /// Shows `model`. A new list starts at its top.
     func apply(_ next: SearchViewModel) {
         guard next != model else { return }
-        let newList = next.files != model.files
+        let newList = next.resultTicket != model.resultTicket || next.files != model.files
         model = next
         status.stringValue = next.status
         quiet.stringValue = next.quiet ?? ""
@@ -158,7 +186,7 @@ final class SearchView: NSView, NSTextFieldDelegate {
         for view in [box, status, scroll] as [NSView] { view.isHidden = !searching }
         quiet.isHidden = searching
         if !searching, field.hasKeyboard { window?.makeFirstResponder(nil) }
-        list.show(files: next.files, more: next.more)
+        list.show(files: next.files, more: next.more, reset: newList)
         if newList {
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
@@ -183,6 +211,7 @@ final class SearchView: NSView, NSTextFieldDelegate {
         box.layer?.backgroundColor = Theme.Color.raised.cgColor
         ring.layer?.borderColor = Theme.Search.ring.cgColor
         glyph.color = Theme.Review.mute
+        clear.contentTintColor = Theme.Review.mute
         field.textColor = Theme.Color.text
         field.placeholderAttributedString = NSAttributedString(
             string: "Search in all files", attributes: [.font: Theme.Font.ui(Theme.Search.fieldTextSize), .foregroundColor: Theme.Review.mute])
@@ -215,8 +244,10 @@ final class SearchView: NSView, NSTextFieldDelegate {
         glyph.frame = NSRect(x: review.filterPaddingX, y: (review.filterHeight - review.filterIcon) / 2, width: review.filterIcon, height: review.filterIcon)
         let fieldX = review.filterPaddingX + review.filterIcon + review.filterGap
         let fieldHeight = fittedSize(field).height
+        clear.frame = NSRect(x: max(0, box.bounds.width - review.filterHeight), y: 0, width: review.filterHeight, height: review.filterHeight)
+        let fieldRight = clear.isHidden ? box.bounds.width - review.filterPaddingX : clear.frame.minX
         field.frame = NSRect(
-            x: fieldX, y: ((review.filterHeight - fieldHeight) / 2).rounded(), width: max(0, box.frame.width - fieldX - review.filterPaddingX),
+            x: fieldX, y: ((review.filterHeight - fieldHeight) / 2).rounded(), width: max(0, fieldRight - fieldX),
             height: fieldHeight)
         let statusX = review.filterInset + look.statusInset
         let statusHeight = fittedSize(status).height
@@ -232,7 +263,16 @@ final class SearchView: NSView, NSTextFieldDelegate {
     // MARK: NSTextFieldDelegate
 
     func controlTextDidChange(_ obj: Notification) {
+        updateClearButton()
         onQuery?(field.stringValue)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === field, field.hasKeyboard, selector == #selector(NSResponder.cancelOperation(_:)),
+            !textView.hasMarkedText(), !query.isEmpty
+        else { return false }
+        clearSearch()
+        return true
     }
 }
 
@@ -262,6 +302,10 @@ final class SearchListView: NSView {
     private(set) var more = 0
     /// Each row and its place: its top and its height.
     private(set) var rows: [(row: Row, y: CGFloat, height: CGFloat)] = []
+    private(set) var folded = Set<Int>()
+    private(set) var opened: Row?
+    private var accessibleRows: [SearchRowElement]?
+    private var layoutNumber = 0
     private var hovered: Int?
     private var pressed: Int?
     private var width: CGFloat = 0
@@ -278,8 +322,10 @@ final class SearchListView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func show(files: [BNSearchFile], more: Int) {
-        guard files != self.files || more != self.more else { return }
+    func show(files: [BNSearchFile], more: Int, reset: Bool = false) {
+        guard reset || files != self.files || more != self.more else { return }
+        opened = nil
+        folded.removeAll()
         self.files = files
         self.more = more
         shown = files.map { $0.lines.map(Self.shown) }
@@ -300,12 +346,15 @@ final class SearchListView: NSView {
     /// last line, and `listBottom` under all.
     private func place() {
         let look = Theme.Search.self
+        accessibleRows = nil
+        layoutNumber += 1
         rows = []
         var y: CGFloat = 0
         for (index, file) in files.enumerated() {
             y += index == 0 ? look.firstFileTop : look.fileTop
             rows.append((.file(index), y, look.fileHeight))
             y += look.fileHeight
+            if folded.contains(index) { continue }
             for line in file.lines.indices {
                 rows.append((.line(file: index, line: line), y, look.lineHeight))
                 y += look.lineHeight
@@ -320,6 +369,41 @@ final class SearchListView: NSView {
         setFrameSize(NSSize(width: width, height: y))
         updateTrackingAreas()
         needsDisplay = true
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    // The list paints its own rows. Give VoiceOver an equivalent button
+    // for every file and visible line, only when it asks for the children.
+    override func accessibilityChildren() -> [Any]? {
+        if let accessibleRows { return accessibleRows }
+        let children = rows.enumerated().map { index, item in
+            let element = SearchRowElement { [weak self, layoutNumber] in
+                guard let self, self.layoutNumber == layoutNumber, self.rows[index].row != .note else { return false }
+                self.open(row: index)
+                return true
+            }
+            element.setAccessibilityParent(self)
+            element.setAccessibilityFrameInParentSpace(NSRect(x: 0, y: item.y, width: width, height: item.height))
+            if item.row == .note {
+                element.setAccessibilityRole(.staticText)
+                element.setAccessibilityLabel(noteText.string)
+                return element
+            }
+            element.setAccessibilityRole(.button)
+            if case .file(let file) = item.row {
+                let count = files[file].lines.count
+                let verb = folded.contains(file) ? "Expand" : "Collapse"
+                element.setAccessibilityLabel("\(verb) \(files[file].path), \(SearchController.count(count)) \(count == 1 ? "line" : "lines")")
+                element.setAccessibilityExpanded(!folded.contains(file))
+            } else if case .line(let file, let line) = item.row {
+                let value = shown[file][line]
+                element.setAccessibilityLabel("Line \(value.number), \(value.text)")
+                element.setAccessibilitySelected(opened == item.row)
+            }
+            return element
+        }
+        accessibleRows = children
+        return children
     }
 
     /// "<n> more lines match. Type more to narrow the search."
@@ -373,9 +457,13 @@ final class SearchListView: NSView {
         for (index, item) in rows.enumerated() {
             let rect = CGRect(x: 0, y: item.y, width: bounds.width, height: item.height)
             guard rect.intersects(dirtyRect) else { continue }
+            if opened == item.row || index == hovered {
+                (opened == item.row ? Theme.Color.hover : Theme.Color.hoverWash).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: Theme.Search.lineRadius, yRadius: Theme.Search.lineRadius).fill()
+            }
             switch item.row {
             case .file(let file): drawFile(file, in: rect)
-            case .line(let file, let line): drawLine(file, line, in: rect, hovered: index == hovered)
+            case .line(let file, let line): drawLine(file, line, in: rect)
             case .note:
                 noteText.draw(
                     with: rect.insetBy(dx: Theme.Search.notePaddingX, dy: 0), options: .usesLineFragmentOrigin)
@@ -388,11 +476,25 @@ final class SearchListView: NSView {
         let path = files[file].path
         let name = (path as NSString).lastPathComponent
         let folder = (path as NSString).deletingLastPathComponent
+        let arrowSize = Theme.Review.chevron
+        let arrow = CGRect(x: look.filePaddingX, y: rect.midY - arrowSize / 2, width: arrowSize, height: arrowSize)
+        let chevron: ReviewGlyph = folded.contains(file) ? .chevronRight : .chevronDown
+        chevron.draw(in: arrow, size: arrowSize, stroke: Theme.Review.iconStroke, color: Theme.Review.mute)
+        var x = arrow.maxX + look.fileGap
+        let count = NSAttributedString(
+            string: SearchController.count(files[file].lines.count),
+            attributes: [.font: Theme.Font.ui(look.folderSize), .foregroundColor: Theme.Review.mute])
+        let countWidth = ceil(count.size().width)
+        let countX = rect.maxX - look.filePaddingX - countWidth
+        guard countX >= x else { return }
+        Self.drawText(count, at: countX, middle: rect.midY, width: countWidth)
+        let right = countX - look.fileGap
         let glyphSize = Theme.Review.glyph
-        let box = CGRect(x: look.filePaddingX, y: rect.midY - glyphSize / 2, width: glyphSize, height: glyphSize)
-        ReviewGlyph.file(name).draw(in: box, size: glyphSize, stroke: Theme.Review.glyphStroke, color: Theme.Review.mute)
-        let right = rect.maxX - look.filePaddingX
-        var x = box.maxX + look.fileGap
+        if right - x >= glyphSize + look.fileGap + look.numberMinWidth {
+            let box = CGRect(x: x, y: rect.midY - glyphSize / 2, width: glyphSize, height: glyphSize)
+            ReviewGlyph.file(name).draw(in: box, size: glyphSize, stroke: Theme.Review.glyphStroke, color: Theme.Review.mute)
+            x = box.maxX + look.fileGap
+        }
         let nameWidth = Self.drawText(
             NSAttributedString(string: name, attributes: [.font: Theme.Font.ui(look.nameSize), .foregroundColor: Theme.Color.text]),
             at: x, middle: rect.midY, width: right - x)
@@ -403,12 +505,8 @@ final class SearchListView: NSView {
             at: x, middle: rect.midY, width: right - x)
     }
 
-    private func drawLine(_ file: Int, _ line: Int, in rect: CGRect, hovered: Bool) {
+    private func drawLine(_ file: Int, _ line: Int, in rect: CGRect) {
         let look = Theme.Search.self
-        if hovered {
-            Theme.Color.hoverWash.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: look.lineRadius, yRadius: look.lineRadius).fill()
-        }
         let item = shown[file][line]
         let numbers = numberWidth(file)
         let number = NSAttributedString(
@@ -447,7 +545,9 @@ final class SearchListView: NSView {
         let full = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
         guard full > width else { return (line, full) }
         let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
-        guard let cut = CTLineCreateTruncatedLine(line, Double(width), .end, ellipsis) else { return (line, width) }
+        guard let cut = CTLineCreateTruncatedLine(line, Double(width), .end, ellipsis) else {
+            return (CTLineCreateWithAttributedString(NSAttributedString(string: "")), 0)
+        }
         let cutWidth = CGFloat(CTLineGetTypographicBounds(cut, nil, nil, nil))
         return (cut, cutWidth - CGFloat(CTLineGetTypographicBounds(ellipsis, nil, nil, nil)))
     }
@@ -496,7 +596,7 @@ final class SearchListView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        setHover(lineRow(at: convert(event.locationInWindow, from: nil)))
+        setHover(actionRow(at: convert(event.locationInWindow, from: nil)))
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -504,23 +604,39 @@ final class SearchListView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        pressed = lineRow(at: convert(event.locationInWindow, from: nil))
+        pressed = actionRow(at: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseUp(with event: NSEvent) {
         defer { pressed = nil }
-        guard let pressed, pressed == lineRow(at: convert(event.locationInWindow, from: nil)) else { return }
+        guard let pressed, pressed == actionRow(at: convert(event.locationInWindow, from: nil)) else { return }
         open(row: pressed)
     }
 
-    /// Opens the line of the row at this place of `rows`.
+    /// File headers toggle their own lines. The selection follows the line,
+    /// even if folding another file moves it to a new row.
     func open(row: Int) {
-        guard rows.indices.contains(row), case .line(let file, let line) = rows[row].row else { return }
-        onOpen?(files[file].path, Int(files[file].lines[line].line))
+        guard rows.indices.contains(row) else { return }
+        switch rows[row].row {
+        case .file(let file):
+            if !folded.insert(file).inserted { folded.remove(file) }
+            hovered = nil
+            pressed = nil
+            place()
+        case .line(let file, let line):
+            if let opened, let old = rows.firstIndex(where: { $0.row == opened }) {
+                accessibleRows?[old].setAccessibilitySelected(false)
+            }
+            opened = rows[row].row
+            accessibleRows?[row].setAccessibilitySelected(true)
+            needsDisplay = true
+            onOpen?(files[file].path, Int(files[file].lines[line].line))
+        case .note: break
+        }
     }
 
-    private func lineRow(at point: CGPoint) -> Int? {
-        guard let index = row(at: point), case .line = rows[index].row else { return nil }
+    private func actionRow(at point: CGPoint) -> Int? {
+        guard bounds.contains(point), let index = row(at: point), rows[index].row != .note else { return nil }
         return index
     }
 
@@ -534,4 +650,18 @@ final class SearchListView: NSView {
 
     /// The row under the pointer, for tests.
     var hoveredRow: Int? { hovered }
+}
+
+private final class SearchRowElement: NSAccessibilityElement {
+    private let press: @MainActor @Sendable () -> Bool
+
+    init(press: @escaping @MainActor @Sendable () -> Bool) {
+        self.press = press
+        super.init()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated(press)
+    }
 }

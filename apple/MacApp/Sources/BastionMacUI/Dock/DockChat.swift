@@ -232,6 +232,7 @@ final class DockChatHost: ChatHost {
         // behind stays there.
         if let dock, let shown = chat?.shown?.chatID, shown != placed, view(of: shown) != nil, !isFront(shown) {
             let group = ([near].compactMap { $0 } + history).lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first ?? home
+            dock.setGroup(holding: Self.panelID(shown), visible: true)
             dock.change { $0.add(Self.panelID(shown), to: group) }
         }
         arrange()

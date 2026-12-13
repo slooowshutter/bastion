@@ -6,8 +6,7 @@ import SwiftUI
 // the ones whose last turn failed, each the longest wait first; under them, what was answered from here
 // ("Done today"). On the right, the item in front, in the web's block for its kind (`NeedsYouFront.swift`), with
 // exactly the buttons of the chat's own card. From 820 wide the two sit side by side, each scrolling; narrower,
-// the item goes under the list. Left out, as the app has no data for them: the web's "Defaults that stand" (and so
-// its filter of the kinds), Chief's mark, "Before it asked", and the keys of the list.
+// the item goes under the list. Card A3111 filters the list by kind and moves between its rows with the arrows.
 //
 // Card A1712 (CONTRACTS-17.md 10). After the agents, "To test" (each OPEN test item of every workspace, the oldest
 // first) and "To do" (a setup that failed, a machine that needs an update), whose cards are in
@@ -65,7 +64,9 @@ struct DashboardNeedsYouPage: View {
 
     var body: some View {
         // Card A1712: the test items and the to-dos of the hosts (none before the window is the app's).
-        NeedsYouPageBody(model: model, work: NeedsYouWork.of(model) ?? NeedsYouWork.empty)
+        ScrollViewReader { reader in
+            NeedsYouPageBody(model: model, work: NeedsYouWork.of(model) ?? NeedsYouWork.empty, reader: reader)
+        }
     }
 }
 
@@ -73,9 +74,13 @@ private struct NeedsYouPageBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
 
+    let reader: ScrollViewProxy
+    @State private var kind: HomeNeedKind?
+
     var body: some View {
-        let entries = NeedsYouEntry.all(model: model, work: work)
-        let front = model.needsYouFrontEntry(in: entries)
+        let projects = NeedsYouProjects(work.source.hosts())
+        let filter = projects.filter(NeedsYouEntry.all(model: model, work: work), projectID: model.needsYou.projectID, kind: kind)
+        let front = model.needsYouFrontEntry(in: filter.rows)
         GeometryReader { proxy in
             let inner = max(0, min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset)
             Group {
@@ -85,7 +90,7 @@ private struct NeedsYouPageBody: View {
                         // Card A1712: "Workspaces by stage" under the list, in its pane.
                         ScrollView(.vertical) {
                             VStack(alignment: .leading, spacing: 0) {
-                                NeedsYouList(model: model, work: work, entries: entries, front: front)
+                                NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: $kind, reader: reader)
                                 NeedsYouStages(model: model, work: work)
                                     .overlay(alignment: .top) { Rectangle().fill(model.look.line).frame(height: 0.5) }
                             }
@@ -96,10 +101,10 @@ private struct NeedsYouPageBody: View {
                         .needsYouSurface(model.look)
                         Group {
                             if front == nil {
-                                NeedsYouPane(model: model, work: work, front: front)
+                                NeedsYouPane(model: model, work: work, front: front, kind: $kind)
                             } else {
                                 NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
-                                    NeedsYouPane(model: model, work: work, front: front)
+                                    NeedsYouPane(model: model, work: work, front: front, kind: $kind)
                                 }
                             }
                         }
@@ -114,8 +119,9 @@ private struct NeedsYouPageBody: View {
                     // A narrow tab: the item under the list, the page scrolling; the stages under the item.
                     NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                         VStack(spacing: NeedsYouMetrics.gap) {
-                            NeedsYouList(model: model, work: work, entries: entries, front: front).needsYouSurface(model.look)
-                            NeedsYouPane(model: model, work: work, front: front).needsYouSurface(model.look)
+                            NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: $kind, reader: reader)
+                                .needsYouSurface(model.look)
+                            NeedsYouPane(model: model, work: work, front: front, kind: $kind).needsYouSurface(model.look)
                             if !work.state.stages.isEmpty {
                                 NeedsYouStages(model: model, work: work).needsYouSurface(model.look)
                             }
@@ -129,6 +135,11 @@ private struct NeedsYouPageBody: View {
             }
         }
         .background(NeedsYouCoverWatch(model: model))
+        // Pin only what is drawn. An empty filter must also release the previous pin.
+        .onChange(of: front?.id, initial: true) { _, id in model.pinNeedsYou(id) }
+        .onChange(of: projects.choices) { _, _ in model.syncNeedsYouProject(projects) }
+        .onChange(of: model.layout()) { _, _ in model.followNeedsYouProject(work) }
+        .onChange(of: ObjectIdentifier(work), initial: true) { _, _ in model.followNeedsYouProject(work) }
         .onAppear { work.watch(true) }
         .onDisappear { work.watch(false) }
         // Card A3003: each part a container, so the IDs of its rows and buttons stay theirs (an ID on a plain stack
@@ -212,61 +223,80 @@ extension DashboardModel {
 private struct NeedsYouList: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
-    let entries: [NeedsYouEntry]
+    let projects: [AgentsProject]
+    let filter: NeedsYouFilter
     let front: NeedsYouEntry?
+    @Binding var kind: HomeNeedKind?
+    let reader: ScrollViewProxy
+    @FocusState private var focused: String?
+
+    private func select(_ id: String) {
+        model.pickNeedsYou(id)
+        focused = id
+    }
 
     var body: some View {
         let look = model.look
-        let items = entries.compactMap { entry -> NeedsYouItem? in if case .agent(let item) = entry { item } else { nil } }
-        // Card A955d: those that need you, then those that failed, each under its own head.
-        let waiting = items.filter(\.waits)
-        let failed = items.filter { !$0.waits }
-        // Card A1712: then the test items, then the to-dos.
-        let tests = entries.compactMap { entry -> NeedsYouTest? in if case .test(let test) = entry { test } else { nil } }
-        let todos = entries.compactMap { entry -> NeedsYouToDo? in if case .todo(let todo) = entry { todo } else { nil } }
-        // Card A3003: Chief's items before all of them.
-        let chief = entries.compactMap { entry -> NeedsYouChief? in if case .chief(let item) = entry { item } else { nil } }
-        let (head, rest) = NeedsYouWords.head(chief: chief.count, waiting: waiting.count, failed: failed.count, more: tests.count + todos.count)
+        let chief = filter.chief, waiting = filter.waiting, failed = filter.failed
+        let tests = filter.tests, todos = filter.todos
+        let noAgents = waiting.isEmpty && failed.isEmpty
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(head).font(look.ui(13, .medium)).foregroundStyle(look.strong)
-                Text(rest).font(look.ui(12.5)).foregroundStyle(look.soft)
+                Text(filter.head).font(look.ui(13, .medium)).foregroundStyle(look.strong)
+                Text(filter.rest).font(look.ui(12.5)).foregroundStyle(look.soft)
             }
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 16)
             .padding(.top, 16)
             .padding(.bottom, 12)
+            let kinds = NotionSegmented<HomeNeedKind?>(
+                "Kind of item",
+                options: [.init(nil, "All")] + HomeNeedKind.allCases.map { .init($0, "\($0.label) \(filter.counts[$0, default: 0])") },
+                value: kind
+            ) { kind = $0 }
+            .environment(\.notionTokens, look.tokens)
+            let picker = NeedsYouProjectPicker(model: model, work: work, projects: projects)
+            ViewThatFits(in: .horizontal) {
+                HStack { kinds; Spacer(minLength: 0); picker }.fixedSize()
+                VStack(alignment: .leading, spacing: 8) { kinds; picker }
+            }
+            .padding(.horizontal, 16)
             VStack(alignment: .leading, spacing: 0) {
                 if !chief.isEmpty {
                     NeedsYouGroupHead(title: NeedsYouChiefWords.head, count: chief.count, look: look, chief: true).padding(.top, 6)
                     ForEach(chief) { item in
-                        NeedsYouOwnRow(model: model, work: work, entry: .chief(item), isOn: front?.id == item.id)
+                        NeedsYouOwnRow(model: model, work: work, entry: .chief(item), isOn: front?.id == item.id) { select(item.id) }
+                            .focusable().focused($focused, equals: item.id)
                     }
                 }
                 if !waiting.isEmpty {
                     NeedsYouGroupHead(title: "Needs you", count: waiting.count, look: look).padding(.top, chief.isEmpty ? 6 : 12)
                     ForEach(waiting) { item in
-                        NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
+                        NeedsYouRow(model: model, item: item, isOn: front?.id == item.id) { select(item.id) }
+                            .focusable().focused($focused, equals: item.id)
                     }
                 }
                 if !failed.isEmpty {
                     NeedsYouGroupHead(title: "Failed", count: failed.count, look: look).padding(.top, chief.isEmpty && waiting.isEmpty ? 6 : 12)
                     ForEach(failed) { item in
-                        NeedsYouRow(model: model, item: item, isOn: front?.id == item.id)
+                        NeedsYouRow(model: model, item: item, isOn: front?.id == item.id) { select(item.id) }
+                            .focusable().focused($focused, equals: item.id)
                     }
                 }
                 if !tests.isEmpty {
-                    NeedsYouGroupHead(title: "To test", count: tests.count, look: look).padding(.top, chief.isEmpty && items.isEmpty ? 6 : 12)
+                    NeedsYouGroupHead(title: "To test", count: tests.count, look: look).padding(.top, chief.isEmpty && noAgents ? 6 : 12)
                     ForEach(tests) { test in
-                        NeedsYouOwnRow(model: model, work: work, entry: .test(test), isOn: front?.id == test.id)
+                        NeedsYouOwnRow(model: model, work: work, entry: .test(test), isOn: front?.id == test.id) { select(test.id) }
+                            .focusable().focused($focused, equals: test.id)
                     }
                 }
                 if !todos.isEmpty {
                     NeedsYouGroupHead(title: "To do", count: todos.count, look: look)
-                        .padding(.top, chief.isEmpty && items.isEmpty && tests.isEmpty ? 6 : 12)
+                        .padding(.top, chief.isEmpty && noAgents && tests.isEmpty ? 6 : 12)
                     ForEach(todos) { todo in
-                        NeedsYouOwnRow(model: model, work: work, entry: .todo(todo), isOn: front?.id == todo.id)
+                        NeedsYouOwnRow(model: model, work: work, entry: .todo(todo), isOn: front?.id == todo.id) { select(todo.id) }
+                            .focusable().focused($focused, equals: todo.id)
                     }
                 }
                 // Card A1712: what was answered here, the agents' and the tests' and to-dos', the newest first.
@@ -278,6 +308,12 @@ private struct NeedsYouList: View {
                     }
                     .accessibilityIdentifier(NeedsYouID.done)
                 }
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                guard let id = filter.neighbor(of: focused, key: key.key, modifiers: key.modifiers) else { return .ignored }
+                select(id)
+                reader.scrollTo(id)
+                return .handled
             }
             .padding(.horizontal, NeedsYouMetrics.listInset)
             .padding(.bottom, 12)
@@ -314,14 +350,13 @@ private struct NeedsYouRow: View {
     @ObservedObject var model: DashboardModel
     let item: NeedsYouItem
     let isOn: Bool
+    let select: () -> Void
     @State private var hovering = false
 
     var body: some View {
         let look = model.look
         let later = model.needsYou.later.contains(item.id)
-        Button {
-            model.pickNeedsYou(item.id)
-        } label: {
+        Button(action: select) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: item.agent.id, look: look, size: 20).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
@@ -362,13 +397,12 @@ private struct NeedsYouOwnRow: View {
     @ObservedObject var work: NeedsYouWork
     let entry: NeedsYouEntry
     let isOn: Bool
+    let select: () -> Void
     @State private var hovering = false
 
     var body: some View {
         let look = model.look
-        Button {
-            model.pickNeedsYou(entry.id)
-        } label: {
+        Button(action: select) {
             HStack(alignment: .top, spacing: 10) {
                 mark(look).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
@@ -453,6 +487,7 @@ private struct NeedsYouPane: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let front: NeedsYouEntry?
+    @Binding var kind: HomeNeedKind?
 
     var body: some View {
         if let front {
@@ -471,10 +506,8 @@ private struct NeedsYouPane: View {
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(NeedsYouID.front)
-            .onAppear { model.pinNeedsYou(front.id) }
-            .onChange(of: front.id) { _, id in model.pinNeedsYou(id) }
         } else {
-            NeedsYouEmpty(model: model)
+            NeedsYouEmpty(model: model, work: work, kind: $kind)
                 .accessibilityIdentifier(NeedsYouID.empty)
         }
     }
@@ -483,9 +516,9 @@ private struct NeedsYouPane: View {
 /// Nothing waits: the web's empty state, bare in the pane.
 private struct NeedsYouEmpty: View {
     @ObservedObject var model: DashboardModel
+    let work: NeedsYouWork
 
-    /// The web's title.
-    static let title = "Nothing waits on you"
+    @Binding var kind: HomeNeedKind?
 
     var body: some View {
         let look = model.look
@@ -495,7 +528,8 @@ private struct NeedsYouEmpty: View {
                 .foregroundStyle(Color(look.tokens.text, alpha: 0.49))
                 .frame(width: DashboardMetrics.emptyIcon, height: DashboardMetrics.emptyIcon)
                 .background(RoundedRectangle(cornerRadius: DashboardMetrics.emptyIconRadius, style: .continuous).fill(look.wash))
-            Text(Self.title).font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong).padding(.top, 16)
+            Text(kind != nil ? "Nothing of this kind waits" : model.needsYou.projectID == nil ? "Nothing waits on you" : "Nothing in this project waits")
+                .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong).padding(.top, 16)
             Text(NeedsYouWords.empty(running: model.state.running.count))
                 .font(look.ui(DashboardMetrics.bodyFont))
                 .foregroundStyle(Color(look.tokens.text, alpha: 0.49))
@@ -504,6 +538,14 @@ private struct NeedsYouEmpty: View {
                 .frame(maxWidth: DashboardMetrics.emptyText)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 4)
+            if kind != nil || model.needsYou.projectID != nil {
+                Button("Show everything") {
+                    kind = nil
+                    model.focusNeedsYouProject(nil, work: work)
+                }
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("needs-you.show-all")
+            }
         }
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -156,7 +156,16 @@ public final class WorkController: ObservableObject {
     private var bar: WorkspaceBarView?
     private var moveBarView: MoveBarView?
     private var panel: WorkPanelView?
+    private var groupByOwner = false
+    private var savingGroups: Set<String> = []
+    @Published private(set) var creatingFromHome: AgentsProject.ID?
+    @Published private(set) var creatingHomeOrganization: OrganizationRef?
     private var overlay: SheetOverlay?
+    /// Card A3202 (CONTRACTS-32.md 5.1). The Mac's look by itself for the projects that need it.
+    private lazy var iconMaker = ProjectIconMaker { [weak self] command, hostID in
+        guard let self else { return .failure(CommandFailure(message: "no connection to this host")) }
+        return await self.runIcon(command, onHost: hostID)
+    }
 
     /// Card A927. Opens the Settings window at a page. A test gives its own, so that no window comes on the screen.
     var openSettings: @MainActor (SettingsPageID) -> Void = { SettingsWindowController.open(page: $0) }
@@ -298,11 +307,15 @@ public final class WorkController: ObservableObject {
     /// Puts the bar, the panel and the sheet into the shell, as the state
     /// says now. A view that is there already is kept and gets the new data.
     public func render() {
+        // Card A3202. The faces of the projects of now, before a row, Home or a menu draws one.
+        let all = hosts()
+        ProjectFaces.update(all)
         // Card A927. The Settings window's Projects page reads the hosts again.
         objectWillChange.send()
         renderBar()
         renderPanel()
         renderSheet()
+        iconMaker.check(all, isConnected: isConnected)
     }
 
     private func renderBar() {
@@ -357,6 +370,10 @@ public final class WorkController: ObservableObject {
                 self?.send(action)
             }
             view.sidebar.onAction = { [weak self] action in self?.send(action) }
+            view.sidebar.onGrouping = { [weak self] value in self?.groupByOwner = value }
+            view.sidebar.onOwnerChange = { [weak self] source, command in
+                self?.changeGroup(source, command)
+            }
             view.hostMenu = { [weak self] id in self?.hostMenu(id) }
             let rowMenu: (String) -> NSMenu? = { [weak self] id in
                 guard let self, let hostID = self.currentHostID else { return nil }
@@ -376,7 +393,11 @@ public final class WorkController: ObservableObject {
         view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
         // Card A926. The rows of part 8 in the web's list: a workspace that
         // moves or moved is read-only, one that moves has the turning arc.
-        let workspaces = work(of: currentHostID)?.workspaces ?? []
+        let state = work(of: currentHostID) ?? WorkState()
+        view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
+        view.sidebar.byOwner = groupByOwner
+        view.sidebar.ownerBusy = currentHostID.map(savingGroups.contains) ?? false
+        let workspaces = state.workspaces
         let moveStates = Dictionary(
             workspaces.filter(WorkspaceMoveRows.isReadOnly).map { ($0.workspaceID, $0.state) }, uniquingKeysWith: { first, _ in first })
         view.list.moveStates = moveStates
@@ -597,22 +618,191 @@ public final class WorkController: ObservableObject {
 
     /// Makes a workspace in a project and selects it, as the "+" of the project does. The failure says why, with the
     /// name of the host: "Home Mac did not make a workspace: …".
-    private func makeWorkspace(projectID: String, onHost hostID: String) async -> Result<String, CommandFailure> {
+    private func makeWorkspace(projectID: String, onHost hostID: String, groupID: String = "") async -> Result<String, CommandFailure> {
         var create = BNCreateWorkspace()
         create.projectID = projectID
+        create.groupID = groupID
+        let selection = selectedWorkspaceID
+        let filter = panel?.sidebar.projectID
         switch await run(.createWorkspace(create), onHost: hostID) {
         case .success(.workspace(let workspace)):
-            replaceChief()
-            selectedWorkspaceID = workspace.workspaceID
-            pickedHostID = hostID
-            selectedHostID = hostID
-            changed()
+            if !groupID.isEmpty {
+                guard !workspace.workspaceID.isEmpty, workspace.groupID == groupID, workspace.projectID == projectID else {
+                    return .failure(CommandFailure(message: "\(name(of: hostID)) did not confirm the requested workspace and group. Check the list before trying again."))
+                }
+                guard currentHostID == hostID, selectedWorkspaceID == selection, groupByOwner,
+                      panel?.sidebar.projectID == filter else { return .success(workspace.workspaceID) }
+                panel?.sidebar.createdWorkspaceID = workspace.workspaceID
+            }
+            selectCreatedWorkspace(workspace.workspaceID, onHost: hostID)
             return .success(workspace.workspaceID)
         case .success:
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: an answer with no workspace"))
         case .failure(let failure):
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: \(failure.message)"))
         }
+    }
+
+    private func selectCreatedWorkspace(_ id: String, onHost hostID: String) {
+        replaceChief()
+        selectedWorkspaceID = id
+        pickedHostID = hostID
+        selectedHostID = hostID
+        changed()
+    }
+
+    private func homeConnection(_ hostID: String, in model: DashboardModel) -> Connection? {
+        guard let owner = model.owner, owner.work === self, model.page == .overview,
+              owner.home.isOn || owner.dashboard?.isInFront == true, !owner.chief.isOn,
+              !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, sheet == nil, !chatSheetIsOpen(),
+              !savingGroups.contains(hostID), panel?.sidebar.ownerBusy != true,
+              panel?.sidebar.ownerForm == nil, panel?.sidebar.workspacePress == nil,
+              panel?.sidebar.renamer.field == nil, panel?.list.renamer.field == nil,
+              isConnected(hostID), let link = connection(hostID),
+              let source = NeedsYouWork.of(model)?.source,
+              !HomeProjectSummary.unavailable(host: hostID, machines: source.machines()) else { return nil }
+        return link
+    }
+
+    /// Capture the repository and the user's current place before showing the confirmation.
+    func homeProject(_ project: AgentsProject, in model: DashboardModel) -> HomeProjectChoice? {
+        let id = project.id
+        guard creatingHomeOrganization == nil, model.titleProject == nil || model.titleProject == id,
+              let owner = model.owner, let link = homeConnection(id.hostID, in: model) else { return nil }
+        let all = hosts()
+        let matching = all.filter { $0.chip.id == id.hostID }
+        guard matching.count == 1, let host = matching.first, AgentsProject.byID(all)[id] == project else { return nil }
+        let records = Self.withoutChief(host.work).projects.filter { $0.projectID == id.projectID }
+        guard records.count == 1, let record = records.first else { return nil }
+        return HomeProjectChoice(project: project, repository: record, connection: ObjectIdentifier(link),
+                                 host: currentHostID, filter: panel?.sidebar.projectID, selectedHost: selectedHostID,
+                                 selectedWorkspace: selectedWorkspaceID, inHome: owner.home.isOn, visit: model.forward)
+    }
+
+    func homeOrganizationTargets(in model: DashboardModel) -> [HomeOrganizationTarget] {
+        guard model.layout() == .notion, creatingFromHome == nil else { return [] }
+        let all = hosts()
+        return all.compactMap { host in
+            let chip = host.chip
+            guard !chip.id.isEmpty, all.count(where: { $0.chip.id == chip.id }) == 1,
+                  let link = homeConnection(chip.id, in: model) else { return nil }
+            let label = HomeOrganization.label(chip.name, id: chip.id, duplicate: all.count(where: { $0.chip.name == chip.name }) > 1)
+            return HomeOrganizationTarget(id: chip.id, machine: label, connection: ObjectIdentifier(link),
+                                          host: currentHostID, selectedHost: selectedHostID, workspace: selectedWorkspaceID,
+                                          filter: panel?.sidebar.projectID, opened: model.titleProject,
+                                          home: model.owner?.home.isOn == true, visit: model.forward)
+        }
+    }
+
+    func createHomeOrganization(_ name: String, on target: HomeOrganizationTarget, generation: Int, in model: DashboardModel,
+                                current: @escaping @MainActor () -> Bool,
+                                confirmed: @escaping @MainActor (HomeOrganizationReceipt) -> Void) -> CommandFailure? {
+        let changed = CommandFailure(message: "The Mac or selection changed. Choose a Mac again.")
+        guard creatingHomeOrganization == nil, current(), homeOrganizationTargets(in: model).contains(target),
+              let link = connection(target.id), ObjectIdentifier(link) == target.connection else { return changed }
+        let command: BNCreateOrganization
+        switch target.request(name, hosts: hosts()) {
+        case .failure(let problem): return problem
+        case .success(let request): command = request
+        }
+        let ref = OrganizationRef(hostID: target.id, organizationID: command.organizationID)
+        creatingHomeOrganization = ref
+        Task { [weak self, weak model] in
+            guard let self else { return }
+            defer { self.creatingHomeOrganization = nil }
+            @MainActor func stillHere() -> Bool {
+                guard let model, current() else { return false }
+                return self.homeOrganizationTargets(in: model).contains(target)
+            }
+            guard await link.chatActionGeneration == generation, stillHere() else {
+                self.notice(changed.message)
+                return
+            }
+            if let problem = target.duplicate(command.name, hosts: self.hosts()) {
+                self.notice(problem.message)
+                return
+            }
+            let unknown = "Creation of \(command.name) on \(target.machine) was not confirmed. Check the organization list."
+            let result: BNCommandResult
+            do {
+                result = try await submitHomeOrganization(command, on: link, generation: generation)
+            } catch {
+                self.notice("\(unknown) \(error)")
+                return
+            }
+            if case .error(let error) = result.result {
+                self.notice("\(target.machine) did not create \(command.name): \(error.message)")
+                return
+            }
+            guard case .organization(let made) = result.result, made.organizationID == command.organizationID,
+                  made.name.utf8.elementsEqual(command.name.utf8) else {
+                self.notice(unknown)
+                return
+            }
+            guard await link.chatActionGeneration == generation, stillHere() else {
+                self.notice("\(command.name) was created on \(target.machine). Find it in Projects.")
+                return
+            }
+            confirmed(HomeOrganizationReceipt(id: ref, name: command.name, target: target, generation: generation))
+        }
+        return nil
+    }
+
+    func addHomeRepository(_ choice: HomeProjectChoice, in model: DashboardModel) {
+        guard creatingFromHome == nil, homeProject(choice.project, in: model) == choice else { return }
+        openAddProject(onHost: choice.project.id.hostID)
+    }
+
+    /// The confirmation belongs to one connection. A lost reply must never submit a new creation.
+    @discardableResult
+    func createHomeWorkspace(_ choice: HomeProjectChoice, generation: Int, in model: DashboardModel,
+                             stillSelected: @escaping @MainActor () -> Bool) -> Bool {
+        let id = choice.project.id
+        guard creatingFromHome == nil, choice.canCreate, stillSelected(), homeProject(choice.project, in: model) == choice,
+              let link = connection(id.hostID), ObjectIdentifier(link) == choice.connection else { return false }
+        let known = Set(hosts().flatMap { $0.work.workspaces.map(\.workspaceID) })
+        creatingFromHome = id
+        Task { [weak self, weak model] in
+            guard let self else { return }
+            defer { self.creatingFromHome = nil }
+            @MainActor func current() -> Bool {
+                guard let model else { return false }
+                return stillSelected() && self.homeProject(choice.project, in: model) == choice
+            }
+            guard await link.chatActionGeneration == generation, current() else {
+                self.notice("The Mac or project changed. No workspace was requested.")
+                return
+            }
+            let result: BNCommandResult
+            let unknown = "Creation in \(choice.project.title) was not confirmed. Check the workspace list before trying again."
+            do {
+                let command = BNCreateWorkspace.with { $0.projectID = id.projectID }
+                result = try await link.runWorkspaceStart(.createWorkspace(command), generation: generation)
+            } catch {
+                self.notice("\(unknown) \(error)")
+                return
+            }
+            if case .error(let error) = result.result {
+                self.notice("\(choice.project.machine) did not make a workspace: \(error.message)")
+                return
+            }
+            guard case .workspace(let made) = result.result,
+                  !made.workspaceID.isEmpty, !known.contains(made.workspaceID), made.projectID == id.projectID,
+                  made.groupID.isEmpty, made.state == .creating || made.state == .ready else {
+                self.notice(unknown)
+                return
+            }
+            guard await link.chatActionGeneration == generation, current() else {
+                self.notice("Workspace created in \(choice.project.title). Open it from the workspace list.")
+                return
+            }
+            model?.leaveHome()
+            if choice.host == id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
+            self.selectCreatedWorkspace(made.workspaceID, onHost: id.hostID)
+            if choice.host != id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
+        }
+        return true
     }
 
     /// A workspace row's menu: "Rename…" (CONTRACTS-2.md 6.7), then the app's items for it (part 8's moves).
@@ -1107,25 +1297,33 @@ public final class WorkController: ObservableObject {
 
     // MARK: - The settings of a project (card A927: the Settings window's Projects page)
 
-    /// Every project of every host, the selected workspace's first, then each host's in the order it lists
-    /// them: what the page's picker lists.
+    /// Every project of every host, sorted alphabetically by name (then host name and ID): what the Projects
+    /// page's horizontal tab bar lists.
     public var settingsProjects: [ProjectSettingsRef] {
         // Card A3001: Chief's project is in no picker of a project (CONTRACTS-30.md 10.2 rule 3).
-        let all = hosts().flatMap { host in
-            Self.withoutChief(host.work).projects.map { ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID) }
+        let entries: [(ref: ProjectSettingsRef, name: String, host: String)] = hosts().flatMap { host in
+            Self.withoutChief(host.work).projects.map {
+                (ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID), $0.name, host.chip.name)
+            }
         }
-        guard let selected, let own = all.first(where: { $0.hostID == selected.hostID && $0.projectID == selected.workspace.projectID }) else {
-            return all
-        }
-        return [own] + all.filter { $0 != own }
+        return entries.sorted { a, b in
+            let byName = a.name.localizedCaseInsensitiveCompare(b.name)
+            if byName != .orderedSame { return byName == .orderedAscending }
+            let byHost = a.host.localizedCaseInsensitiveCompare(b.host)
+            if byHost != .orderedSame { return byHost == .orderedAscending }
+            return a.ref.projectID < b.ref.projectID
+        }.map(\.ref)
     }
 
     /// The project that the page shows: the one chosen last while the workspace selected then is still the
     /// selected one (as the web's page starts again at the workspace's project), else the selected workspace's,
-    /// else the first. Nil when no host has a project.
+    /// else the first alphabetically. Nil when no host has a project.
     public var settingsProject: ProjectSettingsRef? {
         let all = settingsProjects
         if let choice = settingsChoice, choice.workspaceID == selectedWorkspaceID, all.contains(choice.project) { return choice.project }
+        if let selected, let own = all.first(where: { $0.hostID == selected.hostID && $0.projectID == selected.workspace.projectID }) {
+            return own
+        }
         return all.first
     }
 
@@ -1494,6 +1692,100 @@ public final class WorkController: ObservableObject {
 
     // MARK: - Sheets and commands
 
+    /// Only the host stream changes membership and order. The owner can switch hosts during a save.
+    private func changeGroup(_ source: SidebarOwnerGroups, _ command: BNCommand.OneOf_Body) {
+        guard let id = source.hostID, id == currentHostID, savingGroups.insert(id).inserted else { return }
+        panel?.sidebar.ownerBusy = true
+        let target = connection(id)
+        if source.creation != nil, case .upsertWorkspaceGroup(let request) = command {
+            panel?.sidebar.creatingGroupID = request.group.groupID
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.savingGroups.remove(id)
+                if self.currentHostID == id {
+                    self.panel?.sidebar.creatingGroupID = nil
+                    self.panel?.sidebar.ownerBusy = false
+                }
+            }
+            @MainActor func failed(_ message: String, created: Bool = false) {
+                let detail = created ? "Group created. Move failed. \(message)" : message
+                if self.currentHostID == id { self.panel?.sidebar.ownerError = detail }
+                self.notice(created ? "\(self.name(of: id)): \(detail)" : "\(self.name(of: id)) did not save the group change: \(detail)")
+            }
+            guard let connection = target, let version = await connection.connectionVersion else {
+                failed("No connection to this host.")
+                return
+            }
+            guard version != 1 else {
+                failed("Update this host to use workspace groups.")
+                return
+            }
+            guard self.currentHostID == id, self.connection(id) === connection, let work = self.work(of: id),
+                  source.permits(command, now: SidebarOwnerGroups(hostID: id, work: work), projectID: self.panel?.sidebar.projectID) else {
+                failed("Groups changed. Open the menu again.")
+                return
+            }
+            if source.creation != nil, case .upsertWorkspaceGroup(let request) = command {
+                guard let sidebar = self.panel?.sidebar, sidebar.creatingGroupID == request.group.groupID,
+                      source.permitsCreation(now: sidebar.owner, projectID: sidebar.projectID) else {
+                    failed("Groups or workspace changed. Open the menu again.")
+                    return
+                }
+            }
+            if case .createWorkspace(let create) = command {
+                guard self.groupByOwner, self.panel?.sidebar.newWorkspaceProjects.contains(where: { $0.id == create.projectID }) == true,
+                      Self.withoutChief(work).projects.contains(where: { $0.projectID == create.projectID && $0.kind == .git }) else {
+                    failed("The project changed. Open the menu again.")
+                    return
+                }
+                if case .failure(let failure) = await self.makeWorkspace(
+                    projectID: create.projectID, onHost: id, groupID: create.groupID
+                ) {
+                    failed(failure.message)
+                }
+                return
+            }
+            switch await self.run(command, onHost: id) {
+            case .success(let result):
+                guard SidebarOwnerGroups.matches(command, result) else { failed("Unexpected answer from the host."); return }
+                guard let creation = source.creation, case .upsertWorkspaceGroup(let request) = command,
+                      case .workspaceGroup(let group) = result else { return }
+                guard group.name == request.group.name, group.glyph == request.group.glyph, group.color == request.group.color else {
+                    failed("Unexpected group from the host.")
+                    return
+                }
+                let sidebar = self.panel?.sidebar
+                if sidebar?.creatingGroupID == group.groupID { sidebar?.createdGroupID = group.groupID }
+                guard let workspaceID = creation.workspaceID else { return }
+                guard await connection.connectionVersion == version,
+                      self.currentHostID == id, self.connection(id) === connection,
+                      let sidebar, sidebar.creatingGroupID == group.groupID, let latest = self.work(of: id),
+                      source.permitsCreation(now: sidebar.owner, projectID: sidebar.projectID, created: group),
+                      source.permitsCreation(now: SidebarOwnerGroups(hostID: id, work: latest), projectID: sidebar.projectID, created: group)
+                else {
+                    failed("The host, group or workspace changed.", created: true)
+                    return
+                }
+                let move = BNCommand.OneOf_Body.setWorkspaceGroup(.with { $0.workspaceID = workspaceID; $0.groupID = group.groupID })
+                switch await self.run(move, onHost: id) {
+                case .success(let answer):
+                    guard SidebarOwnerGroups.matches(move, answer), case .workspace(let workspace) = answer,
+                          workspace.projectID == source.members[workspaceID]?.projectID,
+                          workspace.createdMs == source.members[workspaceID]?.createdMs else {
+                        failed("Unexpected workspace from the host.", created: true)
+                        return
+                    }
+                case .failure(let failure):
+                    failed(failure.message, created: true)
+                }
+            case .failure(let failure):
+                failed(failure.message)
+            }
+        }
+    }
+
     /// Opens a sheet. For the fixture mode too, which shows a sheet with no host.
     func open(_ sheet: Sheet, onHost hostID: String) {
         self.sheet = sheet
@@ -1516,6 +1808,12 @@ public final class WorkController: ObservableObject {
 
     private func name(of hostID: String) -> String {
         chip(ofHost: hostID)?.name ?? "The host"
+    }
+
+    /// Card S3201 (CONTRACTS-32.md 5.1 and 8.1): a command of the project icons sent to a host, for the Mac's
+    /// look by itself (card A3202) and the Icon block of Settings → Projects (card A3203).
+    func runIcon(_ command: BNCommand.OneOf_Body, onHost hostID: String) async -> Result<BNCommandResult.OneOf_Result, CommandFailure> {
+        await run(command, onHost: hostID)
     }
 
     /// Sends a command to a host and waits for its result.
@@ -1668,6 +1966,7 @@ final class WorkPanelView: FlippedView {
         }
         if list.sections != sections { list.sections = sections }
         if list.selectedWorkspaceID != selectedWorkspaceID { list.selectedWorkspaceID = selectedWorkspaceID }
+        sidebar.hostID = currentHostID
         sidebar.sections = sections
         sidebar.selectedWorkspaceID = selectedWorkspaceID
         // Card A914. The usual machine is the first host: the list of

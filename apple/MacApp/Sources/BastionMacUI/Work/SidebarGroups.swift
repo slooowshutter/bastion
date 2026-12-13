@@ -36,17 +36,20 @@ enum SidebarGroup: String, CaseIterable, Sendable {
     /// The rows of `sections` by group, each in the order of the old list (organization, project, then status and
     /// newest first), with the stages of `progress` (`WorkspaceStages.shown`). Archived workspaces are not in
     /// `sections`: their group is filled by the archive.
-    static func rows(_ sections: [OrganizationSection], progress: [String: BNWorkspaceProgress]) -> [SidebarGroup: [SidebarRow]] {
-        var groups: [SidebarGroup: [SidebarRow]] = [:]
+    static func rows(_ sections: [OrganizationSection], progress: [String: BNWorkspaceProgress], projectID: String? = nil) -> [SidebarGroup: [SidebarRow]] {
+        Dictionary(grouping: entries(sections, progress: progress, projectID: projectID)) { of($0.progress?.stage) }
+    }
+
+    static func entries(_ sections: [OrganizationSection], progress: [String: BNWorkspaceProgress], projectID: String?) -> [SidebarRow] {
+        var rows: [SidebarRow] = []
         for organization in sections {
-            for project in organization.projects {
+            for project in organization.projects where projectID == nil || project.id == projectID {
                 for row in project.rows {
-                    let stage = progress[row.id]?.stage
-                    groups[of(stage), default: []].append(SidebarRow(row: row, projectID: project.id, progress: progress[row.id]))
+                    rows.append(SidebarRow(row: row, projectID: project.id, progress: progress[row.id]))
                 }
             }
         }
-        return groups
+        return rows
     }
 }
 
@@ -55,6 +58,16 @@ struct SidebarRow: Equatable {
     let row: WorkspaceRow
     let projectID: String
     let progress: BNWorkspaceProgress?
+
+    /// Only the PR's own rows carry its address unconditionally. A check or preview may link elsewhere.
+    var reviewNumber: UInt32? {
+        guard let progress, SidebarGroup.of(progress.stage) == .inReview else { return nil }
+        for step in progress.left where step.id == "pr_open" || step.id == "merge" {
+            if let link = ChiefLinks.pullRequest(step.url), link.label.hasPrefix("PR #"),
+               let number = UInt32(link.url.lastPathComponent), number > 0 { return number }
+        }
+        return nil
+    }
 
     static func == (left: SidebarRow, right: SidebarRow) -> Bool {
         left.row == right.row && left.projectID == right.projectID && left.progress == right.progress

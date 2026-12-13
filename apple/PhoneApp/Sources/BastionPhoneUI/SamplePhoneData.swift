@@ -75,6 +75,7 @@ struct PhoneWorkspace: Identifiable, Sendable, Equatable {
     /// `WorkspaceLevels.level` reads it. The row shows Chief's mark at
     /// "Chief drafts" (outlined) and "Chief steers" (11.1 rule 5).
     var level: BNWorkspaceLevel = .youSteer
+    var projectFace: ProjectFace?
 
     /// The age as "now", "2m", "1h" or "3d".
     var age: String { PhoneFormat.age(seconds: ageSeconds) }
@@ -246,6 +247,8 @@ struct PhoneAuthored: Sendable, Equatable {
 struct PhoneChatEntry: Identifiable, Sendable, Equatable {
     var id: String
     var block: PhoneBlock
+    var commandApprovals: [String: ChatCommandApproval] = [:]
+    var reply: String?
 }
 
 struct PhoneApproval: Sendable, Equatable {

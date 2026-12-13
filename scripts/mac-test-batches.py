@@ -26,7 +26,12 @@ def batches(tests, size):
     groups = {}
     for name in tests:
         key = card(name)
-        groups.setdefault(key if key in xctest else None, []).append(name)
+        # After the planned-stop test, Foundation can wait forever on the
+        # second engine's already exited process. Run its check in a fresh process.
+        if name == "a09_aStartOnARootWhereAnotherEngineAnswersFailsWithTheCause":
+            groups[name] = [name]
+        else:
+            groups.setdefault(key if key in xctest else None, []).append(name)
     for group in groups.values():
         for start in range(0, len(group), size):
             batch = group[start:start + size]

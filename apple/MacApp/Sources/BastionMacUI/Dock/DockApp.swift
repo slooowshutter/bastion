@@ -170,6 +170,7 @@ public final class DockAppHost: AppHost {
     /// Brings the tab Workspaces forward: the menu item "Workspaces", and
     /// "Show workspaces" of a drawer.
     func showWorkspaces() {
+        dock.setSidebarVisible(true)
         dock.change { $0.add(DockWorkShell.panelID) }
     }
 
@@ -362,6 +363,7 @@ public final class DockAppHost: AppHost {
         let id = Self.terminalPanelID(terminalID)
         guard dock.panel(id) != nil, !closing.contains(terminalID) else { return }
         let group = terminalsGroup
+        dock.setGroup(holding: id, visible: true)
         dock.change { $0.add(id, to: group) }
     }
 
@@ -468,6 +470,7 @@ public final class DockAppHost: AppHost {
         defer { applying = false }
         dock.register(panel)
         if dock.model.group(holding: panel.id) != nil {
+            dock.setGroup(holding: panel.id, visible: true)
             dock.change { $0.activate(panel.id) }
         } else if wasStandard {
             let layout = fronted(standardLayout())

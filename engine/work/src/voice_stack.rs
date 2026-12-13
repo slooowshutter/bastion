@@ -30,7 +30,7 @@ use crate::engine::Engine;
 use crate::talk_todos::Scratch;
 use crate::voice_agents::{AccountChoice, AcpBrainConfig, CodexBrainConfig};
 use crate::voice_local::{BrainSetup, END_CALL, EarsSetup, LimitCallback, LocalSetup, is_claude_limit_text};
-use crate::voice_providers::{self, AgentBrains};
+use crate::voice_providers::{self, AZURE, AgentBrains, OPENROUTER_ID, requests::Keys};
 
 /// The agent of ElevenLabs, as `deploy/voice-agent/agent.json` makes it: its
 /// prompt and its tools are the default of Bastion's own agent too, so both
@@ -271,12 +271,18 @@ impl Engine {
     }
 
     /// What a dictation of the owner's choice needs (`dictate::run`).
-    pub(crate) fn dictation_setup(&self) -> Result<(String, DictationSetup), EngineError> {
+    pub(crate) fn dictation_setup(&self) -> Result<(String, DictationSetup, Keys), EngineError> {
         let now = self.voice_providers_now();
         let choices = voice_providers::dictation_choices(&now);
-        self.dictation_choice(&choices)
+        let (choice, setup) = self
+            .dictation_choice(&choices)
             .and_then(|choice| voice_providers::dictation_setup(&choice, &now, &LANGUAGES).map(|setup| (choice, setup)))
-            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_DICTATION))
+            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, NO_DICTATION))?;
+        let id = match &setup {
+            DictationSetup::Live(_) => AZURE,
+            DictationSetup::Batch(_) => OPENROUTER_ID,
+        };
+        Ok((choice, setup, Keys::for_provider(self, &now, id)?))
     }
 
     /// `set_voice_agent` (1.1), sync helper using cached CLI brains.
@@ -338,7 +344,7 @@ impl Engine {
     }
 
     /// What a part of Bastion's own agent needs (`LocalAgent::start`).
-    pub(crate) async fn local_setup(&self, voice_id: &str, opening: &str, resume: &str) -> Result<LocalSetup, EngineError> {
+    pub(crate) async fn local_setup(&self, voice_id: &str, opening: &str, resume: &str) -> Result<(LocalSetup, Keys, Keys), EngineError> {
         let settings = self.voice_agent_settings();
         let now = self.voice_providers_now();
         let azure = now
@@ -363,21 +369,42 @@ impl Engine {
         };
         let choices = voice_providers::brain_choices_with(&now, &agents);
         let brain_id = chosen(&settings.brain, &choices).unwrap_or(VOICE_DEFAULT_BRAIN).to_string();
-        let brain = self.build_brain_setup(&brain_id, &now, &agents).await?;
+        let mut brain = self.build_brain_setup(&brain_id, &now, &agents).await?;
+        let engine = self.clone();
+        let voice_copy = voice.clone();
+        let (ears_keys, voice_keys, chat_keys) = crate::helpers::blocking(move || {
+            let chat_keys = match brain_id.split_once(':') {
+                Some((provider @ (AZURE | OPENROUTER_ID), _)) => Keys::for_provider(&engine, &now, provider)?,
+                _ => Keys::default(),
+            };
+            Ok((
+                Keys::for_provider(&engine, &now, AZURE)?,
+                Keys::for_voice(&engine, &now, &voice_copy)?,
+                chat_keys,
+            ))
+        })
+        .await?;
+        if let BrainSetup::Chat(setup) = &mut brain {
+            setup.keys = chat_keys;
+        }
         let engine_for_limit = self.clone();
         let on_limit: LimitCallback = Arc::new(move |kind, account, window, resets_at_ms| {
             engine_for_limit.record_voice_limit(kind, account, window, resets_at_ms);
         });
-        Ok(LocalSetup {
-            ears,
-            brain,
-            voice,
-            folder: Scratch(self.tmp_folder()?.join(format!("voice-brain-{}", new_id()))),
-            system: system_prompt(&settings.prompt, resume, opening),
-            opening: opening.to_string(),
-            tools: tools(),
-            on_limit: Some(on_limit),
-        })
+        Ok((
+            LocalSetup {
+                ears,
+                brain,
+                voice,
+                folder: Scratch(self.tmp_folder()?.join(format!("voice-brain-{}", new_id()))),
+                system: system_prompt(&settings.prompt, resume, opening),
+                opening: opening.to_string(),
+                tools: tools(),
+                on_limit: Some(on_limit),
+            },
+            ears_keys,
+            voice_keys,
+        ))
     }
 
     async fn build_brain_setup(

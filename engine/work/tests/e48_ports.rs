@@ -623,7 +623,10 @@ async fn e48_a_listener_under_an_agent_process_is_a_port_of_its_workspace() {
     write(
         &claude,
         &format!(
-            "#!/usr/bin/env python3\nimport json, subprocess, sys\nsubprocess.Popen(['python3', '{}'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n\
+            "#!/usr/bin/env python3\nimport json, subprocess, sys\n\
+             # Only the chat owns the listener. The title task uses this same executable.\n\
+             if '--permission-prompt-tool' not in sys.argv: sys.exit(0)\n\
+             subprocess.Popen(['python3', '{}'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n\
              for line in sys.stdin:\n    got = json.loads(line)\n    if got.get('type') == 'control_request':\n        \
              sys.stdout.write(json.dumps({{'type': 'control_response', 'response': {{'subtype': 'success', 'request_id': got['request_id']}}}}) + '\\n')\n        sys.stdout.flush()\n",
             server.display()

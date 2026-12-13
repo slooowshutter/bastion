@@ -12,6 +12,7 @@ public struct FilesDrawerModel: Equatable, Sendable {
     /// The rows, from the top down: of `FileTree.rows`, or of
     /// `FileTree.filtered` while the filter has text.
     public var rows: [FileTreeRow] = []
+    var folderLabels: [String: String] = [:]
     /// The path of the file that is open in the peek or the editor. Its
     /// row is drawn as selected. `nil`: none.
     public var selectedPath: String?
@@ -441,7 +442,8 @@ extension FilesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row >= 0, row < storedModel.rows.count else { return nil }
-        let target = storedModel.rows[row]
+        var target = storedModel.rows[row]
+        if target.kind == .folder, let label = storedModel.folderLabels[target.id] { target.name = label }
         let view = FileRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: tableView.rowHeight))
         view.configure(target, selected: target.id == storedModel.selectedPath, hovered: target.id == hoveredID)
         return view
