@@ -59,6 +59,16 @@ struct SidebarRow: Equatable {
     let projectID: String
     let progress: BNWorkspaceProgress?
 
+    /// Only the PR's own rows carry its address unconditionally. A check or preview may link elsewhere.
+    var reviewNumber: UInt32? {
+        guard let progress, SidebarGroup.of(progress.stage) == .inReview else { return nil }
+        for step in progress.left where step.id == "pr_open" || step.id == "merge" {
+            if let link = ChiefLinks.pullRequest(step.url), link.label.hasPrefix("PR #"),
+               let number = UInt32(link.url.lastPathComponent), number > 0 { return number }
+        }
+        return nil
+    }
+
     static func == (left: SidebarRow, right: SidebarRow) -> Bool {
         left.row == right.row && left.projectID == right.projectID && left.progress == right.progress
     }

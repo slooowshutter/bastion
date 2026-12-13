@@ -306,9 +306,15 @@ final class SidebarQuietButton: SidebarButton {
     }
 }
 
-/// One workspace (275): its project's icon with the agent's state on the corner, its name on one line cut with
-/// "…", and at the right "+added −removed" in the colors of the diff. The selected row is on `press`, on `tint`
-/// while Home is on. Under the pointer its name is in the text color, shrinks toward its end and its icon grows.
+private final class SidebarReviewMark: FlippedView {
+    override func draw(_ dirtyRect: NSRect) {
+        DockGlyph.pullRequest.draw(in: bounds, size: bounds.width, color: SidebarColors.mute)
+    }
+}
+
+/// One workspace (275): its project's icon with the agent's state on the corner and its name on one line cut with
+/// "…". In My groups, the review mark and "+added −removed" follow the name. The selected row is on `press`, on
+/// `tint` while Home is on. Under the pointer its name is in the text color.
 /// Ours, as the old list: a workspace that sets up or failed says its step on a second line, a failed one has "Try
 /// again" and "Discard" under the pointer in place of its lines, one whose agent retries says "retrying", and one
 /// that moves or moved has its name in `faint`.
@@ -330,6 +336,8 @@ final class SidebarWorkspaceRow: SidebarButton {
     private let detailField: NSTextField?
     private let retryChip: NSView?
     private let retryField: NSTextField?
+    private let reviewMark: SidebarReviewMark?
+    private var counts: [NSTextField] = []
     private var actions: [SidebarQuietButton] = []
     /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 4). Chief's mark at the end of the row: filled at "Chief
     /// steers", outlined at "Chief drafts"; none at "You steer".
@@ -337,7 +345,8 @@ final class SidebarWorkspaceRow: SidebarButton {
 
     /// `homeOn`: a place (Home, Chief's) is in front of the selected workspace, which is drawn lighter. `level`: the
     /// workspace's level when Chief drafts or steers there.
-    init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool, level: BNWorkspaceLevel? = nil) {
+    init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool,
+         level: BNWorkspaceLevel? = nil, byOwner: Bool = false) {
         self.item = item
         self.selected = selected
         self.homeOn = homeOn
@@ -374,14 +383,43 @@ final class SidebarWorkspaceRow: SidebarButton {
             retryChip = nil
             retryField = nil
         }
+        var spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail, chiefMark?.toolTip ?? ""]
+        var tip = [row.name, row.branch]
+        let progress = byOwner ? item.progress : nil
+        if SidebarGroup.of(progress?.stage) == .inReview {
+            let view = SidebarReviewMark()
+            let number = item.reviewNumber
+            let label = number.map { "In review, #\($0)" } ?? "In review"
+            view.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowReview(row.id))
+            view.toolTip = label
+            tip.append(label)
+            spoken.append(number.map { "In review, pull request \($0)" } ?? label)
+            reviewMark = view
+        } else {
+            reviewMark = nil
+        }
         super.init()
         identifier = NSUserInterfaceItemIdentifier(SidebarID.row(row.id))
-        toolTip = row.branch.isEmpty ? row.name : "\(row.name), \(row.branch)"
-        let spoken = [row.name, mark == .idle ? "" : mark.label.lowercased(), retrying ? "retrying" : "", row.detail, chiefMark?.toolTip ?? ""]
+        func count(_ value: UInt32, added: Bool) {
+            let text = added ? DiffCount.addedText(UInt64(value)) : "−" + DiffCount.compact(UInt64(value))
+            let field = shellLabel(text, font: SidebarColors.digits(M.linesSize), color: added ? Theme.Color.add : Theme.Color.del)
+            field.identifier = NSUserInterfaceItemIdentifier(added ? SidebarID.rowAdded(row.id) : SidebarID.rowRemoved(row.id))
+            field.frame.size = fittedSize(field)
+            let words = "\(value) \(value == 1 ? "line" : "lines") \(added ? "added" : "removed")"
+            tip.append(words)
+            spoken.append(words)
+            counts.append(field)
+            addSubview(field)
+        }
+        if let progress {
+            if progress.hasLinesAdded { count(progress.linesAdded, added: true) }
+            if progress.hasLinesRemoved { count(progress.linesRemoved, added: false) }
+        }
+        toolTip = tip.filter { !$0.isEmpty }.joined(separator: ", ")
         setAccessibilityLabel(spoken.filter { !$0.isEmpty }.joined(separator: ", "))
         if selected { setAccessibilitySelected(true) }
         [icon, nameField].forEach(addSubview)
-        for view in [detailField, retryChip, chiefMark] as [NSView?] {
+        for view in [detailField, retryChip, chiefMark, reviewMark] as [NSView?] {
             if let view { addSubview(view) }
         }
         if row.status == .failed {
@@ -448,8 +486,30 @@ final class SidebarWorkspaceRow: SidebarButton {
                 x: Theme.List.chipPaddingX, y: ((Theme.List.chipHeight - size.height) / 2).rounded(), width: size.width, height: size.height)
             right = retryChip.frame.minX - M.rowInnerGap
         }
-        // The name is as wide as its words, never wider than its room: it shrinks toward its own last letter.
+        // Leave the name visible. Drop the counts together before losing the review mark.
         let name = fittedSize(nameField)
+        let room = right - left - min(name.width, M.iconBox)
+        let reviewWidth = reviewMark == nil ? 0 : M.chevron + M.rowInnerGap
+        if !counts.isEmpty {
+            let gap = Theme.Review.countGap
+            let width = counts.reduce(CGFloat.zero) { $0 + $1.frame.width + gap } - gap
+            let fits = !showsActions && width + M.rowInnerGap + reviewWidth <= room
+            for field in counts.reversed() {
+                field.isHidden = !fits
+                if fits {
+                    field.frame.origin = NSPoint(x: right - field.frame.width, y: (middle - field.frame.height / 2).rounded())
+                    right = field.frame.minX - gap
+                }
+            }
+            if fits { right += gap - M.rowInnerGap }
+        }
+        if let reviewMark {
+            reviewMark.isHidden = showsActions || reviewWidth > room
+            if !reviewMark.isHidden {
+                reviewMark.frame = NSRect(x: right - M.chevron, y: middle - M.chevron / 2, width: M.chevron, height: M.chevron)
+                right -= reviewWidth
+            }
+        }
         nameField.frame = NSRect(x: left, y: (middle - name.height / 2).rounded(), width: max(0, min(name.width, right - left)), height: name.height)
         if let detailField {
             let size = fittedSize(detailField)
