@@ -9,6 +9,7 @@ struct DataStatement {
     private let start: Int
     private let selection: NSRange
     let sql: String
+    var range: NSRange { NSRange(location: start, length: sql.utf16.count) }
 
     init?(_ document: String, selection: NSRange) {
         let text = document as NSString
@@ -69,6 +70,9 @@ final class DataSQLEditor: NSView, ObservableObject {
     var onRun: ((DataStatement) -> Void)?
     weak var model: DataModel?
     private var marked: NSRange?
+    @Published fileprivate var formatMessage: String?
+    fileprivate var formatSource: UUID?
+    fileprivate var formatPage: UUID?
 
     var textView: NSTextView? {
         code.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first
@@ -88,6 +92,38 @@ final class DataSQLEditor: NSView, ObservableObject {
         guard let selection = textView?.selectedRange(),
               let statement = DataStatement(code.text, selection: selection) else { return }
         onRun?(statement)
+    }
+
+    func format() {
+        guard available, let model, model.browsing, model.page == .console, !model.busy,
+              model.gridID == formatPage, model.structureID == formatSource, let source = model.selected,
+              let textView, textView.isEditable, textView.selectedRanges.count == 1,
+              model.sql.utf8.elementsEqual(textView.string.utf8) else { return }
+        let selection = textView.selectedRange()
+        do {
+            let edit = try DataSQLFormatter.format(model.sql, selection: selection, kind: source.kind)
+            let old = (model.sql as NSString).substring(with: edit.range)
+            guard !edit.sql.utf8.elementsEqual(old.utf8) else {
+                notice("This statement is already formatted.")
+                return
+            }
+            textView.breakUndoCoalescing()
+            textView.insertText(edit.sql, replacementRange: edit.range)
+            textView.breakUndoCoalescing()
+            textView.undoManager?.setActionName("Format SQL")
+            let inserted = NSRange(location: edit.range.location, length: edit.sql.utf16.count)
+            let next = selection.length == 0 ? NSRange(location: NSMaxRange(inserted), length: 0) : inserted
+            textView.setSelectedRange(next)
+            textView.scrollRangeToVisible(next)
+            _ = code.takeKeyboard()
+        } catch {
+            notice((error as? DataSQLFormatter.Failure)?.rawValue ?? "Couldn’t format this statement.")
+        }
+    }
+
+    private func notice(_ message: String) {
+        formatMessage = message
+        AccessibilityNotification.Announcement(message).post()
     }
 
     /// Keep a draft intact. Selecting the recalled SQL also lets Run send
@@ -135,6 +171,10 @@ final class DataSQLEditor: NSView, ObservableObject {
             return true
         }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if modifiers == [.shift, .option], event.charactersIgnoringModifiers?.lowercased() == "f" {
+            if !event.isARepeat { format() }
+            return true
+        }
         guard modifiers == .command, event.keyCode == 36 || event.keyCode == 76 else {
             return super.performKeyEquivalent(with: event)
         }
@@ -190,10 +230,13 @@ private struct DataCode: NSViewRepresentable {
 
     func updateNSView(_ view: DataSQLEditor, context: Context) {
         view.model = model
+        view.formatPage = model.gridID
+        view.formatSource = model.structureID
         view.code.applyColors()
         view.code.text = model.sql
         view.code.onAction = { [weak model, weak view] action in
             guard action == .textChanged, let view else { return }
+            if view.formatMessage != nil { view.formatMessage = nil }
             model?.sql = view.code.text
         }
         view.onRun = { [weak model, weak view, id = model.selectedID, history = $showingHistory] statement in
@@ -220,6 +263,12 @@ struct DataConsoleView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let message = editor.formatMessage {
+                Text(message).foregroundStyle(DataLook.soft)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 8)
+                    .accessibilityIdentifier("data.console.format.message")
+            }
             VSplitView {
                 DataCode(editor: editor, model: model, showingHistory: $showingHistory)
                     .frame(minHeight: 100, maxHeight: .infinity)
@@ -230,6 +279,8 @@ struct DataConsoleView: View {
         .foregroundStyle(DataLook.text)
         .buttonStyle(.plain)
         .onChange(of: model.selectedID) { showingHistory = false }
+        .onChange(of: model.structureID) { editor.formatMessage = nil }
+        .onChange(of: model.busy) { editor.formatMessage = nil }
         .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { showingHistory = false } }
     }
 
@@ -242,6 +293,12 @@ struct DataConsoleView: View {
             }
             Spacer(minLength: 0)
             Text(verbatim: model.schema?.server ?? "").foregroundStyle(DataLook.mute)
+            Button("Format") { [grid = model.gridID, source = model.structureID] in
+                if model.gridID == grid && model.structureID == source { editor.format() }
+            }
+            .fixedSize().disabled(model.busy || model.sql.isEmpty || model.selected == nil)
+            .help("Format the selection or current statement (⇧⌥F)")
+            .accessibilityIdentifier("data.console.format")
             if let run = model.consoleRun {
                 Button { model.stopConsole(run.id) } label: {
                     Label("Stop", systemImage: "stop.fill")
