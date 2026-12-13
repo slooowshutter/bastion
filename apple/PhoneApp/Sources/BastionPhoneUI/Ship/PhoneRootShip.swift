@@ -31,7 +31,7 @@ extension PhoneRoot {
     /// CONTRACTS-6.md 5.1: a git project with a GitHub origin, whose organization has a GitHub login.
     static func hasGitHub(_ project: BNProject?, in work: WorkState) -> Bool {
         guard let project, project.kind == .git,
-            ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].contains(where: { project.originURL.hasPrefix($0) })
+            GitHubOrigin.matches(project.originURL)
         else { return false }
         let organization = work.organizations.first { $0.organizationID == project.organizationID }
         return !(organization?.gitLoginID ?? "").isEmpty

@@ -54,6 +54,7 @@ struct PhoneHomeValues: Equatable, Sendable {
     var talking = false
     var rows: [PhoneDrawerRow] = []
     var projects: [PhoneProject] = []
+    var organizations = PhoneHomeOrganizations()
     /// The Needs you badge can be stale because of another Mac.
     var syncedRecordIDs: Set<String>?
 
@@ -92,6 +93,7 @@ struct PhoneHomeValues: Equatable, Sendable {
                    projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil, attention: [PhoneHomeNeedsChat] = []) -> PhoneHomeValues {
         var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
         values.projects = projects
+        if let hosts { values.organizations = PhoneHomeOrganizations(hosts, rows: rows) }
         values.attention = attention
         values.waiting = PhoneHomeNeeds(needsYou, machines: machines, attention: attention)
         values.syncedRecordIDs = hosts.map { hosts in

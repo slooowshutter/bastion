@@ -923,15 +923,17 @@ struct PhoneLiveRoot: View {
                             destination(first, in: $path).id(first)
                                 .environment(\.phoneRailCovered, railOpen)
                         } else {
+                            let home = PhoneHomeValues.of(
+                                rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
+                                projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
+                                attention: PhoneHomeNeedsChat.live(rows, model: model))
                             PhoneHomeScreen(
-                                values: PhoneHomeValues.of(
-                                    rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
-                                    projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
-                                    attention: PhoneHomeNeedsChat.live(rows, model: model)),
+                                values: home,
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
                                     openAgent: { row, chatID in
-                                        guard PhoneRoot.canOpenAgent(row, chatID: chatID, in: model.hosts) else { return false }
+                                        guard home.organizations.current(row, in: model.hosts),
+                                              PhoneRoot.canOpenAgent(row, chatID: chatID, in: model.hosts) else { return false }
                                         openRow(row, chatID: chatID)
                                         return true
                                     },
