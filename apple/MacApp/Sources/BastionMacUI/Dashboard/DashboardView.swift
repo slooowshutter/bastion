@@ -43,6 +43,7 @@ struct DashboardView: View {
 /// The page list and "At work".
 private struct DashboardHeader: View {
     @ObservedObject var model: DashboardModel
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let width: CGFloat
     /// Card A2206. The Notion layout's row: the whole width, the web's insets.
     let notion: Bool
@@ -61,27 +62,65 @@ private struct DashboardHeader: View {
         // The web's `var(--theme-button-radius, 8px)` in the Notion layout; Classic keeps its 8.
         let radius = notion ? look.tokens.corner(look.tokens.spec.buttonRadius, height: DashboardMetrics.pageItemHeight) : PageWord.classicRadius
         return HStack(spacing: 12) {
-            // A tab too narrow for the eight words scrolls them sideways, as the web's list does.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(DashboardPage.shown) { page in
-                        PageWord(
-                            title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0, isOn: page.id == model.page, look: look,
-                            radius: radius
-                        ) { model.page = page.id }
-                    }
-                }
-                .fixedSize()
-            }
-            .padding(.leading, -DashboardMetrics.pageItemPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            pages(look, radius: radius)
+                .padding(.leading, -DashboardMetrics.pageItemPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if width >= DashboardMetrics.atWorkFrom { AtWorkPill(model: model) }
         }
         .frame(height: DashboardMetrics.header)
     }
+
+    private func pages(_ look: DashboardLook, radius: CGFloat) -> some View {
+        let selected = model.page
+        let moves = Motion.moves(AppearanceSettings.current.motion, systemReduces: reduced || Motion.systemReduces())
+        return ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(DashboardPage.shown) { page in
+                        PageWord(title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0,
+                                 isOn: page.id == selected, look: look, radius: radius, moves: moves) {
+                            model.page = page.id
+                        }
+                        .accessibilityIdentifier("dash-nav-\(page.id.rawValue)")
+                        .anchorPreference(key: SelectedPageBounds.self, value: .bounds) { page.id == selected ? $0 : nil }
+                        .id(page.id)
+                    }
+                }
+                .fixedSize()
+                .overlayPreferenceValue(SelectedPageBounds.self) { bounds in
+                    if let bounds {
+                        GeometryReader { proxy in
+                            let word = proxy[bounds]
+                            let inset = DashboardMetrics.pageItemPadding
+                            Capsule().fill(look.strong)
+                                .frame(width: max(0, word.width - 2 * inset), height: DashboardMetrics.pageMarkHeight)
+                                .offset(x: word.minX + inset, y: word.maxY - DashboardMetrics.pageMarkBottom - DashboardMetrics.pageMarkHeight)
+                                .animation(moves ? .timingCurve(0.2, 0, 0, 1, duration: 0.22) : nil, value: word.minX)
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+            // Scroll only for navigation and a new viewport. A manual
+            // scroll, hover or refresh of the current page stays put.
+            .onChange(of: selected) { reader.scrollTo(selected) }
+            .onChange(of: model.forward) { reader.scrollTo(selected) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if width > 0 { reader.scrollTo(selected) }
+            }
+        }
+    }
 }
 
-/// One page in the list: its title, quiet unless in front, with the short line under the page in front.
+private struct SelectedPageBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// One page in the list: its title, quiet unless in front.
 private struct PageWord: View {
     /// The corner of a word's hover in the Classic layout.
     static let classicRadius: CGFloat = 8
@@ -91,6 +130,7 @@ private struct PageWord: View {
     let isOn: Bool
     let look: DashboardLook
     let radius: CGFloat
+    let moves: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -103,6 +143,8 @@ private struct PageWord: View {
                         .font(look.ui(DashboardMetrics.pageCountFont, .medium))
                         .monospacedDigit()
                         .foregroundStyle(look.amber)
+                        .contentTransition(moves ? .numericText(value: Double(count)) : .identity)
+                        .animation(moves ? .timingCurve(0.2, 0, 0, 1, duration: 0.5) : nil, value: count)
                         .padding(.horizontal, 5)
                         .frame(minWidth: DashboardMetrics.pageCount, minHeight: DashboardMetrics.pageCount)
                         .background(Capsule().fill(Color(DashboardLook.amber, alpha: 0.16)))
@@ -111,12 +153,6 @@ private struct PageWord: View {
             .padding(.horizontal, DashboardMetrics.pageItemPadding)
             .frame(height: DashboardMetrics.pageItemHeight)
             .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hovering && !isOn ? look.tint : Color.clear))
-            .overlay(alignment: .bottom) {
-                if isOn {
-                    Capsule().fill(look.strong).frame(height: DashboardMetrics.pageMarkHeight)
-                        .padding(.horizontal, DashboardMetrics.pageItemPadding).padding(.bottom, DashboardMetrics.pageMarkBottom)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
