@@ -195,6 +195,7 @@ struct PhoneDrawer: View {
     @State private var grouping = PhoneDrawerGrouping.status
     @State private var mergedExpanded = false
     @State private var searchMergedExpanded = true
+    @State private var expandedSearch: Set<PhoneDrawerSearchGroup> = []
     @State private var mover = PhoneDrawerGroupMover()
     @State private var swiped: PhoneDrawerSwipeTarget?
     @Environment(\.phoneDrawerVisible) private var visible
@@ -231,6 +232,7 @@ struct PhoneDrawer: View {
                             PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
                         }
                         searchResults(results, mark: mark)
+                            .environment(\.phoneDrawerTerms, results.terms)
                     }
                     if cancelCommand == nil, let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
@@ -251,6 +253,7 @@ struct PhoneDrawer: View {
         .onChange(of: visible) {
             if !visible {
                 swiped = nil
+                expandedSearch.removeAll()
                 if keepIdeaSearch {
                     selection = nil
                     searching = false
@@ -259,6 +262,7 @@ struct PhoneDrawer: View {
             }
         }
         .onChange(of: query) {
+            expandedSearch.removeAll()
             selection = results.first(mergedExpanded: true)
             keepIdeaSearch = false
             swiped = nil
@@ -292,7 +296,8 @@ struct PhoneDrawer: View {
         }
     }
 
-    @ViewBuilder private func searchResults(_ results: PhoneDrawerSearchResults, mark: PhoneDrawerSelection.Mark?) -> some View {
+    @ViewBuilder private func searchResults(_ matches: PhoneDrawerSearchResults, mark: PhoneDrawerSelection.Mark?) -> some View {
+        let results = matches.displaying(expanded: expandedSearch, mergedExpanded: searchMergedExpanded)
         let term = results.term
         if !results.places.isEmpty {
             section("Places")
@@ -303,6 +308,7 @@ struct PhoneDrawer: View {
                 }
                 .disabled(!visible || !actions.canOpenPlaces())
             }
+            showAll(.places, in: results)
         }
         if !results.chats.isEmpty {
             section("Chats")
@@ -314,10 +320,12 @@ struct PhoneDrawer: View {
                     actions.openWorkspace(result.row, result.chat.id)
                 }
             }
+            showAll(.chats, in: results)
         }
         let expanded = term.isEmpty ? $mergedExpanded : $searchMergedExpanded
         ForEach(results.stages) { stage in
-            PhoneDrawerStageHeader(section: stage, expanded: expanded)
+            let total = matches.stages.first { $0.id == stage.id } ?? stage
+            PhoneDrawerStageHeader(section: total, expanded: expanded)
             if stage.id != .stage(.merged) || expanded.wrappedValue {
                 ForEach(stage.rows) { row($0, marked: mark == .workspace($0.id)) }
             }
@@ -334,11 +342,32 @@ struct PhoneDrawer: View {
             section(status.group.title)
             ForEach(status.rows) { row($0, marked: mark == .workspace($0.id)) }
         }
+        showAll(.workspaces, in: results)
         if !results.commands.isEmpty {
             section("Actions")
             commandRows(results.commands, term: term, mark: mark)
+            showAll(.actions, in: results)
         }
         if !term.isEmpty { searchContent(results, mark: mark) }
+    }
+
+    @ViewBuilder private func showAll(_ group: PhoneDrawerSearchGroup, in results: PhoneDrawerSearchResults) -> some View {
+        if results.overflow.contains(group) {
+            Button {
+                guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines) == results.term else { return }
+                expandedSearch.insert(group)
+            } label: {
+                Text("Show all \(group.label)")
+                    .phoneFont(D.detailSize, .medium)
+                    .foregroundStyle(C.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                    .padding(.horizontal, D.sectionSide)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityIdentifier("drawer.search.all.\(group.rawValue)")
+        }
     }
 
     @ViewBuilder private var commandSuggestions: some View {
@@ -392,6 +421,7 @@ struct PhoneDrawer: View {
                 .accessibilityIdentifier("drawer.searchNote")
         }
         if !results.content.rows.isEmpty {
+            section("Ideas and bookmarks")
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(results.content.rows) { result in
                     PhoneDrawerSearchRow(result: result, marked: mark == .item(result.id)) {
@@ -403,6 +433,7 @@ struct PhoneDrawer: View {
                     }
                 }
             }
+            showAll(.ideas, in: results)
         } else if results.empty {
             Text(verbatim: "Nothing matches “\(query)”.")
                 .phoneFont(D.detailSize)
@@ -586,7 +617,7 @@ struct PhoneDrawer: View {
                             PhoneProjectBadge(face: row.face, size: D.project, state: row.workspace.state)
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(alignment: .firstTextBaseline, spacing: D.rowInset) {
-                                    Text(row.workspace.name)
+                                    PhoneDrawerMatch(text: row.workspace.name)
                                         .phoneFont(D.nameSize, row.workspace.state == .needsYou || row.workspace.state == .unread ? .semibold : .medium)
                                         .foregroundStyle(C.text)
                                         .lineLimit(1)
@@ -600,7 +631,7 @@ struct PhoneDrawer: View {
                                             .foregroundStyle(C.faint)
                                     }
                                 }
-                                Text(verbatim: detail)
+                                PhoneDrawerMatch(text: detail)
                                     .phoneFont(D.detailSize)
                                     .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
                                     .lineLimit(1)
@@ -720,7 +751,7 @@ struct PhoneDrawer: View {
                 Button { actions.openWorkspace(row, chat.id) } label: {
                     HStack(spacing: D.placeGap - 2) {
                         Circle().fill(chat.state.color).frame(width: D.chatDot, height: D.chatDot)
-                        Text(chat.title)
+                        PhoneDrawerMatch(text: chat.title)
                             .phoneFont(D.chatSize)
                             .foregroundStyle(C.text)
                             .lineLimit(1)

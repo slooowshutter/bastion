@@ -1,17 +1,30 @@
 import Foundation
 
 /// Places and commands share word boundaries, including multi-word and accented names.
-struct PhoneDrawerSearchTerms {
+struct PhoneDrawerSearchTerms: Sendable {
     private let terms: [Substring]
+    private static let options: String.CompareOptions = [.diacriticInsensitive, .caseInsensitive]
 
     init?(_ query: String) {
         terms = Self.words(query)
         if terms.isEmpty { return nil }
     }
 
+    private static func boundary(_ letter: Character) -> Bool { !letter.isLetter && !letter.isNumber }
+
     private static func words(_ text: String) -> [Substring] {
-        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .split { !$0.isLetter && !$0.isNumber }
+        text.folding(options: options, locale: .current).split(whereSeparator: boundary)
+    }
+
+    /// Keep indices in the original host text. A folded accent or ligature may
+    /// have a different length, and overlapping prefixes should mark only once.
+    func prefixes(in text: String) -> [Range<String.Index>] {
+        text.split(whereSeparator: Self.boundary).compactMap { word in
+            let bounds = word.startIndex..<word.endIndex
+            return terms.compactMap { term in
+                text.range(of: term, options: Self.options.union(.anchored), range: bounds, locale: .current)
+            }.max { $0.upperBound < $1.upperBound }
+        }
     }
 
     private func includes(_ words: [Substring]) -> Bool {

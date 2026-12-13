@@ -156,10 +156,10 @@ struct PhoneDrawerSearchRow: View {
                 .frame(width: D.placeIcon, height: D.placeIcon)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: title)
+                    PhoneDrawerMatch(text: title)
                         .phoneFont(D.nameSize, .medium)
                         .foregroundStyle(C.text)
-                    Text(verbatim: detail)
+                    PhoneDrawerMatch(text: detail)
                         .phoneFont(D.detailSize)
                         .foregroundStyle(C.soft)
                 }

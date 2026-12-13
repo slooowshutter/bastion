@@ -3,6 +3,7 @@ import Foundation
 /// The order used to draw the groups is also the order used by Return.
 struct PhoneDrawerSearchResults {
     let term: String
+    let terms: PhoneDrawerSearchTerms?
     var places: [PhoneDrawerSearchPlace] = []
     var chats: [PhoneDrawerSearchChat] = []
     var stages: [PhoneDrawerStageSection] = []
@@ -11,10 +12,12 @@ struct PhoneDrawerSearchResults {
     var statuses: [(group: PhoneGroup, rows: [PhoneDrawerRow])] = []
     var commands: [PhoneDrawerSearchAction] = []
     var content = PhoneDrawerSearch()
+    var overflow: Set<PhoneDrawerSearchGroup> = []
     private let hosts: [PhoneDrawerGroups]
 
     @MainActor init(query: String, values: PhoneDrawerValues, actions: PhoneDrawerActions, grouping: PhoneDrawerGrouping) {
         term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        terms = PhoneDrawerSearchTerms(term)
         hosts = values.groupHosts
         var shown = values.rows
         if !term.isEmpty {
@@ -22,7 +25,6 @@ struct PhoneDrawerSearchResults {
             commands = actions.searchActions?.find(term, in: values) ?? []
             content = actions.searchIdeas(term)
             places = PhoneDrawerSearchPlace.find(term, in: values, loadedIdeas: content.loadedIdeas)
-            let terms = PhoneDrawerSearchTerms(term)
             shown = values.rows.filter { row in
                 guard let terms else { return false }
                 let space = row.workspace
