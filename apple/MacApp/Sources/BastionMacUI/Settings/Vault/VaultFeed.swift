@@ -638,6 +638,24 @@ final class VaultFeed: ObservableObject {
         command.providerID = pool.providerID
         command.endpoint = pool.endpoint
         command.action = action
+        if pool.checkedEdits, let edit = poolEdit, !edit.keyID.isEmpty {
+            guard let key = pool.keys.first(where: { $0.keyID == edit.keyID }) else { return }
+            var checked = BNCheckedVaultEdit()
+            checked.previousSetMs = key.setMs
+            checked.previousName = key.name
+            switch action {
+            case .save(let save): checked.save = save
+            case .removeID(let id): checked.removeID = id
+            case .removeInactiveID(let id): checked.removeInactiveID = id
+            case .order, .checked: return
+            }
+            command.checked = checked
+        }
+        let refreshOnFailure: Bool
+        switch command.action {
+        case .checked, .order: refreshOnFailure = true
+        default: refreshOnFailure = false
+        }
         poolBusy = pool.statusID
         poolErrors[pool.statusID] = nil
         sendForVault(.changeVaultPool(command), to: hostID) { [weak self] failure in
@@ -649,7 +667,7 @@ final class VaultFeed: ObservableObject {
             if self.refreshAfterPool {
                 self.refreshAfterPool = false
                 self.read()
-            } else if !taken, case .order = action {
+            } else if !taken, refreshOnFailure {
                 self.read(includeAccount: false)
             }
         }
@@ -919,7 +937,12 @@ final class VaultFeed: ObservableObject {
         let secret: String
         switch command {
         case .setVaultKey(let set): secret = set.value
-        case .changeVaultPool(let change): secret = change.save.value
+        case .changeVaultPool(let change):
+            if case .checked(let edit) = change.action {
+                secret = edit.save.value
+            } else {
+                secret = change.save.value
+            }
         default: secret = ""
         }
         source.send(hostID, command) { [weak self] answer in

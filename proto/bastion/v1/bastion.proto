@@ -4893,6 +4893,18 @@ message VaultPool {
   repeated VaultKey keys = 3;
   // Azure resource endpoint. Empty for other providers.
   string endpoint = 4;
+  // The host can reject edits of a key another client already changed.
+  bool checked_edits = 5;
+}
+
+message CheckedVaultEdit {
+  string previous_name = 1;
+  int64 previous_set_ms = 2;
+  oneof action {
+    SetVaultKey save = 3;
+    string remove_id = 4;
+    string remove_inactive_id = 5;
+  }
 }
 
 message VaultKeyOrder {
@@ -4913,6 +4925,7 @@ message ChangeVaultPool {
     VaultKeyOrder order = 5;
     // Remove one backup only while the matching provider and endpoint are inactive.
     string remove_inactive_id = 6;
+    CheckedVaultEdit checked = 7;
   }
 }
 

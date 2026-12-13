@@ -16191,7 +16191,57 @@ public nonisolated struct BNVaultPool: Sendable {
   /// Azure resource endpoint. Empty for other providers.
   public var endpoint: String = String()
 
+  /// The host can reject edits of a key another client already changed.
+  public var checkedEdits: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct BNCheckedVaultEdit: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var previousName: String = String()
+
+  public var previousSetMs: Int64 = 0
+
+  public var action: BNCheckedVaultEdit.OneOf_Action? = nil
+
+  public var save: BNSetVaultKey {
+    get {
+      if case .save(let v)? = action {return v}
+      return BNSetVaultKey()
+    }
+    set {action = .save(newValue)}
+  }
+
+  public var removeID: String {
+    get {
+      if case .removeID(let v)? = action {return v}
+      return String()
+    }
+    set {action = .removeID(newValue)}
+  }
+
+  public var removeInactiveID: String {
+    get {
+      if case .removeInactiveID(let v)? = action {return v}
+      return String()
+    }
+    set {action = .removeInactiveID(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Action: Equatable, Sendable {
+    case save(BNSetVaultKey)
+    case removeID(String)
+    case removeInactiveID(String)
+
+  }
 
   public init() {}
 }
@@ -16258,6 +16308,14 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     set {action = .removeInactiveID(newValue)}
   }
 
+  public var checked: BNCheckedVaultEdit {
+    get {
+      if case .checked(let v)? = action {return v}
+      return BNCheckedVaultEdit()
+    }
+    set {action = .checked(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
@@ -16268,6 +16326,7 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     case order(BNVaultKeyOrder)
     /// Remove one backup only while the matching provider and endpoint are inactive.
     case removeInactiveID(String)
+    case checked(BNCheckedVaultEdit)
 
   }
 
@@ -40633,7 +40692,7 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
 
 nonisolated extension BNVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".VaultPool"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}name\0\u{1}keys\0\u{1}endpoint\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}name\0\u{1}keys\0\u{1}endpoint\0\u{3}checked_edits\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -40645,6 +40704,7 @@ nonisolated extension BNVaultPool: SwiftProtobuf.Message, SwiftProtobuf._Message
       case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.keys) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self.endpoint) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.checkedEdits) }()
       default: break
       }
     }
@@ -40663,6 +40723,9 @@ nonisolated extension BNVaultPool: SwiftProtobuf.Message, SwiftProtobuf._Message
     if !self.endpoint.isEmpty {
       try visitor.visitSingularStringField(value: self.endpoint, fieldNumber: 4)
     }
+    if self.checkedEdits != false {
+      try visitor.visitSingularBoolField(value: self.checkedEdits, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -40671,6 +40734,91 @@ nonisolated extension BNVaultPool: SwiftProtobuf.Message, SwiftProtobuf._Message
     if lhs.name != rhs.name {return false}
     if lhs.keys != rhs.keys {return false}
     if lhs.endpoint != rhs.endpoint {return false}
+    if lhs.checkedEdits != rhs.checkedEdits {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNCheckedVaultEdit: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CheckedVaultEdit"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}previous_name\0\u{3}previous_set_ms\0\u{1}save\0\u{3}remove_id\0\u{3}remove_inactive_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.previousName) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.previousSetMs) }()
+      case 3: try {
+        var v: BNSetVaultKey?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .save(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .save(v)
+        }
+      }()
+      case 4: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .removeID(v)
+        }
+      }()
+      case 5: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .removeInactiveID(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.previousName.isEmpty {
+      try visitor.visitSingularStringField(value: self.previousName, fieldNumber: 1)
+    }
+    if self.previousSetMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.previousSetMs, fieldNumber: 2)
+    }
+    switch self.action {
+    case .save?: try {
+      guard case .save(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .removeID?: try {
+      guard case .removeID(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    }()
+    case .removeInactiveID?: try {
+      guard case .removeInactiveID(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNCheckedVaultEdit, rhs: BNCheckedVaultEdit) -> Bool {
+    if lhs.previousName != rhs.previousName {return false}
+    if lhs.previousSetMs != rhs.previousSetMs {return false}
+    if lhs.action != rhs.action {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -40713,7 +40861,7 @@ nonisolated extension BNVaultKeyOrder: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChangeVaultPool"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -40765,6 +40913,19 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
           self.action = .removeInactiveID(v)
         }
       }()
+      case 7: try {
+        var v: BNCheckedVaultEdit?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .checked(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .checked(v)
+        }
+      }()
       default: break
       }
     }
@@ -40797,6 +40958,10 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
     case .removeInactiveID?: try {
       guard case .removeInactiveID(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+    }()
+    case .checked?: try {
+      guard case .checked(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
     }()
     case nil: break
     }

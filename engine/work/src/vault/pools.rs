@@ -1,6 +1,7 @@
 use super::*;
 use crate::voice_providers::{self, AZURE, OPENROUTER_ID};
 use pb::change_vault_pool::Action;
+use pb::checked_vault_edit::Action as Edit;
 use std::collections::HashSet;
 
 const PRIMARY: &str = "primary";
@@ -168,6 +169,25 @@ impl Pool {
         })
     }
 
+    fn checked(&self, primary: Option<&StoredKey>, edit: pb::CheckedVaultEdit) -> Result<Action, EngineError> {
+        let action = edit.action.ok_or_else(|| EngineError::invalid("Choose a key action."))?;
+        let key_id = match &action {
+            Edit::Save(save) => &save.key_id,
+            Edit::RemoveId(id) | Edit::RemoveInactiveId(id) => id,
+        };
+        let matches = self
+            .entries(primary)
+            .any(|(id, name, key)| id == key_id && name == edit.previous_name && key.set_ms == edit.previous_set_ms);
+        if key_id.is_empty() || !matches {
+            return Err(EngineError::invalid("This key changed. Refresh the Vault and try again."));
+        }
+        Ok(match action {
+            Edit::Save(save) => Action::Save(save),
+            Edit::RemoveId(id) => Action::RemoveId(id),
+            Edit::RemoveInactiveId(id) => Action::RemoveInactiveId(id),
+        })
+    }
+
     fn remove_backup(&mut self, id: &str) -> Result<(), EngineError> {
         if id == PRIMARY {
             return Err(EngineError::invalid("Remove the original key from its provider."));
@@ -184,6 +204,10 @@ impl Pool {
 
     fn apply(&mut self, primary: &StoredKey, action: Action, full: bool) -> Result<(), EngineError> {
         match action {
+            Action::Checked(edit) => {
+                let action = self.checked(Some(primary), edit)?;
+                return self.apply(primary, action, full);
+            }
             Action::Order(new) => {
                 let existing: HashSet<_> = self.order.iter().collect();
                 if self.order != new.previous_ids || existing.len() != new.key_ids.len() || existing != new.key_ids.iter().collect() {
@@ -261,7 +285,14 @@ impl Pool {
                         if value.is_empty() {
                             key.name = name.to_string();
                         } else {
+                            // Two Macs can save in the same millisecond. An older
+                            // confirmation must never apply to the replacement.
+                            let next = key
+                                .set_ms
+                                .checked_add(1)
+                                .ok_or_else(|| EngineError::invalid("Invalid key timestamp."))?;
                             *key = stored(id, name, value);
+                            key.set_ms = key.set_ms.max(next);
                         }
                     }
                 }
@@ -274,6 +305,7 @@ impl Pool {
 impl Pool {
     fn listed(&self, name: &str, primary: Option<&StoredKey>) -> pb::VaultPool {
         pb::VaultPool {
+            checked_edits: true,
             provider_id: self.provider_id.clone(),
             name: name.into(),
             endpoint: self.endpoint.clone(),
@@ -328,15 +360,20 @@ fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb
         };
         pool.apply(primary, action, full)?;
         vault.pools.push(pool);
-    } else if let Action::RemoveInactiveId(id) = action {
+    } else {
         current.inactive(&update.provider_id, &update.endpoint).ok_or_else(changed)?;
         let i = index.ok_or_else(changed)?;
+        let action = match action {
+            Action::Checked(edit) => vault.pools[i].checked(None, edit)?,
+            other => other,
+        };
+        let Action::RemoveInactiveId(id) = action else {
+            return Err(changed());
+        };
         vault.pools[i].remove_backup(&id)?;
         if vault.pools[i].backups.is_empty() {
             vault.pools.remove(i);
         }
-    } else {
-        return Err(changed());
     }
     if !commit {
         return Ok(pb::Vault::default());
@@ -347,7 +384,15 @@ fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb
 
 impl Engine {
     pub(crate) async fn change_vault_pool(&self, update: pb::ChangeVaultPool) -> Result<pb::Vault, EngineError> {
-        if let Some(Action::Save(save)) = &update.action
+        let save = match &update.action {
+            Some(Action::Save(save))
+            | Some(Action::Checked(pb::CheckedVaultEdit {
+                action: Some(Edit::Save(save)),
+                ..
+            })) => Some(save),
+            _ => None,
+        };
+        if let Some(save) = save
             && !save.value.trim().is_empty()
             && matches!(update.provider_id.as_str(), AZURE | OPENROUTER_ID | ELEVENLABS)
         {
@@ -470,6 +515,64 @@ mod e3152_tests {
     fn azure(paths: &Paths, endpoint: &str, key: &str) -> Result<(), Box<dyn std::error::Error>> {
         let settings = serde_json::json!({"azure": {"endpoint": endpoint, "key": key, "region": "test", "set_ms": 1}});
         voice::write_state_file(paths, &paths.voice_providers_file(), &serde_json::to_vec(&settings)?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn e3167_an_open_edit_cannot_rename_replace_or_delete_a_newer_credential() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let endpoint = "https://first.example.com";
+        let mut initial = pool(AZURE, endpoint);
+        // Model simultaneous writes even if the second Mac's clock went backwards.
+        let original = &mut initial.backups[0];
+        original.set_ms = i64::MAX - 1;
+        let old_ms = original.set_ms;
+        let id = original.key_id.clone();
+        let name = original.name.clone();
+        let order = initial.order.clone();
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![],
+                pools: vec![initial],
+            },
+        )?;
+        azure(&paths, endpoint, &new_id())?;
+        let update = |action, previous_set_ms| {
+            request(
+                AZURE,
+                endpoint,
+                Action::Checked(pb::CheckedVaultEdit {
+                    previous_name: name.clone(),
+                    previous_set_ms,
+                    action: Some(action),
+                }),
+            )
+        };
+        let save = |value: String| {
+            Edit::Save(pb::SetVaultKey {
+                key_id: id.clone(),
+                name: name.clone(),
+                value,
+            })
+        };
+        let replace = update(save(new_id()), old_ms);
+        change(&paths, replace.clone(), false)?;
+        let changed = change(&paths, replace.clone(), true)?;
+        assert!(changed.pools[0].checked_edits);
+        assert_eq!(changed.pools[0].keys.iter().map(|k| k.key_id.clone()).collect::<Vec<_>>(), order);
+        assert!(change(&paths, replace, true).is_err());
+        assert!(change(&paths, update(save(String::new()), old_ms), true).is_err());
+        assert!(change(&paths, update(Edit::RemoveId(id.clone()), old_ms), true).is_err());
+        let state = read(&paths)?;
+        let new_ms = state.pools[0].backups[0].set_ms;
+        assert!(new_ms > old_ms);
+        azure(&paths, "https://other.example.com", &new_id())?;
+        assert!(change(&paths, update(Edit::RemoveInactiveId(id.clone()), old_ms), true).is_err());
+        assert!(change(&paths, update(Edit::RemoveId(id.clone()), new_ms), true).is_err());
+        let removed = change(&paths, update(Edit::RemoveInactiveId(id), new_ms), true)?;
+        assert_eq!(removed.inactive_pools[0].keys.len(), 1);
         Ok(())
     }
 
