@@ -1521,13 +1521,13 @@ public final class ChatListView: NSView {
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
         case .tools(let tools):
             return ChatBlockViews.makeTools(
-                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, fileView: stepFileView
+                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, notion: look.notion, fileView: stepFileView
             ) { [weak self] action in
                 self?.send(action)
             }
         case .reasoning, .approval:
             return ChatBlockViews.makeView(
-                for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
+                for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize, notion: look.notion
             ) { [weak self] action in
                 self?.send(action)
             }
