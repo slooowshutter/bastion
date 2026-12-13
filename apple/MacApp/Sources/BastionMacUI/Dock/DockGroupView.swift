@@ -485,8 +485,15 @@ final class DockGroupView: NSView {
         if drawnInFront != isInFront { needsDisplay = true }
     }
 
-    /// The menu of the "+" (card A913): a new chat, a new terminal, the closed
-    /// tabs, and the reset. A new tab opens in this group, in front.
+    /// Home borrows the Dashboard's view. It must still belong to this window when the menu item runs.
+    private var homeOwner: DockWindowController? {
+        guard let window, let owner = window.windowController as? DockWindowController, owner.dock === dock,
+              let dashboard = owner.dashboard, dashboard.view.window == nil || dashboard.view.window === window
+        else { return nil }
+        return owner
+    }
+
+    /// The menu of the "+" (card A913). A new tab opens in this group, in front.
     func plusMenu() -> NSMenu {
         guard let dock else { return NSMenu() }
         let id = group.id
@@ -495,6 +502,13 @@ final class DockGroupView: NSView {
         var dashboard: (@MainActor () -> Void)?
         if dock.openDashboard != nil {
             dashboard = { [weak dock] in dock?.openDashboard?(id) }
+        }
+        var home: (@MainActor () -> Void)?
+        if let owner = homeOwner {
+            home = { [weak self, weak owner] in
+                guard let owner, self?.homeOwner === owner, !owner.root.hasSheet else { return }
+                owner.showHome(nil)
+            }
         }
         return DockPlusMenu.make(
             tokens: tokens, closed: dock.closedPanels, agents: source?.agents(), machines: source?.machines(),
@@ -512,7 +526,7 @@ final class DockGroupView: NSView {
             },
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
             reset: { [weak dock] in dock?.reset() },
-            dashboard: dashboard)
+            dashboard: dashboard, home: home)
     }
 
     private func showMenu() {
