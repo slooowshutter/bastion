@@ -598,6 +598,8 @@ The title of each chat from its first message, the brief shown at the top right 
 
 Whether Chief may send to the chats of a workspace at all, only drafts for them, or steers the workspace alone and brings back the result, is a setting of each workspace (section 97). Idea only, not started.
 
+Chief for anything, not only code: started by voice from the iPhone, with the phone's apps, an own index of the photos, charlot's iCloud data and the web, is section 119 (13 Dec). Agreed, not started.
+
 ### 5.3 The factory part (note 26)
 
 | Piece | What it does |
@@ -717,6 +719,7 @@ Proposal: shape 0 first (almost free to build), then shape B after a test. Shape
 - **Point and tell by voice.** Click something in the running app or the simulator and say what to change (5.2). The click gives the place, the voice gives the change.
 - **Same conversation, voice or text.** Every voice exchange is written into Chief's thread as text. You can start by voice in the car and go on by text on the Mac.
 - **Where:** the Mac (hold a key to talk), the phone (a button, and AirPods), maybe the car through the phone (not checked). The voice runs on the device you hold. The engine and Chief stay on the home Mac.
+- **Which tools each one has.** The rule, marks on groups for hundreds of tools, and a voice agent that can be swapped: 119.5 (13 Dec).
 
 #### 5.8.4 Several conversations with Chief at once
 
@@ -12007,6 +12010,116 @@ Size: four cards, about one day with the gate.
 
 **Built 5 Dec: the Engine and Protocol cards, and BastionKit's state** (CONTRACTS-2.md 6.8). The table is `workspace_group` and the column `workspace.group_id`, as every table of the store is named in the singular; migration `0032_workspace_groups.sql`. Commands `upsert_workspace_group`, `remove_workspace_group`, `reorder_workspace_groups`, `set_workspace_group`, and `CreateWorkspace.group_id`; `HostSnapshot.workspace_groups` and the events `workspace_group_upserted` and `workspace_group_removed`; `WorkState.workspaceGroups` and `WorkState.group(of:)` in BastionKit. The Mac and iPhone cards are not started.
 
+## 119. One main AI app: Chief for anything, started by voice from the iPhone, with the phone's apps, the photos, messages and the web (13 Dec)
+
+Asked by the owner on 13 Dec (`notes/2026-12-13-owner-notes-one-ai-app.md`, oa-1 to oa-4):
+
+> the thing is that now i think of changing it to be ONE MAIN AI app to do any ai stuff. can build app in it with artifact, can give the ios app access to reminders, music, call, anythign and the agent would be able to do all that. so on my phone i can press the action button talk to voice agent (the goal is to make a better siri) that can do stuff (what apple allows me) on my phone, can start workspaces for coding, can also look at all my photos and find some that i request (this photo of my friend at the park in seattle), it can also be baking hemes, can do my grocereis can do ton of things like this. what do you think
+
+**The idea.** Bastion becomes the one app for anything AI, not only code. The owner presses the Action button or says a phrase, talks, and the agent acts: on the iPhone where Apple allows it, and on charlot for the rest (coding workspaces, photos, messages, groceries, apps built as artifacts). A better Siri, with the owner's own always-on Mac behind it. The owner agreed to all seven points of 119.1 on 13 Dec (oa-4).
+
+**Not a new app.** The same engine, the same Chief (part 30), the same Mac and iPhone apps. Coding becomes one skill of Chief among others. Every new ability is a tool of Chief or an artifact, never a new page for each idea, so this section folds ideas such as 19, 64 and 66 into tools.
+
+**Today.** Much of it is built:
+
+| Piece | Where | State |
+|---|---|---|
+| A fast voice agent in front, Chief behind | Talk (part 23), `ask_chief` (`CONTRACTS-30.md` section 9) | Built |
+| Chief over every project, workspace and chat, asking before anything that cannot be undone | Part 30 | Built |
+| The phone's apps as a tool of every chat | Phone Bridge, part 26 (`CONTRACTS-26.md`): reminders, calendar, health, photos (with OCR and labels on the phone), contacts, home, motion, location, music, focus | Built. Answers only while the iPhone app is open with Phone Bridge on |
+| Artifacts in the chat | testing-ui (PR #164, PR #202), keys of the Vault in 109 | In testing-ui only. Not in the Mac or iPhone app |
+| The Action button, a spoken phrase, Back Tap | | Not started |
+| An own index of every photo | | Not started |
+| charlot's own iCloud data (reminders, calendar, contacts, notes, photos, iMessages) as tools | | Not started |
+
+### 119.1 The seven points (agreed 13 Dec)
+
+| # | Point | What it means |
+|---|---|---|
+| 1 | **An own index of every photo, on charlot** | Each photo of the iCloud library on charlot goes through OCR, labels and objects, segmentation, face detection and an image embedding, with its place (from GPS) and date. Who is who starts from the names that the owner already gave to people in Photos, read from charlot's Photos library, so nobody is tagged again. Nothing leaves the house. The first run is a night job; new photos are indexed as they arrive. A tool `photos.find` answers "my friend at the park in Seattle" with the photos and why each one matched. Check first: "Download Originals to this Mac" in Photos on charlot, or only small previews are there to index. The embedding model is a local model of the host (117, held by the workspaces `kampala` and `todomd-local-model-inference`, not merged) |
+| 2 | **Calls and texts: the owner confirms** | The agent prepares the call or the text; the owner confirms with one tap. iOS asks itself before a call, and a text opens the message sheet with Send. An iMessage can also go from charlot's Messages, after the same yes from the owner. The phone never calls or texts silently |
+| 3 | **Other apps: Shortcuts, not deep links** | A deep link only opens an app, sometimes on a filled screen. To act inside an app, the agent runs a Shortcut of the owner by its name (`shortcuts://run-shortcut?name=…`). The shortcut uses that app's own actions, when the app offers them, and the result comes back with x-callback-url. The screen shows Shortcuts for a moment |
+| 4 | **Start by voice, with no tap** | The Action button (an app control, iOS 18 and later); Vocal Shortcuts (Settings, Accessibility: a phrase that the owner picks, like "Hey Chief", opens Talk); Back Tap (a double tap on the back of the phone). Apple keeps "Hey Siri" and the side button for Siri. To test: the phone locked, with music on |
+| 5 | **The brain stays on charlot; the phone does only what must happen on it** | charlot is on the owner's iCloud, so it reaches reminders, calendar, contacts, notes, photos and iMessages itself, and the agent works with the phone off. The phone, through Phone Bridge, does only what needs it: calls, music on its speakers or AirPods, location, alarms, health, home. A tool that both can answer asks charlot first |
+| 6 | **charlot is signed in to iCloud Photos and Messages** | Said by the owner on 13 Dec. To check: reading the history of Messages needs Full Disk Access for the engine on charlot |
+| 7 | **Two agents, as today** | Talk's own voice agent (part 23) stays in front, because Claude Code takes 3 to 4 seconds a turn (`voice-agent-cost-latency`, 24 Nov). It hands real work to Chief with `ask_chief`. Nothing to build for this point |
+
+**The rule for every new tool.** Each send, call, payment and order waits for the owner's yes, as every action of Chief does (part 30). A grocery site: the agent fills the cart, the owner pays.
+
+### 119.2 Terms and limits (oa-3)
+
+Nothing here is against a ToS for the owner's own use. Two points to watch:
+
+- Many shops' terms forbid bots. A shop can block the account or show CAPTCHAs. The owner pays at the end, so a block costs a retry, not money.
+- WhatsApp: only through its own actions in Shortcuts. Any other automation risks a ban.
+
+If Bastion is sold one day: Apple keeps "Hey Siri", the side button and other apps' actions for Siri, and the name "Siri" is theirs; each user signs in to Claude with their own account, or Bastion pays the API; faces of friends are biometric data, and GDPR exempts them only for household use.
+
+### 119.3 First test (proposed, agreed by silence on 13 Dec)
+
+The Action button or a Vocal Shortcut opens Talk; Talk hands to Chief; Chief has three new tools: add a reminder, start a coding workspace, find a photo. The photo index of point 1 runs as its own job on charlot. If this feels better than Siri, more tools follow, one at a time.
+
+### 119.4 Build in the app (a part, its number claimed at the go)
+
+All of it on the host (the 14), except the trigger and the confirm on the iPhone.
+
+| Card | Where | What |
+|---|---|---|
+| Photo index | `engine/`, a job on charlot | Reads charlot's Photos library read only (people's names, places, albums), runs Vision and the embedding model on each original, keeps the index in the store, and serves `photos.find` and `photos.get` to Chief. The library's database changes with each macOS version: the reader checks the version and stops with a clear error on one it does not know |
+| charlot's iCloud data | `engine/` | Reminders, calendar, contacts and notes read and written on charlot; an iMessage sent from charlot's Messages after the owner's yes |
+| Trigger | `apple/PhoneApp` | An app control for the Action button, and an App Shortcut that Vocal Shortcuts and Back Tap can run; both open Talk listening |
+| Confirm | `apple/PhoneApp` | A card for a call or a text that Chief prepared: Call or Send, or Cancel |
+| Shortcuts | `apple/PhoneApp` | Run a shortcut of the owner by name, and give its result back to Chief |
+| A browser for Chief | `engine/`, on charlot | A browser that Chief drives on charlot for sites with no API, groceries first: it fills the cart and stops before the payment, which the owner makes. Part 30 gives Chief no browser today |
+| Artifacts in the apps | `apple/` Mac app and `PhoneApp` | The artifacts of testing-ui (PR #164, PR #202, 94, 109) in the chats of the Mac and the iPhone, so an app that Chief builds opens on the phone |
+
+Size: measured at the go.
+
+### 119.5 Which tools the voice agent has, and which only Chief has (oa-5 to oa-7)
+
+The voice agent is fast and weaker (Claude Haiku 5.5 by default, part 23). Chief is slower and stronger (Claude Code, 3 to 4 seconds a turn). The split follows the number of steps and the speed of a job, not read and write. A voice agent with reads only would send "add a reminder" to Chief, wait 4 seconds and spend the Claude limit on it. Safety does not come from the split: the engine waits for the owner's yes before every send, call, payment and merge, whichever agent asks (part 30).
+
+**The rule.** The voice agent gets a tool only when all three hold:
+
+1. One step: one call, filled from the owner's words.
+2. Fast: an answer in about 2 seconds.
+3. Harmless, undoable, or behind the engine's yes.
+
+Otherwise the tool is Chief's only. Chief gets every tool. The voice agent always has `ask_chief`, and its prompt says: when unsure, hand it to Chief.
+
+| Job | Voice agent | Chief |
+|---|---|---|
+| What waits on me, is the PR green, what runs | Yes | Yes |
+| Reminders, timers, music, calendar, photo search | Yes | Yes |
+| A text or a call | Prepares it, the owner confirms | Yes |
+| Web search | A short answer | Deep research |
+| Start a workspace, "tell the FitFight chat to fix X" | Hands it to Chief | Yes: picks the project, writes the prompt |
+| Groceries, anything in a browser | Hands it to Chief | Yes |
+| Several asks at once (a plan of 93) | Hands it to Chief | Yes |
+| Merge, delete, pay | Hands it to Chief | Yes, after the owner's yes |
+
+**Hundreds of tools: marks on groups, not on each tool.**
+
+- Each tool carries two marks: `voice` (the voice agent has it) and `asks` (the owner's yes before it runs).
+- Marks are set on a group: a source of Phone Bridge, an MCP server, a part of the engine. About fifteen groups, not hundreds of tools. A tool overrides its group only when it must.
+- `asks` comes from what the tool says of itself: the MCP annotations `readOnlyHint`, `destructiveHint` and `openWorldHint` (the hub already passes them on, test `e404_hub_step`), and the engine's list of sends, calls, payments, merges and deletes. A tool that says nothing asks.
+- Speed is measured, not guessed: the engine logs the time of each call, and shows the median next to each tool.
+- A new tool starts on Chief only, with `asks` on. It moves to the voice agent when the log shows it fast and often handed over.
+- The voice agent never sees hundreds of tools: a voice model gets slower and picks worse with each tool. It keeps a short list, about 20, plus `ask_chief`. Chief loads tools when it needs them, through Claude Code's tool search.
+
+**The log decides, not a router.** Each voice turn is logged: done by the voice agent, handed to Chief, or corrected by the owner. After a week, the owner reads which tools to move. No model picks between the two agents.
+
+**Swapping the voice agent.** The tools, their marks and the rule of the prompt live in the engine, not in the voice agent. The host already serves the voice tools as an MCP server (`voice_tools.rs`, `CONTRACTS-23.md`), so every brain of part 23 gets the same list. Today the voice tools are defined apart, in `deploy/voice-agent/agent.json` (in ElevenLabs's shape), and Chief's in part 30: the work is one list in the engine, each tool written once. A model that hears, thinks and speaks in one (speech to speech) would be a fourth kind of slot beside the ears, the brain and the voice. Not added now (oa-6).
+
+| Card | Where | What |
+|---|---|---|
+| One list of tools | `engine/` | The voice tools of `agent.json` and Chief's tools of part 30 in one list, each written once, each in a group. The voice agent's MCP server serves the tools marked `voice`, plus `ask_chief` |
+| Marks | `engine/` | `voice` and `asks` on each group, a tool's own mark over its group's; `asks` filled from the MCP annotations and the engine's list; the engine's yes applied to every tool marked `asks`, for both agents |
+| The log | `engine/` | The time of each call, and the end of each voice turn (done, handed to Chief, corrected) |
+| Settings | `apple/` Mac app, Settings → Voice | One row for each group: its two switches, the median time, and how often the voice agent handed it to Chief. A group opens on its tools |
+
+Size: measured at the go.
+
 ## 108. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
@@ -12052,3 +12165,4 @@ Size: four cards, about one day with the gate.
 - Idea added 30 Nov, by voice, idea only and not started: 100.16 to 100.24, the map that teaches you your own app: zoom levels from the screen down to the file and line, in layers that can turn in 3D; the why of each part from the repo's notes, PRs and history, with where each answer comes from; each PR on the map before and after, with claims checked against the diff by another agent; the database on the map, with the rows a change updates, how a new column gets filled, and a flag for a duplicate column. Subsections of 100, so no new number: 107 and 108 are held by another workspace (auckland-v2). The owner's words are in `notes/2026-11-30-owner-notes-codebase-map.md`, cm-1 to cm-13. Thirty web prototypes on a made-up codebase, on Bastion and on BlendAI were built and then deleted (100.21, 100.23). Postponed by the owner on 2 Dec (100.24). Not in PLAN.md. 100.16 to 100.22 point at 8, 12, 13.4, 33.1, 44, 49 B1, 72.5, 72.9, 82.6, 82.7 and part 13. One sentence in 8, 12, 72.5 and 82.6 points at them.
 - Idea added 30 Nov, with a demo in testing-ui and no engine change: 109, artifacts that use a key of the Vault by its name: the page calls `bastion.api`, the owner allows it once with a cap in dollars for each day, the engine adds the key and calls only the key's host, and the page never sees the key; five ways to show it in testing-ui (Info bar, Sheet, Inspector, Pill, Address bar). Not in PLAN.md. 107 and 108 are held by the workspace `jarvis-voice-control-app` (Jarvis on the Mac, and this list), not merged yet, so it took 109. 109 points at 94, 103 and CONTRACTS-18.md sections 2 and 6.1.
 - Idea added 4 Dec, from the owner's chat message, idea only and not started: 115, Extra features: one page in Settings with a switch for each feature that not everyone needs. Off hides its screens on the Mac and the iPhone and stops its background work; its data stays on the host. X bookmarks is the first row; Talk and dictation stay core. Every such feature after it is built behind a row from its first card. Not in PLAN.md. 115 was free in every workspace and branch on 4 Dec; 116 is held by `tacoma` and `workspace-grouping`. 115 points at 43, 53, 63, 64, 73, 76, 94, part 18 (`CONTRACTS-18.md`), part 23 and part 28. One sentence in 63.6 points at 115. "Still to do for this list" stays at 108.
+- Idea added 13 Dec, from the owner's messages oa-1 to oa-4, agreed and not started: 119, one main AI app: Chief for anything, started from the Action button, Vocal Shortcuts or Back Tap; an own index of every photo on charlot; charlot's iCloud data as tools; calls and texts that the owner confirms; other apps through Shortcuts. It builds on part 23 (Talk), part 26 (Phone Bridge) and part 30 (Chief). Not in PLAN.md. 117 and 118 are held by the workspaces `kampala` and `todomd-local-model-inference`, not merged, so it took 119. 119 points at 5, 5.8.3, 19, 64, 66, 93, 109 and 117, and at `CONTRACTS-23.md`, `CONTRACTS-26.md` and `CONTRACTS-30.md`. 119.5 is which tools the voice agent has and which only Chief has (oa-5 to oa-7). One sentence in 5 and one in 5.8.3 point at 119. "Still to do for this list" stays at 108.
