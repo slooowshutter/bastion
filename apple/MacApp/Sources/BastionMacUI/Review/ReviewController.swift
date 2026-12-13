@@ -189,6 +189,11 @@ public final class ReviewController {
     private(set) var selectedChange: String?
     private var fileDiff: (path: String, text: String, cut: Bool)?
     private var fileDiffError = ""
+    // Files and Changes can share a refresh. A cached Files drawer from
+    // another visit does not establish the size of the selected binary.
+    private var diffPass = UUID()
+    private var filesPass: UUID?
+    private var fileDiffRequest: UUID?
 
     private var forwards: [Key: [UInt16: Forward]] = [:]
     /// The workspaces whose "Rebase" prompt is on its way: one at a time.
@@ -264,6 +269,8 @@ public final class ReviewController {
             diff = nil
             diffError = ""
             diffLoading = false
+            filesPass = nil
+            fileDiffRequest = nil
             diffAsked = nil
             selectedChange = nil
             fileDiff = nil
@@ -372,8 +379,8 @@ public final class ReviewController {
     /// header always, the diff of the selected file with the Changes drawer).
     public func refresh() {
         guard key != nil else { return }
-        if shownDrawers.contains(.files) { loadFiles() }
         loadDiff()
+        if shownDrawers.contains(.files) { loadFiles() }
     }
 
     // MARK: - The shell
@@ -616,7 +623,9 @@ public final class ReviewController {
             }
             let model = changesModel()
             if let changesView {
-                if changesView.model != model { changesView.model = model }
+                if changesView.model != model || changesView.model.selectedPath?.utf8.elementsEqual((model.selectedPath ?? "").utf8) == false {
+                    changesView.model = model
+                }
             } else {
                 let view = ChangesDrawerView(model: model)
                 view.onAction = { [weak self] action in self?.send(action) }
@@ -780,14 +789,24 @@ public final class ReviewController {
         }
         if !diffError.isEmpty { notes.append("The changes could not be read again: \(diffError)") }
         model.note = notes.joined(separator: " ")
-        guard let path = selectedChange, let file = model.files.first(where: { $0.path == path }) else { return model }
+        guard let path = selectedChange, let file = model.files.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) else { return model }
         model.selectedPath = path
-        if let fileDiff, fileDiff.path == path {
+        model.fileNote = WorkspaceDiffNote(file, completeText: nil)
+        if let fileDiff, fileDiff.path.utf8.elementsEqual(path.utf8) {
             model.hunks = UnifiedDiff.parse(fileDiff.text)
             if fileDiff.cut {
                 model.diffNote = "The diff is cut: the file changed too much."
             } else if model.hunks.isEmpty {
-                model.diffNote = file.binary ? "A binary file." : "No line of this file changed (its mode or its name did)."
+                let current = !diff.cut && !diffLoading && fileDiffRequest == nil && diffError.isEmpty && fileDiffError.isEmpty
+                    && (sample != nil || key.map { isReady($0.hostID) } == true)
+                if current { model.fileNote = WorkspaceDiffNote(file, completeText: fileDiff.text) }
+                if file.binary {
+                    let sized = current && fileDiff.text.isEmpty && !filesLoading && filesError.isEmpty
+                        && (sample != nil || filesPass == diffPass)
+                    model.diffNote = WorkspaceDiffNote.binary(file, listing: sized ? listing : nil)
+                } else if model.fileNote == nil || model.fileNote == .added {
+                    model.diffNote = "No line of this file changed (its mode or its name did)."
+                }
             }
         } else {
             model.diffNote = fileDiffError.isEmpty ? "Loading…" : "The diff was not read: \(fileDiffError)"
@@ -815,12 +834,15 @@ public final class ReviewController {
         }
         filesLoading = true
         let mine = generation
+        let pass = diffLoading ? diffPass : nil
         Task {
             let result = await Self.attempt { try await connection.listFiles(workspaceID: key.workspaceID) }
             guard mine == self.generation else { return }
             self.filesLoading = false
             switch result {
             case .success(let listing):
+                let updatedPass = self.filesPass != pass
+                self.filesPass = pass
                 // Swift equates canonically equivalent spellings. The host can have two distinct paths.
                 let changes = listing != self.listing || !self.filesError.isEmpty ||
                     zip(listing.items, self.listing?.items ?? []).contains { !$0.path.utf8.elementsEqual($1.path.utf8) }
@@ -834,6 +856,8 @@ public final class ReviewController {
                     }
                     self.listing = listing
                     self.changed()
+                } else if updatedPass, self.shownDrawers.contains(.changes) {
+                    self.renderDrawer(.changes, opened: false)
                 }
             case .failure(let failure):
                 self.filesError = failure.message
@@ -1352,6 +1376,7 @@ public final class ReviewController {
             return
         }
         diffLoading = true
+        diffPass = UUID()
         if diff == nil { diffAsked = now() }
         let mine = generation
         Task {
@@ -1360,11 +1385,15 @@ public final class ReviewController {
             self.diffLoading = false
             switch result {
             case .success(let diff):
+                let previous = self.diff?.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
+                let selected = diff.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 self.diff = diff
                 self.diffError = ""
-                if !diff.files.contains(where: { $0.path == self.selectedChange }) {
-                    self.selectedChange = diff.files.first?.path
+                if selected == nil || selected != previous {
+                    self.selectedChange = selected?.path ?? diff.files.first?.path
                     self.fileDiff = nil
+                    self.fileDiffError = ""
+                    self.fileDiffRequest = nil
                 }
                 if self.shownDrawers.contains(.changes) { self.loadFileDiff() }
             case .failure(let failure):
@@ -1375,19 +1404,26 @@ public final class ReviewController {
     }
 
     private func loadFileDiff() {
-        guard let key, sample == nil, let path = selectedChange, let file = diff?.files.first(where: { $0.path == path }) else { return }
+        guard let key, sample == nil, let path = selectedChange,
+              let file = diff?.files.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) else { return }
         guard let connection = connection(key.hostID) else {
             fileDiffError = "no connection to this host"
             return
         }
         let mine = generation
+        let request = UUID()
+        fileDiffRequest = request
         Task {
             let result = await Self.attempt { try await connection.diffFile(workspaceID: key.workspaceID, path: path, oldPath: file.oldPath) }
-            guard mine == self.generation, self.selectedChange == path else { return }
+            guard mine == self.generation, self.fileDiffRequest == request, self.selectedChange?.utf8.elementsEqual(path.utf8) == true else { return }
+            self.fileDiffRequest = nil
             switch result {
-            case .success(let answer):
+            case .success(let answer) where answer.path.utf8.elementsEqual(path.utf8):
                 self.fileDiff = (path, answer.text, answer.cut)
                 self.fileDiffError = ""
+            case .success:
+                self.fileDiff = nil
+                self.fileDiffError = "the host answered for another file"
             case .failure(let failure):
                 self.fileDiffError = failure.message
             }
@@ -1398,7 +1434,7 @@ public final class ReviewController {
     func send(_ action: ChangesDrawerAction) {
         switch action {
         case .select(let path):
-            guard path != selectedChange else { return }
+            guard selectedChange?.utf8.elementsEqual(path.utf8) != true else { return }
             selectedChange = path
             fileDiffError = ""
             if let text = sample?.fileDiffs[path] {

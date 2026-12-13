@@ -52,6 +52,7 @@ public struct ChangesDrawerModel: Equatable, Sendable {
     public var selectedPath: String?
     /// The diff of the selected file.
     public var hunks: [DiffHunk] = []
+    var fileNote: WorkspaceDiffNote?
     /// A line in place of the diff while `hunks` is empty, or under it:
     /// "Loading…", "A binary file.", "The diff is cut: the file changed too
     /// much.", an error. Empty: none.
@@ -83,7 +84,7 @@ public struct ChangesDrawerModel: Equatable, Sendable {
     /// The `newStart` of a hunk row is `newStart` of the hunk, and 1 when
     /// that is 0.
     public var diffRows: [DiffRow] {
-        let deleted = files.contains { $0.path == selectedPath && $0.status == .deleted }
+        let deleted = files.contains { $0.status == .deleted && selectedPath?.utf8.elementsEqual($0.path.utf8) == true }
         var rows: [DiffRow] = []
         for hunk in hunks {
             rows.append(.hunk(header: hunk.header, newStart: max(hunk.newStart, 1)))
@@ -346,6 +347,7 @@ public final class ChangesDrawerView: NSView {
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("changes.column"))
     private let diffNoteRule = shellLine()
     private let diffNoteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Review.mute)
+    private let fileNote = WorkspaceDiffHeading()
     private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.quietTitleSize), color: Theme.Color.soft)
     private let fade = DiffFadeView()
 
@@ -413,7 +415,8 @@ public final class ChangesDrawerView: NSView {
         addSubview(diffScroll)
 
         diffNoteLabel.identifier = NSUserInterfaceItemIdentifier(ChangesID.diffNote)
-        diffNoteLabel.lineBreakMode = .byTruncatingTail
+        fileNote.identifier = .init("changes.context")
+        addSubview(fileNote)
         addSubview(diffNoteRule)
         addSubview(diffNoteLabel)
 
@@ -422,7 +425,13 @@ public final class ChangesDrawerView: NSView {
         addSubview(emptyLabel)
 
         wearTheWebsLook()
+        NotificationCenter.default.addObserver(self, selector: #selector(diffLayoutChanged), name: AppearanceSettings.layoutDidChange, object: nil)
         apply(storedModel)
+    }
+
+    @objc private func diffLayoutChanged() {
+        fileNote.show(storedModel.fileNote)
+        needsLayout = true
     }
 
     /// Card A915. The web's `ChangesPanel` and `Diff`: the notes in its
@@ -454,6 +463,7 @@ public final class ChangesDrawerView: NSView {
         fade.needsDisplay = true
         for line in [rule, diffNoteRule] { line.layer?.backgroundColor = Theme.Color.line.cgColor }
         diffScroll.backgroundColor = Theme.Color.bg
+        fileNote.show(storedModel.fileNote)
         rebuildFileRows()
         table.reloadData()
         needsLayout = true
@@ -492,6 +502,7 @@ public final class ChangesDrawerView: NSView {
         updateColumnWidth()
 
         let bar = !storedModel.hunks.isEmpty && !storedModel.diffNote.isEmpty ? Theme.Review.noteHeight : 0
+        y += fileNote.place(top: y, width: width, available: height - y - bar - look.noteHeight)
         diffScroll.frame = NSRect(x: 0, y: y, width: width, height: max(0, height - y - bar))
         fade.frame = NSRect(x: max(0, width - look.fade), y: 0, width: min(look.fade, width), height: diffScroll.frame.height)
         fade.isHidden = storedModel.hunks.isEmpty
@@ -499,8 +510,10 @@ public final class ChangesDrawerView: NSView {
         if !storedModel.diffNote.isEmpty {
             diffNoteLabel.alignment = .left
             if storedModel.hunks.isEmpty {
-                diffNoteLabel.frame = NSRect(
-                    x: look.placeLeft, y: y + look.noteTop, width: max(0, width - 2 * look.placeLeft), height: fittedSize(diffNoteLabel).height)
+                let box = NSRect(x: look.placeLeft, y: y + look.noteTop, width: max(0, width - 2 * look.placeLeft),
+                                 height: max(0, height - y - look.noteTop))
+                let needed = ceil(diffNoteLabel.cell?.cellSize(forBounds: box).height ?? look.noteHeight)
+                diffNoteLabel.frame = NSRect(x: box.minX, y: box.minY, width: box.width, height: min(needed, box.height))
             } else {
                 diffNoteLabel.frame = NSRect(x: look.placeLeft, y: height - bar, width: max(0, width - 2 * look.placeLeft), height: bar)
             }
@@ -536,12 +549,16 @@ public final class ChangesDrawerView: NSView {
     /// Writes the model into the views, reloads the table and keeps the
     /// place of the scroll for the same selected file. Sends no action.
     private func apply(_ newModel: ChangesDrawerModel) {
-        let sameSelection = newModel.selectedPath == storedModel.selectedPath
+        let sameSelection = newModel.selectedPath?.utf8.elementsEqual((storedModel.selectedPath ?? "").utf8) ?? (storedModel.selectedPath == nil)
         let origin = diffScroll.contentView.bounds.origin
         storedModel = newModel
         cachedRows = newModel.diffRows
         rebuildFileRows()
         noteLabel.stringValue = newModel.note
+        fileNote.show(newModel.fileNote)
+        diffNoteLabel.maximumNumberOfLines = newModel.hunks.isEmpty ? 0 : 1
+        diffNoteLabel.lineBreakMode = newModel.hunks.isEmpty ? .byWordWrapping : .byTruncatingTail
+        diffNoteLabel.toolTip = newModel.diffNote
         diffNoteLabel.stringValue = newModel.diffNote
         emptyLabel.stringValue = newModel.emptyText
         updateColumnWidth()
@@ -564,7 +581,7 @@ public final class ChangesDrawerView: NSView {
         }
         for (index, file) in storedModel.files.enumerated() {
             let button = ChangeRowButton(frame: NSRect(x: 0, y: CGFloat(index) * Theme.Review.changeRowHeight, width: listContent.bounds.width, height: Theme.Review.changeRowHeight))
-            button.configure(file: file, selected: file.path == storedModel.selectedPath)
+            button.configure(file: file, selected: storedModel.selectedPath?.utf8.elementsEqual(file.path.utf8) == true)
             button.onClick = { [weak self] in self?.onAction?(.select(file.path)) }
             listContent.addSubview(button)
         }
@@ -722,7 +739,7 @@ private final class ChangeRowButton: ShellButton {
         if file.status == .renamed, !file.oldPath.isEmpty {
             // As the web says it: the old name when the folder stayed, else the old folder.
             let oldFolder = (file.oldPath as NSString).deletingLastPathComponent
-            dirField.stringValue = "from " + (oldFolder == folder ? (file.oldPath as NSString).lastPathComponent : oldFolder)
+            dirField.stringValue = "from " + (oldFolder.isEmpty || oldFolder == folder ? (file.oldPath as NSString).lastPathComponent : oldFolder)
         } else {
             dirField.stringValue = folder
         }
