@@ -62,10 +62,16 @@ struct PhoneUsageSource: Sendable {
             let identity = PhoneToolActivity.Identity(
                 recordID: recordID, hostID: paired, connection: ObjectIdentifier(connection),
                 generation: model.modelListsConnection[recordID, default: 0])
-            source.tools = .init(identity: identity) { window in
-                try await connection.usageQuery(
-                    fromMs: window.fromMs, toMs: window.toMs, groupBy: [.dayHour, .source], utcOffsetMinutes: window.offsetMinutes)
-            }
+            source.tools = .init(
+                identity: identity,
+                query: { window in
+                    try await connection.usageQuery(
+                        fromMs: window.fromMs, toMs: window.toMs, groupBy: [.dayHour, .source], utcOffsetMinutes: window.offsetMinutes)
+                },
+                today: { window in
+                    try await connection.usageQuery(
+                        fromMs: window.fromMs, toMs: window.toMs, groupBy: [.day], utcOffsetMinutes: window.offsetMinutes)
+                })
         }
         return source
     }

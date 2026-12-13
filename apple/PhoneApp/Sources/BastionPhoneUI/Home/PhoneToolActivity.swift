@@ -49,6 +49,7 @@ enum PhoneToolActivity {
     struct Source: Sendable {
         let identity: Identity
         let query: @Sendable (Window) async throws -> BNUsageReport
+        var today: (@Sendable (PhoneToday.Window) async throws -> BNUsageReport)?
     }
 
     struct Host: Identifiable {
