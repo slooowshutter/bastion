@@ -34,14 +34,15 @@ struct PhoneAgentCallsSheet: View {
                         .accessibilityIdentifier("calls.empty")
                     Spacer(minLength: 0)
                 } else {
-                    let running = calls.count { $0.line.status == .running }
-                    Text(running > 0 ? "\(running) running · Loaded history only, newest first" : "Loaded history only, newest first")
+                    let activity = PhoneToolActivitySummary(calls)
+                    Text(verbatim: activity.heading)
                         .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                        .accessibilityIdentifier("calls.activity")
                     ScrollView(.horizontal) {
                         HStack(spacing: H.gap) {
-                            filter(nil, count: calls.count)
+                            filter(nil, activity: activity)
                             ForEach(groups.keys.sorted(), id: \.self) { key in
-                                filter(key, count: groups[key]?.count ?? 0)
+                                if let group = groups[key] { filter(key, activity: PhoneToolActivitySummary(group)) }
                             }
                         }
                     }
@@ -58,6 +59,12 @@ struct PhoneAgentCallsSheet: View {
             }
         }
         .buttonStyle(PhonePlainStyle())
+        .onChange(of: groups.keys.sorted()) {
+            if let category, groups[category] == nil {
+                self.category = nil
+                expanded = nil
+            }
+        }
         .padding(M.cardInside)
         .foregroundStyle(C.text)
         .background(C.bg.ignoresSafeArea())
@@ -65,20 +72,26 @@ struct PhoneAgentCallsSheet: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func filter(_ key: String?, count: Int) -> some View {
+    private func filter(_ key: String?, activity: PhoneToolActivitySummary) -> some View {
         let title = key ?? "All"
         let selected = key == category
         return Button {
             expanded = nil
             category = key
         } label: {
-            Text(verbatim: "\(title) · \(PhoneFormat.count(count))")
-                .phoneFont(H.rowSize, .medium)
-                .foregroundStyle(selected ? C.accent : C.soft)
-                .padding(.horizontal, M.cardInside)
-                .frame(minHeight: M.tap)
-                .background(C.surface, in: Capsule())
+            VStack {
+                Text(verbatim: "\(title) · \(PhoneFormat.count(activity.total))")
+                    .phoneFont(H.rowSize, .medium)
+                    .foregroundStyle(selected ? C.accent : C.soft)
+                Text(verbatim: activity.summary)
+                    .phoneFont(H.detailSize)
+                    .foregroundStyle(activity.running > 0 ? C.accent : activity.latest?.failed == true ? C.del : C.soft)
+            }
+            .padding(.horizontal, M.cardInside)
+            .frame(minHeight: M.tap)
+            .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
         }
+        .accessibilityLabel(Text(verbatim: activity.spoken(title)))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("calls.filter.\(title)")
     }
@@ -88,7 +101,7 @@ struct PhoneAgentCallsSheet: View {
         let title = call.title
         let when = call.when == 0 ? "" : Date(timeIntervalSince1970: Double(call.when) / 1000)
             .formatted(date: .abbreviated, time: .standard)
-        let detail = [title == call.category ? "" : call.category, call.statusWithDuration, when]
+        let detail = [title == call.category ? "" : call.category, call.pending ? "Pending" : call.statusWithDuration, when]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: H.gap) {
             Button {

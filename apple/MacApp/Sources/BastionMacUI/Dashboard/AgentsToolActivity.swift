@@ -1,34 +1,10 @@
 import BastionKit
 import SwiftUI
 
-/// A pending input uses the running transcript style, but is not evidence that a tool started.
-struct AgentsToolActivity: Equatable, Sendable {
-    let status: ToolLineStatus
-    let pending: Bool
-    let duration: String?
-
-    init(_ call: LoadedToolCall) {
-        status = call.line.status
-        pending = call.pending
-        duration = call.duration
-    }
-
-    var running: Bool { status == .running && !pending }
-    var failed: Bool { status == .failed || status == .declined }
-    var word: String {
-        if pending { return "Pending" }
-        return running ? "Running" : status.label.capitalized
-    }
-
-    var label: String { duration.map { "\(word) · \($0)" } ?? word }
-}
+typealias AgentsToolActivity = LoadedToolActivity
 
 extension AgentsTool {
-    var summary: String {
-        if running > 0 { return running == 1 ? "Running" : "\(running) running" }
-        if latest.status == .done, let duration = latest.duration { return "Last call \(duration)" }
-        return latest.word
-    }
+    var summary: String { latest.summary(running: running) }
 }
 
 /// Keep navigation inside the focused group. A menu or key must never follow an
