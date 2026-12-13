@@ -49,6 +49,45 @@ impl std::fmt::Debug for pb::SetVoiceKey {
     }
 }
 
+/// An endpoint can contain credentials before the host validates it.
+impl std::fmt::Debug for pb::SetVoiceProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SetVoiceProvider {{ provider_id: {:?}, endpoint: {} bytes, key: {} bytes }}",
+            self.provider_id,
+            self.endpoint.len(),
+            self.key.len()
+        )
+    }
+}
+
+#[test]
+fn e3157_provider_debug_redacts_the_key_and_endpoint_inside_commands() {
+    let resource = ids::new_id();
+    let provider = pb::SetVoiceProvider {
+        provider_id: "azure".into(),
+        endpoint: format!("https://{resource}.example.test"),
+        key: ids::new_id(),
+    };
+    let command = pb::Command {
+        body: Some(pb::command::Body::SetVoiceProvider(provider.clone())),
+        ..Default::default()
+    };
+    for printed in [
+        format!("{provider:?}"),
+        format!("{provider:#?}"),
+        format!("{command:?}"),
+        format!("{command:#?}"),
+    ] {
+        assert!(!printed.contains(&provider.key));
+        assert!(!printed.contains(&resource));
+        assert!(printed.contains("azure"));
+        assert!(printed.contains(&format!("endpoint: {} bytes", provider.endpoint.len())));
+        assert!(printed.contains(&format!("key: {} bytes", provider.key.len())));
+    }
+}
+
 /// Prints the code of `FinishXLogin` as its length only: with the verifier
 /// that the engine holds, it is worth a token (CONTRACTS-18.md 3.2).
 impl std::fmt::Debug for pb::FinishXLogin {
