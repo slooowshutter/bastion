@@ -109,7 +109,7 @@ struct VaultPools: View {
                     VaultBusy(text: "Saving…", tokens: tokens)
                 } else if !pool.isInactiveBackupList {
                     AgentsButton(title: "Add alternative", small: true, isEnabled: facts.poolEnabled && facts.poolEdit == nil, tokens: tokens) {
-                        feed.editPool(.add, in: pool, hostID: hostID)
+                        feed.during(facts.visit) { feed.editPool(.add, in: pool, hostID: hostID) }
                     }
                 }
             }
@@ -128,7 +128,8 @@ struct VaultPools: View {
     }
 
     private func row(_ key: BNVaultKey, index: Int, in pool: BNVaultPool) -> some View {
-        HStack(spacing: VaultMetrics.controlSpacing) {
+        let visit = feed.facts.visit
+        return HStack(spacing: VaultMetrics.controlSpacing) {
             Text("\(index + 1)").monospacedDigit().foregroundStyle(Color(tokens.soft))
                 .frame(width: VaultMetrics.stepNumber)
             Text(key.name).lineLimit(1).foregroundStyle(Color(tokens.text)).help(key.name)
@@ -138,17 +139,17 @@ struct VaultPools: View {
                 .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
             if pool.isInactiveBackupList {
                 Button("Remove…", role: .destructive) {
-                    feed.editPool(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID)
+                    feed.during(visit) { feed.editPool(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID) }
                 }
                 .accessibilityLabel(pool.removalLabel(for: key.name))
             } else {
                 moveButton(key, in: pool, up: true, enabled: index > 0)
                 moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)
                 Menu {
-                    Button("Rename…") { feed.editPool(.rename, keyID: key.keyID, in: pool, hostID: hostID) }
+                    Button("Rename…") { feed.during(visit) { feed.editPool(.rename, keyID: key.keyID, in: pool, hostID: hostID) } }
                     if key.keyID != "primary" {
-                        Button("Replace…") { feed.editPool(.replace, keyID: key.keyID, in: pool, hostID: hostID) }
-                        Button("Remove…", role: .destructive) { feed.editPool(.remove, keyID: key.keyID, in: pool, hostID: hostID) }
+                        Button("Replace…") { feed.during(visit) { feed.editPool(.replace, keyID: key.keyID, in: pool, hostID: hostID) } }
+                        Button("Remove…", role: .destructive) { feed.during(visit) { feed.editPool(.remove, keyID: key.keyID, in: pool, hostID: hostID) } }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -165,9 +166,10 @@ struct VaultPools: View {
     }
 
     private func moveButton(_ key: BNVaultKey, in pool: BNVaultPool, up: Bool, enabled: Bool) -> some View {
+        let visit = feed.facts.visit
         let label = "Move \(key.name) \(up ? "up" : "down")"
         return Button {
-            feed.movePoolKey(key.keyID, up: up, in: pool, hostID: hostID)
+            feed.during(visit) { feed.movePoolKey(key.keyID, up: up, in: pool, hostID: hostID) }
         } label: {
             Image(systemName: up ? "arrow.up" : "arrow.down")
                 .frame(width: AgentsMetrics.smallButtonHeight, height: AgentsMetrics.smallButtonHeight)

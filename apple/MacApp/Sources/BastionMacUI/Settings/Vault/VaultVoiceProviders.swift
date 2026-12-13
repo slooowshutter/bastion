@@ -36,7 +36,11 @@ final class VoiceProvidersFeed: ObservableObject {
     @Published private(set) var states: [String: VoiceProvidersState] = [:]
     private let send: Send
     weak var vault: VaultFeed?
-    private var visit = 0
+    private(set) var visit = 0
+
+    func during(_ visit: Int, _ action: () -> Void) {
+        if self.visit == visit { action() }
+    }
 
     init(send: @escaping Send) {
         self.send = send
@@ -61,7 +65,7 @@ final class VoiceProvidersFeed: ObservableObject {
     func state(_ hostID: String) -> VoiceProvidersState { states[hostID] ?? VoiceProvidersState() }
 
     func read(_ hostID: String) {
-        guard !state(hostID).reading, state(hostID).busy == nil else { return }
+        guard vault?.requireCurrent(hostID) != false, !state(hostID).reading, state(hostID).busy == nil else { return }
         let visit = visit
         change(hostID) {
             $0.reading = true
@@ -76,7 +80,7 @@ final class VoiceProvidersFeed: ObservableObject {
 
     private func ready(_ hostID: String, _ provider: String) -> Bool {
         let state = state(hostID)
-        if let vault, vault.facts.hostID != hostID || vault.facts.host?.isReady != true || vault.facts.poolBusy != nil { return false }
+        if let vault, !vault.requireCurrent(hostID) || vault.facts.host?.isReady != true || vault.facts.poolBusy != nil { return false }
         return state.busy == nil && !state.reading && state.providers.contains { $0.providerID == provider && !$0.builtIn }
     }
 
@@ -103,7 +107,7 @@ final class VoiceProvidersFeed: ObservableObject {
     }
 
     func type(_ hostID: String, endpoint: String? = nil, key: String? = nil) {
-        guard state(hostID).editing != nil, state(hostID).busy == nil else { return }
+        guard vault?.requireCurrent(hostID) != false, state(hostID).editing != nil, state(hostID).busy == nil else { return }
         change(hostID) {
             if let endpoint { $0.endpoint = endpoint }
             if let key { $0.key = key }
@@ -263,7 +267,7 @@ struct VaultVoiceProviders: View {
                     .padding(.vertical, SettingsMetrics.rowPadding)
             }
             ForEach(state.providers, id: \.providerID) { provider in
-                VaultProviderRow(feed: feed, hostID: hostID, provider: provider, state: state, tokens: tokens)
+                VaultProviderRow(feed: feed, visit: feed.visit, hostID: hostID, provider: provider, state: state, tokens: tokens)
                     .settingsRow("vault.provider.\(provider.providerID)", model: model)
             }
         }
@@ -274,6 +278,8 @@ struct VaultVoiceProviders: View {
 
 private struct VaultProviderRow: View {
     @ObservedObject var feed: VoiceProvidersFeed
+    let visit: Int
+
     let hostID: String
     let provider: BNVoiceProvider
     let state: VoiceProvidersState
@@ -301,9 +307,9 @@ private struct VaultProviderRow: View {
             VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
                 if state.confirming == id {
                     VaultQuestion(text: feed.removalQuestion(provider), tokens: tokens) {
-                        feed.cancel(hostID)
+                        feed.during(visit) { feed.cancel(hostID) }
                     } remove: {
-                        feed.remove(hostID, provider: id)
+                        feed.during(visit) { feed.remove(hostID, provider: id) }
                     }
                 }
                 if editing && state.busy == nil {
@@ -341,8 +347,8 @@ private struct VaultProviderRow: View {
                     isEnabled: !state.key.trimmingCharacters(in: .whitespaces).isEmpty
                         && (!provider.needsEndpoint || !state.endpoint.trimmingCharacters(in: .whitespaces).isEmpty),
                     tokens: tokens
-                ) { feed.save(hostID, provider: id) }
-                AgentsButton(title: "Cancel", tokens: tokens) { feed.cancel(hostID) }
+                ) { feed.during(visit) { feed.save(hostID, provider: id) } }
+                AgentsButton(title: "Cancel", tokens: tokens) { feed.during(visit) { feed.cancel(hostID) } }
             } else if isSet {
                 Text(provider.masked)
                     .font(tokens.mono(VaultMetrics.maskedFont))
@@ -350,10 +356,10 @@ private struct VaultProviderRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
-                AgentsButton(title: "Replace", tokens: tokens) { feed.edit(hostID, provider: provider) }
-                AgentsButton(title: "Remove", tokens: tokens) { feed.askRemove(hostID, provider: id) }
+                AgentsButton(title: "Replace", tokens: tokens) { feed.during(visit) { feed.edit(hostID, provider: provider) } }
+                AgentsButton(title: "Remove", tokens: tokens) { feed.during(visit) { feed.askRemove(hostID, provider: id) } }
             } else {
-                AgentsButton(title: "Add", kind: .main, tokens: tokens) { feed.edit(hostID, provider: provider) }
+                AgentsButton(title: "Add", kind: .main, tokens: tokens) { feed.during(visit) { feed.edit(hostID, provider: provider) } }
             }
         }
         .fixedSize()
@@ -367,13 +373,13 @@ private struct VaultProviderRow: View {
                     Text("Endpoint").foregroundStyle(Color(tokens.soft)).frame(width: 64, alignment: .leading)
                         .text(tokens, SettingsMetrics.descriptionFont)
                     VaultField(
-                        text: Binding(get: { state.endpoint }, set: { feed.type(hostID, endpoint: $0) }),
+                        text: Binding(get: { state.endpoint }, set: { text in feed.during(visit) { feed.type(hostID, endpoint: text) } }),
                         placeholder: "https://your-resource.cognitiveservices.azure.com", label: "Endpoint of \(provider.name)",
                         secure: false, width: 380, focusesAtOnce: true, tokens: tokens
                     ) {
-                        feed.save(hostID, provider: provider.providerID)
+                        feed.during(visit) { feed.save(hostID, provider: provider.providerID) }
                     } cancel: {
-                        feed.cancel(hostID)
+                        feed.during(visit) { feed.cancel(hostID) }
                     }
                 }
             }
@@ -381,13 +387,13 @@ private struct VaultProviderRow: View {
                 Text("Key").foregroundStyle(Color(tokens.soft)).frame(width: 64, alignment: .leading)
                     .text(tokens, SettingsMetrics.descriptionFont)
                 VaultField(
-                    text: Binding(get: { state.key }, set: { feed.type(hostID, key: $0) }),
+                    text: Binding(get: { state.key }, set: { text in feed.during(visit) { feed.type(hostID, key: text) } }),
                     placeholder: "Paste the key", label: "Key of \(provider.name)", secure: true, width: 380,
                     focusesAtOnce: !provider.needsEndpoint, tokens: tokens
                 ) {
-                    feed.save(hostID, provider: provider.providerID)
+                    feed.during(visit) { feed.save(hostID, provider: provider.providerID) }
                 } cancel: {
-                    feed.cancel(hostID)
+                    feed.during(visit) { feed.cancel(hostID) }
                 }
             }
             if provider.needsEndpoint {
