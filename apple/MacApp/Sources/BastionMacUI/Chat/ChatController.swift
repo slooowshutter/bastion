@@ -584,7 +584,17 @@ public final class ChatController {
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
         if list.offReason != moved { list.offReason = moved }
-        let name = selection().map { WorkspaceHeader.title($0.workspace) } ?? ""
+        let place = selection().flatMap { item in
+            item.hostID == shown.hostID && item.workspace.workspaceID == shown.workspaceID ? item : nil
+        }
+        let name = place.map { WorkspaceHeader.title($0.workspace) } ?? ""
+        if !thread, !name.isEmpty, let host, host.id == shown.hostID, ChatStarter.empty(record, in: shown),
+           !host.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !host.name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control }) {
+            list.emptyMachineName = host.name
+        } else {
+            list.emptyMachineName = nil
+        }
         let empty = name.isEmpty ? "Ask for a change." : "New chat in \(name). Ask for a change."
         if list.emptyText != empty { list.emptyText = empty }
         let open = expanded[shown.chatID] ?? []

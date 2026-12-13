@@ -44,6 +44,14 @@ struct PhoneNewChat: View {
     let available: Bool
     let send: (PhoneChatStarter) -> Void
 
+    var machineName: String? {
+        let name = values.workspace.machine.name
+        guard PhoneChatStarter.shows(values), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control })
+        else { return nil }
+        return name
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: S.gap) {
@@ -55,6 +63,13 @@ struct PhoneNewChat: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(C.text)
                     .accessibilityAddTraits(.isHeader)
+                if let machineName {
+                    Text(verbatim: "On \(machineName)")
+                        .phoneFont(S.subSize)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(C.soft)
+                        .accessibilityIdentifier("chat.empty.machine")
+                }
                 if !values.workspace.branch.isEmpty {
                     Label {
                         Text(verbatim: values.workspace.branch)

@@ -527,6 +527,16 @@ public final class ChatListView: NSView {
     private let table = ChatTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("chat.column"))
     private let emptyLabel = NSTextField(labelWithString: "")
+    private let emptyMachine = NSTextField(labelWithString: "")
+    var emptyMachineName: String? {
+        didSet {
+            guard oldValue != emptyMachineName else { return }
+            emptyMachine.stringValue = emptyMachineName.map { "On \($0)" } ?? ""
+            emptyMachine.toolTip = emptyMachineName
+            emptyMachine.isHidden = true
+            needsLayout = true
+        }
+    }
     /// Card A912. The web's title of an empty chat, above `emptyText`.
     static let emptyTitle = "What should we change?"
     private let emptyTitleLabel = NSTextField(labelWithString: "")
@@ -642,6 +652,11 @@ public final class ChatListView: NSView {
         emptyLabel.drawsBackground = false
         emptyLabel.cell?.usesSingleLineMode = true
         addSubview(emptyLabel)
+        emptyMachine.identifier = NSUserInterfaceItemIdentifier("chat.empty.machine")
+        emptyMachine.isHidden = true
+        emptyMachine.maximumNumberOfLines = 1
+        emptyMachine.lineBreakMode = .byTruncatingMiddle
+        addSubview(emptyMachine)
         emptyTitleLabel.identifier = NSUserInterfaceItemIdentifier(ChatListID.emptyTitle)
         emptyTitleLabel.alignment = .center
         emptyTitleLabel.maximumNumberOfLines = 1
@@ -667,6 +682,9 @@ public final class ChatListView: NSView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = appearanceSettings.layout == .notion ? .left : .center
         emptyLabel.alignment = paragraph.alignment
+        emptyMachine.alignment = paragraph.alignment
+        emptyMachine.font = Theme.Font.ui(Theme.Chat.emptySize)
+        emptyMachine.textColor = Theme.Color.mute
         emptyTitleLabel.alignment = paragraph.alignment
         emptyTitleLabel.attributedStringValue = NSAttributedString(string: Self.emptyTitle, attributes: [
             .font: Theme.Font.ui(size, Theme.Chat.emptyTitleWeight), .foregroundColor: Theme.Color.text, .kern: size * Theme.Chat.emptyTitleTracking,
@@ -1359,7 +1377,10 @@ public final class ChatListView: NSView {
         let hidden = !tableRows.isEmpty || isCatchingUp
         emptyLabel.isHidden = hidden
         emptyTitleLabel.isHidden = hidden
-        if hidden { emptyMark.isHidden = true }
+        if hidden {
+            emptyMark.isHidden = true
+            emptyMachine.isHidden = true
+        }
         else { needsLayout = true }
         if !starterButtons.isEmpty {
             if hidden { for button in starterButtons { button.isHidden = true } }
@@ -1371,7 +1392,7 @@ public final class ChatListView: NSView {
         // Card A912. The web centers the two lines in the list (610).
         let size = emptyLabel.fittingSize
         let titleHeight = ceil(emptyTitleLabel.fittingSize.height)
-        let heading = titleHeight + Theme.Chat.emptyTitleGap + size.height
+        var heading = titleHeight + Theme.Chat.emptyTitleGap + size.height
         let available = bounds.height - Theme.Chat.bottomPadding
         let notion = emptyLabel.alignment == .left
         let width = min(bounds.width, max(size.width, emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
@@ -1380,6 +1401,10 @@ public final class ChatListView: NSView {
         let side = DashboardAgentMark.large
         let markHeight = side + Theme.Chat.emptyTitleGap
         let controls = CGFloat(starterButtons.count) * ChatStarterButton.Metrics.height
+        let machineHeight = ceil(emptyMachine.fittingSize.height)
+        let contextHeight = machineHeight + Theme.Chat.emptyTitleGap
+        emptyMachine.isHidden = !emptyForStarters || emptyMachineName == nil || available < heading + controls + contextHeight
+        if !emptyMachine.isHidden { heading += contextHeight }
         if notion, emptyForStarters, let id = currentChatID, !id.isEmpty, column >= side,
            available >= heading + controls + markHeight {
             emptyMark.image = agentMark.image(for: id, side: side, scale: window?.backingScaleFactor ?? 1)
@@ -1393,6 +1418,9 @@ public final class ChatListView: NSView {
         if !emptyMark.isHidden { emptyMark.frame = NSRect(x: x, y: top, width: side, height: side) }
         emptyTitleLabel.frame = NSRect(x: x, y: top + above, width: column, height: titleHeight)
         emptyLabel.frame = NSRect(x: x, y: top + above + titleHeight + Theme.Chat.emptyTitleGap, width: column, height: size.height)
+        if !emptyMachine.isHidden {
+            emptyMachine.frame = NSRect(x: x, y: top + above + heading - machineHeight, width: column, height: machineHeight)
+        }
     }
 
     /// Compress the spacing first. When a full set cannot fit, keep the heading alone.
