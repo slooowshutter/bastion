@@ -142,6 +142,8 @@ struct PhoneUsageReport: Sendable {
 
     var limits: [Limit] = []
     var workspaces: [Workspace] = []
+    var breakdown: WorkspaceBreakdown?
+    var workspaceSnapshot: [String: BNWorkspace] = [:]
     var limitsCut = false
     var tokensCut = false
     var limitsError: String?
@@ -187,23 +189,38 @@ struct PhoneUsageReport: Sendable {
 
     mutating func read(_ report: BNUsageReport, workspaces known: [BNWorkspace]) {
         tokensCut = report.cut
-        let names = Dictionary(known.map { ($0.workspaceID, $0.label) }, uniquingKeysWith: { first, _ in first })
-        workspaces = report.rows.map { raw in
-            let row = UsageRowValue(raw)
+        let rows = report.rows.map(UsageRowValue.init)
+        breakdown = WorkspaceBreakdown(rows: rows, cut: report.cut, partial: WorkspaceBreakdown.partialTokens(report))
+        tokensError = breakdown == nil ? "The workspace report was invalid." : nil
+        let groups = Dictionary(grouping: known, by: \.workspaceID)
+        workspaceSnapshot.removeAll()
+        workspaces = rows.map { row in
             let id = row.keys.first ?? ""
-            let name = names[id] ?? (id.isEmpty ? "Unknown workspace" : id)
-            // A malformed host can overflow the sum of individually valid buckets.
-            var total: UInt64?
-            for bucket in row.buckets.compactMap({ $0 }) {
-                let (next, overflow) = (total ?? 0).addingReportingOverflow(bucket)
-                guard !overflow else {
-                    tokensError = "A token total was too large to display."
-                    return Workspace(name: name, tokens: nil)
-                }
-                total = next
+            if id != "unknown", !id.isEmpty, let matches = groups[id], matches.count == 1, let space = matches.first,
+               id.utf8.elementsEqual(space.workspaceID.utf8) {
+                workspaceSnapshot[id] = space
             }
-            return Workspace(name: name, tokens: total)
+            // The compact report retains its key for unresolved workspaces.
+            // The screen uses only labels verified against the current stream.
+            let name = workspaceSnapshot[id]?.label ?? (id.isEmpty ? "Unknown workspace" : id)
+            return Workspace(name: name, tokens: row.tokens)
         }.sorted { ($0.tokens ?? 0) > ($1.tokens ?? 0) }
+    }
+
+    func workspaceNames(in current: [BNWorkspace]) -> [String: String] {
+        let groups = Dictionary(grouping: current, by: \.workspaceID)
+        return workspaceSnapshot.compactMapValues { original in
+            guard let matches = groups[original.workspaceID], matches.count == 1, let space = matches.first,
+                  original.workspaceID.utf8.elementsEqual(space.workspaceID.utf8),
+                  original.projectID.utf8.elementsEqual(space.projectID.utf8), original.createdMs == space.createdMs,
+                  original.label.utf8.elementsEqual(space.label.utf8), space.label != space.workspaceID,
+                  !space.title.isEmpty || !space.name.isEmpty,
+                  !space.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !space.label.unicodeScalars.contains(where: {
+                      $0.properties.generalCategory == .control || $0.properties.isBidiControl
+                  }) else { return nil }
+            return space.label
+        }
     }
 }
 
@@ -215,6 +232,7 @@ final class PhoneUsageLoader {
         let period: PhoneUsagePeriod?
         var connectionID: ObjectIdentifier?
         var refresh: UUID?
+        var identity: PhoneModelSpendSource.ID?
     }
 
     private(set) var request: Request?
@@ -230,6 +248,12 @@ final class PhoneUsageLoader {
         request = next
         report = nil
         guard let next, let source, next.connectionID == source.connectionID else { return }
+        func currentHost() -> Bool {
+            guard let identity = next.identity else { return true }
+            return identity.machine.recordID == next.recordID && identity.machine.connection == source.connectionID
+                && identity == source.models?.id && source.models?.current() == true
+        }
+        guard currentHost() else { return }
         let range = PhoneUsageRange(next.period ?? .today, now: source.now, timeZone: timeZone)
         var result = PhoneUsageReport()
         if next.period != nil {
@@ -246,6 +270,7 @@ final class PhoneUsageLoader {
             Self.log.error("limit_history failed: \(String(describing: error), privacy: .private)")
             result.limitsError = PhoneCreateError.of(error).message
         }
+        guard currentHost() else { return }
         guard next.period != nil else {
             report = result
             return
@@ -262,7 +287,7 @@ final class PhoneUsageLoader {
             Self.log.error("usage_query failed: \(String(describing: error), privacy: .private)")
             result.tokensError = PhoneCreateError.of(error).message
         }
-        guard !Task.isCancelled, current == attempt else { return }
+        guard !Task.isCancelled, current == attempt, currentHost() else { return }
         report = result
     }
 }

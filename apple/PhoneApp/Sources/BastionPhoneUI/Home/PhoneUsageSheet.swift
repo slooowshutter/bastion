@@ -16,6 +16,7 @@ struct PhoneUsageSheet: View {
     @State private var refresh: UUID?
     @State private var loader = PhoneUsageLoader()
     @State private var modelsExpanded = false
+    @State private var workspaceMeasure: WorkspaceBreakdown.Measure?
 
     private var selected: PhoneMachineRow? {
         if let selectedID { return machines.first { $0.id == selectedID } }
@@ -23,12 +24,19 @@ struct PhoneUsageSheet: View {
     }
 
     var body: some View {
+        ScrollViewReader { reader in page(reader) }
+    }
+
+    private func page(_ reader: ScrollViewProxy) -> some View {
         let machine = selected
         let host = machine.flatMap { $0.link == .connected ? source($0.id) : nil }
         let request = machine.flatMap { row in
-            host.map { PhoneUsageLoader.Request(recordID: row.id, period: period, connectionID: $0.connectionID, refresh: refresh) }
+            host.map {
+                PhoneUsageLoader.Request(recordID: row.id, period: period, connectionID: $0.connectionID,
+                                         refresh: refresh, identity: $0.models?.id)
+            }
         }
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             HStack(spacing: H.gap) {
                 Text("Usage").phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text)
                     .accessibilityAddTraits(.isHeader)
@@ -67,7 +75,7 @@ struct PhoneUsageSheet: View {
                                 .id(request.recordID)
                             }
                             if let report = loader.report, loader.request == request {
-                                content(report, host: host)
+                                content(report, host: host, reader: reader)
                             } else {
                                 ProgressView("Loading usage…")
                                     .frame(maxWidth: .infinity)
@@ -95,7 +103,10 @@ struct PhoneUsageSheet: View {
             if selectedID == nil { selectedID = machine?.id }
         }
         .task(id: request) { await loader.load(request, source: host) }
-        .onChange(of: host?.models?.id) { _, _ in modelsExpanded = false }
+        .onChange(of: host?.models?.id) { _, _ in
+            modelsExpanded = false
+            workspaceMeasure = nil
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.usage")
     }
@@ -134,7 +145,7 @@ struct PhoneUsageSheet: View {
         .accessibilityValue(machine?.spoken ?? "Choose a Mac")
     }
 
-    @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource) -> some View {
+    @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource, reader: ScrollViewProxy) -> some View {
         let accounts = PhoneUsageWarning.accounts(report, host: host)
         title("Account limits")
         if let error = report.limitsError { message("Couldn’t load limits. " + error) }
@@ -186,35 +197,25 @@ struct PhoneUsageSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Period")
         .accessibilityIdentifier("usage.period")
-        if let request = report.models, let source = host.models,
-           request.matches(host, recordID: selected?.id, period: period) {
+        let current = report.models?.matches(host, recordID: selected?.id, period: period) == true && host.models?.current() == true
+        if current, let request = report.models, let source = host.models {
             PhoneModelSpend(source: source, request: request, expanded: $modelsExpanded)
                 .id(request.attempt)
         }
-        title("Tokens by workspace")
+        title(workspaceMeasure == nil ? "Tokens by workspace" : period.rawValue + " by workspace")
         if let error = report.tokensError { message("Couldn’t load all tokens. " + error) }
         if report.tokensCut { message("The report is incomplete. Some workspaces may be missing.") }
         if report.workspaces.isEmpty && report.tokensError == nil && !report.tokensCut {
             message("No usage reported for this period.")
         }
-        LazyVStack(spacing: 0) {
-            ForEach(Array(report.workspaces.enumerated()), id: \.offset) { index, row in
-                if index > 0 { PhoneHairline() }
-                HStack(spacing: H.gap) {
-                    Text(verbatim: row.name).foregroundStyle(C.text)
-                    Spacer(minLength: 0)
-                    Text(row.tokens?.formatted() ?? "Not reported")
-                        .monospacedDigit()
-                        .foregroundStyle(C.soft)
-                        .multilineTextAlignment(.trailing)
-                }
-                .phoneFont(H.rowSize)
-                .padding(.vertical, H.gap)
-                .accessibilityElement(children: .combine)
+        if let data = report.breakdown, !report.workspaces.isEmpty {
+            if current || (host.models == nil && report.limitSource == nil) {
+                PhoneWorkspaceBreakdown(data: data, names: report.workspaceNames(in: host.workspaces),
+                                        verified: current, reader: reader, measure: $workspaceMeasure)
+            } else {
+                message("Refresh to see workspace usage for the current period.")
             }
         }
-        .padding(.horizontal, M.cardInside)
-        .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
     }
 
     private func title(_ text: String) -> some View {

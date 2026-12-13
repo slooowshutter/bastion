@@ -1806,6 +1806,28 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
+        case .usageQuery(let query) where query.groupBy == [.workspace] && query.filter.isEmpty
+            && ProcessInfo.processInfo.arguments.contains("--fixture-workspace-breakdown"):
+            func row(_ id: String, cost: Double, input: UInt64, output: UInt64, time: UInt64) -> BNUsageRow {
+                var row = BNUsageRow()
+                row.keys = [id]
+                row.turns = 1
+                row.inputNew.reported = 1
+                row.inputNew.value = input
+                row.cacheRead.reported = 1
+                row.cacheWrite.reported = 1
+                row.output.reported = 1
+                row.output.value = output
+                row.reasoning.reported = 1
+                row.costReportedUsd = cost
+                row.durationMs = time
+                return row
+            }
+            reply.commandResult.usageReport.rows = [
+                row("ws-admin", cost: 4.25, input: 600, output: 250, time: 23_000),
+                row(PhoneSample.chatWorkspace.id, cost: 1.25, input: 1_840, output: 912, time: 48_000),
+            ]
+            return [.message(reply)]
         case .usageQuery(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             switch usage.report(query) {
