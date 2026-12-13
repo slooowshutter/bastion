@@ -10,15 +10,16 @@ final class DataModel: ObservableObject {
     typealias Request = @MainActor (BNCommand.OneOf_Body) async throws -> BNCommandResult.OneOf_Result
     static let unexpected = CommandError(code: .internal, message: "The host returned an unexpected database result.")
 
-    var hostID: String { didSet { if hostID != oldValue { clearSelection() } } }
+    var hostID: String { didSet { if hostID != oldValue { resetConnections(); clearSelection() } } }
     var hostName: String
-    var workspaceID: String { didSet { if workspaceID != oldValue { clearSelection() } } }
+    var workspaceID: String { didSet { if workspaceID != oldValue { resetConnections(); clearSelection() } } }
     let history: DataHistory
-    var request: Request { didSet { invalidateStructure() } }
+    var request: Request { didSet { resetConnections(); invalidateStructure() } }
     var onCount: ((Int) -> Void)?
 
     @Published var connections: [BNDataConnection] = [] {
         didSet {
+            resetConnections()
             invalidateStructure()
             exportID = UUID()
             onCount?(connections.count)
@@ -26,9 +27,13 @@ final class DataModel: ObservableObject {
     }
     @Published var cut = false
     @Published var schemas: [String: BNDataSchema] = [:] { didSet { invalidateStructure() } }
-    @Published var failures: [String: String] = [:]
+    @Published var failures: [String: String] = [:] { didSet { pickerID = UUID() } }
     @Published var error: String?
-    @Published private(set) var busy = false
+    @Published private(set) var busy = false { didSet { if oldValue != busy { pickerID = UUID() } } }
+    private(set) var pickerID = UUID()
+    private var openedConnection: String?
+    private var unavailable: Set<String> = []
+    private var readingSchema = false
     @Published var selectedID = "" { didSet { if selectedID != oldValue { clearSelection() } } }
     // Typing narrows the grid. Selecting another connection can stop a run.
     @Published var search = ""
@@ -139,10 +144,41 @@ final class DataModel: ObservableObject {
         if let server = schemas[c.connectionID]?.server { fields.append(server) }
         for source in c.sources {
             fields.append(source.path)
-            if source.key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_.-]*/) != nil { fields.append(source.key) }
+            if Self.isSourceKey(source.key) { fields.append(source.key) }
         }
         let metadata = fields.joined(separator: " ")
         return words.allSatisfy { metadata.localizedStandardContains(String($0)) }
+    }
+
+    static func isSourceKey(_ key: String) -> Bool {
+        key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_.-]*/) != nil
+    }
+
+    // A cached schema outlives the session that returned it.
+    private func resetConnections() {
+        if readingSchema { stop() }
+        openedConnection = nil
+        unavailable.removeAll()
+    }
+
+    func connectionState(_ id: String) -> DataConnectionState {
+        if failures[id] != nil { return unavailable.contains(id) ? .unavailable : .failed }
+        guard schemas[id] != nil else { return .untried }
+        return browsing && id == selectedID && openedConnection == id ? .open : .cached
+    }
+
+    func switchConnection(_ connection: BNDataConnection) {
+        let id = connection.connectionID
+        if connectionState(id) == .unavailable {
+            home()
+            // Keep each filter that still lets the failed source appear in the inspector.
+            if tag != .unspecified && tag != connection.tag { tag = .unspecified }
+            if !kind.isEmpty && kindName(connection) != kind { kind = "" }
+            if !matches(connection, tag: tag) { search = "" }
+            select(id)
+        } else if id != selectedID || connectionState(id) != .open {
+            open(id)
+        }
     }
 
     var emptyConnectionsMessage: String {
@@ -198,6 +234,8 @@ final class DataModel: ObservableObject {
 
     private func enter(_ id: String, schema: BNDataSchema) {
         error = nil
+        openedConnection = id
+        unavailable.remove(id)
         failures[id] = nil
         schemas[id] = schema
         if browsing, selectedID != id { clearConsole() }
@@ -261,6 +299,7 @@ final class DataModel: ObservableObject {
 
     private func resetStructureTarget() {
         structureCode.cancel()
+        pickerID = UUID()
         readingStructure = nil
         structureID = UUID()
         if structureTarget != nil { structureTarget = nil }
@@ -538,6 +577,7 @@ final class DataModel: ObservableObject {
     /// The host cancels by run ID. A reply can still arrive after Stop, including after another run has started.
     func stop() {
         ticket += 1
+        readingSchema = false
         readingStructure = nil
         consoleRun = nil
         stoppedQuery = nil
@@ -577,6 +617,7 @@ final class DataModel: ObservableObject {
                      receive: @escaping @MainActor (DataModel, BNCommandResult.OneOf_Result) throws -> Void) {
         stop()
         if case .listDataConnections = body { discovering = true }
+        if case .readDataSchema = body { readingSchema = true }
         if case .runDataQuery = body, page == .rows { counting = true }
         if case .readDataCell = body { readingCell = true }
         if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending) }
@@ -599,10 +640,16 @@ final class DataModel: ObservableObject {
                 let message = page == .console && error is ConnectionError ? AppModel.text(of: error)
                     : (error as? CommandError)?.message ?? error.localizedDescription
                 self.error = message
-                if case .readDataSchema(let read) = body { failures[read.connectionID] = message }
+                if case .readDataSchema(let read) = body {
+                    let code = (error as? CommandError)?.code
+                    if code == .toolFailed || code == .notFound { unavailable.insert(read.connectionID) }
+                    else { unavailable.remove(read.connectionID) }
+                    failures[read.connectionID] = message
+                }
             }
             guard let self, ticket == current else { return }
             pending = nil
+            readingSchema = false
             readingStructure = nil
             requestedSort = nil
             counting = false

@@ -148,30 +148,20 @@ private struct DataSidebar: View {
     var body: some View {
         VStack(spacing: 8) {
             if let current = model.selected {
-                Menu {
-                    Button("All connections") { close(); model.home() }
-                    Button("Refresh the schema") { close(); model.refresh() }
-                        .disabled(model.busy)
-                    Divider()
-                    ForEach(model.connections, id: \.connectionID) { c in
-                        Button("\(c.name) (\(DataTagMark.name(c.tag)))") {
-                            close()
-                            if c.connectionID != current.connectionID { model.open(c.connectionID) }
-                        }
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: current.name).font(DataLook.ui(13.5, .medium))
+                        DataTagMark(tag: current.tag).fixedSize()
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(DataLook.mute)
                     }
-                } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 8) {
-                            Text(verbatim: current.name).font(DataLook.ui(13.5, .medium))
-                            DataTagMark(tag: current.tag).fixedSize()
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(DataLook.mute)
-                        }
-                        DataSourceLabel(connection: current)
-                    }
-                    .lineLimit(1).padding(.horizontal, 10).frame(height: 56)
+                    DataSourceLabel(connection: current)
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("Switch connection")
+                .lineLimit(1).padding(.horizontal, 10).frame(height: 56)
+                .accessibilityHidden(true)
+                .overlay {
+                    DataConnectionPicker(model: model, close: close).id(model.pickerID)
+                }
             }
             DataSearchField(prompt: "Filter by name…", text: $search)
             ScrollView {
