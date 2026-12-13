@@ -15,7 +15,7 @@ enum DataStructureSection: String, CaseIterable {
         case .triggers: table.triggers.count
         case .policies: table.policies.count
         case .size: table.hasSize_p ? 1 : 0
-        case .definition: table.definition.isEmpty ? 0 : 1
+        case .definition: table.definition.contains { !$0.isWhitespace } ? 1 : 0
         }
     }
 
@@ -26,10 +26,11 @@ enum DataStructureSection: String, CaseIterable {
 
 struct DataStructureView: View {
     @ObservedObject var model: DataModel
+    var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
 
     var body: some View {
         if let table = model.structure {
-            DataStructureDocument(model: model, table: table)
+            DataStructureDocument(model: model, table: table, writeDefinition: writeDefinition)
                 .id([model.selectedID, model.namespace, table.object.name])
         }
     }
@@ -54,6 +55,7 @@ struct DataStructureView: View {
 private struct DataStructureDocument: View {
     let model: DataModel
     let table: BNDataStructure
+    let writeDefinition: @MainActor (String) -> Bool
     @State private var current: DataStructureSection?
 
     var body: some View {
@@ -62,13 +64,14 @@ private struct DataStructureDocument: View {
             let padding: CGFloat = wide ? 40 : 20
             let gap: CGFloat = wide ? 48 : 16
             let outline: CGFloat = wide ? 148 : 122
-            let width = min(820, max(500, box.size.width - 2 * padding - outline - gap))
+            let available = max(0, box.size.width - 2 * padding - outline - gap)
+            let width = min(820, max(500, available))
             let parts = DataStructureSection.visible(in: table)
             ScrollViewReader { reader in
                 HStack(alignment: .top, spacing: gap) {
                     ScrollView([.horizontal, .vertical]) {
                         VStack(alignment: .leading, spacing: 40) {
-                            header
+                            header(definitionWidth: min(width, available))
                             VStack(alignment: .leading, spacing: 40) {
                                 ForEach(parts, id: \.self) { part in
                                     VStack(alignment: .leading, spacing: 14) {
@@ -78,7 +81,7 @@ private struct DataStructureDocument: View {
                                                 Text("\(part.count(table))").foregroundStyle(DataLook.mute)
                                             }
                                         }
-                                        content(part, width: width)
+                                        content(part, width: part == .definition ? min(width, available) : width)
                                     }
                                     .id(part)
                                 }
@@ -135,7 +138,7 @@ private struct DataStructureDocument: View {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory)
     }
 
-    private var header: some View {
+    private func header(definitionWidth: CGFloat) -> some View {
         let object = table.object
         return VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "\(kind) in \(model.namespace)").foregroundStyle(DataLook.mute)
@@ -143,6 +146,16 @@ private struct DataStructureDocument: View {
             if !object.comment.isEmpty {
                 Text(verbatim: object.comment).font(DataLook.ui(14)).foregroundStyle(DataLook.soft)
                     .textSelection(.enabled)
+            }
+            if let storage = DataDefinition.storage(for: object.kind) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(storage).foregroundStyle(DataLook.soft)
+                    if DataStructureSection.definition.count(table) == 0 {
+                        Text("No definition was returned for this view.").foregroundStyle(DataLook.mute)
+                    }
+                }
+                .frame(width: definitionWidth, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 24) {
                 if object.hasEstimate_p { Text("About \(object.rowEstimate.formatted()) rows") }
@@ -202,8 +215,16 @@ private struct DataStructureDocument: View {
         case .size:
             size
         case .definition:
-            sql(table.definition).padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
+            if table.object.kind == .view || table.object.kind == .materializedView {
+                if let source = model.selected, model.object == table.object {
+                    DataDefinition(model: model, table: table, source: source, revision: model.gridID, write: writeDefinition)
+                        .id(model.gridID)
+                        .frame(width: width, alignment: .leading)
+                }
+            } else {
+                sql(table.definition).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
+            }
         }
     }
 
