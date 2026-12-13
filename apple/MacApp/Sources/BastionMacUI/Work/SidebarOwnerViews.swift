@@ -10,6 +10,8 @@ final class SidebarOwnerHeading: SidebarButton {
     private let label: NSTextField
     private let countField: NSTextField
     private let more = NSImageView()
+    private let create = ShellButton(frame: .zero)
+    var newWorkspaceMenu: (() -> NSMenu?)?
     private let picker: Bool
     let groupID: String
     let count: Int?
@@ -31,6 +33,17 @@ final class SidebarOwnerHeading: SidebarButton {
             setAccessibilityLabel("\(name), \(count)")
             more.isHidden = id.isEmpty
             isEnabled = !id.isEmpty
+            if !id.isEmpty {
+                create.identifier = NSUserInterfaceItemIdentifier("sidebar.group.create." + id)
+                create.toolTip = "New workspace in " + name
+                create.setAccessibilityLabel(create.toolTip)
+                create.setSymbol("plus", size: M.headingSize, color: SidebarColors.soft)
+                create.onClick = { [weak self] in
+                    guard let self, let menu = newWorkspaceMenu?() else { return }
+                    menu.popUp(positioning: nil, at: NSPoint(x: create.frame.minX, y: bounds.height), in: self)
+                }
+                addSubview(create)
+            }
         }
         onClick = { [weak self] in
             guard let self, let menu = self.contextMenu?() else { return }
@@ -41,6 +54,14 @@ final class SidebarOwnerHeading: SidebarButton {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("SidebarOwnerHeading is made in code") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        if !create.isHidden, create.superview != nil, create.frame.contains(convert(point, from: superview)) {
+            return create
+        }
+        return hit
+    }
 
     func showGrouping(byOwner: Bool, busy: Bool) {
         let detail = busy ? "Saving…" : byOwner ? "My groups" : "Status"
@@ -65,6 +86,9 @@ final class SidebarOwnerHeading: SidebarButton {
         label.textColor = picker ? SidebarColors.faint : SidebarColors.mute
         countField.textColor = picker ? SidebarColors.soft : SidebarColors.faint
         more.contentTintColor = SidebarColors.mute
+        create.isHidden = !isHovered
+        create.contentTintColor = SidebarColors.soft
+        needsLayout = true
     }
 
     override func layout() {
@@ -79,7 +103,10 @@ final class SidebarOwnerHeading: SidebarButton {
         let start = iconView.image == nil ? left : iconView.frame.maxX + M.headingGap
         let labelSize = fittedSize(label)
         let countSize = fittedSize(countField)
-        let last = (more.isHidden ? right : more.frame.minX - M.headingGap) - countSize.width
+        let actions = more.frame.minX - M.headingGap
+        place(create, actions - M.iconBox, M.iconBox, bounds.height)
+        let end = more.isHidden ? right : create.isHidden ? actions : create.frame.minX - M.headingGap
+        let last = end - countSize.width
         place(label, start, min(labelSize.width, last - M.headingGap - start), labelSize.height)
         place(countField, picker ? last : label.frame.maxX + M.headingGap, countSize.width, countSize.height)
     }

@@ -57,6 +57,7 @@ final class SidebarView: FlippedView {
         didSet {
             guard hostID != oldValue else { return }
             projectID = nil
+            createdWorkspaceID = nil
             progress = [:]
             ownerForm = nil
             ownerError = nil
@@ -138,10 +139,17 @@ final class SidebarView: FlippedView {
             invalidate()
         }
     }
+    /// The command's reply and the host snapshot can arrive in either order.
+    var createdWorkspaceID: String? {
+        didSet { needsLayout = true }
+    }
     var selectedWorkspaceID: String? {
         didSet {
             guard selectedWorkspaceID != oldValue else { return }
-            if let selectedWorkspaceID { reveal(selectedWorkspaceID) }
+            if selectedWorkspaceID != createdWorkspaceID {
+                createdWorkspaceID = nil
+                if let selectedWorkspaceID { reveal(selectedWorkspaceID) }
+            }
             invalidate()
         }
     }
@@ -407,22 +415,46 @@ final class SidebarView: FlippedView {
 
     // MARK: New workspace
 
-    private var newWorkspaceProjects: [ProjectSection] {
+    var newWorkspaceProjects: [ProjectSection] {
         if let project { return project.isGit ? [project] : [] }
         return organization?.projects.filter(\.isGit) ?? []
     }
 
     /// The menu of New workspace: the git projects of `organization`, each with its icon, then "Add a project…".
     /// A pick sends what the old list's "+" and "Add a project" send.
-    func newWorkspaceMenu() -> NSMenu {
+    func newWorkspaceMenu(in group: BNWorkspaceGroup? = nil) -> NSMenu {
         let menu = NSMenu()
+        if let group {
+            menu.autoenablesItems = false
+            menu.title = "New workspace in " + group.name
+            menu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").isEnabled = false
+        }
         for project in newWorkspaceProjects {
-            let item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = ProjectChoice(hostID: hostID, projectID: project.id)
+            let item: NSMenuItem
+            if let group {
+                item = DockMenuAction.item(project.name) { [weak self, projectID, owner, id = project.id] in
+                    guard let self, byOwner, self.projectID == projectID, owner.groups.contains(group),
+                          newWorkspaceProjects.contains(where: { $0.id == id }) else { return }
+                    sendGroup(.createWorkspace(.with {
+                        $0.projectID = id
+                        $0.groupID = group.groupID
+                    }), in: owner)
+                }
+                item.isEnabled = !ownerBusy && owner.groups.contains(group)
+            } else {
+                item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = ProjectChoice(hostID: hostID, projectID: project.id)
+            }
             item.image = ProjectIcon.of(projectID: project.id).image()
             item.identifier = NSUserInterfaceItemIdentifier(SidebarID.newWorkspaceItem(project.id))
             menu.addItem(item)
+        }
+        if group != nil {
+            if newWorkspaceProjects.isEmpty {
+                menu.addItem(withTitle: "No repositories", action: nil, keyEquivalent: "").isEnabled = false
+            }
+            return menu
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         let add = NSMenuItem(title: "Add a project…", action: #selector(addProject(_:)), keyEquivalent: "")
@@ -646,6 +678,10 @@ final class SidebarView: FlippedView {
         }
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(y + M.listBottom, scroll.contentSize.height))
         content.layoutSubtreeIfNeeded()
+        if let id = createdWorkspaceID, id == selectedWorkspaceID, let row = block("r:" + id) {
+            createdWorkspaceID = nil
+            row.scrollToVisible(row.bounds)
+        }
         renamer.place(in: self)
     }
 

@@ -607,11 +607,22 @@ public final class WorkController: ObservableObject {
 
     /// Makes a workspace in a project and selects it, as the "+" of the project does. The failure says why, with the
     /// name of the host: "Home Mac did not make a workspace: …".
-    private func makeWorkspace(projectID: String, onHost hostID: String) async -> Result<String, CommandFailure> {
+    private func makeWorkspace(projectID: String, onHost hostID: String, groupID: String = "") async -> Result<String, CommandFailure> {
         var create = BNCreateWorkspace()
         create.projectID = projectID
+        create.groupID = groupID
+        let selection = selectedWorkspaceID
+        let filter = panel?.sidebar.projectID
         switch await run(.createWorkspace(create), onHost: hostID) {
         case .success(.workspace(let workspace)):
+            if !groupID.isEmpty {
+                guard !workspace.workspaceID.isEmpty, workspace.groupID == groupID, workspace.projectID == projectID else {
+                    return .failure(CommandFailure(message: "\(name(of: hostID)) did not confirm the requested workspace and group. Check the list before trying again."))
+                }
+                guard currentHostID == hostID, selectedWorkspaceID == selection, groupByOwner,
+                      panel?.sidebar.projectID == filter else { return .success(workspace.workspaceID) }
+                panel?.sidebar.createdWorkspaceID = workspace.workspaceID
+            }
             replaceChief()
             selectedWorkspaceID = workspace.workspaceID
             pickedHostID = hostID
@@ -1529,6 +1540,19 @@ public final class WorkController: ObservableObject {
             guard self.currentHostID == id, let work = self.work(of: id),
                   source.permits(command, now: SidebarOwnerGroups(hostID: id, work: work)) else {
                 failed("Groups changed. Open the menu again.")
+                return
+            }
+            if case .createWorkspace(let create) = command {
+                guard self.groupByOwner, self.panel?.sidebar.newWorkspaceProjects.contains(where: { $0.id == create.projectID }) == true,
+                      Self.withoutChief(work).projects.contains(where: { $0.projectID == create.projectID && $0.kind == .git }) else {
+                    failed("The project changed. Open the menu again.")
+                    return
+                }
+                if case .failure(let failure) = await self.makeWorkspace(
+                    projectID: create.projectID, onHost: id, groupID: create.groupID
+                ) {
+                    failed(failure.message)
+                }
                 return
             }
             switch await self.run(command, onHost: id) {

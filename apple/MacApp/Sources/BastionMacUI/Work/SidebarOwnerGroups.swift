@@ -26,6 +26,9 @@ struct SidebarOwnerGroups: Equatable {
     /// An upsert of a vanished group would recreate it. A reorder must still describe the entire host.
     func permits(_ command: BNCommand.OneOf_Body, now: Self) -> Bool {
         guard hostID != nil, hostID == now.hostID, groups == now.groups else { return false }
+        if case .createWorkspace(let create) = command {
+            return !create.groupID.isEmpty && groups.contains { $0.groupID == create.groupID }
+        }
         if case .setWorkspaceGroup(let move) = command {
             guard let before = members[move.workspaceID], before == now.members[move.workspaceID] else { return false }
             return move.groupID.isEmpty || groups.contains { $0.groupID == move.groupID }
@@ -79,6 +82,10 @@ extension SidebarView {
             name: group?.name ?? "No group", count: count, icon: group?.sidebarImage, id: key)
         if let group {
             heading.contextMenu = { [weak self, owner] in self?.ownerMenu(group, in: owner) }
+            heading.newWorkspaceMenu = { [weak self, owner] in
+                guard let self, byOwner, !ownerBusy, owner.hostID == hostID, owner.groups == self.owner.groups else { return nil }
+                return self.newWorkspaceMenu(in: group)
+            }
         }
         return heading
     }
@@ -114,6 +121,9 @@ extension SidebarView {
         guard let index = source.groups.firstIndex(of: group), owner.hostID == source.hostID else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
+        let create = menu.addItem(withTitle: "New workspace here", action: nil, keyEquivalent: "")
+        create.submenu = newWorkspaceMenu(in: group)
+        create.isEnabled = !ownerBusy && byOwner && owner.groups == source.groups
         menu.addItem(DockMenuAction.item("Rename…") { [weak self] in self?.edit(group, in: source) })
 
         func choices(_ title: String, key: WritableKeyPath<BNWorkspaceGroup, String>, values: [(String, String)]) {
@@ -194,7 +204,7 @@ extension SidebarView {
         sendGroup(.upsertWorkspaceGroup(.with { $0.group = group }), in: source)
     }
 
-    private func sendGroup(_ command: BNCommand.OneOf_Body, in source: SidebarOwnerGroups) {
+    func sendGroup(_ command: BNCommand.OneOf_Body, in source: SidebarOwnerGroups) {
         guard source.hostID == hostID, !ownerBusy else { return }
         ownerForm = nil
         guard source.permits(command, now: owner) else {
