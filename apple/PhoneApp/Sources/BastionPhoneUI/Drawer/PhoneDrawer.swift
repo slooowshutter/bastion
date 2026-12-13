@@ -180,6 +180,8 @@ struct PhoneDrawer: View {
     @State private var closed: Set<String> = []
     @State private var myGroups = false
     @State private var mover = PhoneDrawerGroupMover()
+    @State private var swiped: PhoneDrawerSwipeTarget?
+    @Environment(\.phoneDrawerVisible) private var visible
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -264,6 +266,9 @@ struct PhoneDrawer: View {
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("drawer")
+        .onChange(of: visible) { if !visible { swiped = nil } }
+        .onChange(of: query) { swiped = nil }
+        .onChange(of: myGroups) { swiped = nil }
         .onChange(of: values.ideasHostVersion) { _, _ in query = "" }
         .onChange(of: values.groupHosts) { _, hosts in mover.follow(hosts) }
         .alert("Couldn’t move workspace", isPresented: Binding(
@@ -468,35 +473,12 @@ struct PhoneDrawer: View {
             .padding(.vertical, D.workspaceVertical)
             .background(RoundedRectangle(cornerRadius: D.rowRadius, style: .continuous).fill(here ? C.hover : .clear))
             .contextMenu {
-                if let source, let menu = row.menu {
-                    menu.buttons(for: row, pinned: pinned) { actions.workspaceAction($0, row, source) }
-                        .disabled(source.connectionID == nil)
-                }
-                if let source, !source.groups.isEmpty, let send = actions.moveGroup {
-                    Menu("Move to group", systemImage: "folder") {
-                        let selection = Binding(get: { source.selection(row) }, set: { id in
-                            if let move = PhoneDrawerGroupMove(row, on: source, to: id) {
-                                mover.start(move, using: send)
-                            }
-                        })
-                        Picker("Group", selection: selection) {
-                            ForEach(source.groups, id: \.groupID) { group in
-                                Text(verbatim: group.name).tag(group.groupID)
-                            }
-                            Text("No group").tag("")
-                        }
-                        .pickerStyle(.inline)
-                    }
-                    .disabled(mover.pending != nil)
-                }
-                if let source, row.archive != nil {
-                    Button { actions.workspaceAction(.archive, row, source) } label: {
-                        Label("Archive…", systemImage: "archivebox")
-                    }
-                    .disabled(source.connectionID == nil)
-                }
+                workspaceMenu(row, pinned: pinned, source: source)
             } preview: {
                 PhoneWorkspacePreview(row: row, machine: source?.machine ?? row.workspace.machine.name)
+            }
+            .workspaceSwipes(row, source: source, pinned: pinned, open: $swiped, perform: actions.workspaceAction) {
+                workspaceMenu(row, pinned: pinned, source: source)
             }
             if expanded {
                 chats(of: row)
@@ -504,6 +486,44 @@ struct PhoneDrawer: View {
             }
         }
         .padding(.horizontal, D.rowInset)
+    }
+
+    @ViewBuilder
+    private func workspaceMenu(_ row: PhoneDrawerRow, pinned: Bool, source: PhoneDrawerGroups?) -> some View {
+        if let source, let menu = row.menu {
+            menu.buttons(for: row, pinned: pinned) {
+                swiped = nil
+                actions.workspaceAction($0, row, source)
+            }
+            .disabled(source.connectionID == nil)
+        }
+        if let source, !source.groups.isEmpty, let send = actions.moveGroup {
+            Menu("Move to group", systemImage: "folder") {
+                let selection = Binding(get: { source.selection(row) }, set: { id in
+                    swiped = nil
+                    if let move = PhoneDrawerGroupMove(row, on: source, to: id) {
+                        mover.start(move, using: send)
+                    }
+                })
+                Picker("Group", selection: selection) {
+                    ForEach(source.groups, id: \.groupID) { group in
+                        Text(verbatim: group.name).tag(group.groupID)
+                    }
+                    Text("No group").tag("")
+                }
+                .pickerStyle(.inline)
+            }
+            .disabled(mover.pending != nil)
+        }
+        if let source, row.archive != nil {
+            Button {
+                swiped = nil
+                actions.workspaceAction(.archive, row, source)
+            } label: {
+                Label("Archive…", systemImage: "archivebox")
+            }
+            .disabled(source.connectionID == nil)
+        }
     }
 
     private func chats(of row: PhoneDrawerRow) -> some View {
@@ -799,10 +819,13 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
 
     @Environment(\.colorScheme) private var scheme
     @GestureState private var dragging: CGFloat?
+    @State private var swipeFrames: [CGRect] = []
     /// A screen the place's stack does not count is pushed (`phoneDrawerHold`).
     @State private var held = false
 
-    private var drags: Bool { open || (dragOpens && !held) }
+    private func drags(from start: CGPoint) -> Bool {
+        open ? !swipeFrames.contains(where: { $0.contains(start) }) : dragOpens && !held
+    }
 
     private var shift: CGFloat {
         let base = open ? D.width : 0
@@ -814,6 +837,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
         ZStack(alignment: .leading) {
             drawer
                 .frame(width: D.width)
+                .environment(\.phoneDrawerVisible, open)
                 .offset(x: -D.lag * (1 - progress))
                 .accessibilityHidden(!open)
             screen
@@ -837,19 +861,21 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(C.drawer.ignoresSafeArea())
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: open)
+        .coordinateSpace(name: PhoneDrawerSwipeFrames.space)
+        .onPreferenceChange(PhoneDrawerSwipeFrames.self) { swipeFrames = $0 }
         .simultaneousGesture(drag)
     }
 
     private var drag: some Gesture {
-        DragGesture(minimumDistance: D.dragStart)
+        DragGesture(minimumDistance: D.dragStart, coordinateSpace: .named(PhoneDrawerSwipeFrames.space))
             .updating($dragging) { value, state, _ in
-                guard drags else { return }
+                guard drags(from: value.startLocation) else { return }
                 // A drag that goes more up and down than across is the list's scroll.
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 state = value.translation.width
             }
             .onEnded { value in
-                guard drags, abs(value.translation.width) > abs(value.translation.height) else { return }
+                guard drags(from: value.startLocation), abs(value.translation.width) > abs(value.translation.height) else { return }
                 let landing = (open ? D.width : 0) + value.translation.width + (value.predictedEndTranslation.width - value.translation.width) * D.flick
                 open = landing > D.width / 2
             }

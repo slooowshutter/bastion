@@ -198,7 +198,7 @@ struct XSwipeRow<Content: View>: View {
 
 /// A sideways drag on a row, and only that: a drag up or down scrolls the
 /// list. `changed` gets the move so far; `ended` the move and its speed.
-private struct XSwipeGesture: ViewModifier {
+struct XSwipeGesture: ViewModifier {
     var changed: @MainActor (CGFloat) -> Void
     var ended: @MainActor (_ translation: CGFloat, _ velocity: CGFloat) -> Void
     var cancelled: @MainActor () -> Void
