@@ -179,10 +179,19 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         close()
     }
 
-    /// ⌘P opens the bar on the files, ⇧⌘P on the commands, ⌃G on a line and ⇧⌘O on a symbol. False for any other key.
+    /// ⌘P opens the bar on the files, ⇧⌘P or F1 on the commands, ⌃G on a line and ⇧⌘O on a symbol.
     func keyEquivalent(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, owner?.root.hasSheet == false, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.specialKey == .f1 {
+            // A terminal needs its function keys. F1 belongs to this dock only,
+            // even if another window asks the app to look for an equivalent.
+            guard flags.isEmpty, let window = owner?.window, window === event.window,
+                window.attachedSheet == nil, !Self.terminalHasKeyboard(window)
+            else { return false }
+            open(">")
+            return true
+        }
         let text: String
         switch (key, flags) {
         case ("p", .command): text = ""

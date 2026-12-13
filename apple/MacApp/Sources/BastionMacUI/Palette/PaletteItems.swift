@@ -231,9 +231,13 @@ extension PaletteController {
         var all: [(item: PaletteItem, score: Double, order: Int)] = []
         let commands = commands()
         for command in commands {
-            guard let match = PaletteMatch.fuzzy(query, command.title) else { continue }
+            // Keep the native Usage command and its rank for existing queries.
+            // The palette spells out whose usage the command shows.
+            let label = command.id == "usage.open" ? "\(command.title) of each account" : command.title
+            let match = PaletteMatch.fuzzy(query, command.title) ?? (label == command.title ? nil : PaletteMatch.fuzzy(query, label))
+            guard let match else { continue }
             let item = PaletteItem(
-                key: command.id, label: command.title, hits: match.hits, keys: command.keys,
+                key: command.id, label: label, hits: match.hits, keys: command.keys,
                 run: { [weak self] in
                     guard let self else { return }
                     self.remember(command.id)
@@ -329,6 +333,10 @@ extension PaletteController {
         list.append(
             PaletteCommand(id: "prefs.open", title: "Preferences: Open settings", keys: ["⌘", ","]) { [style] in
                 SettingsWindowController.show(style: style)
+            })
+        list.append(
+            PaletteCommand(id: "prefs.keys", title: "Preferences: Keyboard shortcuts") { [weak self] in
+                self?.openInSettings(.shortcuts)
             })
         if let plus, plus.agents() != nil {
             list.append(PaletteCommand(id: "chat.new", title: "Chat: New chat", keys: ["⌘", "N"]) { plus.newChat(nil) })
@@ -564,10 +572,10 @@ extension PaletteController {
 
     /// Card A956. Opens the Settings window at the row's page, and closes the bar. Card A960: the page brings the
     /// row into view and washes it, as the web's palette does.
-    func openInSettings(_ page: SettingsPageID, row: String) {
+    func openInSettings(_ page: SettingsPageID, row: String? = nil) {
         close()
         if let openSettingsPage {
-            openSettingsPage(page, row)
+            openSettingsPage(page, row ?? "")
         } else {
             SettingsWindowController.open(page: page, row: row, style: style)
         }

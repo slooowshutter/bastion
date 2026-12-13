@@ -12,15 +12,23 @@ import SwiftUI
 extension SettingsPage {
     static let shortcuts = SettingsPage(
         id: .shortcuts, label: "Keyboard shortcuts", glyph: .keyboard, category: "Preferences",
-        rows: { model in Shortcut.all(in: model.appMenu(), chat: model.chatSettings).map(\.row) },
+        rows: { model in model.shortcuts.map(\.row) },
         view: { model in AnyView(ShortcutsPageView(model: model)) },
         results: { model, found in
             let ids = Set(found.map(\.id))
-            return AnyView(ShortcutList(model: model, shortcuts: Shortcut.all(in: model.appMenu(), chat: model.chatSettings).filter { ids.contains($0.row.id) }))
+            return AnyView(ShortcutList(model: model, shortcuts: model.shortcuts.filter { ids.contains($0.row.id) }))
         })
 }
 
 extension SettingsModel {
+    /// The dock and editor also handle keys and gestures outside the main menu.
+    var shortcuts: [Shortcut] {
+        Shortcut.all(in: appMenu(), chat: chatSettings) + [
+            Shortcut(title: "Open the command picker", keys: ["F1"]),
+            Shortcut(title: "Open a definition", keys: ["⌘", "Click"]),
+        ]
+    }
+
     /// Card A944. The values of this window's Chat page, whose "Send with" the keys of a message follow: the app's
     /// (`ChatSettings.shared`), or the store a test gives that page.
     var chatSettings: ChatSettings {
@@ -36,7 +44,7 @@ struct Shortcut: Hashable, Sendable {
     var menuTitle: String?
 
     var row: SettingsPage.Row {
-        SettingsPage.Row(id: "shortcuts.\(title)", label: title, keywords: menuTitle ?? "")
+        SettingsPage.Row(id: "shortcuts.\(title)", label: title, keywords: ([menuTitle ?? ""] + keys).joined(separator: " "))
     }
 
     /// What the page lists, in its order: an item of the menus by its title there, in the page's words (the
@@ -56,6 +64,8 @@ struct Shortcut: Hashable, Sendable {
             .menu("Go to Line…", as: "Go to line"),
             .menu("Go to Symbol in File…", as: "Go to symbol in file"),
             .menu("Workspaces", as: "Show or hide the workspaces"),
+            .menu("Go Back", as: "Go Back"),
+            .menu("Toggle Terminal", as: "Show the terminal or return to chat"),
             .menu("New Chat", as: "New chat"),
             .menu("Next Unread", as: "Next unread chat"),
             .menu("New Terminal", as: "New terminal"),
@@ -154,7 +164,7 @@ private struct ShortcutsPageView: View {
 
     var body: some View {
         SettingsPane(model: model, title: SettingsPage.shortcuts.label) {
-            ShortcutList(model: model, shortcuts: Shortcut.all(in: model.appMenu(), chat: model.chatSettings))
+            ShortcutList(model: model, shortcuts: model.shortcuts)
         }
     }
 }
