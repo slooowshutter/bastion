@@ -2686,6 +2686,7 @@ extension PhoneRoot {
         answers: [PhoneApprovalKey: PhoneApprovalAnswer], failed: Set<PhoneApprovalKey>, thread: Bool = false
     ) -> [PhoneChatEntry] {
         let owners = ownerTexts(of: rows, in: state)
+        let replies = PhoneReplyText.byFooter(rows, state: state, chatID: chatID)
         var blocks: [PhoneChatEntry] = []
         // One item gives the rows `<item>#<k>`, one after the other: its
         // blocks are drawn together, so that its list items make one list.
@@ -2758,7 +2759,7 @@ extension PhoneRoot {
                         answering: answers[key], answerFailed: failed.contains(key)))))
             case .turnEnd(let end):
                 let parts = [end.model, end.time, end.duration, end.status ?? ""].filter { !$0.isEmpty }
-                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts)))
+                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: replies[end.id]))
             case .notice(let notice):
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):

@@ -783,7 +783,7 @@ private struct ChatList: View {
                     BlockRow(
                         id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: waiting,
                         answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
-                        attachmentNames: live?.values.attachmentNames[entry.id] ?? []
+                        attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply
                     )
                     .equatable()
                 }
@@ -887,10 +887,11 @@ private struct BlockRow: View, Equatable {
     var live: Bool
     var openSteps: Set<String> = []
     var attachmentNames: [String]
+    var reply: String?
 
     nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
         left.id == right.id && left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
-            && left.openSteps == right.openSteps && left.attachmentNames == right.attachmentNames
+            && left.openSteps == right.openSteps && left.attachmentNames == right.attachmentNames && left.reply == right.reply
     }
 
     var body: some View {
@@ -922,7 +923,16 @@ private struct BlockRow: View, Equatable {
             PhoneStepsView(
                 title: title, status: status, steps: steps, open: openSteps.contains(id), shown: openSteps)
         case .turnEnd(let parts):
-            TurnEnd(parts: parts)
+            if let reply {
+                HStack(spacing: K.endGap) {
+                    PhoneReplyCopy(reply: reply, write: PhoneStepDetailScreen.copy)
+                        .id(chatID)
+                        .accessibilityIdentifier("reply.copy." + id)
+                    TurnEnd(parts: parts)
+                }
+            } else {
+                TurnEnd(parts: parts)
+            }
         case .owner(let time, let text):
             OwnerMessage(time: time, text: text, attachmentNames: attachmentNames)
         case .authored(let prompt):
