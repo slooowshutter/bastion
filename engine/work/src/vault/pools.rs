@@ -227,7 +227,8 @@ impl Pool {
                 }
                 self.order = new.key_ids;
             }
-            Action::RemoveCustom(_) => return Err(EngineError::invalid("Confirm removal from the Vault.")),
+            Action::RemoveCustom(_) | Action::RemoveOriginal(_) => return Err(EngineError::invalid("Confirm removal from the Vault.")),
+            Action::ConfigureElevenlabs(_) => return Err(EngineError::invalid("Set up ElevenLabs from the local Vault.")),
             Action::RemoveId(id) => self.remove_backup(&id)?,
             Action::RemoveInactiveId(_) => return Err(EngineError::invalid("This provider is active. Refresh the Vault.")),
             Action::Save(save) => {
@@ -412,7 +413,66 @@ fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb
     answer(paths, &vault)
 }
 
+fn configure(paths: &Paths, setup: pb::ConfigureElevenLabs) -> Result<pb::Vault, EngineError> {
+    let settings = setup
+        .settings
+        .ok_or_else(|| EngineError::invalid("Enter an ElevenLabs API key and agent ID."))?;
+    let value = settings.api_key.trim();
+    if value.len() > VAULT_VALUE_MAX_BYTES {
+        return Err(EngineError::invalid(TOO_LONG));
+    }
+    let guard = lock();
+    let changed = || EngineError::new(ErrorCode::FailedPrecondition, "The ElevenLabs keys changed. Refresh the Vault.");
+    let vault = parsed(paths)?.ok_or_else(changed)?;
+    let mut pools = vault.pools.iter().filter(|pool| pool.provider_id == ELEVENLABS);
+    let actual = if let Some(pool) = pools.next() {
+        let masked = pool.listed(ELEVENLABS_NAME, None);
+        let ids: HashSet<_> = pool.order.iter().map(String::as_str).collect();
+        if pools.next().is_some()
+            || !pool.endpoint.is_empty()
+            || masked.keys.len() != pool.backups.len()
+            || ids.len() != pool.order.len()
+            || ids.len() != pool.backups.len() + 1
+            || !ids.contains(PRIMARY)
+            || pool
+                .backups
+                .iter()
+                .any(|key| !ids.contains(key.key_id.as_str()) || !voice::is_token(key.value.expose()))
+        {
+            return Err(changed());
+        }
+        (!masked.keys.is_empty()).then_some(masked)
+    } else {
+        None
+    };
+    if actual != setup.inactive {
+        return Err(changed());
+    }
+    check_primary(&vault, ELEVENLABS, "", value)?;
+    voice::configure_from_vault(&guard, paths, &settings)?;
+    answer(paths, &vault)
+}
+
 impl Engine {
+    /// ChangeVaultPool already requires a current Mac approver. Setup also needs the local socket.
+    pub(crate) async fn configure_elevenlabs(
+        &self,
+        update: pb::ChangeVaultPool,
+        caller: &bastion_term::registry::Caller,
+    ) -> Result<pb::Vault, EngineError> {
+        if !caller.local || caller.device_id == bastion_net::devices::CLI_DEVICE_ID {
+            return Err(EngineError::new(ErrorCode::FailedPrecondition, "Set up ElevenLabs on this Mac."));
+        }
+        let Some(Action::ConfigureElevenlabs(setup)) = update.action else {
+            return Err(EngineError::invalid("Choose ElevenLabs setup."));
+        };
+        if update.provider_id != ELEVENLABS || !update.endpoint.is_empty() {
+            return Err(EngineError::invalid("Choose the ElevenLabs provider."));
+        }
+        let paths = self.paths().clone();
+        blocking("configure ElevenLabs", move || configure(&paths, setup)).await
+    }
+
     pub(crate) async fn change_vault_pool(&self, update: pb::ChangeVaultPool) -> Result<pb::Vault, EngineError> {
         let save = match &update.action {
             Some(Action::Save(save))
@@ -545,6 +605,75 @@ mod e3152_tests {
     fn azure(paths: &Paths, endpoint: &str, key: &str) -> Result<(), Box<dyn std::error::Error>> {
         let settings = serde_json::json!({"azure": {"endpoint": endpoint, "key": key, "region": "test", "set_ms": 1}});
         voice::write_state_file(paths, &paths.voice_providers_file(), &serde_json::to_vec(&settings)?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn e3223_the_exact_dormant_set_is_reenabled_in_its_existing_order() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let dormant = pool(ELEVENLABS, "");
+        let backups: Vec<_> = dormant.entries(None).map(|(_, _, key)| key.value.expose().to_owned()).collect();
+        write(
+            &paths,
+            &VaultFile {
+                pools: vec![dormant],
+                ..Default::default()
+            },
+        )?;
+        let original = new_id();
+        let agent = new_id();
+        let mut setup = pb::ConfigureElevenLabs {
+            settings: Some(pb::SetVoiceKey {
+                api_key: original.clone(),
+                agent_id: agent.clone(),
+            }),
+            inactive: None,
+        };
+        assert!(configure(&paths, setup.clone()).is_err());
+        let shown = listed(&paths)?.inactive_pools.remove(0);
+        let mut stale = shown.clone();
+        stale.keys.reverse();
+        setup.inactive = Some(stale);
+        assert!(configure(&paths, setup.clone()).is_err());
+        setup.inactive = Some(shown);
+        for (key, id) in [("", agent.as_str()), (&original, ""), (&original, "bad id"), (&backups[0], &agent)] {
+            let mut bad = setup.clone();
+            bad.settings = Some(pb::SetVoiceKey {
+                api_key: key.to_owned(),
+                agent_id: id.to_owned(),
+            });
+            assert!(configure(&paths, bad).is_err());
+        }
+        assert!(!paths.voice_file().try_exists()?);
+        let saved = configure(&paths, setup.clone())?;
+        assert!(saved.inactive_pools.is_empty());
+        assert_eq!(saved.pools[0].keys[2].key_id, PRIMARY);
+        let keys = ordered_keys(&paths, ELEVENLABS, "", &original)?;
+        assert!(keys[0].expose() == backups[0] && keys[1].expose() == backups[1] && keys[2].expose() == original);
+        assert!(!format!("{saved:?}").contains(&original) && !format!("{saved:?}").contains(&agent));
+        assert!(configure(&paths, setup).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e3223_invalid_existing_files_never_authorize_an_overwrite() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let setup = pb::ConfigureElevenLabs {
+            settings: Some(pb::SetVoiceKey {
+                api_key: new_id(),
+                agent_id: new_id(),
+            }),
+            inactive: None,
+        };
+        voice::write_state_file(&paths, &paths.voice_file(), b"{")?;
+        assert!(configure(&paths, setup.clone()).is_err());
+        assert!(std::fs::read(paths.voice_file())? == b"{");
+        std::fs::remove_file(paths.voice_file())?;
+        voice::write_state_file(&paths, &paths.vault_file(), b"{")?;
+        assert!(configure(&paths, setup).is_err());
+        assert!(std::fs::read(paths.vault_file())? == b"{" && !paths.voice_file().try_exists()?);
         Ok(())
     }
 

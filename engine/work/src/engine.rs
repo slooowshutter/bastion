@@ -1391,6 +1391,12 @@ impl Engine {
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
+            Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::ConfigureElevenlabs(_))) => {
+                self.configure_elevenlabs(change, caller).await.map(Outcome::Vault)
+            }
+            Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::RemoveOriginal(_))) => {
+                self.remove_vault_original(change).await.map(Outcome::Vault)
+            }
             Body::ChangeVaultPool(change) => self.change_vault_pool(change).await.map(Outcome::Vault),
             Body::ListVault(_) => self.list_vault().await.map(Outcome::Vault),
             Body::SetVaultKey(set) => self.set_vault_key(set).await.map(Outcome::Vault),

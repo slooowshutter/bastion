@@ -23,6 +23,7 @@ struct VaultHost: Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let isReady: Bool
+    var localConnection: ObjectIdentifier?
 }
 
 /// How the page reaches the hosts: the app's connections, or a test's scripted hosts.
@@ -41,7 +42,16 @@ struct VaultSource {
         VaultSource(
             hosts: { [weak app] in
                 let facts = app?.machineFacts ?? []
-                return (facts.filter(\.isLocal) + facts.filter { !$0.isLocal }).map { VaultHost(id: $0.id, name: $0.name, isReady: $0.connection == .ready) }
+                return (facts.filter(\.isLocal) + facts.filter { !$0.isLocal }).map { fact in
+                    var host = VaultHost(id: fact.id, name: fact.name, isReady: fact.connection == .ready)
+                    // This is the Mac's Unix socket. The host checks approval afresh on the write.
+                    if let app, fact.isLocal, host.isReady, let local = app.hosts[fact.id], local.record.isLocal,
+                       app.pairing.protocolVersion(ofHost: fact.id) == Limits.protocolVersion,
+                       local.connection === app.work.connection(fact.id) {
+                        host.localConnection = ObjectIdentifier(local.connection)
+                    }
+                    return host
+                }
             },
             current: { [weak app] in app?.work.currentHostID },
             send: { [weak app] hostID, command, done in DashboardCommands.send(command, on: app?.work.connection(hostID), done: done) })
@@ -117,7 +127,7 @@ enum VaultElevenLabs {
         "Enable **Text to Speech** for a key that speaks directly or serves as an alternative. Leave unused permissions at No Access.",
         "Click **Create Key**, copy the key into the field of ElevenLabs above, and Save.",
     ]
-    static let note = "A machine's first key also needs its voice agent, made once: `deploy/voice-agent/apply.sh`, then `bastion voice key --agent <id>`."
+    static let note = "For first setup, create the agent with `deploy/voice-agent/apply.sh` and enter its ID and key in the Vault on that Mac. To replace a configured key, keep the same agent."
 }
 
 /// One row of the Vault as the page draws it.
@@ -210,6 +220,7 @@ struct VaultPageFacts: Equatable {
     var poolEnabled = false
     var poolBusy: String?
     var poolErrors: [String: String] = [:]
+    var voiceSetup: VaultVoiceSetup?
     var refreshError: String?
     /// Nil while the account is read.
     var account: VaultAccountLine?
@@ -247,6 +258,8 @@ final class VaultFeed: ObservableObject {
     static let newValue = "vault.new.value"
     static let poolName = "vault.pool.name"
     static let poolValue = "vault.pool.value"
+    static let voiceAgent = "vault.voice.agent"
+    static let voiceKey = "vault.voice.key"
     private var poolEdit: VaultPoolEdit?
     private var poolBusy: String?
     private var refreshAfterPool = false
@@ -349,7 +362,8 @@ final class VaultFeed: ObservableObject {
         let known = Set(hosts.map(\.id))
         let wanted = chosen.flatMap { known.contains($0) ? $0 : nil } ?? source.current().flatMap { known.contains($0) ? $0 : nil } ?? hosts.first?.id
         let ready = hosts.first { $0.id == wanted }?.isReady ?? false
-        if wanted != hostID {
+        let local = hosts.first { $0.id == wanted }?.localConnection
+        if wanted != hostID || local != facts.host?.localConnection {
             switchTo(wanted)
         } else if ready, !hostReady || (vault == nil && reading == nil && listError == nil) {
             listError = nil
@@ -449,6 +463,65 @@ final class VaultFeed: ObservableObject {
     /// The value of a field as Save sends it: without the spaces and line ends around it, as the host trims it.
     static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    // MARK: Local ElevenLabs setup
+
+    func typeVoice(_ text: String, agent: Bool, setup: VaultVoiceSetup) {
+        guard facts.voiceSetup == setup, facts.poolEnabled else { return }
+        type(text, row: agent ? Self.voiceAgent : Self.voiceKey, hostID: setup.hostID)
+    }
+
+    private func clearVoiceDrafts() {
+        drafts[Self.voiceAgent] = nil
+        drafts[Self.voiceKey] = nil
+    }
+
+    func cancelVoiceSetup(_ setup: VaultVoiceSetup) {
+        guard facts.voiceSetup == setup else { return }
+        clearVoiceDrafts()
+        rowErrors[VaultX.elevenLabsID] = nil
+        publish()
+    }
+
+    func canSetUpVoice(_ setup: VaultVoiceSetup) -> Bool {
+        facts.voiceSetup == setup && facts.poolEnabled && facts.poolEdit == nil
+            && !Self.trimmed(draft(Self.voiceAgent)).isEmpty && !Self.trimmed(draft(Self.voiceKey)).isEmpty
+    }
+
+    func setUpVoice(_ setup: VaultVoiceSetup) {
+        // The socket may have been replaced while this form still showed the previous visit.
+        hostsChanged()
+        guard canSetUpVoice(setup) else { return }
+        let id = VaultX.elevenLabsID
+        let agent = Self.trimmed(draft(Self.voiceAgent))
+        let key = Self.trimmed(draft(Self.voiceKey))
+        clearVoiceDrafts()
+        if let reason = Self.refusal(value: key) ?? VaultVoiceSetup.refusal(agent: agent, key: key) {
+            rowErrors[id] = reason
+            publish()
+            return
+        }
+        var action = BNConfigureElevenLabs()
+        action.settings.agentID = agent
+        action.settings.apiKey = key
+        if let inactive = setup.inactive { action.inactive = inactive }
+        let change = BNChangeVaultPool.with { $0.providerID = id; $0.configureElevenlabs = action }
+        busy[id] = "Setting up…"
+        rowErrors[id] = nil
+        poolBusy = id
+        sendForVault(.changeVaultPool(change), to: setup.hostID) { [weak self] failure in
+            self?.rowErrors[id] = failure
+        } done: { [weak self] taken in
+            guard let self else { return }
+            self.busy[id] = nil
+            self.poolBusy = nil
+            if self.refreshAfterPool || !taken {
+                self.refreshAfterPool = false
+                self.read()
+            }
+        }
+        publish()
+    }
+
     // MARK: The rows
 
     /// "Replace": the row's field opens, empty, and takes the keyboard.
@@ -474,6 +547,7 @@ final class VaultFeed: ObservableObject {
 
     /// Save of a row: what its field holds goes to the host the row was drawn for, and leaves the field at once.
     func save(_ row: String, hostID: String) {
+        if row == VaultX.elevenLabsID, facts.voiceSetup != nil { return }
         guard poolBusy == nil, hostID == self.hostID, let shown = facts.row(row), !shown.isSet || shown.editing, busy[row] == nil else { return }
         let value = Self.trimmed(draft(row))
         guard !value.isEmpty else { return }
@@ -527,7 +601,12 @@ final class VaultFeed: ObservableObject {
         busy[row] = "Removing…"
         rowErrors[row] = nil
         let command: BNCommand.OneOf_Body
-        if let pool = shown.pool, !key.builtin {
+        if let pool = shown.pool, row == VaultX.elevenLabsID {
+            command = .changeVaultPool(.with {
+                $0.providerID = row
+                $0.removeOriginal = pool
+            })
+        } else if let pool = shown.pool, !key.builtin {
             // An older host must refuse this action instead of ignoring a guard on remove_vault_key.
             command = .changeVaultPool(.with {
                 $0.providerID = row
@@ -541,7 +620,7 @@ final class VaultFeed: ObservableObject {
         } done: { [weak self] taken in
             self?.busy[row] = nil
             guard taken else {
-                if shown.pool != nil, !key.builtin { self?.read(includeAccount: false) }
+                if shown.pool != nil { self?.read(includeAccount: false) }
                 return
             }
             self?.editing.remove(row)
@@ -660,7 +739,7 @@ final class VaultFeed: ObservableObject {
             case .save(let save): checked.save = save
             case .removeID(let id): checked.removeID = id
             case .removeInactiveID(let id): checked.removeInactiveID = id
-            case .order, .checked, .removeCustom: return
+            case .order, .checked, .removeCustom, .removeOriginal, .configureElevenlabs: return
             }
             command.checked = checked
         }
@@ -948,10 +1027,14 @@ final class VaultFeed: ObservableObject {
         let visit = visit
         let commandName = Self.name(of: command)
         let secret: String
+        var agent = ""
         switch command {
         case .setVaultKey(let set): secret = set.value
         case .changeVaultPool(let change):
-            if case .checked(let edit) = change.action {
+            if case .configureElevenlabs(let setup) = change.action {
+                secret = setup.settings.apiKey
+                agent = setup.settings.agentID
+            } else if case .checked(let edit) = change.action {
                 secret = edit.save.value
             } else {
                 secret = change.save.value
@@ -977,7 +1060,8 @@ final class VaultFeed: ObservableObject {
                 done(false)
             case .failure(let failure):
                 vaultLogger.error("\(commandName, privacy: .public) failed on \(hostID, privacy: .private)")
-                failed(Self.redactedFailure(failure.text, value: secret))
+                let message = Self.redactedFailure(failure.text, value: secret)
+                failed(Self.redactedFailure(message, value: agent))
                 done(false)
             }
             self.publish()
@@ -1087,6 +1171,12 @@ final class VaultFeed: ObservableObject {
         }
         facts.builtins = rows.filter(\.builtin)
         facts.keys = rows.filter { !$0.builtin }
+        if let local = host.localConnection, let voice = facts.builtins.first(where: { $0.id == VaultX.elevenLabsID }), !voice.isSet,
+           !facts.pools.contains(where: { $0.providerID == voice.id }) {
+            facts.voiceSetup = VaultVoiceSetup(hostID: hostID, connection: local, visit: visit,
+                                              inactive: facts.inactivePools.first(where: { $0.providerID == voice.id }))
+        }
+        if facts.voiceSetup != self.facts.voiceSetup { clearVoiceDrafts() }
         facts.account = accountLine(clientSet: facts.row(VaultX.keyID)?.isSet == true)
         facts.accountError = accountError
         facts.accountBusy = accountBusy
@@ -1096,8 +1186,10 @@ final class VaultFeed: ObservableObject {
     }
 
     private func removalQuestion(_ key: BNVaultKey) -> String {
-        let question = Self.question(id: key.keyID, name: key.name)
-        guard vault?.pools.contains(where: { $0.providerID == key.keyID && $0.keys.count > 1 }) == true else { return question }
+        var question = Self.question(id: key.keyID, name: key.name)
+        guard let pool = vault?.pools.first(where: { $0.providerID == key.keyID }) else { return question }
+        if key.keyID == VaultX.elevenLabsID { question += " This also removes the ElevenLabs agent ID from this Mac." }
+        guard pool.keys.count > 1 else { return question }
         return question + (key.builtin ? " Its alternatives stay saved but inactive." : " This also deletes its alternatives.")
     }
 

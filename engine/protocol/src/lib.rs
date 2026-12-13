@@ -42,9 +42,9 @@ impl std::fmt::Debug for pb::SetVoiceKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "SetVoiceKey {{ api_key: {} bytes, agent_id: {:?} }}",
+            "SetVoiceKey {{ api_key: {} bytes, agent_id: {} bytes }}",
             self.api_key.len(),
-            self.agent_id
+            self.agent_id.len()
         )
     }
 }

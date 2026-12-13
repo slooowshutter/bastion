@@ -388,11 +388,7 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     let guard = crate::vault::lock();
     let _one = lock(&WRITING);
     if caller.device_id == CLI_DEVICE_ID {
-        match std::fs::symlink_metadata(&file) {
-            Ok(_) => return Err(EngineError::new(ErrorCode::FailedPrecondition, KEY_IS_SET)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(EngineError::internal(&format!("cannot look at {}", file.display()), error)),
-        }
+        require_absent(&file, KEY_IS_SET)?;
         if crate::vault::has_voice_backups(&guard, paths)? {
             return Err(EngineError::new(
                 ErrorCode::FailedPrecondition,
@@ -404,15 +400,45 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
         return remove_voice_file(&file);
     }
     let agent_id = set.agent_id.trim();
+    validate_voice_key(api_key, agent_id)?;
+    if caller.device_id != CLI_DEVICE_ID {
+        crate::vault::check_locked_primary(&guard, paths, crate::voice_providers::ELEVENLABS_ID, "", api_key)?;
+    }
+    write_voice_file(paths, api_key, agent_id)
+}
+
+fn require_absent(file: &Path, message: &str) -> Result<(), EngineError> {
+    match std::fs::symlink_metadata(file) {
+        Ok(_) => Err(EngineError::new(ErrorCode::FailedPrecondition, message)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(EngineError::internal(&format!("cannot look at {}", file.display()), error)),
+    }
+}
+
+fn validate_voice_key(api_key: &str, agent_id: &str) -> Result<(), EngineError> {
     if !is_token(api_key) {
         return Err(EngineError::invalid("api_key must be printable ASCII with no space"));
     }
     if !is_token(agent_id) {
         return Err(EngineError::invalid("agent_id must be printable ASCII with no space"));
     }
-    if caller.device_id != CLI_DEVICE_ID {
-        crate::vault::check_locked_primary(&guard, paths, crate::voice_providers::ELEVENLABS_ID, "", api_key)?;
-    }
+    Ok(())
+}
+
+/// A damaged file is not proof that the original is absent.
+pub(crate) fn configure_from_vault(
+    _guard: &std::sync::MutexGuard<'_, ()>,
+    paths: &Paths,
+    set: &pb::SetVoiceKey,
+) -> Result<(), EngineError> {
+    let _one = lock(&WRITING);
+    require_absent(
+        &paths.voice_file(),
+        "The ElevenLabs configuration already exists. Refresh the Vault.",
+    )?;
+    let api_key = set.api_key.trim();
+    let agent_id = set.agent_id.trim();
+    validate_voice_key(api_key, agent_id)?;
     write_voice_file(paths, api_key, agent_id)
 }
 

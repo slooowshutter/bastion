@@ -105,6 +105,11 @@ private struct VaultShown: View {
                         VaultAccountView(tokens: tokens, facts: facts, feed: feed)
                     }
                     .settingsRow(VaultPageRows.key(row.id), model: model)
+                } else if let setup = facts.voiceSetup, row.id == VaultX.elevenLabsID {
+                    VaultRowView(tokens: tokens, row: row, feed: feed, open: facts.howOpen == row.id, hasMore: row.busy == nil) {
+                        if row.busy == nil { VaultElevenLabsForm(feed: feed, setup: setup, tokens: tokens) }
+                    }
+                    .settingsRow(VaultPageRows.key(row.id), model: model)
                 } else {
                     VaultRowView(tokens: tokens, row: row, feed: feed, open: facts.howOpen == row.id, hasMore: false) { EmptyView() }
                         .settingsRow(VaultPageRows.key(row.id), model: model)
@@ -241,6 +246,8 @@ private struct VaultControls: View {
             }
             if let busy = row.busy {
                 VaultBusy(text: busy, tokens: tokens)
+            } else if row.id == VaultX.elevenLabsID && feed.facts.voiceSetup != nil {
+                EmptyView()
             } else if row.editing {
                 let text = feed.draft(row.id)
                 VaultField(

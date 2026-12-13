@@ -16318,6 +16318,39 @@ public nonisolated struct BNVaultKeyOrder: Sendable {
   public init() {}
 }
 
+/// A local Mac approver can configure an absent original and agent together.
+public nonisolated struct BNConfigureElevenLabs: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var settings: BNSetVoiceKey {
+    get {_settings ?? BNSetVoiceKey()}
+    set {_settings = newValue}
+  }
+  /// Returns true if `settings` has been explicitly set.
+  public var hasSettings: Bool {self._settings != nil}
+  /// Clears the value of `settings`. Subsequent reads from it will return its default value.
+  public mutating func clearSettings() {self._settings = nil}
+
+  /// The exact masked alternatives seen in the Vault, absent when there were none.
+  public var inactive: BNVaultPool {
+    get {_inactive ?? BNVaultPool()}
+    set {_inactive = newValue}
+  }
+  /// Returns true if `inactive` has been explicitly set.
+  public var hasInactive: Bool {self._inactive != nil}
+  /// Clears the value of `inactive`. Subsequent reads from it will return its default value.
+  public mutating func clearInactive() {self._inactive = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _settings: BNSetVoiceKey? = nil
+  fileprivate var _inactive: BNVaultPool? = nil
+}
+
 public nonisolated struct BNChangeVaultPool: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -16382,6 +16415,23 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     set {action = .removeCustom(newValue)}
   }
 
+  public var configureElevenlabs: BNConfigureElevenLabs {
+    get {
+      if case .configureElevenlabs(let v)? = action {return v}
+      return BNConfigureElevenLabs()
+    }
+    set {action = .configureElevenlabs(newValue)}
+  }
+
+  /// Remove a provider original only if its masked list and resource still match.
+  public var removeOriginal: BNVaultPool {
+    get {
+      if case .removeOriginal(let v)? = action {return v}
+      return BNVaultPool()
+    }
+    set {action = .removeOriginal(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
@@ -16395,6 +16445,9 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     case checked(BNCheckedVaultEdit)
     /// Remove an owner-defined key and all alternatives only if this masked list still matches.
     case removeCustom(BNVaultPool)
+    case configureElevenlabs(BNConfigureElevenLabs)
+    /// Remove a provider original only if its masked list and resource still match.
+    case removeOriginal(BNVaultPool)
 
   }
 
@@ -41016,9 +41069,48 @@ nonisolated extension BNVaultKeyOrder: SwiftProtobuf.Message, SwiftProtobuf._Mes
   }
 }
 
+nonisolated extension BNConfigureElevenLabs: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ConfigureElevenLabs"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}settings\0\u{1}inactive\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._settings) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._inactive) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._settings {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._inactive {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNConfigureElevenLabs, rhs: BNConfigureElevenLabs) -> Bool {
+    if lhs._settings != rhs._settings {return false}
+    if lhs._inactive != rhs._inactive {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChangeVaultPool"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0\u{3}configure_elevenlabs\0\u{3}remove_original\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -41096,6 +41188,32 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
           self.action = .removeCustom(v)
         }
       }()
+      case 9: try {
+        var v: BNConfigureElevenLabs?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .configureElevenlabs(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .configureElevenlabs(v)
+        }
+      }()
+      case 10: try {
+        var v: BNVaultPool?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .removeOriginal(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .removeOriginal(v)
+        }
+      }()
       default: break
       }
     }
@@ -41136,6 +41254,14 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
     case .removeCustom?: try {
       guard case .removeCustom(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    }()
+    case .configureElevenlabs?: try {
+      guard case .configureElevenlabs(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    }()
+    case .removeOriginal?: try {
+      guard case .removeOriginal(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
     }()
     case nil: break
     }

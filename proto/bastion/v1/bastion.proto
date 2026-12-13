@@ -4924,6 +4924,13 @@ message VaultKeyOrder {
   repeated string previous_ids = 2;
 }
 
+// A local Mac approver can configure an absent original and agent together.
+message ConfigureElevenLabs {
+  SetVoiceKey settings = 1;
+  // The exact masked alternatives seen in the Vault, absent when there were none.
+  VaultPool inactive = 2;
+}
+
 message ChangeVaultPool {
   string provider_id = 1;
   // Echo the endpoint from VaultPool. Reject edits after a resource change.
@@ -4939,6 +4946,9 @@ message ChangeVaultPool {
     CheckedVaultEdit checked = 7;
     // Remove an owner-defined key and all alternatives only if this masked list still matches.
     VaultPool remove_custom = 8;
+    ConfigureElevenLabs configure_elevenlabs = 9;
+    // Remove a provider original only if its masked list and resource still match.
+    VaultPool remove_original = 10;
   }
 }
 

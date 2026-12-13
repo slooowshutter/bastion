@@ -412,16 +412,10 @@ impl ProvidersFile {
             }
         }
     }
-}
-
-impl Engine {
-    fn read_providers_file(&self) -> ProvidersFile {
-        ProvidersFile::read(self.paths())
-    }
 
     // A replacement must preserve the other service and the legacy opt-out.
-    fn providers_for_update(&self) -> Result<ProvidersFile, EngineError> {
-        ProvidersFile::checked(self.paths()).ok_or_else(|| {
+    fn for_update(paths: &bastion_core::Paths) -> Result<Self, EngineError> {
+        Self::checked(paths).ok_or_else(|| {
             EngineError::new(
                 ErrorCode::FailedPrecondition,
                 "Could not read the voice providers file. No keys were changed.",
@@ -429,11 +423,34 @@ impl Engine {
         })
     }
 
-    fn write_providers_file(&self, providers: &ProvidersFile) -> Result<(), EngineError> {
-        let file = self.paths().voice_providers_file();
-        let text = serde_json::to_vec_pretty(providers).map_err(|error| EngineError::internal("the voice providers", error))?;
+    fn write(&self, paths: &bastion_core::Paths) -> Result<(), EngineError> {
+        let file = paths.voice_providers_file();
+        let text = serde_json::to_vec_pretty(self).map_err(|error| EngineError::internal("the voice providers", error))?;
         crate::helpers::write_atomic(&file, 0o600, &text)
             .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+    }
+}
+
+pub(crate) fn remove_provider_locked(
+    _guard: &std::sync::MutexGuard<'_, ()>,
+    paths: &bastion_core::Paths,
+    provider_id: &str,
+) -> Result<(), EngineError> {
+    let mut file = ProvidersFile::for_update(paths)?;
+    match provider_id {
+        AZURE => {
+            file.azure = None;
+            file.legacy_off = true;
+        }
+        OPENROUTER_ID => file.openrouter = None,
+        other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
+    }
+    file.write(paths)
+}
+
+impl Engine {
+    fn read_providers_file(&self) -> ProvidersFile {
+        ProvidersFile::read(self.paths())
     }
 
     /// The providers that a talk can use now.
@@ -781,9 +798,9 @@ impl Engine {
                 let engine = self.clone();
                 crate::helpers::blocking(move || {
                     let _guard = crate::vault::guard_primary(engine.paths(), AZURE, &azure.endpoint, &azure.key)?;
-                    let mut file = engine.providers_for_update()?;
+                    let mut file = ProvidersFile::for_update(engine.paths())?;
                     file.azure = Some(azure);
-                    engine.write_providers_file(&file)
+                    file.write(engine.paths())
                 })
                 .await?;
             }
@@ -793,12 +810,12 @@ impl Engine {
                 let key = key.to_owned();
                 crate::helpers::blocking(move || {
                     let _guard = crate::vault::guard_primary(engine.paths(), OPENROUTER_ID, "", &key)?;
-                    let mut file = engine.providers_for_update()?;
+                    let mut file = ProvidersFile::for_update(engine.paths())?;
                     file.openrouter = Some(KeyProvider {
                         key,
                         set_ms: now_ms() as i64,
                     });
-                    engine.write_providers_file(&file)
+                    file.write(engine.paths())
                 })
                 .await?;
             }
@@ -818,17 +835,7 @@ impl Engine {
         let provider_id = provider_id.to_owned();
         crate::helpers::blocking(move || {
             // This file holds both providers. Serialize its read-modify-write with saves.
-            let _guard = crate::vault::lock();
-            let mut file = engine.providers_for_update()?;
-            match provider_id.as_str() {
-                AZURE => {
-                    file.azure = None;
-                    file.legacy_off = true;
-                }
-                OPENROUTER_ID => file.openrouter = None,
-                other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
-            }
-            engine.write_providers_file(&file)
+            remove_provider_locked(&crate::vault::lock(), engine.paths(), &provider_id)
         })
         .await?;
         self.list_voice_providers().await

@@ -11,6 +11,7 @@
 //! A value is a `Secret` in memory: never logged, never in an error, never
 //! in an answer, which holds its masked text only.
 
+mod original;
 mod pools;
 
 pub(crate) use pools::{
@@ -338,20 +339,24 @@ fn masked(value: &Secret) -> String {
     }
 }
 
-/// The keys of `vault.json`, none with no file. A file that does not parse
-/// is moved aside (`aside_path`), named in the log (never a byte of it),
-/// and the Vault starts empty (2.1).
-fn read(paths: &Paths) -> Result<VaultFile, EngineError> {
+/// A broken Vault must not pass a check for the absence of saved alternatives.
+fn parsed(paths: &Paths) -> Result<Option<VaultFile>, EngineError> {
     let file = paths.vault_file();
     let bytes = match std::fs::read(&file) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(VaultFile::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(VaultFile::default())),
         Err(error) => return Err(EngineError::internal(&format!("cannot read {}", file.display()), error)),
     };
     // The error of serde may quote what it read: it is dropped.
-    if let Ok(vault) = serde_json::from_slice(&bytes) {
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+/// Move an unreadable format aside without printing its contents (2.1).
+fn read(paths: &Paths) -> Result<VaultFile, EngineError> {
+    if let Some(vault) = parsed(paths)? {
         return Ok(vault);
     }
+    let file = paths.vault_file();
     let aside = aside_path(&paths.state(), now_ms());
     std::fs::rename(&file, &aside).map_err(|error| EngineError::internal(&format!("cannot move {} aside", file.display()), error))?;
     tracing::error!(

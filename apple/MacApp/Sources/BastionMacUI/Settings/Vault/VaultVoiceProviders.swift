@@ -24,6 +24,7 @@ struct VoiceProvidersState: Equatable {
     /// The provider being checked or removed by the host.
     var busy: String?
     var confirming: String?
+    var confirmingPool: BNVaultPool?
     /// The host's refusal of the last change, by provider.
     var refused: [String: String] = [:]
 }
@@ -62,7 +63,11 @@ final class VoiceProvidersFeed: ObservableObject {
     func read(_ hostID: String) {
         guard !state(hostID).reading, state(hostID).busy == nil else { return }
         let visit = visit
-        change(hostID) { $0.reading = true }
+        change(hostID) {
+            $0.reading = true
+            $0.confirming = nil
+            $0.confirmingPool = nil
+        }
         send(hostID, .listVoiceProviders(BNListVoiceProviders())) { [weak self] answer in
             guard let self, self.visit == visit else { return }
             self.took(answer, hostID: hostID, provider: nil)
@@ -79,6 +84,7 @@ final class VoiceProvidersFeed: ObservableObject {
         guard ready(hostID, provider.providerID), state(hostID).providers.contains(provider) else { return }
         change(hostID) {
             $0.confirming = nil
+            $0.confirmingPool = nil
             $0.editing = provider.providerID
             $0.endpoint = provider.endpoint
             $0.key = ""
@@ -90,6 +96,7 @@ final class VoiceProvidersFeed: ObservableObject {
         change(hostID) {
             $0.editing = nil
             $0.confirming = nil
+            $0.confirmingPool = nil
             $0.endpoint = ""
             $0.key = ""
         }
@@ -116,9 +123,21 @@ final class VoiceProvidersFeed: ObservableObject {
     }
 
     func askRemove(_ hostID: String, provider: String) {
-        guard ready(hostID, provider) else { return }
+        guard ready(hostID, provider), let row = state(hostID).providers.first(where: { $0.providerID == provider }),
+              !row.masked.isEmpty else { return }
         cancel(hostID)
-        change(hostID) { $0.confirming = provider }
+        let pool = vault?.facts.pools.first { $0.providerID == provider }
+        guard vault?.facts.poolEnabled != false, pool.map({ list in
+            list.endpoint == row.endpoint && list.keys.contains { $0.keyID == "primary" && $0.masked == row.masked }
+        }) ?? true else {
+            change(hostID) { $0.refused[provider] = "Refresh the Vault before removing this key." }
+            return
+        }
+        change(hostID) {
+            $0.confirming = provider
+            $0.confirmingPool = pool
+            $0.refused[provider] = nil
+        }
     }
 
     func removalQuestion(_ provider: BNVoiceProvider) -> String {
@@ -130,6 +149,21 @@ final class VoiceProvidersFeed: ObservableObject {
 
     func remove(_ hostID: String, provider: String) {
         guard ready(hostID, provider), state(hostID).confirming == provider else { return }
+        let shown = state(hostID).confirmingPool
+        guard vault?.facts.poolEnabled != false, shown == vault?.facts.pools.first(where: { $0.providerID == provider }) else {
+            cancel(hostID)
+            change(hostID) { $0.refused[provider] = "The key list changed. Check it before removing this key." }
+            return
+        }
+        if let shown {
+            let change = BNChangeVaultPool.with {
+                $0.providerID = provider
+                $0.endpoint = shown.endpoint
+                $0.removeOriginal = shown
+            }
+            submit(.changeVaultPool(change), hostID: hostID, provider: provider, secret: "")
+            return
+        }
         var ask = BNRemoveVoiceProvider()
         ask.providerID = provider
         submit(.removeVoiceProvider(ask), hostID: hostID, provider: provider, secret: "")
@@ -139,13 +173,26 @@ final class VoiceProvidersFeed: ObservableObject {
         change(hostID) {
             $0.key = ""
             $0.confirming = nil
+            $0.confirmingPool = nil
             $0.busy = provider
             $0.refused[provider] = nil
         }
         vault?.providerChanged(on: hostID, refresh: false)
+        let checkedRemoval = if case .changeVaultPool = command { true } else { false }
         let visit = visit
         send(hostID, command) { [weak self] answer in
             guard let self, self.visit == visit else { return }
+            if checkedRemoval {
+                // This reply lists keys, not provider metadata. Reconcile both even on an unconfirmed removal.
+                if case .success(.vault) = answer {
+                    self.change(hostID) { $0.busy = nil }
+                } else {
+                    self.took(answer, hostID: hostID, provider: provider)
+                }
+                self.vault?.providerChanged(on: hostID, refresh: true)
+                self.read(hostID)
+                return
+            }
             self.took(answer, hostID: hostID, provider: provider, secret: secret)
             if case .success(.voiceProviders) = answer {
                 self.vault?.providerChanged(on: hostID, refresh: true)
