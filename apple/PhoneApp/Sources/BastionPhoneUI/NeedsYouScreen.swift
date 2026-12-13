@@ -513,6 +513,44 @@ private enum NeedsYouNoting: Identifiable {
     }
 }
 
+struct NeedsYouResponse: View {
+    @Binding var response: String?
+
+    var body: some View {
+        if let response {
+            Button { self.response = nil } label: {
+                HStack(spacing: N.buttonGap) {
+                    Text(verbatim: response).phoneFont(N.stepSize).foregroundStyle(C.text)
+                    Spacer(minLength: 0)
+                    Image(systemName: "xmark").foregroundStyle(C.soft)
+                }
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .background(C.surface)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Dismiss")
+            .accessibilityIdentifier("needsYou.response")
+        }
+    }
+}
+
+struct NeedsYouChatActions: View {
+    let ask: NeedsYouAsk
+    let source: LocalNotifier?
+    let open: @MainActor () -> Void
+    let report: @MainActor (String) -> Void
+
+    var body: some View {
+        if let chat = ask.stoppedAtLimit {
+            NeedsYouLimitCard(ask: ask, chat: chat, model: source?.model, open: open, report: report)
+        } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model) {
+            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report)
+                .id(target)
+        }
+    }
+}
+
 struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
@@ -533,21 +571,7 @@ struct NeedsYouScreen: View {
         VStack(spacing: 0) {
             NeedsYouHead(values: values)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
-            if let response {
-                Button { self.response = nil } label: {
-                    HStack(spacing: N.buttonGap) {
-                        Text(verbatim: response).phoneFont(N.stepSize).foregroundStyle(C.text)
-                        Spacer(minLength: 0)
-                        Image(systemName: "xmark").foregroundStyle(C.soft)
-                    }
-                    .padding(.horizontal, PhoneTheme.Metric.side)
-                    .frame(minHeight: PhoneTheme.Metric.tap)
-                    .background(C.surface)
-                }
-                .buttonStyle(PhonePlainStyle())
-                .accessibilityHint("Dismiss")
-                .accessibilityIdentifier("needsYou.response")
-            }
+            NeedsYouResponse(response: $response)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if values.isEmpty {
@@ -624,16 +648,9 @@ struct NeedsYouScreen: View {
                     .accessibilityLabel(NeedsYouAskRow.spoken(ask, manyMachines: values.manyMachines))
                     .accessibilityHint("Opens the chat")
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
-                    if let chat = ask.stoppedAtLimit {
-                        NeedsYouLimitCard(
-                            ask: ask, chat: chat, model: phase == .active && noting == nil ? approvalSource?.model : nil,
-                            open: { actions.openChat(ask) }, report: { response = $0 })
-                    }
-                    if phase == .active, noting == nil, let source = approvalSource,
-                        let target = NeedsYouCommandTarget.current(ask, model: source.model) {
-                        NeedsYouCommandCard(source: source, ask: ask, target: target) { response = $0 }
-                            .id(target)
-                    }
+                    NeedsYouChatActions(
+                        ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
+                        open: { actions.openChat(ask) }, report: { response = $0 })
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }

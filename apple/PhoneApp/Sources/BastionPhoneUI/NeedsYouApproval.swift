@@ -13,23 +13,46 @@ struct NeedsYouCommandTarget: Hashable {
     let pending: UInt32
     let hostID: String
     let connection: ObjectIdentifier
+    private let epoch: UInt32?
+    private let generation: Int
+    private let workspaceCreated: UInt64
+    private let account: String
+    private let agent: String
+    private let title: String
+    private let state: Int
 
     @MainActor static func current(_ ask: NeedsYouAsk, model: PhoneModel) -> Self? {
-        guard let host = model.hosts.first(where: { $0.id == ask.recordID }),
-            let connection = model.connection(ofRecord: ask.recordID)
+        let hosts = model.hosts.filter { $0.id == ask.recordID }
+        guard hosts.count == 1, let host = hosts.first,
+            let connection = model.connection(ofRecord: ask.recordID),
+            let target = Self(ask, on: host, connection: ObjectIdentifier(connection),
+                              generation: model.modelListsConnection[host.id, default: 0]),
+            let state = BNSessionState(rawValue: target.state)
         else { return nil }
-        return Self(ask, on: host, connection: ObjectIdentifier(connection))
+        switch state {
+        case .unspecified, .UNRECOGNIZED: return nil
+        default: return target
+        }
     }
 
-    @MainActor init?(_ ask: NeedsYouAsk, on host: PhoneHost, connection: ObjectIdentifier) {
+    @MainActor init?(_ ask: NeedsYouAsk, on host: PhoneHost, connection: ObjectIdentifier, generation: Int = 0) {
+        let spaces = host.work.workspaces.filter { $0.workspaceID == ask.workspaceID }
+        let chats = host.work.chats.filter { $0.chatID == ask.chatID }
         guard host.id == ask.recordID, !ask.recordID.isEmpty, !ask.chatID.isEmpty, !ask.workspaceID.isEmpty,
-            host.state == .ready, !host.catchingUp, let paired = host.record.firstHostID, !paired.isEmpty,
-            let space = host.work.workspaces.first(where: { $0.workspaceID == ask.workspaceID }),
+            host.state == .ready, host.row == nil, !host.catchingUp, let paired = host.record.firstHostID, !paired.isEmpty,
+            spaces.count == 1, let space = spaces.first,
             space.state == .ready, space.label == ask.workspace, !host.work.isChiefWorkspace(ask.workspaceID),
-            let row = host.work.chats.first(where: { $0.chatID == ask.chatID }),
+            chats.count == 1, let row = chats.first,
             row.workspaceID == ask.workspaceID, row.pendingApprovals > 0
         else { return nil }
         self.connection = connection
+        epoch = host.host.epoch
+        self.generation = generation
+        workspaceCreated = space.createdMs
+        account = row.account
+        agent = row.agent
+        title = row.title
+        state = row.state.rawValue
         hostID = paired
         workspaceID = space.workspaceID
         workspace = space.label
@@ -75,6 +98,7 @@ struct NeedsYouCommandCard: View {
     let target: NeedsYouCommandTarget
     let report: @MainActor (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var size
     @State private var displayed: NeedsYouApproval?
     @State private var sending: PhoneNotificationAction?
     @State private var submission: Task<Void, Never>?
@@ -95,7 +119,8 @@ struct NeedsYouCommandCard: View {
                     .padding(N.buttonGap)
                     .background(C.sunk, in: RoundedRectangle(cornerRadius: PhoneTheme.Approval.boxRadius))
                     .accessibilityIdentifier("needsYou.command")
-                HStack(spacing: N.buttonGap) {
+                let buttons = size >= .xLarge ? AnyLayout(VStackLayout(spacing: N.buttonGap)) : AnyLayout(HStackLayout(spacing: N.buttonGap))
+                buttons {
                     action(.deny, card: card)
                     action(.allow, card: card)
                 }
@@ -126,7 +151,6 @@ struct NeedsYouCommandCard: View {
         .accessibilityIdentifier(action == .allow ? "needsYou.allow" : "needsYou.deny")
     }
 
-
     private func submit(_ action: PhoneNotificationAction, card: NeedsYouApproval) async {
         defer {
             if !Task.isCancelled {
@@ -136,7 +160,7 @@ struct NeedsYouCommandCard: View {
         }
         let fresh = await NeedsYouApproval.read(ask, target: target, from: source)
         guard !Task.isCancelled else { return }
-        guard fresh == card, displayed == card,
+        guard fresh == card, displayed == card, NeedsYouCommandTarget.current(ask, model: source.model) == target,
             let answer = PhoneNotificationText.answer(for: action, of: card.request)
         else {
             displayed = nil

@@ -119,6 +119,8 @@ struct PhoneHomeScreen: View {
     var values: PhoneHomeValues
     var actions = PhoneHomeActions()
     var shown = true
+    var approvalSource: LocalNotifier?
+    @State private var response: String?
     @State private var browser: PhoneAgentsPage?
     @State private var showingActivity = false
 
@@ -151,6 +153,7 @@ struct PhoneHomeScreen: View {
             }
             .padding(.horizontal, 4)
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
+            NeedsYouResponse(response: $response)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
@@ -163,14 +166,7 @@ struct PhoneHomeScreen: View {
                         .foregroundStyle(C.soft)
                         .padding(.top, 6)
                     talk
-                    if !values.attention.isEmpty {
-                        PhoneHomeNeedsChats(cards: values.attention) { card in
-                            shown && actions.current(card) && actions.openAgent(card.row, card.chatID)
-                        }
-                    }
-                    if let waiting = values.waiting {
-                        if waiting.total > 0 { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
-                    } else if values.needsYou > 0 { needs }
+                    waitingChats
                     TimelineView(.everyMinute) { _ in
                         let now = Date()
                         let cards = values.continuations(at: now)
@@ -231,6 +227,26 @@ struct PhoneHomeScreen: View {
             TimelineView(.everyMinute) { _ in
                 PhoneActivityList(activity: PhoneActivity(home: values, now: Date()), open: actions.openAgent)
             }
+        }
+    }
+
+    @ViewBuilder private var waitingChats: some View {
+        let visible = shown && browser == nil && !showingActivity
+        if let waiting = values.waiting, waiting.total > 0 {
+            PhoneHomeNeedsHeader(count: waiting.total, open: actions.openNeedsYou)
+        } else if values.waiting == nil && values.needsYou > 0 {
+            needs
+        }
+        if !values.attention.isEmpty {
+            PhoneHomeNeedsChats(
+                cards: values.attention, asks: values.waiting?.asks ?? [:],
+                source: visible ? approvalSource : nil, report: { response = $0 }
+            ) { card in
+                visible && actions.current(card) && actions.openAgent(card.row, card.chatID)
+            }
+        }
+        if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
+            PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou)
         }
     }
 

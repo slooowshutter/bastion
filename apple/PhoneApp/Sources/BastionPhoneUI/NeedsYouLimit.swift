@@ -6,6 +6,8 @@ struct NeedsYouLimitTarget: Equatable {
     let record: HostRecord
     let connection: ObjectIdentifier
     let generation: Int
+    let epoch: UInt32?
+    let workspaceCreated: UInt64
     let branch: String
     let projectID: String
     let organization: BNOrganization
@@ -38,6 +40,8 @@ struct NeedsYouLimitTarget: Equatable {
         self.record = host.record
         self.connection = connection
         self.generation = generation
+        epoch = host.host.epoch
+        workspaceCreated = space.createdMs
         self.branch = space.branch
         self.projectID = space.projectID
         self.organization = org

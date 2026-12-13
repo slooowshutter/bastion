@@ -34,18 +34,20 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
     private let activeMs: UInt64
 
     var id: PhoneGitKey { PhoneGitKey(recordID: row.recordID, workspaceID: row.workspace.id) }
+    var ref: PhoneChatRef { PhoneChatRef(recordID: row.recordID, chatID: chatID) }
+    var title: String { row.chats.first { $0.id == chatID }?.title ?? "" }
     var available: Bool { source.connectionID != nil && source.hostID?.isEmpty == false }
     var detail: String { available ? status.label : "Last known · \(status.label)" }
     var context: String { [project, source.machine].filter { !$0.isEmpty }.joined(separator: " · ") }
 
     @MainActor static func live(_ rows: [PhoneDrawerRow], model: PhoneModel) -> [Self] {
-        cards(rows, hosts: model.hosts, sources: PhoneDrawerGroups.live(model), failed: model.dashboardFailures)
+        cards(rows, hosts: model.hosts, sources: PhoneDrawerGroups.live(model), failed: model.dashboardFailures, preview: true)
     }
 
     @MainActor func current(_ model: PhoneModel) -> Bool {
         guard available, let host = row.currentHost(source, in: model) else { return false }
-        let current = Self.cards([row], hosts: [host], sources: [source], failed: model.dashboardFailures)
-        return current.first == self
+        let current = Self.cards([row], hosts: [host], sources: [source], failed: model.dashboardFailures, preview: true)
+        return current.contains(self)
     }
 
     private static func status(_ chat: BNChat, failure: PhoneWorkspaceRead?) -> Status? {
@@ -71,10 +73,10 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
 
     static func cards(
         _ rows: [PhoneDrawerRow], hosts: [PhoneHost], sources: [PhoneDrawerGroups],
-        failed: [PhoneChatRef: PhoneWorkspaceRead]
+        failed: [PhoneChatRef: PhoneWorkspaceRead], preview: Bool = false
     ) -> [Self] {
         let byRecord = Dictionary(grouping: rows, by: \.recordID)
-        var cards: [PhoneGitKey: Self] = [:]
+        var cards: [PhoneChatRef: Self] = [:]
         for host in hosts where !host.id.isEmpty {
             guard hosts.firstIndex(where: { $0.id == host.id }) == hosts.lastIndex(where: { $0.id == host.id }),
                 let source = sources.first(where: { $0.recordID == host.id }),
@@ -97,12 +99,20 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
                     guard let status = status(chat, failure: failed[ref]) else { continue }
                     let card = Self(row: row, source: source, project: project.name, chatID: chat.chatID,
                                     status: status, chat: PhoneWorkspaceRead(chat), activeMs: chat.activeMs)
-                    if let previous = cards[card.id], !card.before(previous) { continue }
-                    cards[card.id] = card
+                    cards[ref] = card
                 }
             }
         }
-        return cards.values.sorted { $0.before($1) }
+        // The dashboard answers two chats, even when both belong to one workspace.
+        // Failures keep their single route per workspace below the waiting chats.
+        var represented = Set<PhoneGitKey>()
+        var waiting = 0
+        return cards.values.sorted { $0.before($1) }.filter { card in
+            let first = represented.insert(card.id).inserted
+            guard preview && card.status != .failed else { return first }
+            waiting += 1
+            return waiting <= 2
+        }
     }
 }
 
@@ -111,6 +121,9 @@ private typealias H = PhoneTheme.Home
 
 struct PhoneHomeNeedsChats: View {
     let cards: [PhoneHomeNeedsChat]
+    var asks: [PhoneChatRef: NeedsYouAsk] = [:]
+    var source: LocalNotifier?
+    var report: @MainActor (String) -> Void = { _ in }
     let open: @MainActor (PhoneHomeNeedsChat) -> Bool
 
     @State private var unavailable = false
@@ -118,23 +131,32 @@ struct PhoneHomeNeedsChats: View {
 
     var body: some View {
         VStack(spacing: H.gap) {
-            ForEach(cards) { card in
-                Button {
-                    if !card.available || !open(card) { unavailable = true }
-                } label: {
-                    label(card)
+            ForEach(cards, id: \.ref) { card in
+                VStack(alignment: .leading, spacing: H.gap) {
+                    Button { openChat(card) } label: { label(card) }
+                        .buttonStyle(PhonePlainStyle())
+                        .disabled(!card.available)
+                        .accessibilityLabel(Text(verbatim: [card.row.workspace.name, card.title, card.detail, card.context]
+                            .filter { !$0.isEmpty }.joined(separator: ", ")))
+                        .accessibilityHint(card.available ? "Opens this chat" : "Wait for the Mac to reconnect")
+                        .accessibilityIdentifier("home.waiting.\(card.row.id).\(card.chatID)")
+                    if let source, let ask = asks[card.ref], card.current(source.model) {
+                        NeedsYouChatActions(ask: ask, source: source, open: { openChat(card) }, report: report)
+                    }
                 }
-                .buttonStyle(PhonePlainStyle())
-                .disabled(!card.available)
-                .accessibilityLabel(Text(verbatim: [card.row.workspace.name, card.detail, card.context].joined(separator: ", ")))
-                .accessibilityHint(card.available ? "Opens this chat" : "Wait for the Mac to reconnect")
-                .accessibilityIdentifier("home.waiting.\(card.row.id).\(card.chatID)")
+                .padding(H.gap)
+                .background(RoundedRectangle(cornerRadius: H.cardRadius).fill(C.surface))
+                .overlay(RoundedRectangle(cornerRadius: H.cardRadius).stroke(C.line))
             }
         }
-        .padding(.top, H.talkTop)
+        .padding(.top, H.gap)
         .alert("This chat is no longer available or its status changed.", isPresented: $unavailable) {
             Button("OK", role: .cancel) {}
         }
+    }
+
+    private func openChat(_ card: PhoneHomeNeedsChat) {
+        if !card.available || !open(card) { unavailable = true }
     }
 
     private func label(_ card: PhoneHomeNeedsChat) -> some View {
@@ -148,18 +170,19 @@ struct PhoneHomeNeedsChats: View {
             VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
                 Text(verbatim: card.row.workspace.name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
                 Text(verbatim: card.detail).phoneFont(H.detailSize, .medium).foregroundStyle(color)
+                if !card.title.isEmpty && card.title != card.row.workspace.name {
+                    Text(verbatim: card.title).phoneFont(H.detailSize).foregroundStyle(C.body)
+                }
                 Text(verbatim: card.context).phoneFont(H.detailSize).foregroundStyle(C.soft)
             }
-            .lineLimit(size.isAccessibilitySize ? nil : 2)
+            .lineLimit(size.isAccessibilitySize || asks[card.ref] != nil ? nil : 2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             if card.available {
                 Image(systemName: "chevron.right").phoneFont(H.detailSize, .semibold).foregroundStyle(C.faint)
             }
         }
-        .padding(H.gap)
-        .background(RoundedRectangle(cornerRadius: H.cardRadius).fill(C.surface))
-        .overlay(RoundedRectangle(cornerRadius: H.cardRadius).stroke(C.line))
+        .frame(minHeight: PhoneTheme.Metric.tap)
         .contentShape(Rectangle())
     }
 }

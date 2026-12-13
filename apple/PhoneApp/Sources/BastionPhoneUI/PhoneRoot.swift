@@ -917,7 +917,8 @@ struct PhoneLiveRoot: View {
                                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
                                     openSettings: { showing = .settings }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
-                                    && ideaFlow.sheet == nil && ideaFlow.viewing == nil)
+                                    && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
+                                approvalSource: loaded ? notifier : nil)
                             .environment(\.phoneUsageMachine, $usageMachineID)
                         }
                     }
@@ -1210,7 +1211,10 @@ struct PhoneLiveRoot: View {
     /// there, else its newest) as the first screen.
     private func openRow(_ row: PhoneDrawerRow, chatID: String?) {
         guard PhoneRoot.canOpen(workspaceID: row.workspace.id, recordID: row.recordID, in: model.hosts) else { return }
-        if let chatID, model.chatRecordID != row.recordID || model.chat?.chatID != chatID { model.watchChat(chatID, on: row.recordID) }
+        if let chatID {
+            guard row.containsChat(chatID, on: model.hosts) else { return }
+            if model.chatRecordID != row.recordID || model.chat?.chatID != chatID { model.watchChat(chatID, on: row.recordID) }
+        }
         tab = .workspaces
         path = [.chat(recordID: row.recordID, workspaceID: row.workspace.id)]
         drawerOpen = false

@@ -29,7 +29,8 @@ extension PhoneRoot {
                                 state: state,
                                 age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)),
                                 agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID,
-                                activeMs: chat.activeMs, unread: state == .unread ? PhoneWorkspaceRead(chat) : nil)
+                                activeMs: chat.activeMs, unread: state == .unread ? PhoneWorkspaceRead(chat) : nil,
+                                createdMs: chat.createdMs)
                         }, archive: space.state == .ready ? PhoneArchiveTarget(space, on: host) : nil, groupID: space.groupID,
                         menu: PhoneWorkspaceMenu(space, on: host, terminal: terminals[space.workspaceID]?.first, progress: progress),
                         face: ProjectFace.of(projects[space.projectID]), fromSyncedHost: synced))

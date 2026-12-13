@@ -81,6 +81,7 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var parentID: String = ""
     var activeMs: UInt64 = 0
     var unread: PhoneWorkspaceRead?
+    var createdMs: UInt64 = 0
 }
 
 /// One workspace of the drawer, with its project and its chats.
@@ -206,6 +207,18 @@ struct PhoneDrawer: View {
                     if term.isEmpty { places }
                     if !values.groupHosts.isEmpty {
                         PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
+                    }
+                    let chats = PhoneDrawerSearchChat.find(term, in: values)
+                    if !chats.isEmpty {
+                        section("Chats")
+                        ForEach(chats) { result in
+                            PhoneDrawerSearchRow(chat: result) {
+                                guard visible else { return }
+                                searching = false
+                                swiped = nil
+                                actions.openWorkspace(result.row, result.chat.id)
+                            }
+                        }
                     }
                     let shown = values.rows.filter { matches($0, term: term) }
                     if grouping == .stages {
@@ -335,7 +348,7 @@ struct PhoneDrawer: View {
                 .phoneFont(D.searchIcon, .medium)
                 .foregroundStyle(C.soft)
                 .accessibilityHidden(true)
-            TextField("", text: $query, prompt: Text("Search").foregroundStyle(C.placeholder))
+            TextField("", text: $query, prompt: Text("Search or run a command").foregroundStyle(C.placeholder))
                 .focused($searching)
                 .phoneFont(D.searchSize)
                 .foregroundStyle(C.text)

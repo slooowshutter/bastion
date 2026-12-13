@@ -86,6 +86,15 @@ struct PhoneDrawerSearchRow: View {
     let open: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
+    init(chat result: PhoneDrawerSearchChat, open: @escaping @MainActor () -> Void) {
+        title = result.chat.title
+        detail = "\(result.row.workspace.name) · \(result.machine)"
+        symbol = "bubble.left"
+        spoken = "Chat, \(title), \(detail), \(result.chat.state.spoken)"
+        id = "drawer.result.\(result.row.recordID).\(result.row.workspace.id).\(result.chat.id)"
+        self.open = open
+    }
+
     init(result: PhoneDrawerResult, open: @escaping @MainActor () -> Void) {
         title = result.title
         detail = result.detail

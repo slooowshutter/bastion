@@ -3,8 +3,8 @@ import SwiftUI
 private typealias C = PhoneTheme.Color
 private typealias H = PhoneTheme.Home
 
-/// A short, read-only view of the same ordered lists as Needs you. No command bodies,
-/// answer choices, test steps or links are copied into the Dashboard.
+/// The same ordered lists as Needs you. Only the visible chats need a matching
+/// ask. Their commands are read separately while the page is visible.
 struct PhoneHomeNeeds: Equatable, Sendable {
     enum Kind: String, Sendable {
         case chief = "From Chief"
@@ -27,8 +27,8 @@ struct PhoneHomeNeeds: Equatable, Sendable {
     let items: [Item]
     let total: Int
     let stale: Bool
-    private let represented: Int
-    var more: Int { total - items.count - represented }
+    let asks: [PhoneChatRef: NeedsYouAsk]
+    var more: Int { total - items.count - asks.count }
 
     init(_ needs: NeedsYouValues, machines: [PhoneMachineRow], attention: [PhoneHomeNeedsChat] = []) {
         total = needs.count + needs.tests.count + needs.setups.count
@@ -45,22 +45,23 @@ struct PhoneHomeNeeds: Equatable, Sendable {
             let place = chief.place(manyMachines: many)
             rows.append(Item(kind: .chief, key: chief.id, title: chief.title, detail: place.isEmpty ? chief.machine.name : place))
         }
-        // A direct row represents one stopped chat. Other waits in the same
-        // workspace remain in the full list and count towards “more”.
-        let direct = Set(attention.filter { $0.status != .failed }.map(\.id))
-        var covered = Set<PhoneGitKey>()
+        let direct = attention.filter { $0.status != .failed }
+        var shown: [PhoneChatRef: NeedsYouAsk] = [:]
         for ask in needs.asks {
-            let key = PhoneGitKey(recordID: ask.recordID, workspaceID: ask.workspaceID)
-            if direct.contains(key) {
-                covered.insert(key)
-                continue
+            let ref = PhoneChatRef(recordID: ask.recordID, chatID: ask.chatID)
+            if let card = direct.first(where: { $0.ref == ref && $0.id.workspaceID == ask.workspaceID }),
+               card.row.workspace.name == ask.workspace {
+                shown[ref] = ask
             }
+            // The other waiting chats remain in All. Keep the compact preview
+            // when no chat can be matched to a workspace.
+            if !direct.isEmpty { continue }
             guard rows.count < Self.limit else { continue }
             rows.append(Item(
                 kind: .stopped, key: ask.id, title: ask.chat.isEmpty ? ask.line : ask.chat,
                 detail: context(ask.workspace, ask.machine, ask.chat.isEmpty ? "" : ask.line)))
         }
-        represented = covered.count
+        asks = shown
         for test in needs.tests.prefix(Self.limit - rows.count) {
             rows.append(Item(kind: .test, key: test.id, title: test.title, detail: context(test.workspace, test.machine)))
         }
@@ -73,48 +74,55 @@ struct PhoneHomeNeeds: Equatable, Sendable {
     }
 }
 
+struct PhoneHomeNeedsHeader: View {
+    let count: Int
+    let open: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Text("Needs you").phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text)
+                Spacer(minLength: 0)
+                Text("All \(count)").phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
+                Image(systemName: "chevron.right").phoneFont(13, .semibold).foregroundStyle(C.accent)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: PhoneTheme.Metric.tap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel("Open Needs you, \(count) items")
+        .accessibilityIdentifier("home.needsYou")
+        .padding(.top, H.talkTop)
+    }
+}
+
 struct PhoneHomeNeedsList: View {
     let needs: PhoneHomeNeeds
     let open: @MainActor () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: open) {
-                HStack(spacing: 8) {
-                    Text("Needs you").phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text)
-                    Text("\(needs.total)").phoneFont(H.summarySize, .medium).foregroundStyle(C.soft)
-                    Spacer(minLength: 0)
-                    Text("Open").phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
-                    Image(systemName: "chevron.right").phoneFont(13, .semibold).foregroundStyle(C.accent)
-                }
-                .frame(minHeight: PhoneTheme.Metric.tap)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PhonePlainStyle())
-            .accessibilityLabel("Open Needs you, \(needs.total) items")
-            .accessibilityIdentifier("home.needsYou")
-            VStack(spacing: 0) {
-                ForEach(needs.items) { item in
-                    row(item)
-                    if item.id != needs.items.last?.id || needs.more > 0 {
-                        Rectangle().fill(C.line).frame(height: PhoneTheme.Metric.hairline)
-                            .padding(.leading, H.gap * 2 + H.needsSize)
-                    }
-                }
-                if needs.more > 0 {
-                    Button(action: open) {
-                        Text("\(needs.more) more").phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
-                            .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityIdentifier("home.needsYou.more")
+            ForEach(needs.items) { item in
+                row(item)
+                if item.id != needs.items.last?.id || needs.more > 0 {
+                    Rectangle().fill(C.line).frame(height: PhoneTheme.Metric.hairline)
+                        .padding(.leading, H.gap * 2 + H.needsSize)
                 }
             }
-            .background(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).fill(C.surface))
-            .overlay(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).stroke(C.line))
+            if needs.more > 0 {
+                Button(action: open) {
+                    Text("\(needs.more) more").phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
+                        .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityIdentifier("home.needsYou.more")
+            }
         }
-        .padding(.top, H.talkTop)
+        .background(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).fill(C.surface))
+        .overlay(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).stroke(C.line))
+        .padding(.top, H.gap)
     }
 
     private func row(_ item: PhoneHomeNeeds.Item) -> some View {
