@@ -264,6 +264,7 @@ struct NeedsYouValues: Equatable, Sendable {
     var tests: [NeedsYouTest] = []
     var setups: [NeedsYouSetup] = []
     var merges: [NeedsYouMerge] = []
+    var projects: [PhoneGitKey: PhoneProject] = [:]
 
     /// The red count of the tab: Chief's items (CONTRACTS-30.md 10.4 rule
     /// 1) and the items that stop an agent.
@@ -307,12 +308,17 @@ struct NeedsYouValues: Equatable, Sendable {
         var asks: [(since: UInt64, ask: NeedsYouAsk)] = []
         var tests: [(created: UInt64, place: Int, test: NeedsYouTest)] = []
         var setups: [(created: UInt64, setup: NeedsYouSetup)] = []
+        var assignments: [PhoneGitKey: PhoneProject] = [:]
         for host in hosts {
             let machine = PhoneRoot.machine(of: host.record)
             let projects = Dictionary(host.work.projects.map { ($0.projectID, $0.name) }, uniquingKeysWith: { first, _ in first })
             for space in host.work.workspaces where PhoneRoot.isListed(space) {
                 let name = space.label
                 let project = projects[space.projectID] ?? ""
+                if !host.id.isEmpty, !space.workspaceID.isEmpty, !space.projectID.isEmpty, !project.isEmpty {
+                    assignments[PhoneGitKey(recordID: host.id, workspaceID: space.workspaceID)] =
+                        PhoneProject(recordID: host.id, projectID: space.projectID, name: project, machine: machine)
+                }
                 if WorkspaceList.status(space.state) == .failed {
                     let step = WorkspaceList.stepText(space.step)
                     let cause = space.error.message.isEmpty ? step : step + ": " + space.error.message
@@ -354,7 +360,7 @@ struct NeedsYouValues: Equatable, Sendable {
         return NeedsYouValues(
             host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
             hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
-            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup), merges: merges)
+            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup), merges: merges, projects: assignments)
     }
 
     /// The agent of `chat` waits on the owner: the "needs you" of its dot
@@ -634,8 +640,11 @@ struct NeedsYouScreen: View {
             WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0])
             VStack(spacing: N.cardGap) {
                 ForEach(values.tests) { test in
-                    TestCard(test: test, manyMachines: values.manyMachines, answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) })
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                    TestCard(
+                        test: test, project: values.projects[PhoneGitKey(recordID: test.recordID, workspaceID: test.workspaceID)],
+                        openWorkspace: opener(test), answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
         }
@@ -663,6 +672,16 @@ struct NeedsYouScreen: View {
 }
 
 extension NeedsYouScreen {
+    fileprivate func opener(_ test: NeedsYouTest) -> (@MainActor () -> Void)? {
+        guard phase == .active, noting == nil, let model = approvalSource?.model,
+            let open = actions.openWorkspace, let target = NeedsYouTestDestination.current(test, model: model)
+        else { return nil }
+        return {
+            guard NeedsYouTestDestination.current(test, model: model) == target else { return }
+            open(test.recordID, test.workspaceID)
+        }
+    }
+
     /// Card A3012. Opens the workspace that `item` names, when the root can.
     fileprivate func opener(_ item: NeedsYouChief) -> (@MainActor () -> Void)? {
         guard let open = actions.openWorkspace else { return nil }
@@ -855,7 +874,8 @@ private struct SetupRow: View {
 
 private struct TestCard: View {
     var test: NeedsYouTest
-    var manyMachines: Bool
+    var project: PhoneProject?
+    var openWorkspace: (@MainActor () -> Void)?
     var answer: @MainActor (BNTestAnswer) -> Void
     var note: @MainActor () -> Void
 
@@ -869,9 +889,11 @@ private struct TestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: W.detailGap) {
-                metaLine([test.workspace, test.project, manyMachines ? test.machine.name : ""])
+                NeedsYouProjectHeader(test: test, project: project, openWorkspace: openWorkspace)
+                    .accessibilityIdentifier(ids + ".workspace")
                 Spacer(minLength: 0)
                 LaterButton(sending: test.sending == .later, off: sending) { answer(.later) }
+                    .fixedSize()
                     .accessibilityIdentifier(ids + ".later")
             }
             opener
