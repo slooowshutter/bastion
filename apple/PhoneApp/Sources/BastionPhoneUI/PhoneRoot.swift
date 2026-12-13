@@ -873,7 +873,7 @@ struct PhoneLiveRoot: View {
                             PhoneHomeScreen(
                                 values: PhoneHomeValues.of(
                                     rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
-                                    projects: PhoneRoot.dashboardProjects(model.hosts)),
+                                    projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts),
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
                                     openAgent: { row, chatID in
@@ -967,6 +967,7 @@ struct PhoneLiveRoot: View {
                 }
             }
         }
+        .environment(\.phoneShipRoute, { [$showing] sheet in $showing.wrappedValue = sheet })
     }
 
     /// Card A3000. What the screens ask of the root about Chief: its place comes forward, with a thread or a plan
@@ -1020,7 +1021,8 @@ struct PhoneLiveRoot: View {
             rows: rows, place: place, needsYou: needs, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil,
-            machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count })
+            machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },
+            groupHosts: PhoneDrawerGroups.live(model))
     }
 
     private var drawerActions: PhoneDrawerActions {
@@ -1072,7 +1074,8 @@ struct PhoneLiveRoot: View {
             openArchived: {
                 drawerOpen = false
                 showing = .archive(nil)
-            })
+            },
+            moveGroup: { [model] move in try await move.perform(on: model) })
     }
 
     /// Talk of the drawer and of the Dashboard: the Ideas place, where the talk shows and stops, and a new talk
@@ -1859,6 +1862,12 @@ extension PhoneRoot {
             hasOlder: drawn.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
             effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
             retry: retryRow(of: drawn), steers: ChatCapabilities(source.capabilities).canSteer, connected: host.state == .ready)
+        values.projectID = space.projectID
+        values.recordID = recordID
+        values.emptyForQuickStart = space.state == .ready && !thread && !host.catchingUp
+            && (source.state == .idle || source.state == .exited) && (state == .idle || state == .exited)
+            && source.queued == 0 && source.pendingApprovals == 0 && source.lastSeq == 0
+            && drawn.lastSeq == 0 && drawn.queue.isEmpty && drawn.approvals.isEmpty && drawn.startSteps == nil
         // Card A3011 (CONTRACTS-30.md 11.1 rules 3 and 5): the level chip of the head, and the drafts of Chief for this chat.
         values.level = levelChip(of: space, in: host.work)
         values.strip = ChiefStripRow.drafts(forChat: chat.chatID, in: host.work)
@@ -1990,6 +1999,12 @@ extension PhoneRoot {
         if let target = model.attachmentTarget(recordID: recordID, workspaceID: workspaceID) {
             actions.attachmentTarget = target
             actions.send = { try await target.send($0, []) }
+            actions.canStartPrompt = { [weak model, weak chat = model.chat, route = target.route] choice in
+                guard let model, let chat, model.chat === chat,
+                    let current = PhoneRoot.chatValues(of: model, recordID: route.recordID, workspaceID: route.workspaceID),
+                    current.chatID == route.chatID, PhoneChatStarter.shows(current) else { return false }
+                return PhoneChatStarter.choices(current).contains(choice)
+            }
         }
         // Card A3011: the strip and the level chip, on the record of the screen, else of the chat on screen.
         actions.decide = { [model] actionID, decision, text in

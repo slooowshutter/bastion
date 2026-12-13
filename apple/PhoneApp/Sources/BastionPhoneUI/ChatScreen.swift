@@ -55,6 +55,8 @@ struct ChatScreen: View {
     /// The pull request of the workspace, in the Chats sheet: a host's chat only.
     var ship: PhoneShipEntry? = nil
     var changes: PhoneChangesEntry? = nil
+    @Environment(\.phoneShipRoute) private var shipRoute
+    @State private var pendingArchive: PhoneArchiveTarget?
 
     /// Part 30 (CONTRACTS-30.md 11.1): a thread of Chief, the level of the
     /// workspace for the chip of the head, and the strip over the composer,
@@ -81,14 +83,23 @@ struct ChatScreen: View {
             if let banner = live?.values.newerHost {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
-            ChatList(blocks: blocks, live: live, openSteps: openSteps)
-                .frame(minHeight: 0, maxHeight: .infinity)
-                .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
-                .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
+            if live.map({ PhoneChatStarter.shows($0.values) }) != true {
+                ChatList(blocks: blocks, live: live, openSteps: openSteps)
+                    .frame(minHeight: 0, maxHeight: .infinity)
+                    .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
+                    .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
+            }
             if let retry = live.map(\.values.retry) ?? retry {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
+            if let values = live?.values, let bar = ship?.bar, let info = bar(values), let shipRoute {
+                PhoneShipBar(info: info) { sheet in
+                    guard let current = bar(values), current.target == info.target,
+                        current.stage == info.stage, current.number == info.number else { return }
+                    shipRoute(sheet)
+                }
+            }
             Composer(
                 model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture,
                 strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing, changes: changes)
@@ -111,7 +122,19 @@ struct ChatScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(thread ? ChiefPhoneID.thread : "screen.chat")
         .onAppear { if focusOnOpen && madeChats == 0 { madeChats = 1 } }
-        .sheet(isPresented: $showingChats) { chatsSheet }
+        .sheet(isPresented: $showingChats, onDismiss: {
+            // The chat goes away once archived. Let the root keep the preview and Undo alive.
+            if let pendingArchive {
+                self.pendingArchive = nil
+                shipRoute?(.archive(pendingArchive))
+            }
+        }) {
+            chatsSheet.environment(\.phoneShipRoute, { sheet in
+                guard case .archive(let target) = sheet else { return }
+                pendingArchive = target
+                showingChats = false
+            })
+        }
         .environment(\.phoneOpenStep, { step = $0 })
         .navigationDestination(item: $step) { PhoneStepDetailScreen(detail: $0).phoneHidesNavigationBar() }
     }
@@ -1249,7 +1272,12 @@ private struct Composer: View {
         }
     }
 
-    private func submit() {
+    private var allowsStarter: Bool {
+        guard let live, !startingChat, dictationPhase == .idle, editing == nil else { return false }
+        return PhoneChatStarter.canSend(live.values, route: target?.route, composer: composer, hasFiles: !attachments.chips(for: target).isEmpty)
+    }
+
+    private func submit(starter: PhoneChatStarter? = nil) {
         if editing != nil {
             sendDraft()
             return
@@ -1263,7 +1291,12 @@ private struct Composer: View {
                     composer.finish(chat: chatID, sent: sent, delivered: false)
                     return
                 }
-                let delivered = try await ChatScreen.send(sent, values: live.values, actions: live.actions, files: files)
+                let delivered: Bool
+                if let starter {
+                    delivered = try await starter.send(values: live.values, actions: live.actions)
+                } else {
+                    delivered = try await ChatScreen.send(sent, values: live.values, actions: live.actions, files: files)
+                }
                 if delivered { for id in ids { attachments.remove(id) } }
                 composer.finish(chat: chatID, sent: sent, delivered: delivered)
             } catch {
@@ -1276,6 +1309,14 @@ private struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let live, PhoneChatStarter.shows(live.values) {
+                PhoneNewChat(values: live.values, available: allowsStarter) { choice in
+                    guard allowsStarter, live.actions.canStartPrompt(choice) else { return }
+                    composer.edit(choice.rawValue, chat: chat)
+                    submit(starter: choice)
+                }
+                .frame(minHeight: 0, maxHeight: .infinity)
+            }
             if !strip.isEmpty {
                 ChiefStripView(
                     rows: strip, editing: editing?.actionID, states: composer.stripStates(strip), now: stripNow, height: height,
@@ -1557,7 +1598,7 @@ private struct Composer: View {
 
     private func sendButton(_ side: CGFloat) -> some View {
         let on = live == nil ? !empty : canSend
-        return Button(action: submit) {
+        return Button { submit() } label: {
             Image(systemName: "arrow.up")
                 .phoneFont(Z.sendIcon, .semibold)
                 .foregroundStyle(on ? C.bg : C.mute)

@@ -47,7 +47,9 @@ struct PhoneShipSheet: View {
     /// The pictures: what `read_pull_request` gave, drawn with no ask, at `now`.
     var details: BNPullRequestDetails?
     var now: Date?
+    var archive: (@MainActor (BNPullRequest) -> PhoneArchiveTarget?)?
 
+    @Environment(\.phoneShipRoute) private var shipRoute
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
@@ -72,11 +74,15 @@ struct PhoneShipSheet: View {
     @State private var draft: PhoneShipDraft
 
     /// `formOpen`: the pictures, with the form of a new PR open.
-    init(values: PhoneShipValues, actions: PhoneShipActions = PhoneShipActions(), details: BNPullRequestDetails? = nil, now: Date? = nil, formOpen: Bool = false) {
+    init(
+        values: PhoneShipValues, actions: PhoneShipActions = PhoneShipActions(), details: BNPullRequestDetails? = nil,
+        now: Date? = nil, formOpen: Bool = false, archive: (@MainActor (BNPullRequest) -> PhoneArchiveTarget?)? = nil
+    ) {
         self.values = values
         self.actions = actions
         self.details = details
         self.now = now
+        self.archive = archive
         _formOpen = State(initialValue: formOpen)
         _draft = State(initialValue: PhoneShipSheet.draft(values))
     }
@@ -312,7 +318,7 @@ struct PhoneShipSheet: View {
         .accessibilityIdentifier("ship.state")
     }
 
-    private func mergedBanner(_ pullRequest: BNPullRequest) -> some View {
+    @ViewBuilder private func mergedBanner(_ pullRequest: BNPullRequest) -> some View {
         HStack(spacing: S.gap) {
             Image(systemName: "arrow.triangle.merge")
                 .font(.system(size: 14, weight: .semibold))
@@ -324,11 +330,13 @@ struct PhoneShipSheet: View {
                 Text("Merged into \(values.base)")
                     .phoneFont(S.rowSize, .semibold)
                     .foregroundStyle(C.text)
-                Text("The workspace stays until you archive it on your Mac.")
+                Text("The workspace stays until you archive it.")
                     .phoneFont(S.captionSize)
                     .foregroundStyle(C.soft)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("ship.merged")
             Spacer(minLength: 0)
         }
         .padding(.horizontal, S.gap + 2)
@@ -336,8 +344,21 @@ struct PhoneShipSheet: View {
         .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.accentSoft))
         .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.accent.opacity(0.28)))
         .padding(.top, 16)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("ship.merged")
+        if let shipRoute, let archive, values.connected, values.gitEnded == nil,
+            !reading, !busy, readFailure == nil, shown?.pullRequest.state == .merged, shown?.pullRequest.number == pullRequest.number,
+            let target = archive(pullRequest), target.id.workspaceID == values.workspace.id, target.projectID == values.projectID,
+            target.branch == values.workspace.branch {
+            Button("Archive workspace") {
+                guard archive(pullRequest) == target else { return }
+                shipRoute(.archive(target))
+            }
+            .buttonStyle(PhonePlainStyle())
+            .phoneFont(S.rowSize, .semibold)
+            .foregroundStyle(C.accent)
+            .frame(minHeight: PhoneTheme.Metric.tap)
+            .accessibilityHint("Review what will be archived before confirming")
+            .accessibilityIdentifier("ship.archive")
+        }
     }
 
     // MARK: Status card (Reviews, collapsible Checks, branch state)

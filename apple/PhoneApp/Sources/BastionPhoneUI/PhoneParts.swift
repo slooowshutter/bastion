@@ -434,6 +434,10 @@ struct NewerHostBanner: Equatable, Sendable, Identifiable {
 /// under the same names, plus `catchingUp`, the chat and its state.
 struct ChatValues: Equatable, Sendable {
     var workspace: PhoneWorkspace
+    var projectID = ""
+    var recordID: String?
+    /// A prompt can already be accepted or delivered before its message is visible.
+    var emptyForQuickStart = true
     /// The chats of the workspace, as tabs; the selected one is on screen.
     var tabs: [PhoneChatTab]
     /// An approval is a block `.approval` with its `request`, `answering`
@@ -506,6 +510,7 @@ struct ChatActions: Sendable {
     /// `send_prompt` with one text block (`PhoneModel.send`). A throw leaves
     /// the text in the composer; the error shows under it.
     var send: @MainActor @Sendable (String) async throws -> Void
+    var canStartPrompt: @MainActor @Sendable (PhoneChatStarter) -> Bool = { _ in false }
     /// The current record, workspace and chat for the paperclip. Nil in a picture.
     var attachmentTarget: PhoneAttachmentTarget? = nil
     /// `interrupt_chat { chat_id }`: the stop button (`PhoneModel.interruptChat`).
