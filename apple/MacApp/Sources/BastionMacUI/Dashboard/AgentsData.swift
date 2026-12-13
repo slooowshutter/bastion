@@ -294,17 +294,12 @@ enum AgentsData {
     static func detail(of agent: DashboardAgent, state: ChatState, moved: String?, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
         guard state.chat.chatID == agent.id else { return AgentsDetail(agent: agent, known: false, request: nil, steps: [], tools: []) }
         let rows = ChatRows.make(state, timeZone: timeZone, locale: locale)
-        let times = Dictionary(state.entries.map { ($0.id, $0.tsMs) }, uniquingKeysWith: { first, _ in first })
         var request: AgentsRequest?
         if case .approval(let row)? = rows.first(where: { if case .approval = $0 { true } else { false } }) {
-            request = AgentsRequest(row: row, moved: moved, atMs: times[row.itemID])
+            request = AgentsRequest(row: row, moved: moved, atMs: state.entries.first { $0.id == row.itemID }?.tsMs)
         }
-        let lines = rows.flatMap { row -> [ToolLine] in
-            if case .tools(let tools) = row { return tools.lines }
-            return []
-        }
-        let calls = lines.filter { $0.status != .waiting }.map { line in
-            AgentsStep(id: line.id, label: label(of: line), tool: AgentsToolKind(verb: line.verb, name: line.name), status: line.status, atMs: times[line.id])
+        let calls = AgentsToolSource.loaded(in: state, rows: rows).map { call in
+            AgentsStep(id: call.id, label: label(of: call.line), tool: call.kind, status: call.line.status, atMs: call.when)
         }
         var tools: [AgentsToolKind: (calls: Int, last: UInt64?)] = [:]
         var order: [AgentsToolKind] = []

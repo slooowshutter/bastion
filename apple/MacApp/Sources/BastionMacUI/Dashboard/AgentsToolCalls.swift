@@ -22,18 +22,38 @@ struct AgentsToolSource {
     /// A streaming item can change without advancing the stored sequence. Read the current
     /// transcript only when a tile is open, independently of the monitor's six-step cache.
     @MainActor func calls(of kind: AgentsToolKind, model: DashboardModel) -> [AgentsToolCall] {
-        let entries = Dictionary(grouping: state.entries, by: \.id)
         let rows = ChatRows.make(state, timeZone: model.timeZone, locale: model.locale)
+        return Self.loaded(in: state, rows: rows).reversed().filter { $0.kind == kind }
+    }
+
+    static func loaded(in state: ChatState, rows: [ChatRow]) -> [AgentsToolCall] {
+        let entries = Dictionary(grouping: state.entries, by: \.id)
+        // A waiting or hidden item still owns its ID. ChatRows uses the nested
+        // ID, while timestamps and cut flags come from the enclosing entry.
+        var counts: [String: Int] = [:]
+        for entry in state.entries {
+            if case .item(let item) = entry.body { counts[item.itemID, default: 0] += 1 }
+        }
         var calls: [AgentsToolCall] = []
         for row in rows {
             guard case .tools(let tools) = row else { continue }
-            for line in tools.lines where line.status != .waiting && AgentsToolKind(verb: line.verb, name: line.name) == kind {
-                guard !line.id.isEmpty, let matches = entries[line.id], matches.count == 1, let entry = matches.first,
-                      case .item(let item) = entry.body, item.itemID == line.id, item.kind == .toolCall else { continue }
-                calls.append(AgentsToolCall(line: line, when: entry.tsMs, inputCut: item.inputCut))
+            for var line in tools.lines where line.status != .waiting {
+                guard !line.id.isEmpty, !line.id.unicodeScalars.contains(where: {
+                    $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isBidiControl
+                }), counts[line.id] == 1, let matches = entries[line.id], matches.count == 1, let entry = matches.first,
+                      case .item(let item) = entry.body, entry.id.utf8.elementsEqual(item.itemID.utf8),
+                      item.kind == .toolCall, !item.redacted, item.status != .unspecified, item.toolKind != .unspecified else { continue }
+                if case .UNRECOGNIZED = item.status { continue }
+                if case .UNRECOGNIZED = item.toolKind { continue }
+                let cut = item.inputCut || line.inputJSON == #"{"cut":true}"#
+                let pending = item.status == .pending
+                if pending || cut || ToolCallText.sensitive(line.name) || ToolCallText.sensitive(line.command) || ToolCallText.sensitive(line.inputJSON) {
+                    line.name = AgentsToolKind(verb: line.verb, name: "Tool").name
+                }
+                calls.append(AgentsToolCall(line: line, when: entry.tsMs, inputCut: cut, pending: pending))
             }
         }
-        return calls.reversed()
+        return calls
     }
 }
 
@@ -41,6 +61,8 @@ struct AgentsToolCall: Identifiable {
     let line: ToolLine
     let when: UInt64
     let inputCut: Bool
+    var pending = false
+    var kind: AgentsToolKind { AgentsToolKind(verb: line.verb, name: line.name) }
     var id: String { line.id }
     var failed: Bool { line.status == .failed || line.status == .declined }
     var status: String { line.status == .running ? "running" : line.status.label }
@@ -51,13 +73,14 @@ struct AgentsToolCall: Identifiable {
     }
 
     var brief: String {
-        let fallback = Self.name(AgentsToolKind(verb: line.verb, name: line.name))
+        let fallback = Self.name(kind)
         guard !inputCut, !line.name.isEmpty, !ToolCallText.sensitive(line.name) else { return fallback }
         return String(line.name.unicodeScalars.prefix(Limits.toolTitleMax))
     }
 
     var input: String {
         guard !inputCut, line.inputJSON != #"{"cut":true}"# else { return "Input was cut by the host." }
+        if pending { return "Waiting for input…" }
         guard !line.inputJSON.isEmpty else { return "No input recorded." }
         return ToolCallText.safe(line.inputJSON)
     }
