@@ -159,6 +159,7 @@ public final class WorkController: ObservableObject {
     private var groupByOwner = false
     private var savingGroups: Set<String> = []
     @Published private(set) var creatingFromHome: AgentsProject.ID?
+    @Published private(set) var creatingHomeOrganization: OrganizationRef?
     private var overlay: SheetOverlay?
     /// Card A3202 (CONTRACTS-32.md 5.1). The Mac's look by itself for the projects that need it.
     private lazy var iconMaker = ProjectIconMaker { [weak self] command, hostID in
@@ -650,20 +651,25 @@ public final class WorkController: ObservableObject {
         changed()
     }
 
+    private func homeConnection(_ hostID: String, in model: DashboardModel) -> Connection? {
+        guard let owner = model.owner, owner.work === self, model.page == .overview,
+              owner.home.isOn || owner.dashboard?.isInFront == true, !owner.chief.isOn,
+              !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, sheet == nil, !chatSheetIsOpen(),
+              !savingGroups.contains(hostID), panel?.sidebar.ownerBusy != true,
+              panel?.sidebar.ownerForm == nil, panel?.sidebar.workspacePress == nil,
+              panel?.sidebar.renamer.field == nil, panel?.list.renamer.field == nil,
+              isConnected(hostID), let link = connection(hostID),
+              let source = NeedsYouWork.of(model)?.source,
+              !HomeProjectSummary.unavailable(host: hostID, machines: source.machines()) else { return nil }
+        return link
+    }
+
     /// Capture the repository and the user's current place before showing the confirmation.
     func homeProject(_ project: AgentsProject, in model: DashboardModel) -> HomeProjectChoice? {
         let id = project.id
-        guard let owner = model.owner, owner.work === self, model.page == .overview,
-              owner.home.isOn || owner.dashboard?.isInFront == true, !owner.chief.isOn,
-              model.titleProject == nil || model.titleProject == id,
-              !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
-              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, sheet == nil, !chatSheetIsOpen(),
-              !savingGroups.contains(id.hostID), panel?.sidebar.ownerBusy != true,
-              panel?.sidebar.ownerForm == nil, panel?.sidebar.workspacePress == nil,
-              panel?.sidebar.renamer.field == nil, panel?.list.renamer.field == nil,
-              isConnected(id.hostID), let link = connection(id.hostID),
-              let source = NeedsYouWork.of(model)?.source,
-              !HomeProjectSummary.unavailable(host: id.hostID, machines: source.machines()) else { return nil }
+        guard creatingHomeOrganization == nil, model.titleProject == nil || model.titleProject == id,
+              let owner = model.owner, let link = homeConnection(id.hostID, in: model) else { return nil }
         let all = hosts()
         let matching = all.filter { $0.chip.id == id.hostID }
         guard matching.count == 1, let host = matching.first, AgentsProject.byID(all)[id] == project else { return nil }
@@ -672,6 +678,75 @@ public final class WorkController: ObservableObject {
         return HomeProjectChoice(project: project, repository: record, connection: ObjectIdentifier(link),
                                  host: currentHostID, filter: panel?.sidebar.projectID, selectedHost: selectedHostID,
                                  selectedWorkspace: selectedWorkspaceID, inHome: owner.home.isOn, visit: model.forward)
+    }
+
+    func homeOrganizationTargets(in model: DashboardModel) -> [HomeOrganizationTarget] {
+        guard model.layout() == .notion, creatingFromHome == nil else { return [] }
+        let all = hosts()
+        return all.compactMap { host in
+            let chip = host.chip
+            guard !chip.id.isEmpty, all.count(where: { $0.chip.id == chip.id }) == 1,
+                  let link = homeConnection(chip.id, in: model) else { return nil }
+            let label = HomeOrganization.label(chip.name, id: chip.id, duplicate: all.count(where: { $0.chip.name == chip.name }) > 1)
+            return HomeOrganizationTarget(id: chip.id, machine: label, connection: ObjectIdentifier(link),
+                                          host: currentHostID, selectedHost: selectedHostID, workspace: selectedWorkspaceID,
+                                          filter: panel?.sidebar.projectID, opened: model.titleProject,
+                                          home: model.owner?.home.isOn == true, visit: model.forward)
+        }
+    }
+
+    func createHomeOrganization(_ name: String, on target: HomeOrganizationTarget, generation: Int, in model: DashboardModel,
+                                current: @escaping @MainActor () -> Bool,
+                                confirmed: @escaping @MainActor (HomeOrganizationReceipt) -> Void) -> CommandFailure? {
+        let changed = CommandFailure(message: "The Mac or selection changed. Choose a Mac again.")
+        guard creatingHomeOrganization == nil, current(), homeOrganizationTargets(in: model).contains(target),
+              let link = connection(target.id), ObjectIdentifier(link) == target.connection else { return changed }
+        let command: BNCreateOrganization
+        switch target.request(name, hosts: hosts()) {
+        case .failure(let problem): return problem
+        case .success(let request): command = request
+        }
+        let ref = OrganizationRef(hostID: target.id, organizationID: command.organizationID)
+        creatingHomeOrganization = ref
+        Task { [weak self, weak model] in
+            guard let self else { return }
+            defer { self.creatingHomeOrganization = nil }
+            @MainActor func stillHere() -> Bool {
+                guard let model, current() else { return false }
+                return self.homeOrganizationTargets(in: model).contains(target)
+            }
+            guard await link.chatActionGeneration == generation, stillHere() else {
+                self.notice(changed.message)
+                return
+            }
+            if let problem = target.duplicate(command.name, hosts: self.hosts()) {
+                self.notice(problem.message)
+                return
+            }
+            let unknown = "Creation of \(command.name) on \(target.machine) was not confirmed. Check the organization list."
+            let result: BNCommandResult
+            do {
+                result = try await submitHomeOrganization(command, on: link, generation: generation)
+            } catch {
+                self.notice("\(unknown) \(error)")
+                return
+            }
+            if case .error(let error) = result.result {
+                self.notice("\(target.machine) did not create \(command.name): \(error.message)")
+                return
+            }
+            guard case .organization(let made) = result.result, made.organizationID == command.organizationID,
+                  made.name.utf8.elementsEqual(command.name.utf8) else {
+                self.notice(unknown)
+                return
+            }
+            guard await link.chatActionGeneration == generation, stillHere() else {
+                self.notice("\(command.name) was created on \(target.machine). Find it in Projects.")
+                return
+            }
+            confirmed(HomeOrganizationReceipt(id: ref, name: command.name, target: target, generation: generation))
+        }
+        return nil
     }
 
     func addHomeRepository(_ choice: HomeProjectChoice, in model: DashboardModel) {

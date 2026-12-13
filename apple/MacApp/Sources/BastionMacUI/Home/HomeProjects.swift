@@ -98,7 +98,8 @@ struct HomeProjects<Row: View>: View {
 
     var body: some View {
         let notion = model.layout() == .notion
-        if !projects.isEmpty || (notion && (!organizations.isEmpty || focus != nil)) {
+        let showOwners = notion && (!organizations.isEmpty || focus != nil || model.owner?.work != nil)
+        if !projects.isEmpty || showOwners {
             let requested = opened ?? selected
             let scope = focus
             let items = projects.filter { scope == nil || $0.organizationKey == scope }
@@ -107,8 +108,16 @@ struct HomeProjects<Row: View>: View {
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: M.columnGap))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: M.groupGap))
             layout {
-                if notion && (!organizations.isEmpty || scope != nil) {
-                    HomeOrganizationChoices(organizations: organizations, projects: projects, picked: scope, wide: wide, select: { pick($0) })
+                if showOwners {
+                    VStack(alignment: .leading, spacing: M.rowGap) {
+                        HomeOrganizationChoices(organizations: organizations, projects: projects, picked: scope, wide: wide, select: { pick($0) })
+                        if let controller = model.owner?.work {
+                            HomeOrganizationCreate(controller: controller, model: model, organizations: organizations, select: { pick($0) })
+                                .id(current?.id)
+                                .id(scope)
+                        }
+                    }
+                    .frame(width: wide ? M.wordsMin : nil, alignment: .leading)
                 }
                 if items.isEmpty, let scope {
                     if let owner = organizations.first(where: { $0.id == scope }) {

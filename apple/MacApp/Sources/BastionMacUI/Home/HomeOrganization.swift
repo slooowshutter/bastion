@@ -4,10 +4,7 @@ import SwiftUI
 /// An organization may have the same ID on several Macs. Its projects
 /// and availability are local to the Mac whose list we are browsing.
 struct HomeOrganization: Identifiable {
-    struct ID: Hashable {
-        let hostID: String
-        let organizationID: String
-    }
+    typealias ID = OrganizationRef
 
     let id: ID
     let name: String
@@ -36,7 +33,7 @@ struct HomeOrganization: Identifiable {
         return choices
     }
 
-    private static func label(_ name: String, id: String, duplicate: Bool) -> String {
+    static func label(_ name: String, id: String, duplicate: Bool) -> String {
         if name.isEmpty { return id }
         return duplicate ? "\(name) (\(id))" : name
     }
