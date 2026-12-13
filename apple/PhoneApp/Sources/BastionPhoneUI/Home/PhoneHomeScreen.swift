@@ -163,9 +163,14 @@ struct PhoneHomeScreen: View {
                     let working = values.working.filter { !listed.contains($0.id) }
                     if !working.isEmpty { section("Working now", rows: working) }
                     if !values.machines.isEmpty { machines }
-                    heading("Recent activity")
+                    heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
+                    let hosts = actions.usageSource.flatMap {
+                        PhoneToolActivity.hosts(values, shown: shown && browser == nil && !showingActivity, source: $0)
+                    }
                     TimelineView(.everyMinute) { _ in
-                        PhoneActivityCard(activity: PhoneActivity(home: values, now: Date())) { showingActivity = true }
+                        PhoneActivityCard(activity: PhoneActivity(home: values, now: Date()), toolHosts: hosts) {
+                            showingActivity = true
+                        }
                     }
                 }
                 .padding(.horizontal, PhoneTheme.Metric.side + 4)

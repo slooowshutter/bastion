@@ -37,6 +37,7 @@ struct PhoneUsageSource: Sendable {
     var activeClaude: String?
     let limits: @Sendable (PhoneUsageRange) async throws -> BNLimitSamples
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
+    var tools: PhoneToolActivity.Source?
 
     @MainActor
     static func live(recordID: String, model: PhoneModel, home: Bool = false) -> Self? {
@@ -45,7 +46,7 @@ struct PhoneUsageSource: Sendable {
             let connection = model.connection(ofRecord: recordID)
         else { return nil }
         let current = model.chatRecordID == recordID && !host.catchingUp && !model.chatCatchingUp ? model.chat?.chatID : nil
-        return Self(
+        var source = Self(
             connectionID: ObjectIdentifier(connection), now: model.hostNow(of: recordID), workspaces: host.work.workspaces,
             organizations: host.work.organizations,
             activeClaude: current.flatMap { activeClaude(in: host.work, chatID: $0) },
@@ -57,6 +58,16 @@ struct PhoneUsageSource: Sendable {
                 try await connection.usageQuery(
                     fromMs: range.tokensFromMs, toMs: range.toMs, groupBy: [.workspace], utcOffsetMinutes: range.offsetMinutes)
             })
+        if home, let paired = host.record.firstHostID, !paired.isEmpty {
+            let identity = PhoneToolActivity.Identity(
+                recordID: recordID, hostID: paired, connection: ObjectIdentifier(connection),
+                generation: model.modelListsConnection[recordID, default: 0])
+            source.tools = .init(identity: identity) { window in
+                try await connection.usageQuery(
+                    fromMs: window.fromMs, toMs: window.toMs, groupBy: [.dayHour, .source], utcOffsetMinutes: window.offsetMinutes)
+            }
+        }
+        return source
     }
 }
 

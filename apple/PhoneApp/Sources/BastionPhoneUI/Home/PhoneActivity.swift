@@ -24,6 +24,7 @@ struct PhoneActivity {
     }
 
     static let hourMs: UInt64 = 60 * 60 * 1000
+    static let hourCount = 24
     let hours: [Hour]
     let count: Int
     let stale: Bool
@@ -33,7 +34,7 @@ struct PhoneActivity {
         stale = home.waiting?.stale == true || home.machines.contains { $0.link != .connected }
         let end = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
         // Use elapsed hours, even on a day when the local clock changes.
-        var buckets = (0..<24).map { Hour(id: $0) }
+        var buckets = (0..<Self.hourCount).map { Hour(id: $0) }
         var latest: [PhoneChatRef: Update] = [:]
         var invalid = false
         for row in home.rows where !row.recordID.isEmpty && !row.workspace.id.isEmpty {

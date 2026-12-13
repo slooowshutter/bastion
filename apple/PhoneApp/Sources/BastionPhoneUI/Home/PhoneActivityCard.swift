@@ -27,11 +27,16 @@ private struct ActivityNote: View {
 
 struct PhoneActivityCard: View {
     let activity: PhoneActivity
+    var toolHosts: [PhoneToolActivity.Host]?
     let show: @MainActor () -> Void
     @State private var spokenHour = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: H.gap) {
+            if let toolHosts {
+                PhoneToolActivityChart(hosts: toolHosts)
+                PhoneHairline()
+            }
             if activity.count > 0 {
                 Button(action: show) {
                     HStack(spacing: H.gap) {
@@ -48,7 +53,7 @@ struct PhoneActivityCard: View {
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityHint("Shows these chats by hour")
                 .accessibilityIdentifier("home.activity.chats")
-                chart
+                if toolHosts == nil { chart }
             } else {
                 Text("No recorded updates in the last 24 hours.")
                     .phoneFont(H.rowSize, .medium)
@@ -176,5 +181,185 @@ struct PhoneActivityList: View {
         }
         .accessibilityHint("Opens this chat")
         .accessibilityIdentifier("activity.chat.\(row.id).\(chat.id)")
+    }
+}
+
+private struct PhoneToolActivityChart: View {
+    typealias Tools = PhoneToolActivity
+
+    let hosts: [Tools.Host]
+    @Environment(\.timeZone) private var zone
+    @State private var window: Tools.Window?
+    @State private var readings: [String: Reading] = [:]
+    @State private var spokenHour = 0
+
+    private struct Request: Equatable {
+        let identity: Tools.Identity
+        let end: UInt64
+    }
+
+    private struct Reading {
+        let request: Request
+        let result: Result<Tools.Counts, PhoneCreateError>
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: H.gap) {
+            HStack(spacing: H.gap) {
+                Text("Agent tool calls").phoneFont(H.rowSize, .semibold)
+                    .foregroundStyle(C.text).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button(action: refresh) {
+                    Image(systemName: "arrow.clockwise").foregroundStyle(C.accent)
+                        .frame(width: M.tap, height: M.tap)
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("Refresh tool calls")
+                .accessibilityIdentifier("home.tools.refresh")
+            }
+            if hosts.isEmpty {
+                note("Connect a Mac to see its tool calls.")
+            } else if let window {
+                ForEach(hosts) { host in
+                    if let source = host.source {
+                        let request = Request(identity: source.identity, end: window.toMs)
+                        status(host, result: result(request))
+                            .task(id: request) { await read(source, request, window) }
+                    } else {
+                        note(host.name + " · " + host.unavailable)
+                            .accessibilityIdentifier("home.tools.mac." + host.id)
+                    }
+                }
+                let complete = hosts.compactMap { host -> (String, Tools.Counts)? in
+                    guard let source = host.source,
+                        case .success(let counts) = result(Request(identity: source.identity, end: window.toMs))
+                    else { return nil }
+                    return (host.name, counts)
+                }
+                if let total = Tools.Counts.sum(complete.map(\.1)) {
+                    let names = complete.map(\.0).joined(separator: ", ")
+                    if complete.count < hosts.count { note("Chart includes only " + names + ".") }
+                    chart(total, window: window, names: names)
+                } else if !complete.isEmpty {
+                    note("The combined count is too large to show.")
+                }
+            } else {
+                note("Check the date and time, then refresh.")
+            }
+        }
+        .onAppear { if window == nil { refresh() } }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home.tools")
+    }
+
+    private func refresh() {
+        readings = [:]
+        spokenHour = 0
+        window = Tools.Window(now: Date(), zone: zone)
+    }
+
+    private func result(_ request: Request) -> Result<Tools.Counts, PhoneCreateError>? {
+        guard let reading = readings[request.identity.recordID], reading.request == request else { return nil }
+        return reading.result
+    }
+
+    private func read(_ source: Tools.Source, _ request: Request, _ window: Tools.Window) async {
+        guard !Task.isCancelled else { return }
+        let id = request.identity.recordID
+        readings[id] = nil
+        let result: Result<Tools.Counts, PhoneCreateError>
+        do {
+            let report = try await source.query(window)
+            if let counts = Tools.Counts(report, window: window) {
+                result = .success(counts)
+            } else {
+                result = .failure(PhoneCreateError(message: report.cut ? "Incomplete report" : "Invalid tool counts"))
+            }
+        } catch {
+            result = .failure(PhoneCreateError.of(error))
+        }
+        guard !Task.isCancelled, self.window?.toMs == request.end else { return }
+        readings[id] = Reading(request: request, result: result)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).phoneFont(H.detailSize).foregroundStyle(C.soft)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func status(_ host: Tools.Host, result: Result<Tools.Counts, PhoneCreateError>?) -> some View {
+        let text: String = switch result {
+        case .success(let counts): Tools.Counts.text(counts.total)
+        case .failure(let failure): failure.message
+        case nil: "Loading…"
+        }
+        return note(host.name + " · " + text)
+            .accessibilityLabel(Text(verbatim: host.name + " · " + text))
+            .accessibilityIdentifier("home.tools.mac." + host.id)
+    }
+
+    private func chart(_ counts: Tools.Counts, window: Tools.Window, names: String) -> some View {
+        let maximum = max(1, counts.hours.max() ?? 0)
+        let newest = counts.hours.count - 1
+        let selected = newest - spokenHour
+        let date = window.starts[selected]
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let midnight = calendar.startOfDay(for: window.now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: midnight)
+        let first = window.starts[0]
+        let day = yesterday.map { calendar.isDate(first, inSameDayAs: $0) } == true ? "Yesterday" :
+            calendar.isDate(first, inSameDayAs: window.now) ? "Today" : first.formatted(.dateTime.weekday())
+        var timeStyle = Date.FormatStyle.dateTime.hour().minute()
+        timeStyle.timeZone = zone
+        let label = date.formatted(timeStyle.weekday().timeZone(.specificName(.short)))
+        let marker = window.starts.firstIndex { $0 >= midnight }
+        return VStack(spacing: PhoneTheme.Workspaces.rowLineGap) {
+            HStack(alignment: .bottom, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                ForEach(counts.hours.indices, id: \.self) { index in
+                    let fraction = CGFloat(counts.hours[index]) / CGFloat(maximum)
+                    RoundedRectangle(cornerRadius: PhoneTheme.Workspaces.rowLineGap)
+                        .fill(index == newest ? C.accent : C.soft)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: max(PhoneTheme.Workspaces.rowLineGap, H.rowHeight * fraction))
+                        .overlay(alignment: .bottom) {
+                            if index == marker {
+                                Rectangle().fill(C.text).frame(width: M.hairline, height: H.rowHeight)
+                            }
+                        }
+                }
+            }
+            .frame(height: H.rowHeight, alignment: .bottom)
+            let start = day + " " + first.formatted(timeStyle)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(start).fixedSize()
+                    Spacer()
+                    if marker != nil { Text("Midnight").fixedSize() }
+                    Spacer()
+                    Text("Now").fixedSize()
+                }
+                VStack(alignment: .leading) {
+                    Text(start)
+                    if marker != nil { Text("Midnight") }
+                    Text("Now")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .phoneFont(H.detailSize).foregroundStyle(C.soft)
+            note("Through " + window.now.formatted(timeStyle.month(.abbreviated).day()) + " · Refresh for newer calls.")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hourly tool calls on " + names)
+        .accessibilityValue(label + ", " + Tools.Counts.text(counts.hours[selected]))
+        .accessibilityHint("Swipe up for an earlier hour or down for a later one.")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: spokenHour = min(newest, spokenHour + 1)
+            case .decrement: spokenHour = max(0, spokenHour - 1)
+            @unknown default: break
+            }
+        }
+        .accessibilityIdentifier("home.tools.hours")
     }
 }
