@@ -109,9 +109,9 @@ struct DashboardAgentsPage: View {
                 moved: { [link] in link.pageMoved() },
                 shows: { [link] shows in if shows { link.cameBack() } else { link.disappeared() } })
         )
-        .onAppear {
-            link.appeared()
-            guard let run = link.runToReveal else { return }
+        .onAppear { link.appeared() }
+        .onChange(of: link.runToReveal, initial: true) { _, run in
+            guard let run else { return }
             link.runToReveal = nil
             if let front, AgentsLink.shown(front) == run { reveal(front) }
         }

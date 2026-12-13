@@ -641,8 +641,13 @@ private struct DashboardMachinesWork: View {
             if let list = machine.workspaces, !list.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(list) { workspace in
-                        DashboardMachinesWorkspaceRow(workspace: workspace, look: look) {
-                            DashboardMachinesActions.open(workspace, on: machine, model: model, source: source)
+                        HStack(spacing: 0) {
+                            DashboardMachinesWorkspaceRow(workspace: workspace, look: look) {
+                                DashboardMachinesActions.open(workspace, on: machine, model: model, source: source)
+                            }
+                            if let lead = workspace.lead, lead.hostID == machine.id, lead.workspaceID == workspace.id {
+                                DashboardOpenAgent(model: model, agent: lead, machine: source)
+                            }
                         }
                     }
                 }

@@ -6,7 +6,7 @@ import SwiftUI
 // a row of 48 with the eight pages as quiet words, then Ideas, Talks and
 // Feedback, which the web does not have (cards A1002 and A1102) (a short line
 // under the page in front, the count of what waits beside "Needs you") and,
-// from 820 wide, the pill of what works now; under it, the page in front,
+// the pill of what works now (compact below 820); under it, the page in front,
 // filling the tab.
 //
 // Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 6). In the Notion layout the
@@ -65,7 +65,9 @@ private struct DashboardHeader: View {
             pages(look, radius: radius)
                 .padding(.leading, -DashboardMetrics.pageItemPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if width >= DashboardMetrics.atWorkFrom { AtWorkPill(model: model) }
+            if width >= DashboardMetrics.atWorkFrom || !model.state.running.isEmpty || model.waitingCount > 0 {
+                AtWorkPill(model: model, compact: width < DashboardMetrics.atWorkFrom)
+            }
         }
         .frame(height: DashboardMetrics.header)
     }
@@ -166,6 +168,7 @@ private struct PageWord: View {
 /// picked opens its chat.
 private struct AtWorkPill: View {
     @ObservedObject var model: DashboardModel
+    let compact: Bool
     @State private var hovering = false
     /// Card A955c. The pill's view: its menu opens under it.
     @State private var anchor = DashboardAnchor.Box()
@@ -177,7 +180,8 @@ private struct AtWorkPill: View {
         let waiting = model.waitingCount
         Button {
             // Card A955c: under the pill, its right edges aligned, as the web's.
-            let menu = menu()
+            let menu = model.makeAtWorkMenu()
+            defer { if model.activeAtWorkMenu === menu { model.activeAtWorkMenu = nil } }
             if let view = anchor.view {
                 let x = view.bounds.maxX - menu.size.width
                 menu.popUp(positioning: nil, at: NSPoint(x: x, y: view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4), in: view)
@@ -186,7 +190,10 @@ private struct AtWorkPill: View {
             }
         } label: {
             HStack(spacing: 7) {
-                if running == 0 && waiting == 0 {
+                if compact {
+                    Image(systemName: "person.2").foregroundStyle(waiting > 0 ? look.amber : look.accent)
+                    Text("\(running + waiting)").font(look.ui(DashboardMetrics.smallFont, .medium)).monospacedDigit()
+                } else if running == 0 && waiting == 0 {
                     Text("No agent at work").font(look.ui(12.5)).foregroundStyle(look.soft)
                 } else {
                     if running > 0 {
@@ -211,6 +218,8 @@ private struct AtWorkPill: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityLabel("At work: \(running) running, \(waiting) need you")
+        .accessibilityIdentifier("dash-at-work")
+        .onDisappear { model.activeAtWorkMenu = nil }
     }
 
     private func number(_ value: Int, _ word: String, _ look: DashboardLook) -> some View {
@@ -220,9 +229,13 @@ private struct AtWorkPill: View {
         }
     }
 
-    /// The agents that wait for the owner, then those that run; one picked opens its chat.
-    private func menu() -> NSMenu {
+}
+
+extension DashboardModel {
+    /// Keep a direct chat item and an indented Agents action beside each other.
+    func makeAtWorkMenu() -> NSMenu {
         let menu = NSMenu()
+        activeAtWorkMenu = menu
         menu.autoenablesItems = false
         menu.appearance = NSAppearance(named: .darkAqua)
         func section(_ title: String, _ agents: [DashboardAgent]) {
@@ -232,14 +245,28 @@ private struct AtWorkPill: View {
             head.isEnabled = false
             menu.addItem(head)
             for agent in agents {
-                let item = DockMenuAction.item("\(agent.taskIsCode ? agent.name : agent.task)") { [model] in model.openChat(agent) }
-                item.toolTip = agent.name
+                let target = destination(for: agent)
+                let title = agent.taskIsCode || agent.parentID != nil ? agent.name : agent.task
+                let item = DockMenuAction.item(title) { [weak self, weak menu] in
+                    guard let menu else { return }
+                    self?.openAgent(agent, target: target, atWork: menu, inChat: true)
+                }
+                item.isEnabled = target != nil
+                item.toolTip = "Open chat for \(agent.name)"
                 menu.addItem(item)
+                let depth = DockMenuAction.item("Open in Agents · \(agent.name)") { [weak self, weak menu] in
+                    guard let menu else { return }
+                    self?.openAgent(agent, target: target, atWork: menu)
+                }
+                depth.indentationLevel = 1
+                depth.isEnabled = target != nil
+                depth.identifier = NSUserInterfaceItemIdentifier("dash-open-agent-at-work-\(agent.id)")
+                menu.addItem(depth)
             }
         }
         // Card A955c: the same list as its count, the status bar's.
-        section("Needs you", model.state.waiting)
-        section("Running", model.state.running)
+        section("Needs you", state.waiting)
+        section("Running", state.running)
         if menu.items.isEmpty {
             let none = NSMenuItem(title: "No agent works right now.", action: nil, keyEquivalent: "")
             none.isEnabled = false

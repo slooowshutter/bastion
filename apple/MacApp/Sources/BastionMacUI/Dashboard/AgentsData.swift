@@ -359,8 +359,8 @@ final class AgentsLink: ObservableObject {
     /// The agent in front: pinned when first drawn, or by a click.
     private(set) var pinned: String?
     private var pinnedChat: ShownChat?
-    /// A one-time reveal when opening this page from a Needs you card.
-    var runToReveal: ShownChat?
+    /// Also used by At work when the Agents page is already visible.
+    @Published var runToReveal: ShownChat?
     private(set) var projectID: AgentsProject.ID?
     /// The owner put `pinned` in front: kept while its chat is gone for a moment.
     private var pinnedByOwner = false

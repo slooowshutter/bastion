@@ -54,6 +54,7 @@ final class DashboardModel: ObservableObject {
     @Published var titleProject: AgentsProject.ID?
     @Published var page: DashboardPageID {
         didSet {
+            activeAtWorkMenu = nil
             if titleProject != nil {
                 if page == .overview && oldValue != .overview { return }
                 titleProject = nil
@@ -62,6 +63,8 @@ final class DashboardModel: ObservableObject {
         }
     }
     @Published private(set) var state = DashboardState()
+    @Published private(set) var agentTargets: [String: DashboardAgentTarget] = [:]
+    weak var activeAtWorkMenu: NSMenu?
     @Published private(set) var now = Date()
     @Published var filter = DashboardFilter.all
     /// The lead whose sub-agents show at its right; `nil`: the first that has some (the web's choice).
@@ -113,11 +116,13 @@ final class DashboardModel: ObservableObject {
 
     /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
     func appRegistered() {
+        activeAtWorkMenu = nil
         appGeneration += 1
     }
 
     /// Card A1002. The tab came forward.
     func cameForward() {
+        activeAtWorkMenu = nil
         forward += 1
     }
 
@@ -146,6 +151,8 @@ final class DashboardModel: ObservableObject {
     /// Reads the app and the clock again; the views draw only what changed.
     func refresh() {
         let next = read()
+        let targets = next.leads.isEmpty ? [:] : agentDestinations()
+        if targets != agentTargets { agentTargets = targets }
         if next != state { state = next }
         // An empty project can disappear without changing any entry in the queue.
         if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
