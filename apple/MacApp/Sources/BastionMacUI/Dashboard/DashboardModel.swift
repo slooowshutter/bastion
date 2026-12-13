@@ -50,8 +50,16 @@ final class DashboardModel: ObservableObject {
     let style: StyleModel
     private let defaults: UserDefaults
     @Published private(set) var look: DashboardLook
+    /// The project opened from the workspace title is local to this visit to Home.
+    @Published var titleProject: AgentsProject.ID?
     @Published var page: DashboardPageID {
-        didSet { if page != oldValue { defaults.set(page.rawValue, forKey: Self.pageKey) } }
+        didSet {
+            if titleProject != nil {
+                if page == .overview && oldValue != .overview { return }
+                titleProject = nil
+            }
+            if page != oldValue { defaults.set(page.rawValue, forKey: Self.pageKey) }
+        }
     }
     @Published private(set) var state = DashboardState()
     @Published private(set) var now = Date()

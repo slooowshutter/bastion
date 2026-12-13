@@ -54,7 +54,8 @@ struct HomeWorkspaceViews: View {
         let hosts = work.source.hosts()
         let rows = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
         if presentation == .projects {
-            HomeProjects(projects: HomeProjectSummary.make(hosts: hosts, machines: work.source.machines(), rows: rows), width: width) { row in
+            let projects = HomeProjectSummary.make(hosts: hosts, machines: work.source.machines(), rows: rows)
+            HomeProjects(projects: projects, width: width, opened: $model.titleProject) { row in
                 workspaceButton(row) {
                     VStack(alignment: .leading, spacing: M.lineGap) {
                         HStack(spacing: M.lineGap) {

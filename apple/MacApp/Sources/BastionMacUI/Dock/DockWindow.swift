@@ -50,6 +50,7 @@ final class DockRootView: NSView {
     /// Part 22, card A2206. The house at the right of the title bar, left of
     /// the host chip and the review's state, in a window that has Home.
     let homeButton: HomeButtonView
+    let projectButton: DockProjectButton
     let commandCenter: DockCommandCenter
     let settingsButton: DockTitleAction
     let resetButton: DockTitleAction
@@ -60,6 +61,9 @@ final class DockRootView: NSView {
     var isHome = false {
         didSet {
             guard isHome != oldValue else { return }
+            if !isHome, let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.titleProject != nil {
+                model.titleProject = nil
+            }
             homeButton.isOn = isHome
             homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
             placeChanged()
@@ -114,6 +118,7 @@ final class DockRootView: NSView {
         self.style = style
         hostChip = DockHostChipView(style: style)
         homeButton = HomeButtonView(style: style)
+        projectButton = DockProjectButton(style: style)
         commandCenter = DockCommandCenter(style: style)
         settingsButton = DockTitleAction(.settings, style: style)
         resetButton = DockTitleAction(.reset, style: style)
@@ -123,6 +128,7 @@ final class DockRootView: NSView {
         addSubview(hostChip, positioned: .above, relativeTo: dock)
         homeButton.isHidden = true
         addSubview(homeButton, positioned: .above, relativeTo: dock)
+        addSubview(projectButton, positioned: .above, relativeTo: dock)
         addSubview(commandCenter, positioned: .above, relativeTo: dock)
         addSubview(settingsButton, positioned: .above, relativeTo: dock)
         addSubview(resetButton, positioned: .above, relativeTo: dock)
@@ -135,6 +141,7 @@ final class DockRootView: NSView {
     override var isFlipped: Bool { true }
 
     @objc private func styleChanged(_ note: Notification) {
+        projectButton.needsDisplay = true
         commandCenter.needsDisplay = true
         settingsButton.needsDisplay = true
         resetButton.needsDisplay = true
@@ -149,6 +156,8 @@ final class DockRootView: NSView {
     func show(title: String, branch: String, isBranch: Bool = true, detail: String = "") {
         feed?.follow()
         data?.follow()
+        // A different host or workspace may have exactly the same title, branch and project name.
+        defer { projectButton.follow(self) }
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
         self.title = title
         self.branch = branch
@@ -157,6 +166,7 @@ final class DockRootView: NSView {
         setAccessibilityHelp([title, branch, detail].filter { !$0.isEmpty }.joined(separator: " · "))
         window?.title = windowTitle
         homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -313,6 +323,7 @@ final class DockRootView: NSView {
         let afterSearch = commandCenter.isHidden ? bounds.midX : commandCenter.frame.maxX
         settingsButton.place(after: afterSearch, before: controlsStart)
         resetButton.place(after: afterSearch, before: settingsButton.frame.minX, allowed: !isPlace && !settingsButton.isHidden)
+        projectButton.place(detail: detailRect, end: titleTextEnd)
         if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
     }
@@ -368,7 +379,9 @@ final class DockRootView: NSView {
             }
             drawTitlePart(branchText(tokens), x: x, end: end)
         }
-        if let rect = detailRect {
+        if !projectButton.isHidden {
+            projectButton.drawPort()
+        } else if let rect = detailRect {
             // A long one is cut with "…" before the chips at the right.
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
@@ -709,6 +722,7 @@ public final class DockWindowController: NSWindowController {
             return panel.sidebar
         }
         dashboard.join(self)
+        root.projectButton.follow(root)
         // Card A2206. Home shows the Dashboard: the house comes with it.
         root.homeButton.isHidden = false
         root.homeButton.onClick = { [weak self] in self?.home.toggle() }

@@ -45,12 +45,15 @@ private typealias M = HomeOverviewMetrics
 struct HomeProjects<Row: View>: View {
     let projects: [HomeProjectSummary]
     let width: CGFloat
+    @Binding var opened: AgentsProject.ID?
     @ViewBuilder let workspace: (HomeWorkspace) -> Row
     @State private var selected: AgentsProject.ID?
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
-        if let current = projects.first(where: { $0.id == selected }) ?? projects.first {
+        if !projects.isEmpty {
+            let requested = opened ?? selected
+            let current = requested == nil ? projects.first : projects.first { $0.id == requested }
             let wide = width >= M.wideFrom
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: M.columnGap))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: M.groupGap))
@@ -59,11 +62,18 @@ struct HomeProjects<Row: View>: View {
                     VStack(alignment: .leading, spacing: M.sideGap) { choices(current, wide: true) }
                         .frame(width: M.wordsMin)
                 } else {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: M.sideGap) { choices(current, wide: false) }
+                    ScrollViewReader { reader in
+                        ScrollView(.horizontal) {
+                            HStack(spacing: M.sideGap) { choices(current, wide: false) }
+                        }
+                        .onAppear { if let requested { reader.scrollTo(requested, anchor: .center) } }
                     }
                 }
-                details(current)
+                if let current {
+                    details(current)
+                } else {
+                    Text("This project is no longer available.").foregroundStyle(Color(tokens.soft))
+                }
             }
             .onChange(of: projects.map(\.id)) { _, ids in
                 if let selected, !ids.contains(selected) { self.selected = nil }
@@ -74,11 +84,11 @@ struct HomeProjects<Row: View>: View {
         }
     }
 
-    private func choices(_ current: HomeProjectSummary, wide: Bool) -> some View {
+    private func choices(_ current: HomeProjectSummary?, wide: Bool) -> some View {
         ForEach(projects) { item in
-            let active = item.id == current.id
+            let active = item.id == current?.id
             Button {
-                selected = item.id
+                if opened != nil { opened = item.id } else { selected = item.id }
             } label: {
                 HStack(spacing: M.lineGap) {
                     item.project.mark

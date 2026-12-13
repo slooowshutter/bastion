@@ -34,7 +34,7 @@ struct DashboardOverviewPage: View {
 
     var body: some View {
         // Part 22, card A2207: Home's Overview while the layout is Notion (CONTRACTS-22.md 7); in Classic, this page.
-        if model.layout() == .notion {
+        if model.layout() == .notion || model.titleProject != nil {
             HomeOverview(model: model)
         } else {
             classic

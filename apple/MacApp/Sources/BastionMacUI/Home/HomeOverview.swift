@@ -190,18 +190,32 @@ private struct HomeOverviewPage: View {
 
     var body: some View {
         let tokens = model.look.tokens
+        let mode = Binding<HomeWorkspaceMode>(
+            get: { model.titleProject == nil ? presentation : .projects },
+            set: { choice in
+                presentation = choice
+                if model.titleProject != nil { model.titleProject = nil }
+            })
         GeometryReader { proxy in
             let width = proxy.size.width
             let column = NotionPage<EmptyView>.column(width: width)
             // The page "Needs you"'s scroll view: the rows' places and the part of them in view are read as there.
             NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                 VStack(alignment: .leading, spacing: 0) {
-                    HomeOverviewTop(model: model, presentation: $presentation)
+                    if model.layout() == .classic {
+                        HStack(spacing: M.headGap) {
+                            Text("Projects").font(tokens.ui(NotionMetrics.lineFont, .semibold)).foregroundStyle(Color(tokens.text))
+                            Spacer(minLength: 0)
+                            Button("Back to Overview") { model.titleProject = nil }
+                        }
+                    } else {
+                        HomeOverviewTop(model: model, presentation: mode)
+                    }
                     Group {
-                        if presentation == .overview {
+                        if mode.wrappedValue == .overview {
                             HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
                         } else {
-                            HomeWorkspaceViews(model: model, work: work, presentation: presentation, width: column)
+                            HomeWorkspaceViews(model: model, work: work, presentation: mode.wrappedValue, width: column)
                         }
                     }
                     .padding(.top, M.partsTop)
@@ -211,19 +225,20 @@ private struct HomeOverviewPage: View {
                 .padding(.bottom, NotionMetrics.pageBottom)
                 .frame(maxWidth: .infinity)
             }
+            .id(model.titleProject != nil)
         }
         .notionTokens(tokens)
         .background(NeedsYouCoverWatch(model: model))
         .onAppear {
             work.watch(true)
-            usage.show()
+            if model.layout() == .notion { usage.show() }
         }
         // The page came forward (its tab, or Home): each row waits its delay anew, and the limits are asked again.
         .onChange(of: model.forward) {
             model.restartNeedsYouDelays()
-            usage.show()
+            if model.layout() == .notion { usage.show() }
         }
-        .onChange(of: presentation) { model.restartNeedsYouDelays() }
+        .onChange(of: mode.wrappedValue) { model.restartNeedsYouDelays() }
         .accessibilityIdentifier(HomeOverviewID.page)
     }
 }
