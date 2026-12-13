@@ -52,6 +52,7 @@ enum DockPlusID {
     static let dashboard = NSUserInterfaceItemIdentifier("dock.plus.dashboard")
     static let home = NSUserInterfaceItemIdentifier("dock.plus.home")
     static let data = NSUserInterfaceItemIdentifier("dock.plus.data")
+    static let projectSettings = NSUserInterfaceItemIdentifier("dock.plus.projectSettings")
     static func agent(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.agent.\(id)") }
     static func machine(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.machine.\(id)") }
     static func reopen(_ panel: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.reopen.\(panel)") }
@@ -76,7 +77,8 @@ enum DockPlusMenu {
         tokens: StyleTokens, closed: [DockPanel], agents: [DockPlusSource.Agent]?, machines: [DockPlusSource.Machine]?,
         newChat: @escaping @MainActor (String?) -> Void, newTerminal: @escaping @MainActor (String) -> Void,
         reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void,
-        dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil
+        dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil,
+        projectSettings: (@MainActor () -> Void)? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -149,6 +151,14 @@ enum DockPlusMenu {
             let item = DockMenuAction.item("Data") { data() }
             item.identifier = DockPlusID.data
             item.image = glyph(DockGlyph.database.draw, color: tokens.soft.color())
+            menu.addItem(item)
+        }
+
+        if let projectSettings {
+            let item = DockMenuAction.item("Project settings") { projectSettings() }
+            item.identifier = DockPlusID.projectSettings
+            item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+            item.toolTip = DockProjectTab.help
             menu.addItem(item)
         }
 

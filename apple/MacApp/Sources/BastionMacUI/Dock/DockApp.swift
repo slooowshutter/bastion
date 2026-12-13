@@ -151,6 +151,7 @@ public final class DockAppHost: AppHost {
         controller.work = work
         controller.chat = chat
         controller.review = review
+        controller.projectTab = DockProjectTab(owner: controller, style: style)
         // Card A919. The archived workspaces are the last group of the list
         // itself, in the web's look: the group that design 15's panel shows
         // under the list stays empty here.
@@ -284,12 +285,14 @@ public final class DockAppHost: AppHost {
             if key == getStartedKey { dock.register(panel) } else { dock.forget(panel.id) }
         }
         let stored = store?.load(workspace: key)
+        controller.projectTab?.enter(saved: stored)
         // Card A955: the Dashboard's tab, when this workspace's layout holds it.
         controller.dashboard?.keep(for: stored)
         let saved = stored.flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
         var next = saved ?? fronted(standardLayout())
         if let dashboard { controller.dashboard?.carry(dashboard, into: &next) }
         dock.use(next)
+        controller.projectTab?.refresh()
         guard let store else { return }
         dock.onChange = { layout in
             do {
@@ -388,7 +391,10 @@ public final class DockAppHost: AppHost {
         let chats = chatHost.views.map { DockChatHost.panelID($0.chatID) }
         let files = dock.panels.map(\.id).filter { $0.hasPrefix("file:") && dock.model.group(holding: $0) != nil }
         // Card A3001: only the tools the dock has now (Chief's place sets them aside).
-        let tools = (DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]).filter { dock.panel($0) != nil }
+        var tools = (DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]).filter { dock.panel($0) != nil }
+        if AppearanceSettings.current.layout == .notion, dock.panel(DockProjectTab.id) != nil {
+            tools.append(DockProjectTab.id)
+        }
         let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
         // Card A940. The tab "Get started" is the first of the chats' group, in its own layout.
         let work = (hasGetStarted ? [GetStartedController.panelID] : []) + chats + files
@@ -438,6 +444,7 @@ public final class DockAppHost: AppHost {
     /// closed is closed.
     private func placed() {
         let open = Set(terminals.keys.filter { dock.model.group(holding: Self.terminalPanelID($0)) != nil })
+        if !applying { controller.projectTab?.refresh(placementOnly: true) }
         let closed = openTerminals.subtracting(open)
         openTerminals = open
         guard !applying else { return }
@@ -614,6 +621,8 @@ public final class DockAppHost: AppHost {
 
     public func setCover(_ view: NSView?, path: String?) {
         reviewHost.setCover(view, path: path)
+        // Each render updates the file listing and the project, even with no change to the window title.
+        controller.projectTab?.refresh()
     }
 
     // MARK: WorkShell
