@@ -650,6 +650,38 @@ public actor Connection {
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
 
+    /// Settings passes the pinned remote identity, or nil for the local socket.
+    /// A draft belongs to the ready connection that supplied its list.
+    public func runVaultCommand(
+        _ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String?
+    ) async throws -> BNCommandResult {
+        switch command {
+        case .listVault, .setVaultKey, .removeVaultKey, .listVoiceProviders, .setVoiceProvider, .removeVoiceProvider,
+             .readXAccount, .beginXLogin, .finishXLogin, .signOutX:
+            break
+        case .changeVaultPool(let change):
+            if case .configureElevenlabs = change.action, expectedHostID != nil {
+                throw CommandError(code: .invalidArgument, message: "Configure ElevenLabs on this Mac.")
+            }
+        default:
+            throw CommandError(code: .invalidArgument, message: "Choose a Vault command.")
+        }
+        func checkTarget() throws {
+            guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+            if let expectedHostID {
+                guard !expectedHostID.isEmpty, !expectedHostID.contains(where: \.isWhitespace),
+                      expectedHostID.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
+            }
+            guard connectionVersion == Limits.protocolVersion else {
+                throw CommandError(code: .failedPrecondition, message: "This command needs protocol 2.")
+            }
+        }
+        try checkTarget()
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try checkTarget()
+        return reply
+    }
+
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
     public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
@@ -837,7 +869,9 @@ public actor Connection {
                 let delivery: PendingCommand.Delivery
                 switch command {
                 case .setVaultKey, .removeVaultKey, .changeVaultPool, .setVoiceProvider, .removeVoiceProvider:
-                    guard state == .ready else { return waiter.resume(throwing: VaultWriteError.offline) }
+                    guard state == .ready, expected == nil || generation == expected else {
+                        return waiter.resume(throwing: VaultWriteError.offline)
+                    }
                     delivery = .vaultWrite
                 case .runDataQuery, .stopDataRun:
                     guard state == .ready, expected == nil || generation == expected else {
