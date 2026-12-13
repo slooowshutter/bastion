@@ -7,33 +7,16 @@ struct PhoneAccountOrder: Equatable {
     let identity: PhoneToolActivity.Identity
     let epoch: UInt32?
     let machine: String
-    let owner: BNOrganization
-    let account: BNAgentAccount
-
-    var first: Bool { owner.accounts.first { $0.agent == AgentKinds.claude.id } == account }
-
-    var request: BNPreferClaudeAccount {
-        var request = BNPreferClaudeAccount()
-        request.organizationID = owner.organizationID
-        request.organizationName = owner.name
-        request.expectedAccounts = owner.accounts
-        request.accountID = account.accountID
-        return request
-    }
-
-    var explanation: String {
-        "On \(machine), new Claude chats in \(owner.name) will try \(account.name) first when it has room. "
-            + "Automatic switching also uses this order at a limit or when the agent process restarts. Running chats stay on their current account."
-    }
+    let preference: ClaudePreference
+    var owner: BNOrganization { preference.owner }
+    var account: BNAgentAccount { preference.account }
+    var first: Bool { preference.first }
+    var request: BNPreferClaudeAccount { preference.request }
+    var explanation: String { preference.confirmation(on: machine) }
 
     /// Only Claude slots move. Keep all other agents in their original positions.
     static func preferred(_ request: BNPreferClaudeAccount, in owner: BNOrganization) -> BNOrganization? {
-        guard owner.organizationID == request.organizationID, owner.name.utf8.elementsEqual(request.organizationName.utf8),
-              owner.accounts == request.expectedAccounts, let accounts = request.preferredOrder,
-              accounts != request.expectedAccounts else { return nil }
-        var result = owner
-        result.accounts = accounts
-        return result
+        ClaudePreference.preferred(request, in: owner)
     }
 }
 
@@ -60,15 +43,12 @@ final class PhoneAccountPicker {
               let connection = model.connection(ofRecord: record),
               let machine = OrganizationAccounts.display(host.record.name),
               model.hosts.count(where: { OrganizationAccounts.display($0.record.name)?.lowercased() == machine.lowercased() }) == 1,
-              let owner = OrganizationAccounts.claudeOwner(of: name, in: host.work.organizations),
-              let account = owner.accounts.first(where: { $0.agent == AgentKinds.claude.id && $0.name == name })
+              let preference = ClaudePreference(name, in: host.work.organizations)
         else { return nil }
-        let order = PhoneAccountOrder(
+        return PhoneAccountOrder(
             identity: .init(recordID: record, hostID: paired, connection: ObjectIdentifier(connection),
                             generation: model.modelListsConnection[record, default: 0]),
-            epoch: host.host.epoch, machine: machine, owner: owner, account: account)
-        guard let preferred = order.request.preferredOrder, order.first || preferred != owner.accounts else { return nil }
-        return order
+            epoch: host.host.epoch, machine: machine, preference: preference)
     }
 
     private func current(_ order: PhoneAccountOrder) -> PhoneAccountOrder? {

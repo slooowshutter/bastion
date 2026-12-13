@@ -6,9 +6,7 @@ import SwiftUI
 // from the app's own data only (`DashboardUsage`): the line that says how the week goes; one card for each Claude
 // account (affectUI's Usage Meter) with its 5-hour window or its week in large, its other windows and their
 // resets under it; reported usage by workspace and chat for today or the past week (A3116); and the
-// limit history of the week, A928's ledger, with "Show in Settings". What the app does not keep is left out, and
-// the page says so: which workspace took each window, the chats that go on by themselves at a
-// reset, and which account new chats use.
+// limit history of the week, A928's ledger, with "Show in Settings".
 
 extension DashboardPage {
     static let usage = DashboardPage(id: .usage, title: "Usage") { model in AnyView(DashboardUsagePage(model: model)) }
@@ -63,7 +61,7 @@ private struct DashboardUsageBody: View {
 
     /// What the page leaves out, and why.
     static let leftOut =
-        "Bastion can’t attribute an account limit to a workspace. Review waiting chats here or in Needs you. Choose the account for new chats in Settings."
+        "Bastion can’t attribute an account limit to a workspace. Review waiting chats here or in Needs you. New Claude chats try the first eligible account in their organization."
 
     var body: some View {
         if usage.data.notConnected {
@@ -76,8 +74,9 @@ private struct DashboardUsageBody: View {
             page
                 .onChange(of: usage.hostChanged) { _, changed in if changed { usage.show() } }
                 .onChange(of: usage.data.hostID) { measure = nil }
-                .onChange(of: model.forward) { usage.refreshSwitching() }
+                .onChange(of: model.forward) { usage.clearPreference(); usage.refreshSwitching() }
                 .onChange(of: model.needsYou.windowHidden) { usage.refreshSwitching() }
+                .onDisappear { usage.clearPreference() }
         }
     }
 
@@ -141,7 +140,7 @@ private struct DashboardUsageBody: View {
         ForEach(starts, id: \.self) { start in
             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                 ForEach(sections.dropFirst(start).prefix(columns), id: \.account.name) { section in
-                    DashboardUsageAccountCard(section: section, readings: warnings?.readings[section.account.name] ?? [:],
+                    DashboardUsageAccountCard(usage: usage, section: section, readings: warnings?.readings[section.account.name] ?? [:],
                                               window: $usage.window, look: look)
                 }
                 if besideThird && start == columns { switching }
@@ -240,6 +239,7 @@ private struct DashboardUsageLevel {
 /// One Claude account (the web's Usage Meter): its name and organization, its plan where the app knows it, the
 /// window in front in large with its reset, and each other window under it with its bar and its reset.
 private struct DashboardUsageAccountCard: View {
+    @ObservedObject var usage: DashboardUsage
     let section: UsageAccountSection
     let readings: [String: DashboardUsageWarning.Reading]
     @Binding var window: DashboardUsage.Window
@@ -278,6 +278,10 @@ private struct DashboardUsageAccountCard: View {
                     .monospacedDigit()
                     .foregroundStyle(level.tint ?? look.soft)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
+            }
+            if let target = usage.preference(for: section.account.name) {
+                DashboardClaudePreference(usage: usage, target: target, look: look)
                     .padding(.top, 12)
             }
         }

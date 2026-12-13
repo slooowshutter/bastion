@@ -109,6 +109,8 @@ final class DashboardUsage: ObservableObject {
     @Published private(set) var waiting: Waiting?
     @Published private var limitOwners: [BNOrganization]?
     private var limitReport: DashboardUsageWarning.Report?
+    let orderChange = UsageChange<ClaudePreference>()
+    @Published private(set) var chosen: UsageChange<ClaudePreference>.Target?
 
     /// The Dashboard's existing clock redraws the page. Check expiration
     /// against the current clock without asking the host for another reading.
@@ -163,6 +165,7 @@ final class DashboardUsage: ObservableObject {
             data = stale
         }
         let source = verifiedHost()
+        if let chosen, preference(for: chosen.policy.account.name) != chosen { clearPreference() }
         let next = source?.switches ?? []
         if switching != next { switching = next }
         let waits = source?.waiting
@@ -176,6 +179,7 @@ final class DashboardUsage: ObservableObject {
     private struct Source {
         let id: String
         let machine: String
+        let unambiguous: Bool
         let connection: Connection
         let work: WorkState
 
@@ -197,6 +201,34 @@ final class DashboardUsage: ObservableObject {
     /// Check the current selection even if a streamed update has not redrawn the row yet.
     func currentSwitches() -> [AccountSwitchAction.Target] { verifiedHost()?.switches ?? [] }
 
+    func preference(for name: String) -> UsageChange<ClaudePreference>.Target? {
+        guard let source = verifiedHost(), source.unambiguous, limitOwners == source.work.organizations,
+              let policy = ClaudePreference(name, in: source.work.organizations),
+              policy.owner.accounts.allSatisfy({ OrganizationAccounts.display($0.name) == $0.name }),
+              policy.owner.accountChange.isEmpty || ChatAccounts.Change(rawValue: policy.owner.accountChange) != nil
+        else { return nil }
+        return .init(hostID: source.id, machine: source.machine, connection: source.connection, policy: policy)
+    }
+
+    /// There is one pending order for the page, even when several cards can change it.
+    func choose(_ target: UsageChange<ClaudePreference>.Target) async {
+        guard !target.policy.first, !orderChange.busy, !orderChange.prepared,
+              preference(for: target.policy.account.name) == target else { return }
+        chosen = target
+        _ = await orderChange.prepare(target, current: { self.preference(for: target.policy.account.name) })
+    }
+
+    func confirm(_ target: UsageChange<ClaudePreference>.Target) async {
+        guard chosen == target else { return }
+        await orderChange.confirm(current: { self.preference(for: target.policy.account.name) })
+    }
+
+    func clearPreference() {
+        guard chosen != nil else { return }
+        orderChange.updated(nil)
+        chosen = nil
+    }
+
     func currentWait(_ target: UsageWaitAction.Target, order: [String]) -> UsageWaitAction.Target? {
         guard let rows = verifiedHost()?.waiting.rows, rows.map(\.policy.id) == order else { return nil }
         return rows.first { $0 == target }
@@ -215,7 +247,8 @@ final class DashboardUsage: ObservableObject {
         guard matching.count == 1, let host = matching.first,
               let name = OrganizationAccounts.display(host.chip.name) else { return nil }
         let machine = HomeOrganization.label(name, id: selected.id, duplicate: hosts.count(where: { $0.chip.name == name }) > 1)
-        return Source(id: selected.id, machine: machine, connection: selected.connection, work: host.work)
+        let unique = hosts.count(where: { OrganizationAccounts.display($0.chip.name)?.lowercased() == name.lowercased() }) == 1
+        return Source(id: selected.id, machine: machine, unambiguous: unique, connection: selected.connection, work: host.work)
     }
 
     private static let kept = NSMapTable<DashboardModel, DashboardUsage>.weakToStrongObjects()
