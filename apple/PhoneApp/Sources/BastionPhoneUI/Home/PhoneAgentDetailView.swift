@@ -25,7 +25,7 @@ struct PhoneAgentDetailButton: View {
             }
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel(Text(verbatim: "Open in Agents, \(context)"))
+        .accessibilityLabel(Text(verbatim: "\(title), \(context)"))
         .accessibilityIdentifier("inspect." + id)
     }
 
@@ -42,6 +42,7 @@ struct PhoneAgentDetailView: View {
     let team: [PhoneAgentDetails.Agent]
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     let open: @MainActor () -> Void
+    @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
 
     var body: some View {
         let parent = team.first { $0.target.chat == agent.target.parent }
@@ -51,7 +52,17 @@ struct PhoneAgentDetailView: View {
                 Text(verbatim: agent.chat.title).font(.headline)
                     .accessibilityIdentifier("inspect.title")
                 field("Agent", agent.chat.agent)
+                if let controls {
+                    field("Model", controls.modelLabel(agent))
+                        .accessibilityIdentifier("inspect.model")
+                }
                 field("State", agent.state)
+                    .accessibilityIdentifier("inspect.state")
+                Text(verbatim: agent.pending)
+                    .font(.subheadline)
+                    .foregroundStyle(agent.approvals > 0 ? Color.accentColor : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("inspect.pending")
                 field("Workspace", agent.row.workspace.name)
                 field("Project", agent.project)
                 field("Mac", agent.machine)
@@ -63,6 +74,12 @@ struct PhoneAgentDetailView: View {
                 Section("Team") {
                     if let parent { relative(parent, role: "Started by") }
                     ForEach(children) { child in relative(child, role: "Sub-agent") }
+                }
+            }
+            if let controls, let action = controls.action(agent) {
+                Section {
+                    PhoneAgentControl(controls: controls, item: action.item, turn: action.turn)
+                        .id(agent.target)
                 }
             }
         }

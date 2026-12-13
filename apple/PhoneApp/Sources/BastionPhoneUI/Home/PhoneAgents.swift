@@ -247,7 +247,9 @@ struct PhoneAgentsScreen: View {
                                 }
                             }
                         } else {
-                            PhoneAgentsTree(items: group.agents, filter: $filter) { select($0, chatID: $1) }
+                            PhoneAgentsTree(items: group.agents, filter: $filter, details: details, inspect: { inspect($0) }) {
+                                select($0, chatID: $1)
+                            }
                         }
                     } header: {
                         HStack(spacing: PhoneTheme.Home.gap) {
@@ -391,6 +393,8 @@ struct PhoneAgentsTree: View {
     let items: [PhoneAgentsTreeRow]
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @Binding var filter: PhoneAgentsFilter
+    var details: PhoneAgentDetails?
+    var inspect: (@MainActor (PhoneAgentDetails.Agent) -> Void)?
     let open: @MainActor (PhoneDrawerRow, String) -> Void
 
     var body: some View {
@@ -424,6 +428,10 @@ struct PhoneAgentsTree: View {
                 }
                 .accessibilityHint("Opens this agent’s chat")
                 .accessibilityIdentifier("agent." + key)
+                if let inspect, let match = details?.agents(row).first(where: { $0.id == item.id }) {
+                    PhoneAgentDetailButton(agents: [match], id: "agent." + key, context: chat.title,
+                                           title: "Agent details", choose: inspect)
+                }
                 if let controls, let turn = controls.target(item) {
                     PhoneAgentControl(controls: controls, item: item, turn: turn)
                 }

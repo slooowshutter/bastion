@@ -11,6 +11,20 @@ struct PhoneAgentDetails {
         let kind: Int
     }
 
+    /// A retryable failed start is its own destination. It cannot inherit
+    /// the detail or confirmation of a running turn, or another failure.
+    struct Start: Hashable {
+        let prompt: String
+        let notice: String
+        let sequence: UInt64
+
+        init(_ retry: PhoneAgentRetry) {
+            prompt = retry.promptID
+            notice = retry.noticeID
+            sequence = retry.sequence
+        }
+    }
+
     struct Target: Hashable {
         let id: PhoneAgentsTreeRow.ID
         let pairing: String
@@ -23,6 +37,7 @@ struct PhoneAgentDetails {
         let branch: String
         let chat: Session
         let parent: Session?
+        let start: Start?
     }
 
     struct Agent: Identifiable {
@@ -34,6 +49,15 @@ struct PhoneAgentDetails {
         let machine: String
         let state: String
         let isWorking: Bool
+        let modelID: String
+        let approvals: UInt32
+        let queued: UInt32
+
+        var pending: String {
+            let requests = approvals == 1 ? "1 pending approval" : "\(approvals) pending approvals"
+            let messages = queued == 1 ? "1 queued message" : "\(queued) queued messages"
+            return requests + " · " + messages
+        }
     }
 
     private var workspaces: [PhoneGitKey: [Agent]] = [:]
@@ -50,7 +74,8 @@ struct PhoneAgentDetails {
 
     init() {}
 
-    @MainActor init(home: PhoneHomeValues, hosts: [PhoneHost], sources: [PhoneDrawerGroups], generations: [String: Int]) {
+    @MainActor init(home: PhoneHomeValues, hosts: [PhoneHost], sources: [PhoneDrawerGroups], generations: [String: Int],
+                    retries: [PhoneChatRef: PhoneAgentRetry] = [:]) {
         let rows = Dictionary(grouping: home.rows, by: \.recordID)
         let paired = Dictionary(grouping: sources, by: \.recordID)
         for host in hosts {
@@ -75,7 +100,7 @@ struct PhoneAgentDetails {
                       !project.chief, project.kind == .git || project.kind == .folder else { continue }
                 let chats = Dictionary(grouping: row.chats, by: \.id)
                 let parents = PhoneAgentsTreeRow.parents(in: row.chats)
-                func session(_ chat: PhoneDrawerChat) -> Session? {
+                func session(_ chat: PhoneDrawerChat, failedStart: Bool = false) -> Session? {
                     guard !chat.id.isEmpty, chats[chat.id]?.count == 1, records[chat.id]?.count == 1,
                           let record = records[chat.id]?.first, record.chatID.utf8.elementsEqual(chat.id.utf8),
                           record.workspaceID.utf8.elementsEqual(id.utf8), record.createdMs > 0, record.createdMs == chat.createdMs,
@@ -84,23 +109,37 @@ struct PhoneAgentDetails {
                           (record.title.isEmpty ? "New chat" : record.title) == chat.title,
                           agents[record.agent]?.count == 1, let agent = agents[record.agent]?.first,
                           agent.agentID.utf8.elementsEqual(record.agent.utf8), !agent.agentID.isEmpty,
-                          AgentKinds.name(of: agent) == chat.agent, Self.status(record.state) != nil else { return nil }
+                          record.agent.utf8.elementsEqual(chat.agentID.utf8), AgentKinds.name(of: agent) == chat.agent,
+                          failedStart || Self.status(record.state) != nil else { return nil }
                     return Session(id: chat.id, created: chat.createdMs, native: record.nativeSessionID, parent: chat.parentID,
                                    agent: record.agent, kind: agent.kind.rawValue)
                 }
                 for chat in row.chats {
-                    guard let current = session(chat), let record = records[chat.id]?.first,
-                          let state = Self.status(record.state) else { continue }
+                    guard let record = records[chat.id]?.first else { continue }
+                    let state: String
+                    let start: Start?
+                    if let status = Self.status(record.state) {
+                        state = status
+                        start = nil
+                    } else if record.state == .exited,
+                              let retry = retries[PhoneChatRef(recordID: host.id, chatID: chat.id)],
+                              PhoneAgentTurn(row, chat: chat, host: host, source: source,
+                                             generation: generations[host.id, default: 0], retry: retry) != nil {
+                        state = "Couldn’t start"
+                        start = Start(retry)
+                    } else { continue }
+                    guard let current = session(chat, failedStart: start != nil) else { continue }
                     let parent = parents[chat.id].flatMap { session($0) }
                     guard chat.parentID.isEmpty || parent != nil else { continue }
                     let key = PhoneAgentsTreeRow.ID(recordID: host.id, projectID: row.projectID, workspaceID: id, chatID: chat.id)
                     let target = Target(id: key, pairing: pairing, connection: connection, epoch: epoch,
                                         generation: generations[host.id, default: 0], organization: project.organizationID,
                                         projectCreated: project.createdMs, workspaceCreated: space.createdMs,
-                                        branch: space.branch, chat: current, parent: parent)
+                                        branch: space.branch, chat: current, parent: parent, start: start)
                     let active = AgentDot.of(chat: record, seenSeq: record.lastSeq, lastTurnFailed: false) == .working
                     let agent = Agent(target: target, row: row, chat: chat, project: project.name, machine: source.machine,
-                                      state: state, isWorking: active)
+                                      state: state, isWorking: active, modelID: record.model,
+                                      approvals: record.pendingApprovals, queued: record.queued)
                     workspaces[PhoneGitKey(recordID: host.id, workspaceID: id), default: []].append(agent)
                     if active { working[host.id, default: []].append(agent) }
                 }

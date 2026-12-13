@@ -1446,6 +1446,13 @@ enum FixtureContent {
             event.itemID = item.itemID
             event.body = .itemCompleted(completed)
             return [event]
+        case .working where id == "tab-review" && ProcessInfo.processInfo.arguments.contains("--fixture-running-review"):
+            var event = BNAgentEvent()
+            event.seq = 1
+            event.tsMs = nowMs > ageMs ? nowMs - ageMs : 0
+            event.turnID = "review-1"
+            event.turnStarted.promptID = "review-prompt"
+            return [event]
         case .working, .idle, .failed:
             return []
         }
