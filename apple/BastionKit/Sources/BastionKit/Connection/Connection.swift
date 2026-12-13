@@ -735,6 +735,33 @@ public actor Connection {
         return result
     }
 
+    /// A Keep awake change is only valid on the connection that supplied the displayed health.
+    public func machineHealth(setting: BNKeepAwake?, generation: Int) async throws -> BNMachineHealth {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .invalidArgument, message: "Update this host to check its sleep settings.")
+        }
+        let command: BNCommand.OneOf_Body
+        if let setting {
+            guard MachineHealthWords.keepAwakeChoices.contains(where: { $0.value == setting }) else {
+                throw CommandError(code: .invalidArgument, message: "Choose an available Keep awake setting.")
+            }
+            command = .setKeepAwake(.with { $0.keepAwake = setting })
+        } else {
+            command = .readMachineHealth(BNReadMachineHealth())
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .machineHealth(let health) = reply.result else {
+            throw CommandError(code: .internal, message: "The host sent no machine health report.")
+        }
+        if let setting, health.os != "macos" || health.keepAwake != setting {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested Keep awake setting.")
+        }
+        return health
+    }
+
     /// An execution plan must run only on the connection the owner confirmed.
     public func runDataQuery(_ request: BNRunDataQuery, generation: Int) async throws -> BNDataResult {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
