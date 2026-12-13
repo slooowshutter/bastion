@@ -587,7 +587,6 @@ struct BuildStartedBanner: View {
         .phoneMinHeight(X.bannerHeight, text: X.bannerSize)
         .background(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).fill(C.surface))
         .overlay(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("build.started")
     }

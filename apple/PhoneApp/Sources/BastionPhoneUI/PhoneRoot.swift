@@ -686,7 +686,6 @@ struct PhoneLiveRoot: View {
     @State private var homeStart: PhoneWorkspaceStart
     @State private var searchStart: PhoneWorkspaceStart?
     @State private var archiveUndo = PhoneArchiveUndo()
-    @State private var savedSearchIdea: PhoneIdea?
     @State private var railDraft = PhoneRailIdeaDraft()
     @State private var usageMachineID: String?
     @State private var agentControls: PhoneAgentControls
@@ -709,8 +708,7 @@ struct PhoneLiveRoot: View {
             } else {
                 VStack(spacing: 0) {
                     stack
-                    PhoneDrawerIdeaToast(saved: $savedSearchIdea)
-                        .onChange(of: ideas.x.hostVersion) { savedSearchIdea = nil }
+                    PhoneDrawerIdeaToast(notices: ideas.notices, owner: ideas.x.hostVersion, undo: archiveUndo)
                     PhoneArchiveUndoBar(undo: archiveUndo, actions: .live(model)) {
                         guard showing == nil else { return }
                         drawerOpen = false
@@ -733,7 +731,7 @@ struct PhoneLiveRoot: View {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             archiveUndo.active = phase == .active
-            if phase != .active { savedSearchIdea = nil }
+            ideas.notices.active = phase == .active
             PhoneRoot.scenePhaseChanged(phase, life: life)
             notifier.sceneChanged(active: phase == .active)
         }
@@ -805,6 +803,7 @@ struct PhoneLiveRoot: View {
         .onChange(of: ideas.x.hostVersion) { old, _ in
             // Detail IDs are local to the Mac selected when the row was opened.
             ideaPath = []
+            ideas.notices.clear()
             if old != 0 { railDraft.ownerChanged(pending: ideas.pending) }
         }
     }
@@ -867,7 +866,7 @@ struct PhoneLiveRoot: View {
         switch sheet {
         case .editor(let model):
             IdeaEditor(
-                model: model, save: { [ideas] in ideas.save($0) }, close: { [ideaFlow] in ideaFlow.closeSheet() },
+                model: model, save: { [ideas] in ideas.saveFromScreen($0) }, close: { [ideaFlow] in ideaFlow.closeSheet() },
                 fullTile: { pictures.tile($0, .full) }, loadPhoto: { await pictures.load($0, $1) })
         case .addTo(let shot):
             AddToIdeaSheet(
@@ -1400,7 +1399,7 @@ struct PhoneLiveRoot: View {
                 },
                 confirm: { idea in
                     drawerOpen = false
-                    savedSearchIdea = idea
+                    ideas.notices.confirmed(idea, owner: ideas.x.hostVersion)
                 }),
             searchActions: PhoneDrawerActionSearch(
                 model: model, talkReady: { talk.phase == .idle && ideas.hostReady && !dictation.isRunning },
