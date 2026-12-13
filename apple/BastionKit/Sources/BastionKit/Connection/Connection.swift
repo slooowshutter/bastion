@@ -777,6 +777,20 @@ public actor Connection {
         return result
     }
 
+    /// The shell requested in Machines belongs to this visit and this connection.
+    /// Its home folder is the host's default, never a path supplied by the app.
+    public func openMachineTerminal(generation: Int) async throws -> BNTerminalInfo {
+        let reply = try await enqueue(.openTerminal(BNOpenTerminal()), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .terminal(let terminal) = reply.result, BastionID.isValid(terminal.terminalID),
+              terminal.state == .running, terminal.workspaceID.isEmpty, terminal.name.isEmpty, terminal.folder.isEmpty,
+              !terminal.hasExit, terminal.restarts == 0, terminal.createdMs > 0 else {
+            throw CommandError(code: .internal, message: "The host did not confirm a new terminal.")
+        }
+        return terminal
+    }
+
     /// The first-message flow opts out of replay for these commands.
     /// Each step depends on the state confirmed by the preceding one.
     public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
