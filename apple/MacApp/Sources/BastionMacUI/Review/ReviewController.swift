@@ -882,7 +882,7 @@ public final class ReviewController {
 
     private func openFile(_ path: String, line: Int?, goingBack: Bool) {
         // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
-        guard key != nil else { return }
+        guard let key else { return }
         let content = sample?.files[path].map { text in
             var content = BNFileContent()
             content.path = path
@@ -893,9 +893,22 @@ public final class ReviewController {
             return content
         }
         openEditor(path, content: content, goingBack: goingBack)
-        guard let session = shownEditor else { return }
+        guard self.key == key, let session = shownEditor else { return }
         shell.showCover()
-        if let line, session.path == path { session.view.show(line: line) }
+        guard session.path.utf8.elementsEqual(path.utf8), self.key == key, shownEditor === session else { return }
+        if let tab = session.view.superview as? EnvTab, tab.mode == .organized {
+            tab.jump(to: line)
+        } else if let line {
+            session.view.show(line: line)
+        }
+    }
+
+    /// A menu or a read can outlive the selected workspace and its file tab.
+    func showingEnv(_ tab: EnvTab) -> Bool {
+        guard let key, let ready, key.hostID == ready.hostID, key.workspaceID == ready.workspace.workspaceID,
+              let session = editors[key], session.view === tab.editor, tab.editor.superview === tab,
+              session.path.utf8.elementsEqual(tab.path.utf8) else { return false }
+        return movedReason(key) == nil
     }
 
     // MARK: - The editor
@@ -921,7 +934,8 @@ public final class ReviewController {
     /// command bar opened it. False when no file is open on the screen.
     @discardableResult
     public func focusEditor() -> Bool {
-        shownEditor?.view.takeKeyboard() ?? false
+        guard let view = shownEditor?.view, (view.superview as? EnvTab)?.mode != .organized else { return false }
+        return view.takeKeyboard()
     }
 
     /// True while the editor of the workspace on the screen has text that
@@ -988,7 +1002,11 @@ public final class ReviewController {
         let released = session.heldBy != nil && reason == nil
         session.heldBy = reason
         // Released: drawn again in full, so the editor shows its own buttons again.
-        if released || session.view.model != shown { session.view.model = shown }
+        if released || session.view.model != shown {
+            session.view.model = shown
+            // A completed read can leave the code frame unchanged.
+            (session.view.superview as? EnvTab)?.needsLayout = true
+        }
         hold(session, reason: reason)
     }
 

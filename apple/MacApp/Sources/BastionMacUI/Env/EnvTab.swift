@@ -19,8 +19,8 @@ final class EnvTab: NSView {
     /// fixture or a test (`SettingsDefaults`). A jump to a line is not a pick.
     static var store: UserDefaults = SettingsDefaults.app()
     static let modeKey = "env.view"
-    /// A missing key's line in its template: the template's tab lights it once it shows (the web's flash).
-    private static var flashNext: (path: String, line: Int)?
+    /// Only this tab's latest jump may wait for its first read and layout.
+    private var pendingLine: Int?
 
     let editor: EditorView
     let path: String
@@ -133,9 +133,8 @@ final class EnvTab: NSView {
         codeTextView?.setAccessibilityElement(!shows)
         page.frame = code.convert(code.bounds, to: self)
         placeSwitch()
-        if let flash = Self.flashNext, flash.path == path, document != nil {
-            Self.flashNext = nil
-            if shows { page.flash(line: flash.line) }
+        if !model.error.isEmpty || model.deleted || model.conflict != nil || model.diskChanged || binary || mode != .organized {
+            pendingLine = nil
         }
         guard shows, let document else { return }
         let editable = document.readOnly == nil && (codeTextView?.isEditable ?? false)
@@ -143,6 +142,20 @@ final class EnvTab: NSView {
             EnvPage(
                 path: path, text: editor.text, templatePath: template?.path, templateText: template?.text ?? "", editable: editable,
                 canWrite: editable && !model.isSaving && model.conflict == nil))
+        guard let line = pendingLine, !page.bounds.isEmpty else { return }
+        pendingLine = nil
+        guard review?.showingEnv(self) == true, !isHiddenOrHasHiddenAncestor, window != nil,
+              document.path.utf8.elementsEqual(path.utf8) else { return }
+        page.flash(line: line)
+    }
+
+    /// External jumps stay in Organized. A click on a row's number still goes to Raw.
+    func jump(to line: Int?) {
+        page.stopFlash()
+        pendingLine = line
+        guard line != nil else { return }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
     }
 
     /// The switch at the right of the path line, before "Save" or the close button; the path ends before it.
@@ -181,6 +194,7 @@ final class EnvTab: NSView {
 
     /// Shows `next` for this tab only (a jump to a line).
     private func show(_ next: EnvMode) {
+        if next == .raw { jump(to: nil) }
         mode = next
         modeSwitch.select(next.rawValue)
         sync()
@@ -189,9 +203,9 @@ final class EnvTab: NSView {
     /// A click on a line number: Raw at that line, the keyboard in the text; a missing key opens its template at
     /// its line there.
     private func showLine(_ row: EnvRow) {
+        guard let review, review.showingEnv(self), mode == .organized, page.rowViews.contains(where: { $0.row == row }) else { return }
         if row.missing, let template {
-            Self.flashNext = (template.path, row.line)
-            review?.openFile(template.path, line: row.line)
+            review.openFile(template.path, line: row.line)
             return
         }
         show(.raw)
@@ -239,8 +253,9 @@ final class EnvTab: NSView {
         }
         let path = self.path
         Task { [weak self] in
+            guard self.map({ review.showingEnv($0) }) == true else { return }
             let found = await review.envTemplate(of: path)
-            guard let self else { return }
+            guard let self, review.showingEnv(self) else { return }
             self.template = found
             self.sync()
         }

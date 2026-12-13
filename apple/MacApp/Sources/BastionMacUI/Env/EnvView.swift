@@ -176,11 +176,14 @@ final class EnvView: NSView {
             return
         }
         let reread = next.text != page.text || next.path != page.path || next.templatePath != page.templatePath || next.templateText != page.templateText
+        // The template can arrive after the file. Keep the existing fade on the same row.
+        let lit = reread && next.text == page.text && next.path == page.path ? rowViews.first(where: \.isFlashing) : nil
         if next.text != page.text { revealed = [] }
         page = next
         if reread { read() }
         if !next.editable, draft != nil { draft = nil }
         rebuild()
+        if let lit, let start = lit.flashStart, let row = rowView(line: lit.row.line) { row.flash(start: start) }
     }
 
     private func read() {
@@ -429,14 +432,20 @@ final class EnvView: NSView {
     /// Every row that shows, from the top.
     var rowViews: [EnvRowView] { groupViews.flatMap(\.rowViews) }
 
-    /// Lights the row of `line` and brings it into view, now or once the text that holds it is here.
+    func stopFlash() {
+        for row in rowViews where row.isFlashing { row.stopFlash() }
+    }
+
+    /// Only actual file rows own lines. A continuation belongs to its opening assignment.
     func flash(line: Int) {
-        if let row = rowView(line: line) {
-            reveal(row)
-            row.flash()
-        } else {
-            pendingFlash = line
+        guard let item = vars.first(where: { $0.line <= line && line <= $0.end }) else { return }
+        if rowView(line: item.line) == nil, !query.isEmpty {
+            filterField.setText("")
+            setQuery("")
         }
+        guard let row = rowView(line: item.line) else { return }
+        reveal(row)
+        row.flash()
     }
 
     /// Scrolls the list so `row` sits in the middle, as the web's `scrollIntoView({ block: "center" })`.
