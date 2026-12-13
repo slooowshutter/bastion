@@ -9,12 +9,14 @@ struct PhoneToolServer: Equatable, Sendable, Identifiable {
     let origin: String
     let state: BNMcpServerState
     let count: UInt32?
+    let problem: String?
 
     init(_ server: BNMcpServer) {
         id = server.serverID
         name = server.name.range(of: "^[a-z][a-z0-9-]*$", options: .regularExpression) == nil ? "Server" : server.name
         state = server.state
         count = state == .ready ? server.toolCount : nil
+        problem = Self.reason(server)
         switch server.transport {
         case .http:
             if let parts = URLComponents(string: server.url), let host = parts.host, !host.isEmpty,
@@ -35,13 +37,32 @@ struct PhoneToolServer: Equatable, Sendable, Identifiable {
         }
     }
 
+    /// Only the fixed error vocabulary is safe here. A missing slot may name a private variable.
+    private static func reason(_ server: BNMcpServer) -> String? {
+        switch server.state {
+        case .failed:
+            if server.error.hasPrefix("A secret is missing:") { return "A server credential is missing." }
+            switch server.error {
+            case "The program did not start.", "The server stopped.", "The server could not be reached.",
+                 "The certificate of the server is not valid.", "The server did not answer in time.",
+                 "The server did not speak MCP.", "The server refused the login.", "The server answered with a redirect.":
+                return server.error
+            default: return "Check the connection on your Mac."
+            }
+        case .needsLogin:
+            return server.error == "The login expired. Log in again." ? "The login expired." : nil
+        default:
+            return nil
+        }
+    }
+
     var status: String {
         switch state {
         case .ready: "Connected"
         case .off: "Off"
         case .connecting: "Connecting…"
         case .needsLogin: "Needs a login on Mac"
-        case .failed: "Failed · Check the server on Mac"
+        case .failed: "Failed"
         default: "Unknown"
         }
     }

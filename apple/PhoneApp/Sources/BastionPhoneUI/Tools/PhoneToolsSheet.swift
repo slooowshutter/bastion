@@ -84,23 +84,46 @@ struct PhoneToolsContent: View {
             Text("Couldn’t identify the login for \(accounts.unresolved.formatted(.list(type: .and))).")
         }
         heading("MCP servers").padding(.top, H.gap)
-        Text("Manage these servers and agent access on your Mac.")
+        Text("Only names, origins and status are shown. Manage access on your Mac.")
         if servers.isEmpty { Text("No servers listed.") }
         ForEach(servers) { server in
-            card(name: server.name) {
+            card(name: server.name, hub: true) {
                 Text(verbatim: server.origin)
-                if let count = server.count {
-                    Text(verbatim: "\(server.status) · \(count) \(count == 1 ? "tool" : "tools")")
-                } else {
-                    Text(verbatim: server.status)
+                HStack {
+                    Image(systemName: "circle.fill")
+                        .phoneFont(PhoneTheme.Drawer.machineDot)
+                        .foregroundStyle(tone(server.state))
+                        .accessibilityHidden(true)
+                    if let count = server.count {
+                        Text(verbatim: "\(server.status) · \(count) \(count == 1 ? "tool" : "tools")")
+                    } else {
+                        Text(verbatim: server.status)
+                    }
                 }
+                if let problem = server.problem { Text(verbatim: problem) }
             }
         }
     }
 
-    private func card(name: String, @ViewBuilder detail: () -> some View) -> some View {
+    private func tone(_ state: BNMcpServerState) -> Color {
+        switch state {
+        case .ready: C.add
+        case .failed: C.del
+        case .needsLogin, .connecting: C.amber
+        default: C.soft
+        }
+    }
+
+    private func card(name: String, hub: Bool = false, @ViewBuilder detail: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: H.gap) {
-            Text(verbatim: name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+            HStack {
+                Text(verbatim: name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+                if hub {
+                    Text("Hub").phoneFont(H.rowSize, .medium)
+                        .padding(.horizontal, H.gap)
+                        .background(C.codeWash, in: Capsule())
+                }
+            }
             detail()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
