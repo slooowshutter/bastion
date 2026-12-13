@@ -677,6 +677,7 @@ struct PhoneLiveRoot: View {
     @State private var drawerOpen = false
     @State private var showing: PhoneRootSheet?
     @State private var archiveUndo = PhoneArchiveUndo()
+    @State private var savedSearchIdea: PhoneIdea?
     @State private var usageMachineID: String?
     @State private var pins = PhonePins()
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
@@ -697,6 +698,8 @@ struct PhoneLiveRoot: View {
             } else {
                 VStack(spacing: 0) {
                     stack
+                    PhoneDrawerIdeaToast(saved: $savedSearchIdea)
+                        .onChange(of: ideas.x.hostVersion) { savedSearchIdea = nil }
                     PhoneArchiveUndoBar(undo: archiveUndo, actions: .live(model)) {
                         guard showing == nil else { return }
                         drawerOpen = false
@@ -719,6 +722,7 @@ struct PhoneLiveRoot: View {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             archiveUndo.active = phase == .active
+            if phase != .active { savedSearchIdea = nil }
             PhoneRoot.scenePhaseChanged(phase, life: life)
             notifier.sceneChanged(active: phase == .active)
         }
@@ -1180,7 +1184,17 @@ struct PhoneLiveRoot: View {
                 drawerOpen && showing == nil && scenePhase == .active
                     && PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen) == .workspaces
                     && contents.samePlaces(hosts: model.hosts, ideasVersion: ideas.x.hostVersion)
-            })
+            },
+            searchIdea: PhoneDrawerSearchIdea(
+                store: ideas, owner: contents.groupHosts.first, version: contents.ideasHostVersion,
+                live: { [model] owner in
+                    guard let host = model.hosts.first, let connection = model.connection(ofRecord: host.id) else { return false }
+                    return owner.isLive(on: host, connection: connection)
+                },
+                confirm: { idea in
+                    drawerOpen = false
+                    savedSearchIdea = idea
+                }))
     }
 
     /// Talk of the drawer and of the Dashboard: the Ideas place, where the talk shows and stops, and a new talk

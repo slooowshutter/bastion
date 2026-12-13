@@ -166,6 +166,7 @@ struct PhoneDrawerActions {
     var searchIdeas: @MainActor (String) -> PhoneDrawerSearch = { _ in PhoneDrawerSearch() }
     var openResult: @MainActor (PhoneDrawerResult) -> Void = { _ in }
     var canOpenPlaces: @MainActor () -> Bool = { false }
+    var searchIdea: PhoneDrawerSearchIdea?
 }
 
 // MARK: The drawer
@@ -270,6 +271,12 @@ struct PhoneDrawer: View {
                                 .disabled(!visible || !actions.canOpenPlaces())
                             }
                         }
+                        if let source = actions.searchIdea, PhoneDrawerSearchIdea.offered(term) {
+                            PhoneDrawerSearchIdeaRow(source: source, term: term, query: $query, searching: $searching) {
+                                visible && actions.canOpenPlaces()
+                            }
+                            .id(term)
+                        }
                     }
                     if let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
@@ -298,6 +305,7 @@ struct PhoneDrawer: View {
         .onChange(of: mergedExpanded) { swiped = nil }
         .onChange(of: searchMergedExpanded) { swiped = nil }
         .onChange(of: values.ideasHostVersion) { _, _ in query = "" }
+        .onChange(of: values.groupHosts.first?.hostID) { query = "" }
         .onChange(of: values.groupHosts) { _, hosts in mover.follow(hosts) }
         .alert("Couldn’t move workspace", isPresented: Binding(
             get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } }

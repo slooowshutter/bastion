@@ -117,6 +117,7 @@ final class IdeasStore {
     private var transcripts: [String: String] = [:]
     /// The ideas of `ideas-pending.json`, oldest first.
     private(set) var pending: [PhoneIdea] = []
+    private(set) var pendingWriteIssue: String?
     var list: IdeasListState { owner == x.hostVersion ? listState : .notLoaded }
     private var listState: IdeasListState = .notLoaded
     /// The reason of the last refusal of an idea that waits, by ID: the
@@ -414,7 +415,7 @@ final class IdeasStore {
             case .idea(let stored)?:
                 took(PhoneIdea(stored), for: idea, owner: requested)
             case .error(let error)?:
-                ideasLog.error("save_idea \(idea.ideaID, privacy: .public) refused: \(error.message, privacy: .public)")
+                ideasLog.error("save_idea \(idea.ideaID, privacy: .public) refused: \(error.message, privacy: .private)")
                 refused[idea.ideaID] = error.message
             default:
                 ideasLog.error("save_idea \(idea.ideaID, privacy: .public) got another result")
@@ -611,6 +612,7 @@ final class IdeasStore {
         guard !taken.isEmpty else { return }
         do {
             try file.write(pending)
+            pendingWriteIssue = nil
             try inbox.remove(taken)
         } catch {
             // The items stay in the inbox and come in again, in place, at the next start.
@@ -622,7 +624,9 @@ final class IdeasStore {
     private func writeFile() {
         do {
             try file.write(pending)
+            pendingWriteIssue = nil
         } catch {
+            pendingWriteIssue = error.localizedDescription
             ideasLog.error("ideas-pending.json cannot be written: \(String(describing: error), privacy: .public)")
         }
     }
