@@ -384,8 +384,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
             guard text.isEmpty, !step.isRoot else { return false }
             back()
         case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
-            // The keyboard stays in the bar.
-            break
+            if let card, !card.ideaButton.isHidden { card.window?.makeFirstResponder(card.ideaButton) }
         default:
             return false
         }

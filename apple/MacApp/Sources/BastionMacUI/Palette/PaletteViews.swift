@@ -125,6 +125,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
     static let id = "palette"
 
     let field = PaletteField()
+    let ideaButton: PaletteIdeaButton
     let scroll = NSScrollView()
     let list: PaletteListView
     private weak var controller: PaletteController?
@@ -134,6 +135,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
         self.controller = controller
         self.style = style
         list = PaletteListView(controller: controller, style: style)
+        ideaButton = PaletteIdeaButton(controller)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(Self.id)
         setAccessibilityElement(true)
@@ -149,6 +151,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
         scroll.documentView = list
         addSubview(scroll)
         addSubview(field)
+        addSubview(ideaButton)
         applyLook()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -197,6 +200,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
     private func applyLook() {
         let tokens = style.tokens
         field.font = tokens.font(Theme.Bar.fieldSize)
+        ideaButton.refresh(tokens)
         field.textColor = tokens.text.color()
         (field.currentEditor() as? NSTextView)?.insertionPointColor = tokens.text.color()
         field.placeholderAttributedString = NSAttributedString(
@@ -252,8 +256,15 @@ final class PaletteCardView: NSView, DockRootOverlay {
         var y = card.minY + (hasTitle ? Theme.Bar.stepHeight : 0)
         let fieldLeft = card.minX + Theme.Bar.paddingX + (hasSearchGlyph ? Theme.Bar.searchGlyph + Theme.Bar.fieldGap : 0) - Theme.Bar.fieldTextInset
         let fieldHeight = ceil(field.intrinsicContentSize.height)
+        var fieldRight = card.maxX - Theme.Bar.paddingX
+        if !ideaButton.isHidden {
+            let size = ideaButton.fittingSize
+            let width = min(size.width, max(0, fieldRight - fieldLeft - Theme.Bar.fieldGap))
+            ideaButton.frame = CGRect(x: fieldRight - width, y: (y + (Theme.Bar.fieldHeight - size.height) / 2).rounded(), width: width, height: size.height)
+            fieldRight = ideaButton.frame.minX - Theme.Bar.fieldGap
+        }
         field.frame = CGRect(
-            x: fieldLeft, y: (y + (Theme.Bar.fieldHeight - fieldHeight) / 2).rounded(), width: max(0, card.maxX - Theme.Bar.paddingX - fieldLeft),
+            x: fieldLeft, y: (y + (Theme.Bar.fieldHeight - fieldHeight) / 2).rounded(), width: max(0, fieldRight - fieldLeft),
             height: fieldHeight)
         y += Theme.Bar.fieldHeight + Theme.Bar.rule
         let height = listHeight(width: card.width, windowHeight: windowHeight > 0 ? windowHeight : superview?.bounds.height ?? 0)

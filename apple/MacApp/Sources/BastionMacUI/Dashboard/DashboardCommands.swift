@@ -44,20 +44,42 @@ struct DashboardCommands {
     let send: @MainActor (_ hostID: String, _ command: BNCommand.OneOf_Body, _ done: @escaping @MainActor (Answer) -> Void) -> Void
     /// The last model lists of each host, which name a model ("Opus 5.5" for `opus`).
     var modelLists: @MainActor () -> ModelLists = { ModelLists() }
+    /// An editor can stay open while a paired Mac is removed or replaced.
+    var connectionID: @MainActor (String) -> ObjectIdentifier? = { _ in nil }
 
     /// The app's: its work's hosts and connections, ready as the chat counts them.
     static func controllers(work: WorkController, chat: ChatController) -> DashboardCommands {
         DashboardCommands(
             hosts: { [weak work] in work?.hosts() ?? [] },
             isReady: { [weak chat] hostID in chat?.isReady(hostID) ?? false },
-            send: { [weak work] hostID, command, done in send(command, on: work?.connection(hostID), done: done) },
-            modelLists: { [weak chat] in chat?.part5.agentLists ?? ModelLists() })
+            send: { [weak work, weak chat] hostID, command, done in
+                let connection = work?.connection(hostID)
+                send(command, on: connection, current: { [weak work, weak chat] in
+                    chat?.isReady(hostID) == true && work?.connection(hostID) === connection
+                }, done: done)
+            },
+            modelLists: { [weak chat] in chat?.part5.agentLists ?? ModelLists() },
+            connectionID: { [weak work] id in work?.connection(id).map { ObjectIdentifier($0) } })
     }
 
     /// One command on a connection: the host's result, or its error's words.
     static func send(_ command: BNCommand.OneOf_Body, on connection: Connection?, done: @escaping @MainActor (Answer) -> Void) {
+        send(command, on: connection, current: { true }, done: done)
+    }
+
+    private static func send(
+        _ command: BNCommand.OneOf_Body, on connection: Connection?,
+        current: @escaping @MainActor () -> Bool,
+        done: @escaping @MainActor (Answer) -> Void
+    ) {
         guard let connection else { return done(.failure(DashboardCommandFailure("no connection to this host"))) }
         Task { @MainActor in
+            // A Mac can be unpaired while this task waits to run. Do not enqueue text on a retired connection.
+            if case .saveIdea = command {
+                guard await connection.chatActionGeneration != nil, current() else {
+                    return done(.failure(DashboardCommandFailure("The Mac changed or went offline.")))
+                }
+            }
             do {
                 let result = try await connection.run(command)
                 switch result.result {

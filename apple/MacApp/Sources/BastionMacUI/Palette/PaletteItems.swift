@@ -398,6 +398,9 @@ extension PaletteController {
         // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
         if owner.dashboard != nil {
             list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
+            if let action = newIdeaAction() {
+                list.append(PaletteCommand(id: "idea.new", title: "New idea", keepOpen: true, run: action))
+            }
             list.append(PaletteCommand(id: "bookmarks.open", title: "Bookmarks: Open saved posts from X") { [weak owner] in
                 guard let owner, let dashboard = owner.dashboard else { return }
                 owner.chief.leave()
