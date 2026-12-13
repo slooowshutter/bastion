@@ -18,19 +18,27 @@ struct PhoneAgentCalls {
         let branch: String
         let parent: String
         let agent: String
+        let agentKind: Int?
+        let model: String
+        let organization: String
         let session: String
         let chatCreated: UInt64
     }
 
     let id: ID
-    let calls: [Call]
+    let connection: Connection
+    private let state: ChatState
+    // Rechecking the watch before and after a read needs only its identity.
+    var calls: [Call] { Self.loaded(in: state) }
 
     @MainActor init?(_ model: PhoneModel, values: ChatValues) {
         guard values.connected, !values.thread, !values.catchingUp, values.hostRow == nil,
               values.newerHost == nil, !model.chatCatchingUp,
               let record = values.recordID, !record.isEmpty, model.chatRecordID == record,
-              let chat = model.chat, chat.chatID == values.chatID, !chat.chatID.isEmpty,
-              values.tabs.filter(\.selected).map(\.id) == [chat.chatID],
+              let chat = model.chat, chat.chatID.utf8.elementsEqual(values.chatID.utf8), !chat.chatID.isEmpty,
+              values.tabs.count(where: { $0.id == chat.chatID }) == 1,
+              values.tabs.count(where: \.selected) == 1,
+              values.tabs.first(where: \.selected)?.id.utf8.elementsEqual(chat.chatID.utf8) == true,
               let connection = model.connection(ofRecord: record) else { return nil }
         let hosts = model.hosts.filter { $0.id == record }
         guard hosts.count == 1, let host = hosts.first, host.state == .ready, host.row == nil, !host.catchingUp,
@@ -41,25 +49,34 @@ struct PhoneAgentCalls {
         let state = chat.state
         guard spaces.count == 1, let space = spaces.first, !space.workspaceID.isEmpty, space.state == .ready,
               space.createdMs == UInt64(exactly: values.workspace.created), space.branch == values.workspace.branch,
-              !space.projectID.isEmpty, space.projectID == values.projectID,
-              projects.count == 1, projects.first?.chief == false, !host.work.isChiefWorkspace(space.workspaceID),
-              chats.count == 1, let row = chats.first, row.workspaceID == space.workspaceID, row.lastSeq > 0,
+              space.workspaceID.utf8.elementsEqual(values.workspace.id.utf8), !space.projectID.isEmpty,
+              space.projectID.utf8.elementsEqual(values.projectID.utf8),
+              projects.count == 1, let project = projects.first, !project.chief, !host.work.isChiefWorkspace(space.workspaceID),
+              project.projectID.utf8.elementsEqual(space.projectID.utf8),
+              chats.count == 1, let row = chats.first, row.workspaceID.utf8.elementsEqual(space.workspaceID.utf8),
+              row.chatID.utf8.elementsEqual(chat.chatID.utf8), row.model.utf8.elementsEqual(values.modelID.utf8),
+              row.lastSeq > 0 || state.lastSeq == 0,
               state.lastSeq >= row.lastSeq, state.approvals.count == Int(row.pendingApprovals) else { return nil }
         var seen = state.chat
         seen.lastSeq = row.lastSeq
         seen.activeMs = row.activeMs
-        guard seen == row else { return nil }
+        let agentID = AgentKinds.orClaude(row.agent)
+        let agents = host.work.agents.filter { $0.agentID == agentID }
+        guard seen == row, seen.chatID.utf8.elementsEqual(row.chatID.utf8), seen.agent.utf8.elementsEqual(row.agent.utf8),
+              seen.workspaceID.utf8.elementsEqual(space.workspaceID.utf8),
+              agents.count <= 1, agents.first?.agentID.utf8.elementsEqual(agentID.utf8) != false else { return nil }
         if !row.parentChatID.isEmpty {
             let parents = host.work.chats.filter { $0.chatID == row.parentChatID }
             guard row.parentChatID != row.chatID, parents.count == 1, parents.first?.workspaceID == row.workspaceID else { return nil }
         }
-        calls = Self.loaded(in: state)
-        guard !calls.isEmpty else { return nil }
+        self.state = state
+        self.connection = connection
         id = ID(ref: PhoneChatRef(recordID: record, chatID: row.chatID), host: pairing,
                 connection: ObjectIdentifier(connection), generation: model.modelListsConnection[record, default: 0],
                 epoch: host.host.epoch, watch: ObjectIdentifier(chat), project: space.projectID,
                 workspace: space.workspaceID, created: space.createdMs, branch: space.branch,
-                parent: row.parentChatID, agent: row.agent, session: row.nativeSessionID, chatCreated: row.createdMs)
+                parent: row.parentChatID, agent: row.agent, agentKind: agents.first?.kind.rawValue, model: row.model,
+                organization: project.organizationID, session: row.nativeSessionID, chatCreated: row.createdMs)
     }
 
     typealias Call = LoadedToolCall

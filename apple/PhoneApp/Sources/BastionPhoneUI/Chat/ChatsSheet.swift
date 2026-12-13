@@ -235,7 +235,10 @@ struct ChatsSheet: View {
             }
             .sheet(item: $showingCalls) { id in
                 if let current = agentCalls?(), current.id == id {
-                    PhoneAgentCallsSheet(calls: current.calls)
+                    PhoneAgentCallsSheet(calls: current.calls, access: .init(id: id, connection: current.connection) {
+                        showingCalls == id && agentCalls?()?.id == id
+                    })
+                    .id(id)
                 }
             }
             .onChange(of: history?.id) { showingCalls = nil }
@@ -309,7 +312,7 @@ struct ChatsSheet: View {
                         }
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityHint("Shows this chat’s loaded tool history")
+                    .accessibilityHint("Shows the loaded call history and a button to check this chat’s tool access")
                     .accessibilityIdentifier("chats.calls")
                 }
             }

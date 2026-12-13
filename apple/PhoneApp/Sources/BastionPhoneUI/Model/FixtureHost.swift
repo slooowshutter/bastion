@@ -1742,6 +1742,32 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .listChatTools(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-tool-access"):
+            guard await world.record(chat: request.chatID) != nil else {
+                return failed(command, .notFound, "No such fixture chat.")
+            }
+            var edit = BNToolEntry()
+            edit.key = "builtin:claude:Edit"
+            edit.name = "Edit"
+            edit.origin = .builtIn
+            edit.scope = .workspace
+            edit.state = .off
+            edit.offered = true
+            edit.nextPrompt = true
+            var nested = BNToolEntry()
+            nested.key = "hub:run_agent"
+            nested.name = "mcp__bastion__run_agent"
+            nested.origin = .engine
+            nested.scope = .default
+            nested.state = .on
+            nested.offered = true
+            nested.asks = true
+            nested.nextPrompt = true
+            reply.commandResult.chatTools.chatID = request.chatID
+            reply.commandResult.chatTools.builtinKnown = false
+            reply.commandResult.chatTools.cut = true
+            reply.commandResult.chatTools.tools = [edit, nested]
+            return [.message(reply)]
         case .checkedChatAction(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait"):
             guard let event = await world.setRestart(request) else {
                 return failed(command, .failedPrecondition, "The waiting chat changed.")

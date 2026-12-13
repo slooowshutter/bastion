@@ -6,41 +6,56 @@ private typealias M = PhoneTheme.Metric
 
 struct PhoneAgentCallsSheet: View {
     let calls: [PhoneAgentCalls.Call]
+    var access: PhoneToolAccess.Source? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var category: String?
     @State private var expanded: String?
+    @State private var showingAccess = false
 
     var body: some View {
         let groups = Dictionary(grouping: calls, by: \.category)
         let shown = category.flatMap { groups[$0] } ?? calls
         VStack(alignment: .leading, spacing: H.gap) {
             HStack {
-                Text("Tool calls").phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
+                Text(showingAccess ? "Tool access" : "Tool calls").phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button("Done") { dismiss() }
                     .frame(minHeight: M.tap)
                     .foregroundStyle(C.accent)
                     .accessibilityIdentifier("calls.done")
             }
-            Text("Loaded history only, newest first")
-                .phoneFont(H.detailSize).foregroundStyle(C.soft)
-            ScrollView(.horizontal) {
-                HStack(spacing: H.gap) {
-                    filter(nil, count: calls.count)
-                    ForEach(groups.keys.sorted(), id: \.self) { key in
-                        filter(key, count: groups[key]?.count ?? 0)
+            if let access {
+                PhoneToolAccess(source: access, showing: $showingAccess)
+            }
+            if !showingAccess {
+                if calls.isEmpty {
+                    Text("No tool calls in the loaded history.")
+                        .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                        .accessibilityIdentifier("calls.empty")
+                    Spacer(minLength: 0)
+                } else {
+                    let running = calls.count { $0.line.status == .running }
+                    Text(running > 0 ? "\(running) running · Loaded history only, newest first" : "Loaded history only, newest first")
+                        .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                    ScrollView(.horizontal) {
+                        HStack(spacing: H.gap) {
+                            filter(nil, count: calls.count)
+                            ForEach(groups.keys.sorted(), id: \.self) { key in
+                                filter(key, count: groups[key]?.count ?? 0)
+                            }
+                        }
                     }
+                    .scrollIndicators(.hidden)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: H.gap) {
+                            ForEach(Array(shown.enumerated()), id: \.element.id) { index, call in
+                                row(call, index: index)
+                            }
+                        }
+                    }
+                    .id(category)
                 }
             }
-            .scrollIndicators(.hidden)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: H.gap) {
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, call in
-                        row(call, index: index)
-                    }
-                }
-            }
-            .id(category)
         }
         .buttonStyle(PhonePlainStyle())
         .padding(M.cardInside)
