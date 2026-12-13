@@ -14,18 +14,18 @@ final class DataModel: ObservableObject {
     var hostName: String
     var workspaceID: String { didSet { if workspaceID != oldValue { clearSelection() } } }
     let history: DataHistory
-    var request: Request { didSet { structureCode.cancel() } }
+    var request: Request { didSet { resetStructureTarget() } }
     var onCount: ((Int) -> Void)?
 
     @Published var connections: [BNDataConnection] = [] {
         didSet {
-            structureCode.cancel()
+            resetStructureTarget()
             exportID = UUID()
             onCount?(connections.count)
         }
     }
     @Published var cut = false
-    @Published var schemas: [String: BNDataSchema] = [:]
+    @Published var schemas: [String: BNDataSchema] = [:] { didSet { resetStructureTarget() } }
     @Published var failures: [String: String] = [:]
     @Published var error: String?
     @Published private(set) var busy = false
@@ -53,7 +53,14 @@ final class DataModel: ObservableObject {
     var codeSource: () -> DataStructureCode.Source? = { nil } {
         didSet { structureCode.cancel() }
     }
-    @Published var structure: BNDataStructure? { didSet { structureCode.cancel() } }
+    struct StructureTarget: Equatable {
+        let part: DataStructureSection
+        let id = UUID()
+    }
+
+    @Published var structure: BNDataStructure? { didSet { resetStructureTarget() } }
+    @Published private(set) var structureTarget: StructureTarget?
+    private(set) var structureID = UUID()
     private(set) var exportID = UUID()
     @Published var sql = "" { didSet { if page == .console { exportID = UUID() } } }
     @Published var console: BNDataResult? { didSet { exportID = UUID() } }
@@ -210,15 +217,45 @@ final class DataModel: ObservableObject {
     }
 
     func showTable(namespace: String, name: String) {
-        guard let space = schema?.namespaces.first(where: { $0.name == namespace }),
-              let table = space.objects.first(where: { $0.name == name }) else {
-            error = "No table \(namespace).\(name). Refresh the schema."
-            return
-        }
+        guard let table = resolveTable(namespace: namespace, name: name) else { return }
         clearTable()
         self.namespace = namespace
         object = table
         readRows()
+    }
+
+    private func resolveTable(namespace: String, name: String) -> BNDataObject? {
+        guard let space = schema?.namespaces.first(where: { $0.name.utf8.elementsEqual(namespace.utf8) }),
+              let table = space.objects.first(where: { $0.name.utf8.elementsEqual(name.utf8) }) else {
+            error = "No table \(namespace).\(name). Refresh the schema."
+            return nil
+        }
+        return table
+    }
+
+    private func resetStructureTarget() {
+        structureCode.cancel()
+        structureID = UUID()
+        if structureTarget != nil { structureTarget = nil }
+    }
+
+    func showStructure(namespace: String, name: String, part: DataStructureSection, revision: UUID) {
+        guard browsing, selected != nil, revision == structureID,
+              let table = resolveTable(namespace: namespace, name: name) else { return }
+        let same = self.namespace.utf8.elementsEqual(namespace.utf8) && object?.name.utf8.elementsEqual(name.utf8) == true
+        if same, page == .structure, structure?.object == table, !busy {
+            error = nil
+            structureTarget = StructureTarget(part: part)
+            return
+        }
+        stop()
+        if !same {
+            clearTable()
+            self.namespace = namespace
+            object = table
+        }
+        page = .structure
+        readStructure(table, target: part)
     }
 
     func show(_ next: DataPage) {
@@ -227,17 +264,25 @@ final class DataModel: ObservableObject {
         error = nil
         page = next
         if next == .rows, rows == nil { readRows() }
-        if next == .structure, let object {
-            let read = BNReadDataStructure.with {
-                $0.workspaceID = workspaceID
-                $0.connectionID = selectedID
-                $0.namespace = namespace
-                $0.name = object.name
+        if next == .structure, let object { readStructure(object, target: nil) }
+    }
+
+    private func readStructure(_ table: BNDataObject, target: DataStructureSection?) {
+        let source = structureID
+        let read = BNReadDataStructure.with {
+            $0.workspaceID = workspaceID
+            $0.connectionID = selectedID
+            $0.namespace = namespace
+            $0.name = table.name
+        }
+        ask(.readDataStructure(read)) { model, answer in
+            guard model.structureID == source, model.browsing, model.page == .structure else { return }
+            guard case .dataStructure(let details) = answer, details.hasObject,
+                  details.object.name.utf8.elementsEqual(table.name.utf8), details.object.kind == table.kind else {
+                throw DataModel.unexpected
             }
-            ask(.readDataStructure(read)) { model, answer in
-                guard case .dataStructure(let structure) = answer else { throw DataModel.unexpected }
-                model.structure = structure
-            }
+            model.structure = details
+            if let target { model.structureTarget = StructureTarget(part: target) }
         }
     }
 
@@ -367,7 +412,7 @@ final class DataModel: ObservableObject {
     }
 
     private func clearSelection() {
-        structureCode.cancel()
+        resetStructureTarget()
         gridID = UUID()
         exportID = UUID()
         if rowIndex != nil { rowIndex = nil }

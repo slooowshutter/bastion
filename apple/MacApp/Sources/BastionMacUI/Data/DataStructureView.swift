@@ -19,8 +19,8 @@ enum DataStructureSection: String, CaseIterable {
         }
     }
 
-    static func visible(in table: BNDataStructure) -> [Self] {
-        allCases.filter { $0.count(table) > 0 }
+    static func visible(in table: BNDataStructure, including part: Self? = nil) -> [Self] {
+        allCases.filter { $0 == part || $0.count(table) > 0 }
     }
 }
 
@@ -30,8 +30,8 @@ struct DataStructureView: View {
 
     var body: some View {
         if let table = model.structure {
-            DataStructureDocument(model: model, table: table, writeDefinition: writeDefinition)
-                .id([model.selectedID, model.namespace, table.object.name])
+            DataStructureDocument(model: model, table: table, target: model.structureTarget, writeDefinition: writeDefinition)
+                .id(model.structureID)
         }
     }
 
@@ -55,8 +55,10 @@ struct DataStructureView: View {
 private struct DataStructureDocument: View {
     let model: DataModel
     let table: BNDataStructure
+    let target: DataModel.StructureTarget?
     let writeDefinition: @MainActor (String) -> Bool
     @State private var current: DataStructureSection?
+    @State private var lastHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { box in
@@ -66,36 +68,59 @@ private struct DataStructureDocument: View {
             let outline: CGFloat = wide ? 148 : 122
             let available = max(0, box.size.width - 2 * padding - outline - gap)
             let width = min(820, max(500, available))
-            let parts = DataStructureSection.visible(in: table)
+            let spacing: CGFloat = 40
+            // An empty section is shown only when explicitly requested.
+            let parts = DataStructureSection.visible(in: table, including: target?.part)
             ScrollViewReader { reader in
                 HStack(alignment: .top, spacing: gap) {
                     ScrollView([.horizontal, .vertical]) {
-                        VStack(alignment: .leading, spacing: 40) {
+                        VStack(alignment: .leading, spacing: spacing) {
                             header(definitionWidth: min(width, available))
                             DataStructureCodeView(model: model, search: model.structureCode,
                                                   name: table.object.name, revision: model.gridID)
                                 .frame(width: min(width, available), alignment: .leading)
-                            VStack(alignment: .leading, spacing: 40) {
+                            VStack(alignment: .leading, spacing: spacing) {
                                 ForEach(parts, id: \.self) { part in
                                     VStack(alignment: .leading, spacing: 14) {
                                         HStack(spacing: 10) {
                                             Text(part.rawValue).font(DataLook.ui(14, .semibold))
+                                                .accessibilityAddTraits(.isHeader)
+                                                .accessibilityIdentifier("data.structure.heading.\(part.rawValue)")
                                             if part != .size && part != .definition {
                                                 Text("\(part.count(table))").foregroundStyle(DataLook.mute)
                                             }
                                         }
-                                        content(part, width: part == .definition ? min(width, available) : width)
+                                        if part.count(table) == 0 {
+                                            Text("No entries in \(part.rawValue).").foregroundStyle(DataLook.mute)
+                                        } else {
+                                            content(part, width: part == .definition ? min(width, available) : width)
+                                        }
                                     }
                                     .id(part)
+                                    .onGeometryChange(for: CGFloat?.self) { part == parts.last ? $0.size.height : nil } action: { height in
+                                        if let height { lastHeight = height }
+                                    }
+                                    // The gap before a heading belongs to that part. Only publish boundary crossings.
+                                    .onGeometryChange(for: Bool.self) { proxy in
+                                        let frame = proxy.frame(in: .scrollView)
+                                        return frame.maxY > 0 && (part == parts.first || frame.minY <= spacing)
+                                    } action: { active in
+                                        if active { current = part }
+                                    }
                                 }
                             }
-                            .scrollTargetLayout()
                         }
                         .frame(width: width, alignment: .leading)
-                        .padding(.top, 16).padding(.bottom, 80)
+                        // Leave enough scroll room for the last short part to reach the top.
+                        .padding(.top, 16).padding(.bottom, max(80, box.size.height - lastHeight))
                     }
-                    .scrollPosition(id: $current, anchor: .top)
                     .frame(maxWidth: width)
+                    .task(id: target?.id) {
+                        guard let target else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, model.structureTarget == target else { return }
+                        reader.scrollTo(target.part, anchor: .topLeading)
+                    }
                     VStack(spacing: 2) {
                         ForEach(DataStructureSection.allCases, id: \.self) { part in
                             let count = part.count(table)
@@ -114,11 +139,16 @@ private struct DataStructureDocument: View {
                                 .background(selected ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))
                                 .contentShape(Rectangle())
                             }
-                            .disabled(count == 0)
+                            .disabled(count == 0 && target?.part != part)
+                            .accessibilityLabel(Text(part.rawValue))
+                            .accessibilityValue(Text("\(count)"))
+                            .accessibilityIdentifier("data.structure.part.\(part.rawValue)")
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                     .frame(width: outline).padding(.top, 92)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Parts of the table")
                 }
                 .padding(.horizontal, padding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

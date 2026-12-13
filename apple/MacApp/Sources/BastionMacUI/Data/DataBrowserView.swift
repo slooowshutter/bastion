@@ -1,3 +1,4 @@
+import AppKit
 import BastionKit
 import SwiftUI
 
@@ -255,24 +256,78 @@ private struct DataSidebar: View {
     private func table(_ object: BNDataObject, namespace: String, icon: String, level: CGFloat) -> some View {
         let selected = model.namespace == namespace && object.name == model.object?.name
         let id = [namespace, object.name]
-        return Button {
-            close()
-            model.showTable(namespace: namespace, name: object.name)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: icon).foregroundStyle(DataLook.mute).frame(width: 14)
-                Text(verbatim: object.name).font(DataLook.ui(13)).lineLimit(1)
-                    .foregroundStyle(selected ? DataLook.text : DataLook.soft)
-                Spacer(minLength: 0)
-                Text(object.hasEstimate_p ? object.rowEstimate.formatted() : "—")
-                    .font(DataLook.ui(12)).monospacedDigit().foregroundStyle(DataLook.mute).fixedSize()
+        let revision = model.structureID
+        return HStack(spacing: 0) {
+            Button {
+                close()
+                model.showTable(namespace: namespace, name: object.name)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: icon).foregroundStyle(DataLook.mute).frame(width: 14)
+                    Text(verbatim: object.name).font(DataLook.ui(13)).lineLimit(1)
+                        .foregroundStyle(selected ? DataLook.text : DataLook.soft)
+                    Spacer(minLength: 0)
+                    Text(object.hasEstimate_p ? object.rowEstimate.formatted() : "—")
+                        .font(DataLook.ui(12)).monospacedDigit().foregroundStyle(DataLook.mute).fixedSize()
+                }
+                .padding(.leading, 8 + level * 14).frame(height: 30)
+                .contentShape(Rectangle())
             }
-            .padding(.leading, 8 + level * 14).padding(.trailing, 8).frame(height: 30)
-            .background(selected ? DataLook.selected : hover == id ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
+            .help(object.name)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            DataTableMenu(name: "\(namespace).\(object.name)") { part in
+                guard revision == model.structureID else { return }
+                close()
+                model.showStructure(namespace: namespace, name: object.name, part: part, revision: revision)
+            }
+            .id(revision)
+            .frame(width: DataLook.row, height: DataLook.row)
         }
+        .background(selected ? DataLook.selected : hover == id ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))
         .onHover { hover = $0 ? id : nil }
-        .help(object.name)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct DataTableMenu: NSViewRepresentable {
+    let name: String
+    let choose: (DataStructureSection) -> Void
+
+    final class Button: NSPopUpButton {
+        var choose: ((DataStructureSection) -> Void)?
+
+        @objc func jump(_ item: NSMenuItem) {
+            guard item.menu === menu, let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+                  (window.contentView as? DockRootView)?.hasSheet != true,
+                  (window.windowController as? DockWindowController)?.palette.isOpen != true,
+                  let part = item.representedObject as? DataStructureSection else { return }
+            choose?(part)
+        }
+    }
+
+    func makeNSView(context: Context) -> Button {
+        let button = Button(frame: .zero, pullsDown: true)
+        button.identifier = NSUserInterfaceItemIdentifier("data.structure.menu")
+        button.isBordered = false
+        button.controlSize = .small
+        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        button.setAccessibilityLabel("Structure sections for \(name)")
+        button.toolTip = "Open \(name) at a section"
+        button.choose = choose
+        let menu = NSMenu()
+        let head = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        head.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
+        menu.addItem(head)
+        menu.addItem(withTitle: "Open Structure at", action: nil, keyEquivalent: "")
+        for part in DataStructureSection.allCases {
+            let item = menu.addItem(withTitle: part.rawValue, action: #selector(Button.jump(_:)), keyEquivalent: "")
+            item.target = button
+            item.representedObject = part
+        }
+        button.menu = menu
+        return button
+    }
+
+    func updateNSView(_ button: Button, context: Context) {
+        button.contentTintColor = Theme.Color.mute
     }
 }
