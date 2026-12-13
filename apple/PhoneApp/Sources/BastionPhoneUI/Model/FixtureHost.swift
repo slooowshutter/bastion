@@ -292,6 +292,8 @@ actor FixtureWorld {
     /// The Ship sheet: the branch of each workspace and the words of its pull request, as the host and GitHub keep
     /// them (`PhoneShipSample`), and the pull requests made here.
     private var gits: [String: BNGitState] = [:]
+    private var archiveCheckpoints: [String: FixtureArchive] = [:]
+    private var lastArchiveMs: [String: UInt64] = [:]
     private var pullWords: [String: BNPullRequestDetails] = [:]
     private var pullsMade: UInt32 = 0
     private var gitSeq: UInt64 = 0
@@ -797,6 +799,43 @@ actor FixtureWorld {
         ask.state = "starting"
         asks.insert(ask, at: 0)
         return .success(ask)
+    }
+
+    func archiveReview(_ id: String, restoring: Bool = false) throws(FixtureRefusal) -> FixtureArchive {
+        try FixtureArchive(id, snapshot: hostState().snapshot, git: gits[id], generation: lastArchiveMs[id] ?? 0, restoring: restoring)
+    }
+
+    typealias ArchiveChange = (workspace: BNWorkspace, events: [ChiefEvent])
+
+    func archive(_ request: BNArchiveWorkspace, reviewed: FixtureArchive?, now: Date) throws(FixtureRefusal) -> ArchiveChange {
+        let id = request.workspaceID
+        var current = try archiveReview(id)
+        try current.validate(request.choices, reviewed: reviewed)
+        var started = current.workspace
+        started.state = .archiving
+        started.step = .archive
+        // A second archive in the same millisecond must invalidate the first Undo.
+        current.generation = max(Self.ms(now), current.generation + 1)
+        current.workspace.archivedMs = current.generation
+        current.workspace.state = .archived
+        lastArchiveMs[id] = current.generation
+        archiveCheckpoints[id] = current
+        return (current.workspace, [started, current.workspace].map { told(.workspaceUpserted($0)) })
+    }
+
+    func restore(_ id: String) throws(FixtureRefusal) -> ArchiveChange {
+        let current = try archiveReview(id, restoring: true)
+        guard current == archiveCheckpoints[id] else {
+            throw FixtureRefusal(code: .failedPrecondition, message: "The workspace changed since its fixture archive.")
+        }
+        var started = current.workspace
+        started.state = .restoring
+        started.step = .restore
+        var ready = current.workspace
+        ready.state = .ready
+        ready.archivedMs = 0
+        archiveCheckpoints[id] = nil
+        return (ready, [started, ready].map { told(.workspaceUpserted($0)) })
     }
 
     // MARK: Pull requests (CONTRACTS-6.md 5.2, 5.3, 5.7), with the host's refusals
@@ -1417,6 +1456,7 @@ actor FixtureTransport: Transport {
     private var phase = Phase.start
     private var closeAfterAnswer = false
     private var streams: [UInt32: String] = [:]
+    private var archiveReviews: [String: FixtureArchive] = [:]
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
@@ -1591,6 +1631,33 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .previewArchive(let request):
+            do {
+                let review = try await world.archiveReview(request.workspaceID)
+                archiveReviews[request.workspaceID] = review
+                reply.commandResult.archivePreview = review.preview
+                return [.message(reply)]
+            } catch {
+                archiveReviews[request.workspaceID] = nil
+                return failed(command, error.code, error.message)
+            }
+        case .archiveWorkspace(let request):
+            do {
+                let review = archiveReviews.removeValue(forKey: request.workspaceID)
+                let change = try await world.archive(request, reviewed: review, now: Date())
+                reply.commandResult.workspace = change.workspace
+                return [.message(reply)] + hostEvents(change.events)
+            } catch {
+                return failed(command, error.code, error.message)
+            }
+        case .restoreWorkspace(let request):
+            do {
+                let change = try await world.restore(request.workspaceID)
+                reply.commandResult.workspace = change.workspace
+                return [.message(reply)] + hostEvents(change.events)
+            } catch {
+                return failed(command, error.code, error.message)
+            }
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
