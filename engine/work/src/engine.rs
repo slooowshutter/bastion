@@ -3128,16 +3128,25 @@ mod part7_tests {
         use std::sync::atomic::Ordering;
         let dir = tempfile::Builder::new().prefix("pw7d").tempdir_in("/tmp").expect("temp dir");
         let (engine, _paths, _store) = s7d_engine(dir.path()).await;
-        let base = engine.registry().host_watchers();
+        // The push task sets its flag only after subscribing. Let it own that flag.
+        let ready = tokio::time::timeout(bastion_core::limits::APNS_TIMEOUT, async {
+            while !engine.inner.push_watches_host.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(ready.is_ok(), "the push task did not subscribe in time");
+        assert_eq!(engine.registry().host_watchers(), 1, "only push is subscribed");
+        let base = 0;
         assert_eq!(engine.host_clients(), base);
         let first = engine.registry().subscribe_host();
         assert_eq!(engine.host_clients(), base + 1, "a client");
-        engine.inner.push_watches_host.store(true, Ordering::SeqCst);
+        drop(first);
         assert_eq!(engine.host_clients(), base, "that one is the task of push");
         let client = engine.registry().subscribe_host();
         assert_eq!(engine.host_clients(), base + 1, "and one client");
-        drop((first, client));
-        engine.inner.push_watches_host.store(false, Ordering::SeqCst);
+        drop(client);
+        assert_eq!(engine.host_clients(), base, "the last client left");
     }
 
     /// The doc of `push_command`: after a task of push panicked while it held
