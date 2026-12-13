@@ -159,9 +159,20 @@ public final class ReviewController {
     public private(set) var git: BNGitState?
     private var gitEnded = ""
 
-    public private(set) var listing: FileListing?
+    public private(set) var listing: FileListing? {
+        didSet {
+            if let key, let listing {
+                chatFileListing = ChatFileListing(key, listing: listing)
+            } else {
+                chatFileListing = nil
+            }
+        }
+    }
+    private var chatFileListing: ChatFileListing?
     private var filesError = ""
-    private var expanded: Set<String> = []
+    private(set) var expanded: Set<String> = []
+    private var drawerPlaces: [Key: (expanded: Set<String>, selected: String?)] = [:]
+    private var history: [Key: [String]] = [:]
     private var filter = ""
     private var filesLoading = false
 
@@ -172,7 +183,7 @@ public final class ReviewController {
     public private(set) var diff: BNWorkspaceDiff?
     private var diffError = ""
     private var diffLoading = false
-    private var selectedChange: String?
+    private(set) var selectedChange: String?
     private var fileDiff: (path: String, text: String, cut: Bool)?
     private var fileDiffError = ""
 
@@ -235,6 +246,7 @@ public final class ReviewController {
             if let old = key, let connection = connection(old.hostID) {
                 Task { await connection.unwatchGit(old.workspaceID) }
             }
+            if let key { drawerPlaces[key] = (expanded, selectedChange) }
             key = next
             generation += 1
             watched = false
@@ -256,6 +268,13 @@ public final class ReviewController {
             filesView = nil
             changesView = nil
             if let sample, next != nil { seed(sample) }
+            if let next, let place = drawerPlaces.removeValue(forKey: next) {
+                expanded = place.expanded
+                if let path = place.selected, diff?.files.contains(where: { $0.path == path }) != false {
+                    selectedChange = path
+                    fileDiff = sample?.fileDiffs[path].map { (path, $0, false) }
+                }
+            }
         }
         // The connection of a host can come after its workspace is selected.
         // A stream that the host ended is not asked again here: only at a
@@ -278,6 +297,8 @@ public final class ReviewController {
             Task { await connection.unwatchGit(old.workspaceID) }
         }
         key = nil
+        drawerPlaces.removeAll()
+        history.removeAll()
     }
     private var sampleOpenFile: String?
 
@@ -779,10 +800,14 @@ public final class ReviewController {
             self.filesLoading = false
             switch result {
             case .success(let listing):
-                let changes = listing != self.listing || !self.filesError.isEmpty
-                self.listing = listing
+                // Swift equates canonically equivalent spellings. The host can have two distinct paths.
+                let changes = listing != self.listing || !self.filesError.isEmpty ||
+                    zip(listing.items, self.listing?.items ?? []).contains { !$0.path.utf8.elementsEqual($1.path.utf8) }
                 self.filesError = ""
-                if changes { self.changed() }
+                if changes {
+                    self.listing = listing
+                    self.changed()
+                }
             case .failure(let failure):
                 self.filesError = failure.message
                 self.changed()
@@ -818,6 +843,18 @@ public final class ReviewController {
 
     // MARK: - Opening a file
 
+    func chatFiles(for workspace: Key) -> ChatFileListing? {
+        guard !workspace.hostID.isEmpty, !workspace.workspaceID.isEmpty, key == workspace,
+              let ready, ready.hostID == workspace.hostID, ready.workspace.workspaceID == workspace.workspaceID,
+              chatFileListing?.workspace == workspace, filesError.isEmpty, isReady(workspace.hostID) else { return nil }
+        return chatFileListing
+    }
+
+    func openChatFile(_ file: ChatFileReference) {
+        guard let files = chatFiles(for: file.workspace), files.reference(file.path) != nil else { return }
+        openFile(file.path, line: file.line)
+    }
+
     /// Card A920, in place of design 15's peek. Opens a file in the editor,
     /// at a line when one is given: a file of Files, a line of a diff, a
     /// changed file, a link of the chat. The editor comes forward, also
@@ -825,6 +862,21 @@ public final class ReviewController {
     /// the owner is asked first; when he keeps it, that file comes forward
     /// and the line goes nowhere.
     public func openFile(_ path: String, line: Int?) {
+        openFile(path, line: line, goingBack: false)
+    }
+
+    var canGoBack: Bool {
+        guard let key, let ready, key.hostID == ready.hostID, key.workspaceID == ready.workspace.workspaceID,
+              movedReason(key) == nil, editors[key]?.model.isSaving != true else { return false }
+        return history[key]?.last != nil
+    }
+
+    func goBack() {
+        guard canGoBack, let key, let previous = history[key]?.last else { return }
+        openFile(previous, line: nil, goingBack: true)
+    }
+
+    private func openFile(_ path: String, line: Int?, goingBack: Bool) {
         // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
         guard key != nil else { return }
         let content = sample?.files[path].map { text in
@@ -836,7 +888,7 @@ public final class ReviewController {
             content.text = true
             return content
         }
-        openEditor(path, content: content)
+        openEditor(path, content: content, goingBack: goingBack)
         guard let session = shownEditor else { return }
         shell.showCover()
         if let line, session.path == path { session.view.show(line: line) }
@@ -875,6 +927,10 @@ public final class ReviewController {
     /// Shows a file in the editor, in the place of the chat. With unsaved
     /// text of another file, the owner is asked first.
     public func openEditor(_ path: String, content: BNFileContent? = nil) {
+        openEditor(path, content: content, goingBack: false)
+    }
+
+    private func openEditor(_ path: String, content: BNFileContent?, goingBack: Bool) {
         guard let key else { return }
         if let open = editors[key] {
             if open.path == path {
@@ -882,8 +938,17 @@ public final class ReviewController {
                 return
             }
             if open.isDirty, !confirmDiscard(open.path) { return }
+            // A sheet may have serviced a workspace switch while asking about the old text.
+            guard key == self.key, editors[key] === open else { return }
+            if !goingBack { history[key, default: []].append(open.path) }
         }
+        if history[key]?.last == path { history[key]?.removeLast() }
         let session = EditorSession(path: path)
+        session.view.onBack = { [weak self, weak session] in
+            guard let self, let session, self.key == key, self.editors[key] === session else { return }
+            self.goBack()
+        }
+        session.view.backEnabled = canGoBack
         session.view.identifier = NSUserInterfaceItemIdentifier(ReviewID.editor)
         session.view.onAction = { [weak self, weak session] action in
             guard let self, let session else { return }
@@ -1101,7 +1166,10 @@ public final class ReviewController {
 
     private func renderEditor() {
         // Card A945c: the hold of a move comes and goes with the state of the workspace.
-        if let shownEditor { show(shownEditor) }
+        if let shownEditor {
+            shownEditor.view.backEnabled = canGoBack
+            show(shownEditor)
+        }
         shell.setCover(shownEditor?.view, path: shownEditor?.path)
     }
 

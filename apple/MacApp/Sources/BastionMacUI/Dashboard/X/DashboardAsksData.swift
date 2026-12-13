@@ -263,6 +263,16 @@ final class DashboardAsks: ObservableObject {
         send(start, source: draft.source, project: project, retry: draft.retryOf, commands: commands)
     }
 
+    private static func confirms(_ start: BNStartBuild, _ ask: BNAsk) -> Bool {
+        guard ask.askID == start.askID, ask.projectID == start.projectID, ask.agent == start.agent,
+              !ask.sourceID.isEmpty else { return false }
+        switch ask.door {
+        case "x_post": return ask.sourceID == start.xPostID
+        case "idea": return ask.sourceID == start.ideaID
+        default: return false
+        }
+    }
+
     private func send(_ start: BNStartBuild, source: DashboardBuildSource, project: String, retry: DashboardAskRow?, commands: DashboardCommands) {
         let item = source.item
         let hostID = source.hostID
@@ -273,7 +283,7 @@ final class DashboardAsks: ObservableObject {
         commands.send(hostID, .startBuild(start)) { [weak self] answer in
             guard let self else { return }
             switch answer {
-            case .success(.ask(let ask)) where ask.askID == askID:
+            case .success(.ask(let ask)) where ask.askID == askID && (retry == nil || Self.confirms(start, ask)):
                 if let retry { self.retries[retry.id] = .sent }
                 self.builds[item] = ask.state == "failed" ? .failed(PairSheetModel.shown(ask.problem)) : .started(project: project)
                 if self.lists.asked { self.refresh(again: true) }
@@ -308,7 +318,13 @@ final class DashboardAsks: ObservableObject {
                     if case .asks(let list) = result { return .success(list.asks) }
                     return .failure(.unexpected)
                 }
-                _ = self.lists.take(hostID, read: number, asks)
+                guard self.lists.take(hostID, read: number, asks), case .success(let rows) = asks else { return }
+                // A refresh can settle a lost reply without sending a command again.
+                for (id, state) in self.retries where id.hostID == hostID {
+                    if case .unconfirmed(let start, _) = state, rows.contains(where: { Self.confirms(start, $0) }) {
+                        self.retries[id] = .sent
+                    }
+                }
             }
         }
     }

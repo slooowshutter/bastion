@@ -276,6 +276,7 @@ public final class AppModel {
         }
         chat.openTerminalThere = { [weak self] hostID, workspaceID in self?.openTerminal(onHost: hostID, workspaceID: workspaceID) }
         chat.openFile = { [weak self] path in self?.review.openEditor(path) }
+        chat.fileReview = review
         chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
         review.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         review.notice = { [weak self] text in self?.noticeInChat(text) }

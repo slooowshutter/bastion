@@ -61,6 +61,7 @@ public final class ChatController {
     public var locale = Locale.current
     /// Opens a link of the chat. Only `http`, `https` and `mailto` come here.
     public var openLink: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    weak var fileReview: ReviewController?
     /// Asks the owner for files to attach, and calls back with them.
     public var chooseFiles: @MainActor (@escaping @MainActor ([URL]) -> Void) -> Void = { _ in }
 
@@ -567,6 +568,12 @@ public final class ChatController {
         let list = pane.list
         if list.host != host { list.host = host }
         if list.chatID != shown.chatID { list.chatID = shown.chatID }
+        let fileKey = ReviewController.Key(hostID: shown.hostID, workspaceID: shown.workspaceID)
+        list.fileListing = fileReview?.chatFiles(for: fileKey)
+        list.onFileReference = { [weak self, weak slot] file in
+            guard let self, let slot, self.slots[shown.chatID] === slot, file.workspace == fileKey else { return }
+            self.fileReview?.openChatFile(file)
+        }
         // Card A3002 (10.3 rule 4): in a thread of Chief, a wake is drawn folded to its first event.
         let thread = workHost(shown.hostID)?.work.isChiefThread(shown.chatID) == true
         if list.foldsWakes != thread { list.foldsWakes = thread }
@@ -595,7 +602,8 @@ public final class ChatController {
             slot.rowsAreStale = false
             slot.nested = nested
             list.setRows(
-                ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID)),
+                ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID),
+                              fileReferences: true),
                 hasOlder: state.hasOlder && slot.model != nil)
         }
         pane.parent = parentLink(of: record, in: shown)

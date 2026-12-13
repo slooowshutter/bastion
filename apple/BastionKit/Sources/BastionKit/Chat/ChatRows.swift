@@ -634,6 +634,13 @@ public enum ChatRows {
     /// of an item are kept with its text, and only an item whose text
     /// changed is parsed again.
     public static func make(_ state: ChatState, nestedRuns: [BNAgentEvent], timeZone: TimeZone, locale: Locale, agents: [BNAgent] = []) -> [ChatRow] {
+        make(state, nestedRuns: nestedRuns, timeZone: timeZone, locale: locale, agents: agents, fileReferences: false)
+    }
+
+    /// The Mac editor can resolve relative destinations. They never enter the web link field.
+    public static func make(
+        _ state: ChatState, nestedRuns: [BNAgentEvent], timeZone: TimeZone, locale: Locale, agents: [BNAgent], fileReferences: Bool
+    ) -> [ChatRow] {
         func formatTime(_ tsMs: UInt64) -> String {
             time(tsMs, timeZone: timeZone, locale: locale)
         }
@@ -699,10 +706,11 @@ public enum ChatRows {
                         rows.append(.notice(syntheticNotice(item)))
                     } else {
                         rows.append(
-                            .user(userRow(item: item, author: entry.author, restorePoint: lookups.restorePoints[entry.id], time: formatTime(entry.tsMs))))
+                            .user(userRow(item: item, author: entry.author, restorePoint: lookups.restorePoints[entry.id],
+                                          time: formatTime(entry.tsMs), fileReferences: fileReferences)))
                     }
                 case .assistantText:
-                    let blocks = parsed(item.text, key: item.itemID)
+                    let blocks = parsed(item.text, key: item.itemID, fileReferences: fileReferences)
                     if !blocks.isEmpty {
                         flush()
                         for (k, block) in blocks.enumerated() {
@@ -837,13 +845,18 @@ public enum ChatRows {
     /// The blocks of each item that was parsed, with the text they are of,
     /// by the key of the item. One entry for each item: a text that grows
     /// replaces its entry.
-    private static let parsedItems = OSAllocatedUnfairLock(initialState: [String: (text: String, blocks: [ChatTextBlock])]())
+    private struct ParseKey: Hashable {
+        let id: String
+        let fileReferences: Bool
+    }
+    private static let parsedItems = OSAllocatedUnfairLock(initialState: [ParseKey: (text: String, blocks: [ChatTextBlock])]())
 
     /// `ChatMarkdown.blocks(text)`, parsed again only when the text of `key`
     /// changed since the last call.
-    private static func parsed(_ text: String, key: String) -> [ChatTextBlock] {
-        if let known = parsedItems.withLock({ $0[key] }), known.text == text { return known.blocks }
-        let blocks = ChatMarkdown.blocks(text)
+    private static func parsed(_ text: String, key id: String, fileReferences: Bool = false) -> [ChatTextBlock] {
+        let key = ParseKey(id: id, fileReferences: fileReferences)
+        if let known = parsedItems.withLock({ $0[key] }), known.text.utf8.elementsEqual(text.utf8) { return known.blocks }
+        let blocks = ChatMarkdown.blocks(text, fileReferences: fileReferences)
         parsedItems.withLock { cache in
             if cache.count >= Limits.parsedChatItemsMax { cache.removeAll(keepingCapacity: true) }
             cache[key] = (text, blocks)
@@ -881,7 +894,7 @@ public enum ChatRows {
         "Starting \(AgentKinds.name(ofAgent: chat.agent, in: agents))"
     }
 
-    private static func userRow(item: BNItem, author: PromptAuthor, restorePoint: UInt32?, time: String) -> UserRow {
+    private static func userRow(item: BNItem, author: PromptAuthor, restorePoint: UInt32?, time: String, fileReferences: Bool) -> UserRow {
         var blocks: [ChatTextBlock] = []
         var attachments: [AttachmentChip] = []
         var headBlocks = 0
@@ -895,9 +908,9 @@ public enum ChatRows {
                     headBlocks = parsed(head.head, key: "\(item.itemID)/head").count
                 }
                 if author == .bastion, blocks.isEmpty {
-                    events = wakeEvents(text, key: "\(item.itemID)/\(index)")
+                    events = wakeEvents(text, key: "\(item.itemID)/\(index)", fileReferences: fileReferences)
                 }
-                blocks.append(contentsOf: parsed(text, key: "\(item.itemID)/\(index)"))
+                blocks.append(contentsOf: parsed(text, key: "\(item.itemID)/\(index)", fileReferences: fileReferences))
             case .attachment(let attachment)?:
                 attachments.append(AttachmentChip(name: lastName(attachment.path), path: attachment.path, mediaType: attachment.mediaType))
             case nil:
@@ -912,10 +925,10 @@ public enum ChatRows {
     /// The events of a text of Bastion: each line with something on it,
     /// parsed alone (the engine writes one event on each line, section 6).
     /// Empty for a text of one line: there is nothing to fold.
-    private static func wakeEvents(_ text: String, key: String) -> [[ChatTextBlock]] {
+    private static func wakeEvents(_ text: String, key: String, fileReferences: Bool) -> [[ChatTextBlock]] {
         let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard lines.count > 1 else { return [] }
-        return lines.enumerated().map { index, line in parsed(line, key: "\(key)/line\(index)") }
+        return lines.enumerated().map { index, line in parsed(line, key: "\(key)/line\(index)", fileReferences: fileReferences) }
     }
 
     private static func lastName(_ path: String) -> String {
@@ -1299,6 +1312,8 @@ public struct InlineRun: Equatable, Sendable {
     /// The target of a link, as text: an `http`, `https` or `mailto` URL.
     /// `nil`: no link.
     public var link: String?
+    /// A literal, relative Markdown destination. It has no authority to open anything.
+    public fileprivate(set) var fileReference: String?
 
     public init(_ text: String, style: InlineStyle = [], link: String? = nil) {
         self.text = text
@@ -1380,19 +1395,25 @@ public enum ChatMarkdown {
     /// for a text that is not only white space: one `.paragraph` with the
     /// whole text as one plain run. A text of only white space: no block.
     public static func blocks(_ text: String) -> [ChatTextBlock] {
+        blocks(text, fileReferences: false)
+    }
+
+    fileprivate static func blocks(_ text: String, fileReferences: Bool) -> [ChatTextBlock] {
         if text.allSatisfy(\.isWhitespace) { return [] }
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .full
         options.failurePolicy = .returnPartiallyParsedIfPossible
+        let keepPositions = fileReferences && text.contains("](")
+        options.appliesSourcePositionAttributes = keepPositions
         guard let attributed = try? AttributedString(markdown: text, options: options) else {
             return [.paragraph([InlineRun(text)])]
         }
-        let blocks = buildBlocks(attributed)
+        let blocks = buildBlocks(attributed, source: keepPositions ? text : nil)
         if blocks.isEmpty { return [.paragraph([InlineRun(text)])] }
         return blocks
     }
 
-    private static func buildBlocks(_ attributed: AttributedString) -> [ChatTextBlock] {
+    private static func buildBlocks(_ attributed: AttributedString, source: String?) -> [ChatTextBlock] {
         var groups: [[MarkdownRun]] = []
         var currentKey: Int?
         var syntheticKey = 0
@@ -1400,8 +1421,14 @@ public enum ChatMarkdown {
             let rawText = String(attributed.characters[run.range])
             let inline = run.inlinePresentationIntent
             let isBreak = (inline?.contains(.softBreak) ?? false) || (inline?.contains(.lineBreak) ?? false)
-            let info = classify(
+            var info = classify(
                 intent: run.presentationIntent, text: isBreak ? "\n" : rawText, style: inlineStyle(inline), link: linkTarget(run.link, imageURL: run.imageURL), syntheticKey: &syntheticKey)
+            // Foundation can unescape entities and backslashes. Only a literal destination qualifies.
+            if let source, let link = run.link, link.scheme == nil, run.imageURL == nil,
+               let position = run.markdownSourcePosition, let range = Range(position, in: source),
+               source[range.upperBound...].utf8.starts(with: "](\(link.relativeString))".utf8) {
+                info.fileReference = link.relativeString
+            }
             if currentKey != info.key {
                 groups.append([])
                 currentKey = info.key
@@ -1499,7 +1526,7 @@ public enum ChatMarkdown {
                 if lastParagraph != Int.min { append(&out, "\n", [], nil) }
                 lastParagraph = run.paragraphID
             }
-            append(&out, run.text, run.style, run.link)
+            append(&out, run.text, run.style, run.link, run.fileReference)
         }
         return out
     }
@@ -1518,27 +1545,29 @@ public enum ChatMarkdown {
         for run in runs {
             guard run.columnIndex >= 0, run.columnIndex < columns else { continue }
             if run.isHeaderCell {
-                append(&header[run.columnIndex], run.text, run.style, run.link)
+                append(&header[run.columnIndex], run.text, run.style, run.link, run.fileReference)
             } else {
                 if rows[run.rowIndex] == nil {
                     rows[run.rowIndex] = Array(repeating: [], count: columns)
                     rowOrder.append(run.rowIndex)
                 }
                 var row = rows[run.rowIndex] ?? []
-                append(&row[run.columnIndex], run.text, run.style, run.link)
+                append(&row[run.columnIndex], run.text, run.style, run.link, run.fileReference)
                 rows[run.rowIndex] = row
             }
         }
         return .table(header: header, rows: rowOrder.sorted().map { rows[$0] ?? [] })
     }
 
-    private static func append(_ runs: inout [InlineRun], _ text: String, _ style: InlineStyle, _ link: String?) {
+    private static func append(_ runs: inout [InlineRun], _ text: String, _ style: InlineStyle, _ link: String?, _ file: String? = nil) {
         guard !text.isEmpty else { return }
-        if var last = runs.last, last.style == style, last.link == link {
+        if var last = runs.last, last.style == style, last.link == link, last.fileReference == file {
             last.text += text
             runs[runs.count - 1] = last
         } else {
-            runs.append(InlineRun(text, style: style, link: link))
+            var run = InlineRun(text, style: style, link: link)
+            run.fileReference = file
+            runs.append(run)
         }
     }
 
@@ -1578,6 +1607,7 @@ private struct MarkdownRun {
     var text: String
     var style: InlineStyle
     var link: String?
+    var fileReference: String?
     var columns: Int
     var isHeaderCell: Bool
     var rowIndex: Int

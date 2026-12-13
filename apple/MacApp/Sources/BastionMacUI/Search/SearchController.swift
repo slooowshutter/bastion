@@ -48,6 +48,8 @@ public final class SearchController {
     private var ticket = 0
     /// The wait after the last key.
     private var waiting: Task<Void, Never>?
+    private var searching: Task<Void, Never>?
+    private var resultTicket = 0
     private weak var dock: DockView?
 
     init() {
@@ -105,16 +107,15 @@ public final class SearchController {
         if let next { readVersion(of: next.hostID) }
         guard next != key else { return }
         key = next
-        waiting?.cancel()
-        ticket += 1
+        cancelSearch()
         results = nil
         error = ""
         let query = next.flatMap { queries[$0] } ?? ""
         view.setQuery(query)
+        // Never leave files from the last workspace clickable while this one loads.
+        render()
         if next != nil, Self.isSearchable(query) {
             ask(query)
-        } else {
-            render()
         }
     }
 
@@ -142,6 +143,15 @@ public final class SearchController {
 
     // MARK: Asking
 
+    /// Cancel also drops the command from the queue on reconnect.
+    private func cancelSearch() {
+        ticket += 1
+        waiting?.cancel()
+        waiting = nil
+        searching?.cancel()
+        searching = nil
+    }
+
     /// A query of fewer than `SEARCH_QUERY_MIN_CHARS` characters, once the
     /// spaces at both ends are left out, asks nothing (CONTRACTS-9.md 1.1.1).
     static func isSearchable(_ query: String) -> Bool {
@@ -153,8 +163,7 @@ public final class SearchController {
     private func typed(_ text: String) {
         guard let key else { return }
         queries[key] = text
-        waiting?.cancel()
-        ticket += 1
+        cancelSearch()
         guard Self.isSearchable(text) else {
             results = nil
             error = ""
@@ -176,9 +185,7 @@ public final class SearchController {
     /// Searches `query` in the workspace on the screen now. The answer is
     /// used only while no newer query and no other workspace came.
     private func ask(_ query: String) {
-        waiting?.cancel()
-        waiting = nil
-        ticket += 1
+        cancelSearch()
         guard let key, Self.isSearchable(query) else {
             results = nil
             error = ""
@@ -187,6 +194,7 @@ public final class SearchController {
         }
         if let files = sample() {
             results = SearchSample.results(files, query: query)
+            resultTicket = ticket
             error = ""
             render()
             return
@@ -201,7 +209,7 @@ public final class SearchController {
             return
         }
         let mine = ticket
-        Task {
+        searching = Task { [weak self] in
             let outcome: Result<BNSearchResults, CommandError>
             do {
                 outcome = .success(try await connection.searchFiles(workspaceID: key.workspaceID, query: query))
@@ -211,11 +219,14 @@ public final class SearchController {
                 outcome = .failure(CommandError(code: .unspecified, message: "\(error)"))
             }
             // Found on a host of protocol 1 only now (its connection was not ready before): the update line.
-            if case .failure = outcome, await connection.connectionVersion == 1 { versions[key.hostID] = 1 }
-            guard mine == ticket, key == self.key else { return }
+            let old = if case .failure = outcome { await connection.connectionVersion == 1 } else { false }
+            guard let self, mine == ticket, key == self.key else { return }
+            searching = nil
+            if old { versions[key.hostID] = 1 }
             switch outcome {
             case .success(let found):
                 results = found
+                resultTicket = mine
                 error = ""
             case .failure(let failure):
                 // The last list stays under the error.
@@ -247,6 +258,7 @@ public final class SearchController {
         // The web's words: a query too short says so, as on the web.
         if !Self.isSearchable(queries[key] ?? "") { model.status = "Type two letters or more." }
         if let results {
+            model.resultTicket = resultTicket
             model.files = results.files
             let shown = results.files.reduce(0) { $0 + $1.lines.count }
             model.more = max(0, Int(results.lineCount) - shown)

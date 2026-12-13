@@ -136,14 +136,15 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `.link` with that `URL`, the attribute `.toolTip` with the whole URL
 ///   as text, the color `text`, and a single line under it in
 ///   `linkUnderline` (set `linkTextAttributes` of the text view). Every
-///   other link (`file:`, `javascript:`, the scheme of an app, a relative
-///   URL) is plain text with no attribute: the list checks this again,
+///   other URL (`file:`, `javascript:`, the scheme of an app, a relative
+///   URL) is plain text with no web link: the list checks this again,
 ///   whatever made the row.
 ///
 ///   The delegate of each text view answers
 ///   `textView(_:clickedOnLink:at:)` with true, always, so AppKit never
 ///   opens a link by itself. It sends `.openLink(url)` when the link is a
-///   `URL` of one of the three schemes, and nothing else.
+///   `URL` of one of the three schemes. A3129 routes a known file separately
+///   as a `ChatFileReference` to the workspace editor.
 ///
 /// A label of one line is as wide as its `fittingSize`: its
 /// `intrinsicContentSize` is some points too narrow, and the text is then cut.
@@ -285,6 +286,15 @@ public final class ChatListView: NSView {
     /// Every click and every wish of the list. Never called from `setRows`
     /// or from a setter, except for `.loadOlder`.
     public var onAction: (@MainActor (ChatListAction) -> Void)?
+
+    var onFileReference: ((ChatFileReference) -> Void)?
+    private let fileViews = NSHashTable<ChatTextView>.weakObjects()
+    var fileListing: ChatFileListing? {
+        didSet {
+            guard oldValue !== fileListing else { return }
+            for view in fileViews.allObjects { _ = view.updateFileLinks(fileListing) }
+        }
+    }
 
     /// Where "Copy" of a code block puts the code. A test gives its own.
     public var pasteboard: NSPasteboard = .general
@@ -2172,6 +2182,8 @@ public final class ChatListView: NSView {
                 attrs[.toolTip] = link
                 attrs[.foregroundColor] = Theme.Color.text
                 if Theme.Chat.linkWeight != .regular, !run.style.contains(.code) { attrs[.font] = Theme.Font.ui(size, Theme.Chat.linkWeight) }
+            } else if run.link == nil, let source = run.fileReference ?? (run.style.contains(.code) ? run.text : nil) {
+                attrs[.chatFileSource] = source
             }
             let start = result.length
             result.append(NSAttributedString(string: run.text, attributes: attrs))
@@ -2240,6 +2252,7 @@ public final class ChatListView: NSView {
             .foregroundColor: Theme.Color.text,
         ]
         view.textStorage?.setAttributedString(attr)
+        if view.updateFileLinks(fileListing) { fileViews.add(view) }
         if !wrap {
             view.isHorizontallyResizable = true
             view.isVerticallyResizable = false
@@ -2408,7 +2421,11 @@ extension ChatListView: NSTableViewDataSource, NSTableViewDelegate {
 
 extension ChatListView: NSTextViewDelegate {
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        if let url = link as? URL, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
+        if let file = link as? ChatFileReference, file.workspace == fileListing?.workspace,
+           let storage = textView.textStorage, (0..<storage.length).contains(charIndex),
+           storage.attribute(.link, at: charIndex, effectiveRange: nil) as? ChatFileReference === file {
+            onFileReference?(file)
+        } else if let url = link as? URL, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
             onAction?(.openLink(url))
         }
         return true

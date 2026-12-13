@@ -306,6 +306,11 @@ extension PaletteController {
         if owner.review?.key != nil {
             list.append(PaletteCommand(id: "go.file", title: "Go to file", keys: ["⌘", "P"], keepOpen: true) { [weak self] in self?.setText("") })
         }
+        if let review = owner.review, review.canGoBack, let key = review.key {
+            list.append(PaletteCommand(id: "editor.back", title: "Editor: Go back", keys: ["⌃", "-"]) { [weak review] in
+                if review?.key == key { review?.goBack() }
+            })
+        }
         if owner.review?.fileInFront != nil {
             list.append(PaletteCommand(id: "go.line", title: "Go to line", keys: ["⌃", "G"], keepOpen: true) { [weak self] in self?.setText(":") })
             list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keys: ["⇧", "⌘", "O"], keepOpen: true) { [weak self] in self?.setText("@") })

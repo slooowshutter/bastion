@@ -300,6 +300,17 @@ public final class EditorView: NSView {
     private var hasAppliedDocument = false
     private var lastDirty = false
 
+    private let backButton = NSButton()
+    var onBack: (@MainActor () -> Void)? {
+        didSet {
+            backButton.isHidden = onBack == nil
+            needsLayout = true
+        }
+    }
+    var backEnabled: Bool {
+        get { backButton.isEnabled }
+        set { backButton.isEnabled = newValue }
+    }
     private let pathLabel = NSTextField(labelWithString: "")
     /// Card A936. "Hold ⌘ and click a name to open its definition".
     private let hintLabel = NSTextField(labelWithString: CodeLook.hint)
@@ -418,6 +429,15 @@ public final class EditorView: NSView {
         hintLabel.font = Theme.Font.ui(CodeLook.hintSize)
         hintLabel.lineBreakMode = .byClipping
 
+        backButton.identifier = NSUserInterfaceItemIdentifier("editor.back")
+        backButton.isBordered = false
+        backButton.image = NSImage(systemSymbolName: "arrow.left", accessibilityDescription: "Go back")
+        backButton.toolTip = "Go back to the previous file (⌃-)"
+        backButton.target = self
+        backButton.action = #selector(backPressed)
+        backButton.isHidden = true
+        backButton.isEnabled = false
+
         closeButton.identifier = NSUserInterfaceItemIdentifier(EditorID.close)
         closeButton.isBordered = false
         closeButton.bezelStyle = .regularSquare
@@ -478,7 +498,7 @@ public final class EditorView: NSView {
         noticeView.addSubview(noticeRule)
 
         // The web's path line has no glyph and no line under it; its foot no line above.
-        for view in [pathLabel, hintLabel, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
+        for view in [pathLabel, hintLabel, backButton, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
             addSubview(view)
         }
         conflictView.isHidden = true
@@ -735,6 +755,12 @@ public final class EditorView: NSView {
             hintLabel.frame = .zero
         }
         let pathSize = pathLabel.fittingSize
+        let fitsBack = onBack != nil && pathMaxX > look.headPaddingX + side + look.saveGap
+        backButton.isHidden = !fitsBack
+        if fitsBack {
+            backButton.frame = NSRect(x: pathMaxX - side, y: closeButton.frame.minY, width: side, height: side)
+            pathMaxX = backButton.frame.minX - look.saveGap
+        }
         pathLabel.frame = NSRect(
             x: look.headPaddingX, y: (height - (headHeight - pathSize.height) / 2 - pathSize.height).rounded(),
             width: max(0, pathMaxX - look.headPaddingX), height: pathSize.height)
@@ -811,6 +837,10 @@ public final class EditorView: NSView {
     }
 
     // MARK: - The actions
+
+    @objc private func backPressed() {
+        if backEnabled { onBack?() }
+    }
 
     @objc private func closePressed() {
         onAction?(.close)

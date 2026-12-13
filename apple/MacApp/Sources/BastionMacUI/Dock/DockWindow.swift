@@ -141,6 +141,7 @@ final class DockRootView: NSView {
         self.branch = branch
         self.isBranch = isBranch
         self.detail = detail
+        setAccessibilityHelp([title, branch, detail].filter { !$0.isEmpty }.joined(separator: " · "))
         window?.title = windowTitle
         homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
         needsDisplay = true
@@ -329,17 +330,18 @@ final class DockRootView: NSView {
         }
         let name = nameText(tokens)
         let nameSize = name.size()
-        name.draw(at: CGPoint(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
+        let end = titleTextEnd
+        drawTitlePart(name, x: DockMetrics.titleLead, end: end)
         if !branch.isEmpty {
             var x = DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing
             if isBranch {
+                guard x + DockMetrics.branchGlyph + DockMetrics.branchSpacing + DockMetrics.branchFont <= end else { return }
                 let glyph = CGRect(
                     x: x, y: (DockMetrics.titleBar - DockMetrics.branchGlyph) / 2, width: DockMetrics.branchGlyph, height: DockMetrics.branchGlyph)
                 DockGlyph.branch.draw(in: glyph, size: DockMetrics.branchGlyph, color: tokens.soft.color())
                 x = glyph.maxX + DockMetrics.branchSpacing
             }
-            let text = branchText(tokens)
-            text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+            drawTitlePart(branchText(tokens), x: x, end: end)
         }
         if let rect = detailRect {
             // A long one is cut with "…" before the chips at the right.
@@ -386,6 +388,32 @@ final class DockRootView: NSView {
         NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
     }
 
+    /// The leftmost visible control takes priority over all workspace labels.
+    var titleTextEnd: CGFloat {
+        var right = bounds.width - DockMetrics.titleTrail
+        for view in [data?.button, homeButton, hostChip, headerRight].compactMap({ $0 }) where !view.isHidden && view.frame.width > 0 {
+            right = min(right, view.frame.minX)
+        }
+        return max(DockMetrics.titleLead, right - DockMetrics.titleSpacing)
+    }
+
+    private func drawTitlePart(_ text: NSAttributedString, x: CGFloat, end: CGFloat) {
+        let size = text.size()
+        let width = end - x
+        guard width > 0 else { return }
+        let origin = CGPoint(x: x, y: ((DockMetrics.titleBar - size.height) / 2).rounded())
+        if size.width <= width {
+            text.draw(at: origin)
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let line = NSMutableAttributedString(attributedString: text)
+            line.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: line.length))
+            line.draw(with: CGRect(origin: origin, size: CGSize(width: width, height: ceil(size.height))),
+                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+    }
+
     /// Card A919. Where the project and the port go: `titleSpacing` after
     /// the branch (after the title with no branch), as the web's header
     /// spaces its parts, and no further than `titleSpacing` before the
@@ -398,18 +426,8 @@ final class DockRootView: NSView {
             if isBranch { x += DockMetrics.branchGlyph + DockMetrics.branchSpacing }
             x += ceil(branchText(tokens).size().width) + DockMetrics.titleSpacing
         }
-        var right = bounds.width - DockMetrics.titleTrail
-        if let button = data?.button, !button.isHidden {
-            right = button.frame.minX
-        } else if !homeButton.isHidden {
-            right = homeButton.frame.minX
-        } else if !hostChip.isHidden {
-            right = hostChip.frame.minX
-        } else if let headerRight, headerRightWidth > 0 {
-            right = headerRight.frame.minX
-        }
         let size = NSAttributedString(string: detail, attributes: [.font: tokens.font(DockMetrics.branchFont)]).size()
-        let width = min(ceil(size.width), right - DockMetrics.titleSpacing - x)
+        let width = min(ceil(size.width), titleTextEnd - x)
         guard width > 0 else { return nil }
         return CGRect(x: x, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: width, height: ceil(size.height))
     }

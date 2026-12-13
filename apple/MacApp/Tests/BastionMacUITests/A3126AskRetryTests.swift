@@ -54,7 +54,10 @@ func a3126_retryRestoresChoicesAndUsesOneIDAfterALostReply(_ door: String) throw
     asks.resend(row)
     asks.resend(row)
     #expect(starts(hosts).map(\.value) == [first, first])
-    try hosts.answerLast("home", .success(.ask(.with { $0.askID = first.askID; $0.state = "starting" }))) {
+    var confirmed = row.ask
+    confirmed.askID = first.askID
+    confirmed.state = "starting"
+    try hosts.answerLast("home", .success(.ask(confirmed))) {
         if case .startBuild = $0 { true } else { false }
     }
     asks.start(draft)
@@ -76,4 +79,29 @@ func a3126_retryRejectsStaleAndUnknownSources() throws {
     #expect(asks.retryDraft(for: row)?.canStart == false)
     let (other, invalid) = try retrySetup(hosts, door: "unknown")
     #expect(other.retryDraft(for: invalid) == nil)
+}
+
+@MainActor @Test
+func a3126_refreshSettlesUnconfirmedRetryOnlyForTheRightBuild() throws {
+    let hosts = A1802Hosts()
+    let (asks, row) = try retrySetup(hosts, door: "x_post")
+    let draft = try #require(asks.retryDraft(for: row))
+    asks.start(draft)
+    var reply = row.ask
+    reply.askID = draft.askID
+    reply.sourceID = "unrelated"
+    reply.state = "starting"
+    try hosts.answerLast("home", .success(.ask(reply))) { if case .startBuild = $0 { true } else { false } }
+    guard case .unconfirmed = asks.retries[row.id] else {
+        Issue.record("A different post cannot confirm the retry")
+        return
+    }
+    asks.refresh(again: true)
+    reply.sourceID = row.ask.sourceID
+    try hosts.answerLast("home", .success(.asks(.with { $0.asks = [reply, row.ask] }))) {
+        if case .listAsks = $0 { true } else { false }
+    }
+    #expect(asks.retries[row.id] == .sent)
+    asks.resend(row)
+    #expect(starts(hosts).count == 1)
 }
