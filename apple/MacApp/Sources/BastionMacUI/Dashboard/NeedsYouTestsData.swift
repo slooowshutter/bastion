@@ -155,6 +155,17 @@ struct NeedsYouStageRow: Equatable, Identifiable, Sendable {
     let markID: String
     let progress: BNWorkspaceProgress
 
+    var review: WorkSelection?
+
+    var reviewTitle: String? {
+        guard review != nil else { return nil }
+        switch progress.stage {
+        case .readyToMerge: return "Review merge…"
+        case .readyForPr: return "Create PR…"
+        default: return nil
+        }
+    }
+
     var id: String { Self.key(hostID, workspaceID) }
 }
 
@@ -239,7 +250,8 @@ struct NeedsYouWorkState: Equatable, Sendable {
     /// was connected), and after a move both hosts list the workspace, the live copy being the other one.
     @MainActor
     static func make(
-        hosts: [WorkHost], machines: [NeedsYouMachine], ports: @MainActor (_ hostID: String, _ workspaceID: String) -> [BNListeningPort]
+        hosts: [WorkHost], machines: [NeedsYouMachine], ports: @MainActor (_ hostID: String, _ workspaceID: String) -> [BNListeningPort],
+        canReview: @MainActor (WorkSelection) -> Bool
     ) -> NeedsYouWorkState {
         var state = NeedsYouWorkState()
         var tests: [(created: UInt64, host: Int, test: NeedsYouTest)] = []
@@ -252,7 +264,8 @@ struct NeedsYouWorkState: Equatable, Sendable {
             for id in order {
                 guard let workspace = byID[id], Self.counts(workspace) else { continue }
                 let name = workspace.label
-                let project = work.projects.first { $0.projectID == workspace.projectID }?.name ?? ""
+                let record = work.projects.first { $0.projectID == workspace.projectID }
+                let project = record?.name ?? ""
                 let mark = work.chats.first { $0.workspaceID == id && $0.parentChatID.isEmpty }?.chatID ?? id
                 if workspace.state == .failed {
                     let step = WorkspaceList.stepText(workspace.step)
@@ -265,10 +278,13 @@ struct NeedsYouWorkState: Equatable, Sendable {
                 guard let progress = work.progress[id] else { continue }
                 state.progress[NeedsYouStageRow.key(host.chip.id, id)] = progress
                 if NeedsYouStageWords.order.contains(progress.stage) {
+                    let selection = WorkSelection(hostID: host.chip.id, workspace: workspace, project: record)
+                    let reviewable = (progress.stage == .readyToMerge || progress.stage == .readyForPr)
+                        && progress.workspaceID == id && workspace.state == .ready && record?.kind == .git && canReview(selection)
                     stages[progress.stage, default: []].append(
                         NeedsYouStageRow(
                             hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, name: name, project: project, markID: mark,
-                            progress: progress))
+                            progress: progress, review: reviewable ? selection : nil))
                 }
                 let listening = ports(host.chip.id, id)
                 for (index, item) in progress.tests.enumerated() where NeedsYouTest.isOpen(item) {

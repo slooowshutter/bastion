@@ -421,8 +421,12 @@ public final class ReviewController {
     /// for a GitHub origin with a login, on a connected host, else every
     /// step could only fail. `nil`: no button.
     private func nextAction(_ selection: WorkSelection) -> WorkspaceAction? {
-        guard let git, hasGitHubLogin(selection), isReady(selection.hostID) else { return nil }
+        guard let git, canReview(selection) else { return nil }
         return WorkspaceAction.next(git)
+    }
+
+    func canReview(_ selection: WorkSelection) -> Bool {
+        isReady(selection.hostID) && hasGitHubLogin(selection)
     }
 
     /// The base branch of the project as the prompts name it: "main" when
