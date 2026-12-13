@@ -209,7 +209,7 @@ struct WorkspaceTimeline: View {
                 let left = NeedsYouStageWords.left(progress)
                 let waits = NeedsYouStageWords.waits(progress, nowMs: WorkspaceStages.ms(now))
                 let tone = progress.stage == .readyToMerge ? look.green : look.accent
-                HStack(spacing: 8) {
+                let badge = HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         Circle().fill(tone).frame(width: 6, height: 6)
                         Text(stage).font(look.ui(12, .medium))
@@ -218,16 +218,31 @@ struct WorkspaceTimeline: View {
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tone.opacity(0.45)))
                     .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("feed.stage")
                     if left > 0 { Text("\(left) left") }
-                    if !waits.isEmpty { Text(waits).foregroundStyle(progress.waitsOn == .you ? look.amber : look.soft) }
+                }
+                let waiting = Text(waits).font(look.ui(12, .medium))
+                    .foregroundStyle(progress.waitsOn == .you || NeedsYouStageWords.isLate(progress, nowMs: WorkspaceStages.ms(now)) ? look.amber : look.body)
+                    .accessibilityIdentifier("feed.waits")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        badge
+                        if !waits.isEmpty { waiting }
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 5) {
+                        badge
+                        if !waits.isEmpty { waiting }
+                    }
                 }
                 .font(look.ui(12)).foregroundStyle(look.soft)
-                if !progress.next.isEmpty {
+                if let next = Self.guidance(progress.next, look: look) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("Next").font(look.ui(12, .medium)).foregroundStyle(look.soft)
-                        Text(progress.next.hasPrefix("next: ") ? String(progress.next.dropFirst("next: ".count)) : progress.next)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Next").font(look.ui(12, .semibold)).foregroundStyle(look.soft)
+                        Text(next).fixedSize(horizontal: false, vertical: true)
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("feed.next")
                 }
             }
             if layout == .report || layout == .lanes {
@@ -240,5 +255,28 @@ struct WorkspaceTimeline: View {
                     .accessibilityIdentifier("feed.summary")
             }
         }
+    }
+
+    /// Ask the chat parser which spans are code, but never import Markdown links
+    /// or discard the literal text around a command supplied by a host.
+    static func guidance(_ raw: String, look: DashboardLook) -> AttributedString? {
+        let text = raw.hasPrefix("next: ") ? String(raw.dropFirst("next: ".count)) : raw
+        guard !text.allSatisfy(\.isWhitespace) else { return nil }
+        guard text.contains("`"), case .paragraph(let runs)? = ChatMarkdown.blocks(text).first else {
+            return AttributedString(text)
+        }
+        var rest = text[...]
+        var result = AttributedString()
+        for run in runs where run.style.contains(.code) {
+            guard let span = rest.range(of: "`\(run.text)`", options: .literal) else { continue }
+            result += AttributedString(rest[..<span.lowerBound])
+            var code = AttributedString(run.text)
+            code.font = look.mono(12)
+            code.backgroundColor = look.control
+            result += code
+            rest = rest[span.upperBound...]
+        }
+        result += AttributedString(rest)
+        return result
     }
 }

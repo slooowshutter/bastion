@@ -52,6 +52,8 @@ struct WorkspaceFeed: Equatable {
         let id: String?
         let events: [Event]
         var title: String { id == nil ? "Workspace" : events.first?.title ?? "New chat" }
+        var status: DashboardAgent.Status? { events.first?.agent?.status }
+        var caption: String { status.map { "\(title) · Now \($0.word)" } ?? title }
 
         /// A finite number of hit areas even for a burst of simultaneous test reports.
         func marks(from start: UInt64, to end: UInt64, columns: Int) -> [(column: Int, events: [Event])] {

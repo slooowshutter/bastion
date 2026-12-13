@@ -40,6 +40,13 @@ private extension WorkspaceFeed.Event {
     var help: String { [title, detail, clock].filter { !$0.isEmpty }.joined(separator: " · ") }
 }
 
+private extension View {
+    func laneHeading() -> some View {
+        padding(.trailing, 8)
+            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in min(240, width * 0.30) }
+    }
+}
+
 /// A mark only reveals a row. The explicit links in the list use the panel's live destination checks.
 private struct FeedStrip: View {
     typealias Event = WorkspaceFeed.Event
@@ -58,7 +65,6 @@ private struct FeedStrip: View {
     @FocusState private var focusedRow: String?
 
     private var lit: String? { hovered ?? focusedMark ?? focusedRow ?? selected?.id }
-    private let labelWidth: CGFloat = 94
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -89,7 +95,7 @@ private struct FeedStrip: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             if let first = day.events.last, let last = day.events.first {
                 HStack(spacing: 0) {
-                    Text("Local time").frame(width: labelWidth, alignment: .leading)
+                    Text("Local time").lineLimit(1).laneHeading()
                     if first.date == nil || first.ms == last.ms {
                         Text(first.clock).frame(maxWidth: .infinity)
                     } else {
@@ -101,8 +107,19 @@ private struct FeedStrip: View {
                 .font(look.ui(11)).monospacedDigit().foregroundStyle(look.soft)
                 ForEach(lanes) { lane in
                     HStack(spacing: 0) {
-                        Text(lane.title).font(look.ui(12)).lineLimit(1).help(lane.title)
-                            .frame(width: labelWidth, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(lane.title).font(look.ui(12)).lineLimit(1)
+                            if let status = lane.status {
+                                HStack(spacing: 4) {
+                                    Circle().frame(width: 5, height: 5)
+                                    Text(status.word).font(look.ui(11, .medium)).lineLimit(1)
+                                }
+                                .foregroundStyle(look.tone(status).text)
+                            }
+                        }
+                        .laneHeading().help(lane.caption)
+                        .accessibilityElement(children: .ignore).accessibilityLabel(lane.caption)
+                        .accessibilityIdentifier(lane.id.map { "feed.lane.chat." + $0 } ?? "feed.lane.workspace")
                         GeometryReader { area in
                             let columns = max(1, Int(area.size.width / 26))
                             let marks = lane.marks(from: first.ms, to: last.ms, columns: columns)
@@ -116,7 +133,7 @@ private struct FeedStrip: View {
                             }
                         }
                     }
-                    .frame(height: 34)
+                    .frame(height: 42)
                     .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 1) }
                 }
             }
