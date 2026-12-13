@@ -9,14 +9,19 @@ final class SidebarOwnerHeading: SidebarButton {
     private let iconView = NSImageView()
     private let label: NSTextField
     private let countField: NSTextField
-    private let more = NSImageView()
+    private let more = ShellButton(frame: .zero)
+    private let hint = shellLabel("", font: SidebarColors.font(M.headingSize), color: SidebarColors.faint)
+    private let disclosure = NSImageView()
+    private let open: Bool
+    var height: CGFloat { count == 0 && open ? M.headingHeight * 2 : M.headingHeight }
     private let create = ShellButton(frame: .zero)
     var newWorkspaceMenu: (() -> NSMenu?)?
     private let picker: Bool
     let groupID: String
     let count: Int?
 
-    init(name: String = "Workspaces", count: Int? = nil, icon: NSImage? = nil, id: String = "") {
+    init(name: String = "Workspaces", count: Int? = nil, icon: NSImage? = nil, id: String = "", open: Bool = true) {
+        self.open = open
         picker = count == nil
         groupID = id
         self.count = count
@@ -24,16 +29,32 @@ final class SidebarOwnerHeading: SidebarButton {
         countField = shellLabel(count.map(String.init) ?? "", font: SidebarColors.digits(M.headingSize, .medium), color: SidebarColors.faint)
         super.init()
         iconView.image = icon
-        more.image = NSImage(systemSymbolName: picker ? "chevron.down" : "ellipsis", accessibilityDescription: nil)
+        more.setSymbol(picker ? "chevron.down" : "ellipsis", size: M.headingSize, color: SidebarColors.mute)
         [iconView, label, countField, more].forEach(addSubview)
+        if picker { more.setAccessibilityElement(false) }
         identifier = NSUserInterfaceItemIdentifier(picker ? "sidebar.groupBy" : SidebarID.group("owner." + id))
         if let count {
             countField.identifier = NSUserInterfaceItemIdentifier(SidebarID.groupCount("owner." + id))
             toolTip = name
             setAccessibilityLabel("\(name), \(count)")
-            more.isHidden = id.isEmpty
-            isEnabled = !id.isEmpty
-            if !id.isEmpty {
+            setAccessibilityExpanded(open)
+            disclosure.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
+            disclosure.contentTintColor = SidebarColors.mute
+            addSubview(disclosure)
+            if count == 0 && open {
+                hint.stringValue = id.isEmpty ? "Drop here to take it out of its group" : "Drag a workspace here"
+                hint.toolTip = hint.stringValue
+                hint.identifier = NSUserInterfaceItemIdentifier("sidebar.group.hint." + id)
+                addSubview(hint)
+            }
+            if id.isEmpty {
+                iconView.image = NSImage(systemSymbolName: "circle.dashed", accessibilityDescription: nil)
+                iconView.contentTintColor = SidebarColors.faint
+            } else {
+                more.identifier = NSUserInterfaceItemIdentifier("sidebar.group.options." + id)
+                more.toolTip = "Options for " + name
+                more.setAccessibilityLabel(more.toolTip)
+                more.onClick = { [weak self] in self?.showMenu() }
                 create.identifier = NSUserInterfaceItemIdentifier("sidebar.group.create." + id)
                 create.toolTip = "New workspace in " + name
                 create.setAccessibilityLabel(create.toolTip)
@@ -45,18 +66,21 @@ final class SidebarOwnerHeading: SidebarButton {
                 addSubview(create)
             }
         }
-        onClick = { [weak self] in
-            guard let self, let menu = self.contextMenu?() else { return }
-            menu.popUp(positioning: nil, at: NSPoint(x: M.headingPaddingX, y: self.bounds.height), in: self)
-        }
+        if picker { onClick = { [weak self] in self?.showMenu() } }
         changed(animated: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("SidebarOwnerHeading is made in code") }
 
+    private func showMenu() {
+        guard let menu = contextMenu?() else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: picker ? M.headingPaddingX : more.frame.minX, y: M.headingHeight), in: self)
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
+        if !picker, !more.isHidden, more.frame.contains(convert(point, from: superview)) { return more }
         if !create.isHidden, create.superview != nil, create.frame.contains(convert(point, from: superview)) {
             return create
         }
@@ -86,6 +110,8 @@ final class SidebarOwnerHeading: SidebarButton {
         label.textColor = picker ? SidebarColors.faint : SidebarColors.mute
         countField.textColor = picker ? SidebarColors.soft : SidebarColors.faint
         more.contentTintColor = SidebarColors.mute
+        more.isHidden = !picker && (!isHovered || groupID.isEmpty)
+        disclosure.isHidden = isHovered
         create.isHidden = !isHovered
         create.contentTintColor = SidebarColors.soft
         needsLayout = true
@@ -94,18 +120,20 @@ final class SidebarOwnerHeading: SidebarButton {
     override func layout() {
         super.layout()
         func place(_ view: NSView, _ x: CGFloat, _ width: CGFloat, _ height: CGFloat) {
-            view.frame = NSRect(x: x, y: ((bounds.height - height) / 2).rounded(), width: max(0, width), height: height)
+            view.frame = NSRect(x: x, y: ((M.headingHeight - height) / 2).rounded(), width: max(0, width), height: height)
         }
         let left = M.headingPaddingX
         let right = bounds.width - M.headingPaddingX
-        place(more, right - M.chevron, M.chevron, M.chevron)
+        place(more, right - M.iconBox, M.iconBox, M.headingHeight)
+        place(disclosure, right - M.chevron, M.chevron, M.chevron)
+        hint.frame = NSRect(x: left, y: M.headingHeight, width: max(0, right - left), height: M.headingHeight)
         place(iconView, left, M.iconBox, M.iconBox)
         let start = iconView.image == nil ? left : iconView.frame.maxX + M.headingGap
         let labelSize = fittedSize(label)
         let countSize = fittedSize(countField)
         let actions = more.frame.minX - M.headingGap
-        place(create, actions - M.iconBox, M.iconBox, bounds.height)
-        let end = more.isHidden ? right : create.isHidden ? actions : create.frame.minX - M.headingGap
+        place(create, actions - M.iconBox, M.iconBox, M.headingHeight)
+        let end = more.isHidden ? disclosure.frame.minX - M.headingGap : create.isHidden ? actions : create.frame.minX - M.headingGap
         let last = end - countSize.width
         place(label, start, min(labelSize.width, last - M.headingGap - start), labelSize.height)
         place(countField, picker ? last : label.frame.maxX + M.headingGap, countSize.width, countSize.height)

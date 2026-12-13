@@ -57,6 +57,7 @@ final class SidebarView: FlippedView {
         didSet {
             guard hostID != oldValue else { return }
             projectID = nil
+            foldedGroups.removeAll()
             createdWorkspaceID = nil
             progress = [:]
             ownerForm = nil
@@ -77,9 +78,18 @@ final class SidebarView: FlippedView {
                 ownerForm = nil
                 ownerError = "Groups changed. Open the menu again."
             }
+            foldedGroups.formIntersection(owner.groups.map(\.groupID) + [""])
             invalidate()
         }
     }
+    private var foldedGroups = Set<String>()
+
+    func foldOwner(_ id: String) {
+        guard byOwner, ownerForm == nil, !ownerBusy else { return }
+        if !foldedGroups.insert(id).inserted { foldedGroups.remove(id) }
+        invalidate()
+    }
+
     var byOwner = false {
         didSet {
             guard byOwner != oldValue else { return }
@@ -519,9 +529,14 @@ final class SidebarView: FlippedView {
             func addGroup(_ group: BNWorkspaceGroup?) {
                 let id = group?.groupID ?? ""
                 let items = buckets[id] ?? []
-                let header = ownerHeading(group, count: items.count)
-                add(header, key: "owner:" + id, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
-                for item in items { addRow(item) }
+                let open = !foldedGroups.contains(id)
+                let header = ownerHeading(group, count: items.count, open: open)
+                add(header, key: "owner:" + id, height: header.height, gap: blocks.isEmpty ? 0 : M.groupGap)
+                guard open else { return }
+                let stages = Dictionary(grouping: items) { SidebarGroup.of($0.progress?.stage) }
+                for stage in SidebarGroup.allCases {
+                    for item in stages[stage] ?? [] { addRow(item, group: group?.name ?? "No group") }
+                }
             }
             for group in owner.groups { addGroup(group) }
             if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
@@ -557,7 +572,7 @@ final class SidebarView: FlippedView {
         if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
     }
 
-    private func addRow(_ item: SidebarRow) {
+    private func addRow(_ item: SidebarRow, group: String? = nil) {
         let id = item.row.id
         let moving = moveStates[id]
         let view = SidebarWorkspaceRow(
@@ -565,7 +580,10 @@ final class SidebarView: FlippedView {
             mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
             retrying: retrying.contains(id), level: levels[id], byOwner: byOwner)
         view.onClick = { [weak self] in self?.pick(id) }
-        if byOwner { view.dragSidebar = self }
+        if let group {
+            view.dragSidebar = self
+            view.toolTip = [view.toolTip, group].compactMap { $0 }.joined(separator: " · ")
+        }
         view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
         view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
         view.contextMenu = { [weak self, hostID] in
@@ -660,7 +678,8 @@ final class SidebarView: FlippedView {
         var group: String?
         for block in blocks {
             if let heading = block.view as? SidebarOwnerHeading {
-                heading.isHidden = heading.groupID.isEmpty && heading.count == 0 && !movingRow
+                let naming = ownerForm?.renameID == heading.groupID
+                heading.isHidden = heading.count == 0 && !movingRow && !naming && (heading.groupID.isEmpty || projectID != nil)
                 if heading.isHidden { continue }
                 heading.showDropHint(movingRow)
                 group = heading.groupID
@@ -671,6 +690,7 @@ final class SidebarView: FlippedView {
             block.view.frame = NSRect(x: M.inset, y: y, width: max(0, width - 2 * M.inset), height: block.height)
             if let heading = block.view as? SidebarOwnerHeading, let form = ownerForm, heading.groupID == form.renameID {
                 heading.isHidden = true
+                heading.frame.size.height = M.headingHeight
                 form.frame = heading.frame
             }
             if dragging, let group {

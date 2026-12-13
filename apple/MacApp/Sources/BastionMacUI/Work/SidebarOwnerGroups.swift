@@ -76,13 +76,19 @@ extension SidebarView {
         return menu
     }
 
-    func ownerHeading(_ group: BNWorkspaceGroup?, count: Int) -> SidebarOwnerHeading {
+    func ownerHeading(_ group: BNWorkspaceGroup?, count: Int, open: Bool) -> SidebarOwnerHeading {
         let key = group?.groupID ?? ""
         let heading = SidebarOwnerHeading(
-            name: group?.name ?? "No group", count: count, icon: group?.sidebarImage, id: key)
+            name: group?.name ?? "No group", count: count, icon: group?.sidebarImage, id: key, open: open)
+        heading.onClick = { [weak self, hostID] in
+            guard let self, self.hostID == hostID, self.block("owner:" + key)?.isHidden == false else { return }
+            self.foldOwner(key)
+        }
+        let action = open ? "Click to fold" : "Click to expand"
+        heading.toolTip = "No group · " + action
         if let group {
             heading.dragSidebar = self
-            heading.toolTip = group.name + " · Drag to reorder, right-click for options"
+            heading.toolTip = group.name + " · " + action + ", drag to reorder, right-click for options"
             heading.contextMenu = { [weak self, owner] in self?.ownerMenu(group, in: owner) }
             heading.newWorkspaceMenu = { [weak self, owner] in
                 guard let self, byOwner, !ownerBusy, owner.hostID == hostID, owner.groups == self.owner.groups else { return nil }
