@@ -13,6 +13,14 @@ struct PhoneArchiveSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var flow = PhoneArchiveFlow()
     @State private var confirmation: Confirmation?
+    @State private var check: Task<Void, Never>?
+
+    private func cancelReview() {
+        guard !flow.busy else { return }
+        flow.cancel()
+        check?.cancel()
+        check = nil
+    }
 
     private enum Confirmation {
         case archive(PhoneArchiveReview)
@@ -35,7 +43,8 @@ struct PhoneArchiveSheet: View {
                 title(target == nil ? "Archived" : "Archive workspace")
                 Spacer(minLength: 0)
                 Button(target != nil && !finished ? "Cancel" : "Done") {
-                    flow.cancel()
+                    guard !flow.busy else { return }
+                    cancelReview()
                     dismiss()
                 }
                 .phoneFont(H.rowSize, .semibold)
@@ -51,6 +60,9 @@ struct PhoneArchiveSheet: View {
                         line(message, color: C.del).accessibilityIdentifier("archive.error")
                     }
                     if let target { archive(target) } else { archived }
+                    if flow.busy {
+                        line("Waiting for the Mac to confirm. If it goes offline, check the workspace on that Mac before trying again.")
+                    }
                 }
                 .padding(.bottom, H.sectionTop)
             }
@@ -64,7 +76,7 @@ struct PhoneArchiveSheet: View {
         .task {
             if let target { await flow.preview(target, actions: actions) }
         }
-        .onDisappear { flow.cancel() }
+        .onDisappear { cancelReview() }
         .alert(
             confirmation?.title(actions) ?? "",
             isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
@@ -73,7 +85,7 @@ struct PhoneArchiveSheet: View {
             switch intent {
             case .archive(let review):
                 Button("Archive workspace", role: .destructive) {
-                    Task { await flow.confirm(review, actions: actions) }
+                    check = Task { await flow.confirm(review, actions: actions) }
                 }
             case .restore(let item):
                 Button("Restore") { Task { await flow.restore(item, actions: actions) } }

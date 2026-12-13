@@ -164,7 +164,7 @@ final class PhoneArchiveFlow {
 
     var busy: Bool {
         switch step {
-        case .checking, .archiving, .restoring: true
+        case .archiving, .restoring: true
         default: false
         }
     }
@@ -219,6 +219,7 @@ final class PhoneArchiveFlow {
             let reply = try await source.archive(review.plan.choices)
             step = .archived(try target.confirmed(reply, state: .archived))
         } catch {
+            guard step != .cancelled else { return }
             failed(error, on: target)
             if let refusal = error as? CommandError, refusal.message == "files changed since the preview" {
                 await preview(target, actions: actions)
