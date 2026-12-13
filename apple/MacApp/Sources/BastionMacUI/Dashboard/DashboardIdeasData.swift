@@ -257,6 +257,8 @@ enum DashboardIdeasItem: Equatable, Identifiable {
 @MainActor
 final class DashboardIdeas: ObservableObject {
     @Published private(set) var lists = DashboardHostLists<BNIdea>()
+    /// A palette result belongs to the connection that supplied its list.
+    private(set) var loadedConnections: [String: ObjectIdentifier] = [:]
     /// The idea the owner picked; nil: the newest.
     @Published private(set) var picked: DashboardRowKey?
     /// The whole ideas read so far, by key. An idea changes only by an edit on the phone (CONTRACTS-15.md 2.2): a
@@ -402,13 +404,14 @@ final class DashboardIdeas: ObservableObject {
             }
         }
         for hostID in ask {
+            let connection = commands.connectionID(hostID)
             commands.send(hostID, .listIdeas(BNListIdeas())) { [weak self] answer in
                 guard let self else { return }
                 let ideas = answer.flatMap { result -> Result<[BNIdea], DashboardCommandFailure> in
                     if case .ideas(let list) = result { return .success(list.ideas) }
                     return .failure(.unexpected)
                 }
-                _ = self.lists.take(hostID, read: number, ideas)
+                if self.lists.take(hostID, read: number, ideas) { self.loadedConnections[hostID] = connection }
             }
         }
     }

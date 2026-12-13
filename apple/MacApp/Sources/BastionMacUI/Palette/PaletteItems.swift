@@ -12,6 +12,7 @@ struct PaletteItem {
         /// The web's `FileMark`, for this path.
         case file(String)
         case hash, at
+        case content(PaletteContentKind)
         /// A mode of `?`: its sign in the code face, "…" for files.
         case mode(String)
     }
@@ -44,6 +45,8 @@ struct PaletteItem {
     var run: @MainActor () -> Void
     /// Called when the row becomes the selected one: a live preview.
     var focus: (@MainActor () -> Void)?
+    /// A result from a loaded list can disappear without another keystroke.
+    var contentAvailable: (@MainActor () -> Bool)?
 }
 
 /// A second step of the bar: a list to choose from, or a value to type.
@@ -154,7 +157,8 @@ extension PaletteController {
         if text.hasPrefix(":") { return lineItems() }
         if text.hasPrefix("@") { return symbolItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)) }
         if text.hasPrefix("?") { return (modeItems(), nil) }
-        return fileItems(text.trimmingCharacters(in: .whitespaces))
+        let query = text.trimmingCharacters(in: .whitespaces)
+        return addingContent(to: fileItems(query), query: query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: Files

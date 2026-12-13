@@ -25,6 +25,8 @@ struct DashboardXRow: Equatable, Identifiable {
     let id: DashboardRowKey
     let post: BNXPost
     let content: XPostContent
+    /// Older pages can remain in the list after reconnecting to a machine.
+    var loadedConnection: ObjectIdentifier?
     /// When it came: as the host saved it, made no later than the post above it by `DashboardX.rows`.
     var savedMs: Int64
 
@@ -280,12 +282,13 @@ final class DashboardX: ObservableObject {
         listing.insert(hostID)
         let sync = syncRead
         let filter = filter
+        let connection = commands.connectionID(hostID)
         commands.send(hostID, .listXPosts(Self.request(filter))) { [weak self] answer in
             guard let self, number == self.hostReads[hostID] else { return }
             self.listing.remove(hostID)
             switch answer {
             case .success(.xPosts(let page)):
-                self.take(page, on: hostID, filter: filter)
+                self.take(page, on: hostID, filter: filter, connection: connection)
                 self.errors[hostID] = nil
                 if thenSync, sync == self.syncRead, page.account.signedIn { self.sync(hostID, commands) }
                 if self.readsAll { self.readOlder() }
@@ -312,10 +315,10 @@ final class DashboardX: ObservableObject {
     /// The first page of a host's list: it takes the place of the newest posts; the older pages read before stay under
     /// it (their JSON never changes, 4.1, and one of them may be in front), unless the filter changed; of those, the
     /// ones a mark took out of the filter go (card A1804).
-    private func take(_ page: BNXPosts, on hostID: String, filter: DashboardXFilter) {
+    private func take(_ page: BNXPosts, on hostID: String, filter: DashboardXFilter, connection: ObjectIdentifier?) {
         let last = page.posts.last?.seq
         var host = DashboardXHost(
-            rows: rows(page.posts, on: hostID), folders: page.folders, categories: page.categories, unread: Int(page.unread),
+            rows: rows(page.posts, on: hostID, connection: connection), folders: page.folders, categories: page.categories, unread: Int(page.unread),
             more: page.more && last != nil, account: page.account, filter: filter, cursor: last)
         if let before = hosts[hostID], before.filter == filter, host.more, let last {
             let kept = before.rows.filter { $0.post.seq < last && filter.keeps($0.post) }
@@ -358,6 +361,7 @@ final class DashboardX: ObservableObject {
             hosts[hostID]?.readingOlder = true
             hosts[hostID]?.olderError = nil
             let number = hostReads[hostID] ?? 0
+            let connection = commands.connectionID(hostID)
             commands.send(hostID, .listXPosts(Self.request(host.filter, beforeSeq: cursor))) { [weak self] answer in
                 guard let self, number == self.hostReads[hostID], self.hosts[hostID] != nil else { return }
                 self.hosts[hostID]?.readingOlder = false
@@ -365,7 +369,7 @@ final class DashboardX: ObservableObject {
                 case .success(.xPosts(let page)):
                     var known = Set(self.hosts[hostID]?.rows.map(\.id.id) ?? [])
                     let fillingGap = self.hosts[hostID]?.rows.last.map { $0.post.seq < cursor } ?? false
-                    self.hosts[hostID]?.rows += self.rows(page.posts.filter { known.insert($0.postID).inserted }, on: hostID)
+                    self.hosts[hostID]?.rows += self.rows(page.posts.filter { known.insert($0.postID).inserted }, on: hostID, connection: connection)
                     if fillingGap { self.hosts[hostID]?.rows.sort { $0.post.seq > $1.post.seq } }
                     // The next page starts under the last post X gave, read or not: a page of posts that do not
                     // read is never asked again.
@@ -387,13 +391,14 @@ final class DashboardX: ObservableObject {
     }
 
     /// The posts of a page as rows, each read from its JSON once; a JSON that is not a post is left out.
-    private func rows(_ posts: [BNXPost], on hostID: String) -> [DashboardXRow] {
+    private func rows(_ posts: [BNXPost], on hostID: String, connection: ObjectIdentifier?) -> [DashboardXRow] {
         posts.compactMap { post in
             let key = DashboardRowKey(hostID: hostID, id: post.postID)
-            if let content = contents[key] { return DashboardXRow(id: key, post: post, content: content) }
-            guard let content = XPostContent(json: post.json) else { return nil }
+            guard let content = contents[key] ?? XPostContent(json: post.json) else { return nil }
             contents[key] = content
-            return DashboardXRow(id: key, post: post, content: content)
+            var row = DashboardXRow(id: key, post: post, content: content)
+            row.loadedConnection = connection
+            return row
         }
     }
 

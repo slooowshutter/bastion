@@ -458,6 +458,7 @@ final class PaletteListView: NSView {
     /// nor any surrounding file contents belong in its accessible description.
     private func spoken(_ item: PaletteItem) -> String {
         var words = [item.label]
+        if case .content(let kind) = item.glyph { words.insert(kind.rawValue, at: 0) }
         if case .mode(let prefix) = item.glyph { words.append(prefix) }
         if let detail = item.detail { words.append(detail) }
         if let aside = item.aside {
@@ -495,7 +496,7 @@ final class PaletteListView: NSView {
               window.attachedSheet == nil, NSApp.modalWindow == nil,
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, card.field.isEnabled, !card.field.isHidden,
               card.field.stringValue.utf8.elementsEqual(controller.text.utf8),
-              items.indices.contains(index) else { return nil }
+              items.indices.contains(index), items[index].contentAvailable?() != false else { return nil }
         if controller.step.isRoot, controller.text.hasPrefix(">"), items[index].gear == nil,
            !controller.commands().contains(where: { $0.id == items[index].key }) { return nil }
         return controller
@@ -510,6 +511,7 @@ final class PaletteListView: NSView {
                       let rect = self.gearRect(self.items[index], in: row), self.visibleRect.intersects(rect) else { return false }
                 open()
             } else {
+                if case .content = self.items[index].glyph { controller.hover(index) }
                 controller.run(index)
             }
             return true
@@ -715,7 +717,7 @@ final class PaletteListView: NSView {
 
     private func glyphWidth(_ glyph: PaletteItem.Glyph) -> CGFloat {
         switch glyph {
-        case .file: return Theme.Bar.fileGlyph
+        case .file, .content: return Theme.Bar.fileGlyph
         case .hash: return Theme.Bar.hashGlyph
         case .at: return Theme.Bar.atGlyph
         case .mode: return Theme.Bar.fileGlyph
@@ -776,6 +778,9 @@ final class PaletteListView: NSView {
             case .file(let path): PaletteGlyph.file(path).draw(in: box, size: Theme.Bar.fileGlyph, color: mute, stroke: Theme.Bar.fileStroke)
             case .hash: PaletteGlyph.hash.draw(in: box, size: Theme.Bar.hashGlyph, color: mute)
             case .at: PaletteGlyph.at.draw(in: box, size: Theme.Bar.atGlyph, color: mute)
+            case .content(let kind):
+                let config = NSImage.SymbolConfiguration(pointSize: width, weight: .regular).applying(.init(paletteColors: [mute]))
+                NSImage(systemSymbolName: kind.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)?.draw(in: box)
             case .mode(let sign):
                 let text = NSAttributedString(string: sign, attributes: [.font: tokens.monoFont(Theme.Bar.modeSize), .foregroundColor: tokens.soft.color()])
                 let size = text.size()
