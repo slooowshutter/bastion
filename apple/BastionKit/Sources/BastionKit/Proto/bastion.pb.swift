@@ -16167,6 +16167,9 @@ public nonisolated struct BNVault: Sendable {
   /// Configured API keys only. Older hosts leave this empty.
   public var pools: [BNVaultPool] = []
 
+  /// Alternatives with no matching provider original. Only explicit removal is available.
+  public var inactivePools: [BNVaultPool] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -16246,6 +16249,15 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     set {action = .order(newValue)}
   }
 
+  /// Remove one backup only while the matching provider and endpoint are inactive.
+  public var removeInactiveID: String {
+    get {
+      if case .removeInactiveID(let v)? = action {return v}
+      return String()
+    }
+    set {action = .removeInactiveID(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
@@ -16254,6 +16266,8 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     case removeID(String)
     /// Every ID including "primary", exactly once, highest priority first.
     case order(BNVaultKeyOrder)
+    /// Remove one backup only while the matching provider and endpoint are inactive.
+    case removeInactiveID(String)
 
   }
 
@@ -40579,7 +40593,7 @@ nonisolated extension BNVaultKey: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Vault"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}pools\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}pools\0\u{3}inactive_pools\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -40589,6 +40603,7 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.keys) }()
       case 2: try { try decoder.decodeRepeatedMessageField(value: &self.pools) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.inactivePools) }()
       default: break
       }
     }
@@ -40601,12 +40616,16 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if !self.pools.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.pools, fieldNumber: 2)
     }
+    if !self.inactivePools.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.inactivePools, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: BNVault, rhs: BNVault) -> Bool {
     if lhs.keys != rhs.keys {return false}
     if lhs.pools != rhs.pools {return false}
+    if lhs.inactivePools != rhs.inactivePools {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -40694,7 +40713,7 @@ nonisolated extension BNVaultKeyOrder: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChangeVaultPool"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -40738,6 +40757,14 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
           self.action = .order(v)
         }
       }()
+      case 6: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .removeInactiveID(v)
+        }
+      }()
       default: break
       }
     }
@@ -40766,6 +40793,10 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
     case .order?: try {
       guard case .order(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case .removeInactiveID?: try {
+      guard case .removeInactiveID(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 6)
     }()
     case nil: break
     }

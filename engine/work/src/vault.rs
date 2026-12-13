@@ -13,7 +13,7 @@
 
 mod pools;
 
-pub(crate) use pools::{guard_primary, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys};
+pub(crate) use pools::{check_locked_primary, guard_primary, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -205,7 +205,10 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
 fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineError> {
     // Voice goes off first: a `vault.json` that cannot be read never keeps it on.
     if key_id == ELEVENLABS {
-        voice::set_key_from_vault(paths, None)?;
+        {
+            let _guard = lock();
+            voice::set_key_from_vault(paths, None)?;
+        }
         return Ok((listed(paths)?, false));
     }
     let _one = lock();
@@ -272,8 +275,8 @@ fn listed(paths: &Paths) -> Result<pb::Vault, EngineError> {
 /// order they were added.
 fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
     let x = vault.keys.iter().find(|key| key.key_id == X).map(|key| (&key.value, key.set_ms));
-    let voice = voice::vault_view(paths)?;
-    let voice = voice.as_ref().map(|(value, set_ms)| (value, *set_ms));
+    let current = pools::Primaries::read(paths, vault);
+    let voice = current.original(ELEVENLABS, "").map(|key| (&key.value, key.set_ms));
     let mut keys = vec![
         row(X, X_NAME, "Bookmarks from X", x, true),
         row(ELEVENLABS, ELEVENLABS_NAME, "Talk, the voice agent", voice, true),
@@ -285,9 +288,11 @@ fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
             .filter(|key| is_owners(key))
             .map(|key| row(&key.key_id, &key.name, "Added by you", Some((&key.value, key.set_ms)), false)),
     );
+    let (pools, inactive_pools) = current.listed(vault);
     Ok(pb::Vault {
         keys,
-        pools: pools::listed(paths, vault)?,
+        pools,
+        inactive_pools,
     })
 }
 

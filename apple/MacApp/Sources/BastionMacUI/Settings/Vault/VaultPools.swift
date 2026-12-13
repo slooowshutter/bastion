@@ -4,7 +4,7 @@ import SwiftUI
 /// A form belongs to the exact list the owner saw, including Azure's resource and the order of its keys.
 /// The secure field lives in VaultFeed.drafts and is never part of these facts.
 struct VaultPoolEdit: Equatable, Identifiable {
-    enum Mode { case add, rename, replace, remove }
+    enum Mode { case add, rename, replace, remove, removeInactive }
 
     let id = UUID()
     let hostID: String
@@ -18,10 +18,42 @@ struct VaultPoolEdit: Equatable, Identifiable {
 }
 
 extension BNVaultPool {
+    /// Two resources can share a host and differ only by port. Show exactly the
+    /// authority of a stored resource, never an address containing credentials.
+    private var azureResource: String? {
+        guard providerID == "azure", endpoint.hasPrefix("https://") else { return nil }
+        let resource = endpoint.dropFirst("https://".count)
+        let parts = resource.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let host = parts.first, host.contains("."),
+            host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
+        else { return nil }
+        if let port = parts.dropFirst().first, UInt16(port) == nil { return nil }
+        return String(resource)
+    }
+
+    func removalLabel(for keyName: String) -> String {
+        let provider = azureResource.map { "\(name) at \($0)" } ?? name
+        return "Remove \(keyName) from \(provider)"
+    }
+
+    var isInactiveBackupList: Bool {
+        guard !keys.isEmpty, keys.allSatisfy({ !$0.keyID.isEmpty && $0.keyID != "primary" && !$0.masked.isEmpty }) else { return false }
+        switch providerID {
+        case "azure": return azureResource != nil
+        case "elevenlabs", "openrouter": return endpoint.isEmpty
+        default: return false
+        }
+    }
+
+    /// The current resource and previous resources can belong to the same provider.
+    var statusID: String {
+        isInactiveBackupList ? "inactive.\(providerID).\(endpoint)" : providerID
+    }
+
     var scope: String {
         switch providerID {
         case "azure":
-            if let host = URL(string: endpoint)?.host { return "Only for the Azure resource at \(host)." }
+            if let azureResource { return "Only for the Azure resource at \(azureResource)." }
             return "Only for this Azure resource."
         case "elevenlabs", "openrouter":
             return "Only for \(name)."
@@ -48,6 +80,13 @@ struct VaultPools: View {
             ForEach(feed.facts.pools, id: \.providerID) { pool in
                 group(pool)
             }
+            if !feed.facts.inactivePools.isEmpty {
+                SettingsHeading(title: "Inactive keys", tokens: tokens) { EmptyView() }
+                note("These alternatives are still saved. Bastion won’t use them while the original provider or resource is off.")
+                ForEach(feed.facts.inactivePools, id: \.statusID) { pool in
+                    group(pool)
+                }
+            }
         }
     }
 
@@ -64,9 +103,9 @@ struct VaultPools: View {
             HStack(spacing: VaultMetrics.rowSpacing) {
                 Text(pool.name).foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.labelFont)
                 Spacer(minLength: 0)
-                if facts.poolBusy == pool.providerID {
+                if facts.poolBusy == pool.statusID {
                     VaultBusy(text: "Saving…", tokens: tokens)
-                } else {
+                } else if !pool.isInactiveBackupList {
                     AgentsButton(title: "Add alternative", small: true, isEnabled: facts.poolEnabled && facts.poolEdit == nil, tokens: tokens) {
                         feed.editPool(.add, in: pool, hostID: hostID)
                     }
@@ -79,7 +118,7 @@ struct VaultPools: View {
             if let edit = facts.poolEdit, edit.pool == pool, facts.poolBusy == nil {
                 form(edit).id(edit.id)
             }
-            if let error = facts.poolErrors[pool.providerID] {
+            if let error = facts.poolErrors[pool.statusID] {
                 AgentsErrorLine(text: PairSheetModel.shown(error), tokens: tokens)
             }
         }
@@ -95,21 +134,28 @@ struct VaultPools: View {
             Spacer(minLength: 0)
             Text(key.masked.contains("••••") ? key.masked : "••••").font(tokens.mono(VaultMetrics.maskedFont)).foregroundStyle(Color(tokens.soft))
                 .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
-            moveButton(key, in: pool, up: true, enabled: index > 0)
-            moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)
-            Menu {
-                Button("Rename…") { feed.editPool(.rename, keyID: key.keyID, in: pool, hostID: hostID) }
-                if key.keyID != "primary" {
-                    Button("Replace…") { feed.editPool(.replace, keyID: key.keyID, in: pool, hostID: hostID) }
-                    Button("Remove…", role: .destructive) { feed.editPool(.remove, keyID: key.keyID, in: pool, hostID: hostID) }
+            if pool.isInactiveBackupList {
+                Button("Remove…", role: .destructive) {
+                    feed.editPool(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID)
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .accessibilityLabel(pool.removalLabel(for: key.name))
+            } else {
+                moveButton(key, in: pool, up: true, enabled: index > 0)
+                moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)
+                Menu {
+                    Button("Rename…") { feed.editPool(.rename, keyID: key.keyID, in: pool, hostID: hostID) }
+                    if key.keyID != "primary" {
+                        Button("Replace…") { feed.editPool(.replace, keyID: key.keyID, in: pool, hostID: hostID) }
+                        Button("Remove…", role: .destructive) { feed.editPool(.remove, keyID: key.keyID, in: pool, hostID: hostID) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Manage \(key.name)")
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .accessibilityLabel("Manage \(key.name)")
         }
         .font(tokens.ui(SettingsMetrics.descriptionFont))
         .frame(minHeight: VaultMetrics.fieldHeight)
@@ -133,8 +179,8 @@ struct VaultPools: View {
 
     @ViewBuilder
     private func form(_ edit: VaultPoolEdit) -> some View {
-        if edit.mode == .remove {
-            VaultQuestion(text: "Remove \(edit.name) from \(edit.pool.name)?", tokens: tokens) {
+        if edit.mode == .remove || edit.mode == .removeInactive {
+            VaultQuestion(text: edit.pool.removalLabel(for: edit.name) + "?", tokens: tokens) {
                 feed.cancelPoolEdit(edit)
             } remove: {
                 feed.savePoolEdit(edit)

@@ -35,6 +35,7 @@ use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
 use bastion_term::registry::Caller;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::engine::Engine;
 use crate::helpers::lock;
@@ -103,28 +104,48 @@ impl Engine {
     /// The voices of the ElevenLabs account of the key, in ElevenLabs' order.
     pub(crate) async fn elevenlabs_voices(&self) -> Result<pb::VoiceList, EngineError> {
         let setup = self.talk_setup();
-        let url = format!("{}/v2/voices?page_size={VOICES_MAX}", setup.api);
-        let answer = get_with_key(&self.paths().voice_file(), |_| url, MCP_MESSAGE_MAX_BYTES, setup.loopback).await?;
-        voices_of(answer.status, &answer.body)
+        voices_at(&self.paths().voice_file(), &setup.api, setup.loopback, false).await
     }
+}
+
+pub(crate) async fn voices_at(file: &Path, api: &str, loopback: bool, require_speech: bool) -> Result<pb::VoiceList, EngineError> {
+    let url = format!("{api}/v2/voices?page_size={VOICES_MAX}");
+    let (answer, _) = request_with_key(file, |_| url, MCP_MESSAGE_MAX_BYTES, loopback, None, require_speech.then_some(api)).await?;
+    voices_of(answer.status, &answer.body)
+}
+
+/// Kept only in memory for the lifetime of a talk part and its summary requests.
+/// Never persist a reusable credential or treat its position in the list as identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TalkKey([u8; 32]);
+
+impl TalkKey {
+    fn of(key: &Secret) -> Self {
+        Self(Sha256::digest(key.expose().as_bytes()).into())
+    }
+}
+
+#[cfg(test)]
+async fn talk_address(file: &Path, api: &str, loopback: bool) -> Result<String, EngineError> {
+    open_address(file, api, loopback).await.map(|(address, _)| address)
 }
 
 /// The signed address of a talk (CONTRACTS-11.md 3.2 step 4), as
 /// `start_voice` gets it, from ElevenLabs at `api`. `loopback`: a test, whose
 /// server on this Mac may also answer a `ws://` address on this Mac.
-pub(crate) async fn talk_address(file: &Path, api: &str, loopback: bool) -> Result<String, EngineError> {
+pub(crate) async fn open_address(file: &Path, api: &str, loopback: bool) -> Result<(String, TalkKey), EngineError> {
     let signed_url = format!("{api}{SIGNED_PATH}");
     let url = |agent_id: &str| format!("{signed_url}?agent_id={}", query_value(agent_id));
-    let answer = get_with_key(file, url, OAUTH_BODY_MAX_BYTES, loopback).await?;
+    let (answer, key) = request_with_key(file, url, OAUTH_BODY_MAX_BYTES, loopback, None, None).await?;
     if loopback
         && answer.status == 200
         && let Ok(value) = serde_json::from_slice::<Value>(&answer.body)
         && let Some(address) = value.get("signed_url").and_then(Value::as_str)
         && address.starts_with("ws://127.0.0.1:")
     {
-        return Ok(address.to_string());
+        return Ok((address.to_string(), key));
     }
-    session_of(answer.status, &answer.body).map(|session| session.signed_url)
+    session_of(answer.status, &answer.body).map(|session| (session.signed_url, key))
 }
 
 /// The close code of ElevenLabs for a talk it will not start: "The AI agent
@@ -137,14 +158,14 @@ pub(crate) const AGENT_UNAVAILABLE: u16 = 3000;
 /// the plan tell the cause: below `VOICE_CREDITS_LOW` left, the credits ran
 /// out; a key that may not read them (no "User, Read") gives the likely
 /// cause. Any other code: ElevenLabs' own reason.
-pub(crate) async fn refusal(file: &Path, api: &str, loopback: bool, code: u16, reason: &str) -> String {
+pub(crate) async fn refusal(file: &Path, api: &str, loopback: bool, code: u16, reason: &str, key: Option<TalkKey>) -> String {
     if code != AGENT_UNAVAILABLE {
         return match reason {
             "" => format!("ElevenLabs refused the talk (code {code})."),
             reason => format!("ElevenLabs refused the talk: {reason}"),
         };
     }
-    match credits(file, api, loopback).await {
+    match account_credits(file, api, loopback, key).await {
         Some((left, limit)) if left < VOICE_CREDITS_LOW => format!(
             "ElevenLabs credits ran out: {} of {} left this month. Add credits in ElevenLabs.",
             grouped(left),
@@ -162,9 +183,20 @@ pub(crate) async fn refusal(file: &Path, api: &str, loopback: bool, code: u16, r
 /// The credits of the plan of the key, as (left, limit), from
 /// `GET <api>/v1/user/subscription`. `None` when ElevenLabs does not say: a
 /// key with no "User, Read" gets a 401, which is logged at `info` only.
+#[cfg(test)]
 async fn credits(file: &Path, api: &str, loopback: bool) -> Option<(i64, i64)> {
+    account_credits(file, api, loopback, None).await
+}
+
+async fn account_credits(file: &Path, api: &str, loopback: bool, key: Option<TalkKey>) -> Option<(i64, i64)> {
     let url = format!("{api}/v1/user/subscription");
-    let answer = get_with_key(file, |_| url, OAUTH_BODY_MAX_BYTES, loopback).await.ok()?;
+    let (answer, _) = match request_with_key(file, |_| url, OAUTH_BODY_MAX_BYTES, loopback, key, None).await {
+        Ok(result) => result,
+        Err(cause) => {
+            tracing::warn!(%cause, "could not read ElevenLabs credits");
+            return None;
+        }
+    };
     if answer.status != 200 {
         tracing::info!(status = answer.status, "ElevenLabs did not give the credits of the plan");
         return None;
@@ -201,8 +233,18 @@ pub(crate) async fn conversation_summary(
     loopback: bool,
     conversation_id: &str,
 ) -> Result<Option<(String, String)>, EngineError> {
+    summary_for(file, api, loopback, conversation_id, None).await
+}
+
+pub(crate) async fn summary_for(
+    file: &Path,
+    api: &str,
+    loopback: bool,
+    conversation_id: &str,
+    key: Option<TalkKey>,
+) -> Result<Option<(String, String)>, EngineError> {
     let url = format!("{api}/v1/convai/conversations/{}", query_value(conversation_id));
-    let answer = get_with_key(file, |_| url, MCP_MESSAGE_MAX_BYTES, loopback).await?;
+    let (answer, _) = request_with_key(file, |_| url, MCP_MESSAGE_MAX_BYTES, loopback, key, None).await?;
     if answer.status != 200 {
         return Err(EngineError::new(
             ErrorCode::ToolFailed,
@@ -299,16 +341,7 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     let file = paths.voice_file();
     // Take the Vault lock before the voice writer, as when changing a provider from Settings.
     let api_key = set.api_key.trim();
-    let _guard = if api_key.is_empty() {
-        None
-    } else {
-        Some(crate::vault::guard_primary(
-            paths,
-            crate::voice_providers::ELEVENLABS_ID,
-            "",
-            api_key,
-        )?)
-    };
+    let guard = crate::vault::lock();
     let _one = lock(&WRITING);
     if caller.device_id == CLI_DEVICE_ID {
         match std::fs::symlink_metadata(&file) {
@@ -327,6 +360,7 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     if !is_token(agent_id) {
         return Err(EngineError::invalid("agent_id must be printable ASCII with no space"));
     }
+    crate::vault::check_locked_primary(&guard, paths, crate::voice_providers::ELEVENLABS_ID, "", api_key)?;
     write_voice_file(paths, api_key, agent_id)
 }
 
@@ -447,9 +481,25 @@ async fn get_with_key(
     max_bytes: usize,
     loopback: bool,
 ) -> Result<mcp_http::HttpAnswer, EngineError> {
+    request_with_key(file, url, max_bytes, loopback, None, None)
+        .await
+        .map(|(answer, _)| answer)
+}
+
+async fn request_with_key(
+    file: &Path,
+    url: impl FnOnce(&str) -> String,
+    max_bytes: usize,
+    loopback: bool,
+    account: Option<TalkKey>,
+    speech_api: Option<&str>,
+) -> Result<(mcp_http::HttpAnswer, TalkKey), EngineError> {
     let (api_key, agent_id) = read_voice_file(file).await?;
     let original = Secret::new(api_key);
-    let keys = crate::vault::keys_for_voice_file(file, original.expose()).await?;
+    let mut keys = crate::vault::keys_for_voice_file(file, original.expose()).await?;
+    if let Some(owner) = account {
+        keys.retain(|key| TalkKey::of(key) == owner);
+    }
     let url = url(&agent_id);
     let waits = HttpWaits {
         connect: VOICE_START_TIMEOUT,
@@ -458,11 +508,24 @@ async fn get_with_key(
     let deadline = tokio::time::Instant::now() + VOICE_START_TIMEOUT;
     let mut keys = keys.iter().peekable();
     while let Some(key) = keys.next() {
+        // A list can include private voices. The account that can speak must also supply the list.
+        if let Some(api) = speech_api {
+            let check = crate::voice_providers::elevenlabs_probe(key.expose(), api, loopback);
+            match tokio::time::timeout_at(deadline, check).await {
+                Ok(Ok(())) => {}
+                Ok(Err((Some(status), _))) if crate::vault::key_refused(status) && keys.peek().is_some() => continue,
+                Ok(Err((_, cause))) => return Err(EngineError::new(ErrorCode::ToolFailed, cause)),
+                Err(_) => {
+                    tracing::warn!(wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not answer the voice check in time");
+                    return Err(EngineError::new(ErrorCode::ToolFailed, UNREACHABLE));
+                }
+            }
+        }
         let headers = [("xi-api-key", key.expose()), ("accept", "application/json")];
         let call = mcp_http::request("GET", &url, &headers, None, max_bytes, waits, loopback);
         match tokio::time::timeout_at(deadline, call).await {
             Ok(Ok(answer)) if crate::vault::key_refused(answer.status) && keys.peek().is_some() => continue,
-            Ok(Ok(answer)) => return Ok(answer),
+            Ok(Ok(answer)) => return Ok((answer, TalkKey::of(key))),
             Ok(Err(error)) => tracing::warn!(%error, "ElevenLabs could not be reached"),
             Err(_) => tracing::warn!(wait = ?VOICE_START_TIMEOUT, "ElevenLabs did not answer in time"),
         }
@@ -972,6 +1035,119 @@ mod tests {
         .await?;
         assert_eq!(seen, ["second", "primary"]);
         assert!(matches!(answer, Err(error) if error.message == "ElevenLabs refused the voice key (HTTP 403)."));
+        Ok(())
+    }
+    #[tokio::test]
+    async fn e3154_fallback_account_owns_credits_and_summary() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        let file = paths.voice_file();
+        let signed = Some((200, r#"{"signed_url":"wss://example.test/talk"}"#));
+        let (opened, seen) = voice_replies(vec![Some((429, "")), signed], async |api| open_address(&file, &api, true).await).await?;
+        assert_eq!(seen, ["second", "primary"]);
+        let (_, owner) = opened?;
+
+        let quota = r#"{"character_count":10,"character_limit":100}"#;
+        let (balance, seen) = voice_replies(vec![Some((200, quota))], async |api| {
+            account_credits(&file, &api, true, Some(owner)).await
+        })
+        .await?;
+        assert_eq!(seen, ["primary"]);
+        assert_eq!(balance, Some((90, 100)));
+
+        let text = r#"{"status":"done","analysis":{"call_summary_title":"Title","transcript_summary":"Summary"}}"#;
+        let (summary, seen) = voice_replies(vec![Some((200, text))], async |api| {
+            summary_for(&file, &api, true, "sample", Some(owner)).await
+        })
+        .await?;
+        assert_eq!(seen, ["primary"]);
+        assert_eq!(summary?, Some(("Title".into(), "Summary".into())));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3154_only_the_winning_key_survives_reorder_and_never_its_replacement() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        let file = paths.voice_file();
+        let signed = Some((200, r#"{"signed_url":"wss://example.test/talk"}"#));
+        let (opened, seen) = voice_replies(vec![signed], async |api| open_address(&file, &api, true).await).await?;
+        assert_eq!(seen, ["second"]);
+        let (_, owner) = opened?;
+
+        let vault_file = paths.vault_file();
+        let mut vault: Value = serde_json::from_slice(&tokio::fs::read(&vault_file).await?)?;
+        vault["pools"][0]["order"] = json!(["primary", "second"]);
+        tokio::fs::write(&vault_file, serde_json::to_vec(&vault)?).await?;
+        let (refused, seen) = voice_replies(vec![Some((403, ""))], async |api| {
+            summary_for(&file, &api, true, "sample", Some(owner)).await
+        })
+        .await?;
+        assert_eq!(seen, ["second"]);
+        assert!(refused.is_err());
+        tokio::fs::remove_file(&vault_file).await?;
+        let (balance, seen) = voice_replies(Vec::new(), async |api| account_credits(&file, &api, true, Some(owner)).await).await?;
+        assert!(balance.is_none());
+        assert!(seen.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3123_cli_refusal_precedes_duplicate_check() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        crate::helpers::blocking(move || {
+            let backup = set("stand-in", "agent");
+            let result = set_voice_key(&paths, &cli(), &backup);
+            assert!(matches!(result, Err(error) if error.code == ErrorCode::FailedPrecondition && error.message == KEY_IS_SET));
+            let result = set_voice_key(&paths, &local(), &backup);
+            assert!(matches!(result, Err(error) if error.code == ErrorCode::AlreadyExists));
+            set_voice_key(&paths, &local(), &set("", ""))?;
+            assert!(!paths.voice_file().exists());
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3123_provider_voices_require_speech_and_listing_on_the_same_key() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        let file = paths.voice_file();
+        let speak = Some((400, ""));
+        let list = Some((200, r#"{"voices":[{"voice_id":"sample","name":"Sample"}]}"#));
+        for (replies, expected) in [
+            (vec![Some((401, "")), speak, list], vec!["second", "primary", "primary"]),
+            (
+                vec![speak, Some((429, "")), speak, list],
+                vec!["second", "second", "primary", "primary"],
+            ),
+            (vec![speak, list], vec!["second", "second"]),
+        ] {
+            let (answer, seen) = voice_replies(replies, async |api| voices_at(&file, &api, true, true).await).await?;
+            assert_eq!(seen, expected);
+            assert_eq!(answer?.voices[0].name, "Sample");
+        }
+        let (standalone, seen) = voice_replies(vec![list], async |api| voices_at(&file, &api, true, false).await).await?;
+        assert_eq!(seen, ["second"]);
+        assert_eq!(standalone?.voices[0].name, "Sample");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3123_voice_discovery_stops_on_uncertain_errors_and_keeps_bodies_private() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, paths) = voice_pool().await?;
+        let file = paths.voice_file();
+        let speak = Some((400, ""));
+        for replies in [
+            vec![None],
+            vec![Some((500, KEY))],
+            vec![speak, None],
+            vec![speak, Some((500, KEY))],
+            vec![speak, Some((200, KEY))],
+        ] {
+            let expected = vec!["second"; replies.len()];
+            let (answer, seen) = voice_replies(replies, async |api| voices_at(&file, &api, true, true).await).await?;
+            assert_eq!(seen, expected);
+            assert!(answer.is_err_and(|error| !error.message.contains(KEY)));
+        }
         Ok(())
     }
 }

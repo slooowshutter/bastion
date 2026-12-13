@@ -138,7 +138,7 @@ private struct VaultShown: View {
                 VaultVoiceProviders(model: model, feed: VoiceProvidersFeed.of(app), hostID: hostID, hostName: facts.hostName)
                     .disabled(facts.poolBusy != nil || facts.host?.isReady != true)
             }
-            if !facts.pools.isEmpty, let hostID = facts.hostID, found?.contains(VaultPageRows.priorities) ?? true {
+            if !facts.pools.isEmpty || !facts.inactivePools.isEmpty, let hostID = facts.hostID, found?.contains(VaultPageRows.priorities) ?? true {
                 VaultPools(feed: feed, hostID: hostID, tokens: tokens)
                     .settingsRow(VaultPageRows.priorities, model: model)
             }

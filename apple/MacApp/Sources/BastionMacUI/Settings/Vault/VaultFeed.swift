@@ -204,6 +204,7 @@ struct VaultPageFacts: Equatable {
     /// The owner's keys, in the order they were added.
     var keys: [VaultRow] = []
     var pools: [BNVaultPool] = []
+    var inactivePools: [BNVaultPool] = []
     var poolEdit: VaultPoolEdit?
     var poolEnabled = false
     var poolBusy: String?
@@ -400,6 +401,7 @@ final class VaultFeed: ObservableObject {
 
     private func read(includeAccount: Bool = true) {
         guard let hostID, hosts.first(where: { $0.id == hostID })?.isReady == true else { return }
+        if poolEdit?.mode == .removeInactive { clearPoolEdit() }
         reading = asked + 1
         sendForVault(.listVault(BNListVault()), to: hostID) { [weak self] failure in
             self?.listError = failure
@@ -414,6 +416,7 @@ final class VaultFeed: ObservableObject {
             clearPoolEdit()
             poolErrors = [:]
             vault?.pools = []
+            vault?.inactivePools = []
             read(includeAccount: false)
         }
         publish()
@@ -546,12 +549,13 @@ final class VaultFeed: ObservableObject {
 
     // MARK: API key priority
 
-    private func accepts(_ pool: BNVaultPool, hostID: String) -> Bool {
-        hostID == self.hostID && facts.poolEnabled && facts.pools.contains(pool) && poolBusy == nil
+    private func accepts(_ pool: BNVaultPool, hostID: String, inactive: Bool = false) -> Bool {
+        let lists = inactive ? facts.inactivePools : facts.pools
+        return hostID == self.hostID && facts.poolEnabled && lists.contains(pool) && poolBusy == nil
     }
 
     func editPool(_ mode: VaultPoolEdit.Mode, keyID: String = "", in pool: BNVaultPool, hostID: String) {
-        guard accepts(pool, hostID: hostID), poolEdit == nil else { return }
+        guard accepts(pool, hostID: hostID, inactive: mode == .removeInactive), poolEdit == nil else { return }
         if mode == .add {
             guard keyID.isEmpty else { return }
         } else {
@@ -560,7 +564,7 @@ final class VaultFeed: ObservableObject {
         }
         let edit = VaultPoolEdit(hostID: hostID, pool: pool, keyID: keyID, mode: mode)
         poolEdit = edit
-        poolErrors[pool.providerID] = nil
+        poolErrors[pool.statusID] = nil
         if mode == .rename { drafts[Self.poolName] = edit.name }
         publish()
     }
@@ -579,20 +583,20 @@ final class VaultFeed: ObservableObject {
     func cancelPoolEdit(_ edit: VaultPoolEdit) {
         guard poolEdit == edit, poolBusy == nil else { return }
         clearPoolEdit()
-        poolErrors[edit.pool.providerID] = nil
+        poolErrors[edit.pool.statusID] = nil
         publish()
     }
 
     func canSavePoolEdit(_ edit: VaultPoolEdit) -> Bool {
-        poolEdit == edit && accepts(edit.pool, hostID: edit.hostID)
+        poolEdit == edit && accepts(edit.pool, hostID: edit.hostID, inactive: edit.mode == .removeInactive)
             && (!edit.needsName || !Self.trimmed(draft(Self.poolName)).isEmpty)
             && (!edit.needsValue || !Self.trimmed(draft(Self.poolValue)).isEmpty)
     }
 
     func savePoolEdit(_ edit: VaultPoolEdit) {
         guard canSavePoolEdit(edit) else { return }
-        if edit.mode == .remove {
-            changePool(.removeID(edit.keyID), pool: edit.pool, hostID: edit.hostID)
+        if edit.mode == .remove || edit.mode == .removeInactive {
+            changePool(edit.mode == .remove ? .removeID(edit.keyID) : .removeInactiveID(edit.keyID), pool: edit.pool, hostID: edit.hostID)
             return
         }
         var set = BNSetVaultKey()
@@ -603,7 +607,7 @@ final class VaultFeed: ObservableObject {
             drafts[Self.poolValue] = nil
         }
         if let reason = set.name.utf8.count > Limits.vaultNameMaxBytes ? "This name is too long." : Self.refusal(value: set.value) {
-            poolErrors[edit.pool.providerID] = reason
+            poolErrors[edit.pool.statusID] = reason
             publish()
             return
         }
@@ -626,10 +630,10 @@ final class VaultFeed: ObservableObject {
         command.providerID = pool.providerID
         command.endpoint = pool.endpoint
         command.action = action
-        poolBusy = pool.providerID
-        poolErrors[pool.providerID] = nil
+        poolBusy = pool.statusID
+        poolErrors[pool.statusID] = nil
         sendForVault(.changeVaultPool(command), to: hostID) { [weak self] failure in
-            self?.poolErrors[pool.providerID] = failure
+            self?.poolErrors[pool.statusID] = failure
         } done: { [weak self] taken in
             self?.poolBusy = nil
             if taken {
@@ -1012,8 +1016,12 @@ final class VaultFeed: ObservableObject {
         facts.pools = vault.pools.filter { pool in
             pool.providerID != VaultX.keyID && pool.keys.contains { $0.keyID == "primary" && !$0.masked.isEmpty }
         }
-        if let poolEdit, !host.isReady || !facts.pools.contains(poolEdit.pool) {
-            clearPoolEdit()
+        facts.inactivePools = vault.inactivePools.filter { pool in
+            pool.isInactiveBackupList && !facts.pools.contains { $0.providerID == pool.providerID && $0.endpoint == pool.endpoint }
+        }
+        if let poolEdit {
+            let current = poolEdit.mode == .removeInactive ? facts.inactivePools : facts.pools
+            if !host.isReady || !current.contains(poolEdit.pool) { clearPoolEdit() }
         }
         facts.refreshError = listError
         facts.poolEnabled = host.isReady && reading == nil && listError == nil && busy.isEmpty && addBusy == nil

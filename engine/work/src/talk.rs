@@ -223,6 +223,7 @@ struct Part {
     part: u32,
     device_id: String,
     conversation_id: String,
+    key: Option<voice::TalkKey>,
 }
 
 /// Why a part did not start.
@@ -442,6 +443,7 @@ impl Engine {
             part: number,
             device_id: device_id.to_string(),
             conversation_id: String::new(),
+            key: None,
         });
         tracing::info!(talk_id, part = number, "a talk part starts");
         let stored_voice = self
@@ -476,7 +478,10 @@ impl Engine {
                     agent.insert(Socket::Local(started))
                 }
                 None => {
-                    let address = voice::talk_address(&file, &setup.api, setup.loopback).await?;
+                    let (address, key) = voice::open_address(&file, &setup.api, setup.loopback).await?;
+                    if let Some(part) = part.as_mut() {
+                        part.key = Some(key);
+                    }
                     let opened = eleven::connect(&address, setup.loopback, VOICE_START_TIMEOUT)
                         .await
                         .map_err(|error| {
@@ -519,7 +524,15 @@ impl Engine {
             Ok(started) => started,
             Err((code, reason)) => {
                 tracing::warn!(talk_id, code, reason, "ElevenLabs refused the talk before it started");
-                let text = voice::refusal(&file, &setup.api, setup.loopback, code, &reason).await;
+                let text = voice::refusal(
+                    &file,
+                    &setup.api,
+                    setup.loopback,
+                    code,
+                    &reason,
+                    part.as_ref().and_then(|part| part.key),
+                )
+                .await;
                 return Err(Failure::Refused(EngineError::new(ErrorCode::ToolFailed, text)));
             }
         };
@@ -623,7 +636,7 @@ impl Engine {
                         // Credits that run out mid-talk are said as at the start; any other close is a loss.
                         let tell = match code {
                             voice::AGENT_UNAVAILABLE => {
-                                voice::refusal(&self.paths().voice_file(), &setup.api, setup.loopback, code, &reason).await
+                                voice::refusal(&self.paths().voice_file(), &setup.api, setup.loopback, code, &reason, part.key).await
                             }
                             _ => LOST.to_string(),
                         };
@@ -745,7 +758,7 @@ impl Engine {
         let ended = tokio::time::Instant::now();
         for wait in waits {
             tokio::time::sleep_until(ended + wait).await;
-            match self.ask_summary(&part.talk_id, part.part, &part.conversation_id).await {
+            match self.ask_summary(&part.talk_id, part.part, &part.conversation_id, part.key).await {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(error) => tracing::warn!(talk_id = part.talk_id, part = part.part, %error, "no title and summary of a talk part yet"),
@@ -754,7 +767,7 @@ impl Engine {
     }
 
     /// One ask of 3.6. True: stored.
-    async fn ask_summary(&self, talk_id: &str, part: u32, conversation_id: &str) -> Result<bool, EngineError> {
+    async fn ask_summary(&self, talk_id: &str, part: u32, conversation_id: &str, key: Option<voice::TalkKey>) -> Result<bool, EngineError> {
         if conversation_id.starts_with(OWN_CONVERSATION) {
             let Some((title, summary)) = self.local_summary(talk_id, part).await? else {
                 // A part with no word of the owner has nothing to sum up: done.
@@ -767,7 +780,11 @@ impl Engine {
         }
         let setup = self.talk_setup();
         let file = self.paths().voice_file();
-        let Some((title, summary)) = voice::conversation_summary(&file, &setup.api, setup.loopback, conversation_id).await? else {
+        let result = match key {
+            Some(key) => voice::summary_for(&file, &setup.api, setup.loopback, conversation_id, Some(key)).await?,
+            None => voice::conversation_summary(&file, &setup.api, setup.loopback, conversation_id).await?,
+        };
+        let Some((title, summary)) = result else {
             return Ok(false);
         };
         let id = talk_id.to_string();
@@ -791,7 +808,7 @@ impl Engine {
         let engine = self.clone();
         tokio::spawn(async move {
             for part in parts {
-                if let Err(error) = engine.ask_summary(&part.talk_id, part.part, &part.conversation_id).await {
+                if let Err(error) = engine.ask_summary(&part.talk_id, part.part, &part.conversation_id, None).await {
                     tracing::warn!(talk_id = part.talk_id, part = part.part, %error, "no title and summary of a talk part after a start");
                 }
             }
