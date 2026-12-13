@@ -882,7 +882,11 @@ struct PhoneLiveRoot: View {
                                         return true
                                     },
                                     openMachines: { showing = .machines },
-                                    ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) }))
+                                    ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) },
+                                    usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
+                                    openSettings: { showing = .settings }),
+                                shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
+                                    && ideaFlow.sheet == nil && ideaFlow.viewing == nil)
                         }
                     }
                     // Card A1713: the stage chip of each row.

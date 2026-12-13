@@ -54,7 +54,8 @@ struct PhoneUsageSheet: View {
                     if machines.isEmpty {
                         message("Pair a Mac to see its usage.")
                     } else {
-                        machineMenu(machine)
+                        Self.machineMenu(machine, in: machines) { selectedID = $0 }
+                            .accessibilityIdentifier("usage.machine")
                         if let request {
                             if let report = loader.report, loader.request == request {
                                 content(report)
@@ -87,11 +88,13 @@ struct PhoneUsageSheet: View {
         .accessibilityIdentifier("sheet.usage")
     }
 
-    private func machineMenu(_ machine: PhoneMachineRow?) -> some View {
+    static func machineMenu(
+        _ machine: PhoneMachineRow?, in machines: [PhoneMachineRow], select: @escaping @MainActor (String) -> Void
+    ) -> some View {
         Menu {
             ForEach(machines) { row in
                 Button {
-                    selectedID = row.id
+                    select(row.id)
                 } label: {
                     let detail = [row.machine.name, row.address, row.stateWord].filter { !$0.isEmpty }.joined(separator: " · ")
                     if row.id == machine?.id {
@@ -117,7 +120,6 @@ struct PhoneUsageSheet: View {
         .menuStyle(.button)
         .accessibilityLabel("Machine")
         .accessibilityValue(machine?.spoken ?? "Choose a Mac")
-        .accessibilityIdentifier("usage.machine")
     }
 
     @ViewBuilder private func content(_ report: PhoneUsageReport) -> some View {

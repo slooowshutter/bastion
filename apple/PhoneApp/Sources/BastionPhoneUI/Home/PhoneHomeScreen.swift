@@ -97,11 +97,14 @@ struct PhoneHomeActions {
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    var usageSource: (@MainActor (String) -> PhoneUsageSource?)?
+    var openSettings: @MainActor () -> Void = {}
 }
 
 struct PhoneHomeScreen: View {
     var values: PhoneHomeValues
     var actions = PhoneHomeActions()
+    var shown = true
     @State private var browser: PhoneAgentsPage?
     @State private var showingActivity = false
 
@@ -150,6 +153,12 @@ struct PhoneHomeScreen: View {
                         if !waiting.items.isEmpty { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
                     } else if values.needsYou > 0 { needs }
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
+                    if let source = actions.usageSource {
+                        PhoneHomeUsage(
+                            machines: values.machines, shown: shown && browser == nil && !showingActivity,
+                            source: source, settings: actions.openSettings)
+                        .padding(.top, H.sectionTop)
+                    }
                     let listed = Set(values.shipping.map(\.id))
                     let working = values.working.filter { !listed.contains($0.id) }
                     if !working.isEmpty { section("Working now", rows: working) }
