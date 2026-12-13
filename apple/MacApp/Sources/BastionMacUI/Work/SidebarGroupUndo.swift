@@ -115,7 +115,6 @@ final class SidebarGroupUndoView: FlippedView {
         isHidden = true
         title.identifier = NSUserInterfaceItemIdentifier("sidebar.group.removed")
         detail.identifier = NSUserInterfaceItemIdentifier("sidebar.group.ungrouped")
-        [title, detail, action].forEach(addSubview)
     }
 
     @available(*, unavailable)
@@ -128,11 +127,13 @@ final class SidebarGroupUndoView: FlippedView {
         deadline = nil
         action.onClick = nil
         isHidden = true
+        [title, detail, action].forEach { $0.removeFromSuperview() }
         superview?.needsLayout = true
     }
 
     func begin(_ undo: SidebarGroupUndo, perform: @escaping @MainActor (SidebarGroupUndo) -> Void) {
         clear()
+        [title, detail, action].forEach(addSubview)
         offer = undo
         title.stringValue = "Removed “\(undo.group.name)”"
         title.toolTip = title.stringValue
