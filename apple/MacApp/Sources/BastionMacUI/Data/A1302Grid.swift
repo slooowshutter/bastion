@@ -1,3 +1,4 @@
+import AppKit
 import BastionKit
 import SwiftUI
 
@@ -8,23 +9,30 @@ struct DataResultGrid: View {
     private let selectedRow: Int?
     private let selectedColumn: Int?
     private let busy: Bool
+    private let revision: UUID?
+    private let selectedRows: IndexSet
+    private let inspecting: Binding<Bool>?
+    @StateObject private var keys = DataGridKeys()
     @State private var hovered: Int?
     @State private var previousY: CGFloat?
     @State private var pageRequestedAt: Int?
     @Namespace private var viewport
 
-    init(result: BNDataResult, model: DataModel? = nil) {
+    init(result: BNDataResult, model: DataModel? = nil, inspecting: Binding<Bool>? = nil) {
         self.result = result
         self.model = model
         selectedRow = model?.rowIndex
         selectedColumn = model?.columnIndex
         busy = model?.busy == true
+        revision = model?.gridID
+        selectedRows = model?.selectedRows ?? []
+        self.inspecting = inspecting
     }
 
     var body: some View {
         let space = viewport
         GeometryReader { box in
-            let width = max(box.size.width, CGFloat(result.columns.count) * DataLook.column + 16)
+            let width = max(box.size.width, CGFloat(result.columns.count) * DataLook.column + DataGridKeys.leading)
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
@@ -44,11 +52,17 @@ struct DataResultGrid: View {
                 }
                 .frame(width: width, alignment: .leading)
                 .frame(minHeight: box.size.height, alignment: .topLeading)
+                .background {
+                    if let model, let revision {
+                        DataGridResponder(keys: keys, model: model, revision: revision, inspecting: inspecting)
+                    }
+                }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(space)) } action: { frame in
                     // A lazy stack can create its last row offscreen. Wait for actual downward
                     // movement to the bottom, including when a short first page fits on screen.
                     defer { previousY = frame.minY }
-                    guard let model, result.more, !model.busy, !model.isRunning,
+                    guard let model, revision == model.gridID, !keys.scrolledByKeyboard,
+                          result.more, !model.busy, !model.isRunning,
                           let previousY, frame.minY < previousY, frame.minY < 0,
                           frame.maxY <= box.size.height, pageRequestedAt != result.rows.count else { return }
                     pageRequestedAt = result.rows.count
@@ -72,7 +86,7 @@ struct DataResultGrid: View {
                 }
             }
         }
-        .padding(.leading, 16).frame(height: 40)
+        .padding(.leading, DataGridKeys.leading).frame(height: DataGridKeys.header)
         .overlay(alignment: .bottom) { DataLook.line.frame(height: 1) }
     }
 
@@ -93,32 +107,45 @@ struct DataResultGrid: View {
             }
         }
         .lineLimit(1).padding(.horizontal, 8)
-        .frame(width: DataLook.column, height: 40, alignment: .leading)
+        .frame(width: DataLook.column, height: DataGridKeys.header, alignment: .leading)
         .contentShape(Rectangle())
     }
 
     private func row(_ i: Int) -> some View {
         let active = selectedRow == i
+        let selected = selectedRows.contains(i)
         return LazyHStack(spacing: 0) {
             ForEach(result.columns.indices, id: \.self) { j in
-                if let model {
-                    Button { model.selectCell(row: i, column: j) } label: {
+                if let revision {
+                    Button {
+                        keys.pick(row: i, column: j, revision: revision, modifiers: NSApp.currentEvent?.modifierFlags ?? [])
+                    } label: {
                         value(i, j).overlay {
                             if active && selectedColumn == j {
                                 RoundedRectangle(cornerRadius: 5).strokeBorder(DataLook.mute, lineWidth: 1.5).padding(2)
                             }
                         }
                     }
-                    .accessibilityAddTraits(active && selectedColumn == j ? .isSelected : [])
+                    .disabled(!result.rows[i].cells.indices.contains(j))
+                    .accessibilityLabel("Row \(i + 1), \(result.columns[j].name) \(result.columns[j].type)")
+                    .accessibilityValue(spokenCell(i, j))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("data.cell.\(i).\(j)")
                 } else {
                     value(i, j).textSelection(.enabled)
                 }
             }
         }
-        .padding(.leading, 16).frame(height: DataLook.row)
-        .background(active ? DataLook.selected : hovered == i ? DataLook.wash : .clear)
+        .padding(.leading, DataGridKeys.leading).frame(height: DataLook.row)
+        .background(selected ? DataLook.selected : hovered == i ? DataLook.wash : .clear)
         .overlay(alignment: .bottom) { DataLook.line.opacity(0.5).frame(height: 1) }
         .onHover { hovered = $0 ? i : nil }
+    }
+
+    private func spokenCell(_ i: Int, _ j: Int) -> String {
+        let cells = result.rows[i].cells
+        guard cells.indices.contains(j) else { return "Unavailable" }
+        return cells[j].isNull ? "NULL" : DataCellLabel.singleLine(cells[j])
     }
 
     private func value(_ i: Int, _ j: Int) -> some View {

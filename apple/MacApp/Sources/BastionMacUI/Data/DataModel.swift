@@ -10,9 +10,9 @@ final class DataModel: ObservableObject {
     typealias Request = @MainActor (BNCommand.OneOf_Body) async throws -> BNCommandResult.OneOf_Result
     static let unexpected = CommandError(code: .internal, message: "The host returned an unexpected database result.")
 
-    var hostID: String
+    var hostID: String { didSet { if hostID != oldValue { clearSelection() } } }
     var hostName: String
-    var workspaceID: String
+    var workspaceID: String { didSet { if workspaceID != oldValue { clearSelection() } } }
     let history: DataHistory
     var request: Request
     var onCount: ((Int) -> Void)?
@@ -25,23 +25,25 @@ final class DataModel: ObservableObject {
     @Published var failures: [String: String] = [:]
     @Published var error: String?
     @Published private(set) var busy = false
-    @Published var selectedID = ""
+    @Published var selectedID = "" { didSet { if selectedID != oldValue { clearSelection() } } }
     // Typing narrows the grid. Selecting another connection can stop a run.
     @Published var search = ""
     @Published var tag: BNDataTag = .unspecified { didSet { matchSelection() } }
     @Published var kind = "" { didSet { matchSelection() } }
     @Published var browsing = false
-    @Published var namespace = ""
-    @Published var object: BNDataObject?
-    @Published var page: DataPage = .rows
-    @Published var rows: BNDataResult?
+    @Published var namespace = "" { didSet { if namespace != oldValue { clearSelection() } } }
+    @Published var object: BNDataObject? { didSet { clearSelection() } }
+    @Published var page: DataPage = .rows { didSet { if page != oldValue { clearSelection() } } }
+    @Published var rows: BNDataResult? { didSet { clearSelection() } }
     @Published var sortColumn = ""
     @Published var descending = false
-    @Published var filters: [BNDataFilter] = []
+    @Published var filters: [BNDataFilter] = [] { didSet { if filters != oldValue { clearSelection() } } }
     @Published var filterOpen = false
     @Published var count: String?
     @Published var rowIndex: Int?
     @Published var columnIndex: Int?
+    @Published private(set) var selectedRows = IndexSet()
+    private(set) var gridID = UUID()
     @Published private var expandedCell: BNDataCell?
     @Published var structure: BNDataStructure?
     @Published var sql = ""
@@ -196,7 +198,6 @@ final class DataModel: ObservableObject {
         filterOpen = false
         structure = nil
         page = .rows
-        clearSelection()
     }
 
     func showTable(namespace: String, name: String) {
@@ -267,7 +268,6 @@ final class DataModel: ObservableObject {
                 }
                 page.rows = previous.rows + page.rows
             } else {
-                model.clearSelection()
                 model.sortColumn = read.sortColumn
                 model.descending = read.descending
                 model.filters = read.filters
@@ -358,13 +358,30 @@ final class DataModel: ObservableObject {
     }
 
     private func clearSelection() {
-        rowIndex = nil
-        columnIndex = nil
-        expandedCell = nil
+        gridID = UUID()
+        if rowIndex != nil { rowIndex = nil }
+        if columnIndex != nil { columnIndex = nil }
+        if !selectedRows.isEmpty { selectedRows.removeAll() }
+        if expandedCell != nil { expandedCell = nil }
     }
 
     func selectCell(row: Int, column: Int) {
+        selectCell(row: row, column: column, mode: .single)
+    }
+
+    func selectCell(row: Int, column: Int, mode: DataGridChoice) {
+        guard let rows, rows.rows.indices.contains(row), rows.columns.indices.contains(column),
+              rows.rows[row].cells.indices.contains(column) else { return }
         if readingCell { stop() }
+        switch mode {
+        case .range:
+            let anchor = rowIndex.flatMap { rows.rows.indices.contains($0) ? $0 : nil } ?? row
+            selectedRows = IndexSet((min(anchor, row)...max(anchor, row)).filter { !rows.rows[$0].cells.isEmpty })
+        case .toggle:
+            if selectedRows.contains(row) { selectedRows.remove(row) } else { selectedRows.insert(row) }
+        case .single:
+            selectedRows = IndexSet(integer: row)
+        }
         rowIndex = row
         columnIndex = column
         expandedCell = nil

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DataRowsView: View {
     @ObservedObject var model: DataModel
+    var inspecting: Binding<Bool>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -10,8 +11,23 @@ struct DataRowsView: View {
                 DataFilterBar(model: model, columns: columns)
             }
             if let result = model.rows {
-                DataResultGrid(result: result, model: model)
+                DataResultGrid(result: result, model: model, inspecting: inspecting)
                     .id(model.sortColumn).id(model.descending).id(model.filters)
+                if let row = model.rowIndex, let column = model.columnIndex,
+                   result.rows.indices.contains(row), result.columns.indices.contains(column) {
+                    HStack {
+                        Text("\(model.selectedRows.count) selected").fixedSize()
+                        Text("Row \(row + 1), \(result.columns[column].name) \(result.columns[column].type)")
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text("Arrows or Tab to move · Space to inspect · Esc to leave").lineLimit(1)
+                            .foregroundStyle(DataLook.mute)
+                    }
+                    .font(DataLook.ui(12)).foregroundStyle(DataLook.soft)
+                    .padding(.horizontal, 12).frame(height: DataLook.row)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("data.grid.selection")
+                }
             } else {
                 Spacer()
             }

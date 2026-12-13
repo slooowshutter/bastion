@@ -19,6 +19,7 @@ struct DataBrowserView: View {
         .background(DataLook.work)
         .environment(\.colorScheme, AgentsMetrics.isLight(Theme.style) ? .light : .dark)
         .dataProductionFrame(model.browsing ? model.selected?.tag : nil, cornerRadius: CGFloat(Theme.style.panelRadius))
+        .onChange(of: model.gridID) { inspecting = false }
     }
 
     private func browser(width: CGFloat) -> some View {
@@ -42,7 +43,7 @@ struct DataBrowserView: View {
                     DataStructureView(model: model)
                 case .rows:
                     if let object = model.object {
-                        DataRowsView(model: model)
+                        DataRowsView(model: model, inspecting: inspector ? nil : $inspecting)
                             .id([model.selectedID, model.namespace, object.name])
                     } else {
                         Text("Select a table").foregroundStyle(DataLook.mute)
@@ -54,6 +55,7 @@ struct DataBrowserView: View {
             if inspector && model.page == .rows && model.object != nil {
                 DataLook.line.frame(width: 1)
                 DataCellInspector(model: model).frame(width: DataLook.inspector(width))
+                    .onAppear { inspecting = false }
             }
         }
         .accessibilityIdentifier("data.browser")
@@ -100,6 +102,7 @@ struct DataBrowserView: View {
                         .accessibilityLabel("Inspect cell")
                         .popover(isPresented: $inspecting) {
                             DataCellInspector(model: model).frame(width: 300, height: 440)
+                                .onExitCommand { inspecting = false }
                         }
                 }
             }
