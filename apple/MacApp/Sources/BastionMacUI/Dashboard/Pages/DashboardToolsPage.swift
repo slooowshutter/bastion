@@ -49,7 +49,7 @@ enum DashboardToolsWords {
     static func status(_ status: BNAgentStatus?) -> (word: String, tone: DashboardToolsTone) {
         guard let status else { return ("Not checked yet", .quiet) }
         guard status.found else { return ("Not installed", .warn) }
-        let version = status.version.isEmpty ? "Installed" : "Installed, \(PairSheetModel.shown(status.version))"
+        let version = DashboardAgentCheck.safeVersion(status.version).map { "Installed, \($0)" } ?? "Installed"
         switch status.login {
         case .loggedOut: return ("\(version), not logged in", .warn)
         default: return (version, .ok)
@@ -190,12 +190,16 @@ private struct DashboardToolsBody: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     DashboardToolsTop(
-                        part: $source.part, agents: agents.count, servers: servers.count, hosts: hosts, host: host?.chip.id, look: look
+                        part: $source.part, agents: agents.count, servers: servers.count, hosts: hosts, host: host?.chip.id,
+                        look: look, stacked: inner < DashboardToolsMetrics.cardsTwoFrom
                     ) { chosen in
                         source.chosenHost = chosen
                         source.read(host: chosen)
                     }
                     if let host {
+                        if source.part == .agents, source.currentApp(model) {
+                            DashboardToolsComparison(source: source, look: look, width: inner)
+                        }
                         let main = Group {
                             switch source.part {
                             case .agents:
@@ -264,13 +268,15 @@ private struct DashboardToolsTop: View {
     let hosts: [WorkHost]
     let host: String?
     let look: DashboardLook
+    let stacked: Bool
     let choose: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        let controls = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        controls {
             segment(.agents, "Agents and their tools", agents)
             segment(.servers, "MCP servers", servers)
-            Spacer(minLength: 12)
+            if !stacked { Spacer(minLength: 12) }
             if hosts.count > 1 {
                 Menu {
                     ForEach(hosts, id: \.chip.id) { item in
@@ -293,7 +299,7 @@ private struct DashboardToolsTop: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .fixedSize(horizontal: !stacked, vertical: true)
                 .accessibilityLabel("Mac")
             } else if let name = hosts.first?.chip.name {
                 Text(name).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft)
