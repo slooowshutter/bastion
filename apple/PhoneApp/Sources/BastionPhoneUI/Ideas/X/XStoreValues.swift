@@ -140,12 +140,19 @@ extension XStore {
         values.unreadPosts = unread
         values.postFilter = filter
         values.postCount = Int(account?.postCount ?? 0)
+        if reportsAccount, list == .loaded, !listing, !syncing, !olderHost, host.isReady(),
+            syncFailure == nil, let account, account.clientIDSet, account.signedIn, account.problem.isEmpty {
+            values.bookmarks = XBookmarkFacts(account, now: now)
+        } else {
+            values.bookmarks = nil
+        }
         values.xLine = line
         values.postsNote = olderHost ? nil : IdeasScreen.note(list: list, hostReady: host.isReady(), hostName: host.name())
         values.asks = AskRow.sections(asks, work: host.work(), now: now)
         values.asksNote = olderHost ? nil : IdeasScreen.note(list: asksList, hostReady: host.isReady(), hostName: host.name())
         values.asksOlderHost = olderHost
         values.build = buildChoices
+        values.ideaBuildVersion = buildVersion
         values.asksRequest = asksRequest
     }
 }

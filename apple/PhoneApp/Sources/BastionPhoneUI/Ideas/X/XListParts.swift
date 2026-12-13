@@ -449,6 +449,34 @@ struct XBookmarkSearch: View {
     }
 }
 
+/// The account total includes bookmarks outside the current page and filters.
+struct XBookmarkFacts: Equatable, Sendable {
+    let total: Int
+    let synced: Date?
+
+    init(_ account: BNXAccount, now: Date) {
+        total = Int(account.postCount)
+        let last = Date(timeIntervalSince1970: Double(account.lastSyncMs) / 1000)
+        synced = account.lastSyncMs > 0 && last <= now ? last : nil
+    }
+
+    var title: String { total == 1 ? "1 bookmark from X" : "\(total) bookmarks from X" }
+
+    @MainActor var line: some View {
+        Group {
+            if let synced {
+                Text("\(title) · Synced \(synced, style: .relative) ago")
+            } else {
+                Text(verbatim: title)
+            }
+        }
+        .phoneFont(X.lineSize, .medium)
+        .foregroundStyle(C.soft)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("ideas.bookmarkSummary")
+    }
+}
+
 /// Where the sync of X stands, under the filter.
 struct XSyncLineView: View {
     var line: XSyncLine

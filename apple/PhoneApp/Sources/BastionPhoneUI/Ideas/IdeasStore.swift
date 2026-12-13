@@ -204,6 +204,18 @@ final class IdeasStore {
     }
 
     var hostReady: Bool { host.isReady() }
+
+    func canBuildIdea(_ target: IdeaBuildTarget, request: BuildRequest? = nil) -> Bool {
+        guard hostReady, !x.olderHost, !x.filter.isOn, x.buildVersion == target.version,
+            list == .loaded, !isPending(target.idea.id), all.contains(target.idea) else { return false }
+        let choices = x.buildChoices
+        if let request {
+            return request.source == target.source.command
+                && BuildItSheet.canStart(choices, project: request.projectID, agent: request.agent)
+        }
+        return BuildItSheet.canStart(choices, project: choices.project, agent: choices.agent)
+    }
+
     var hostName: String { host.name() }
 
     /// Saves an idea (5.2), cut to the limits of a host

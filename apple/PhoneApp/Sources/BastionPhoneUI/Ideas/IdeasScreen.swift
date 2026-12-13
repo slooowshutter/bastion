@@ -47,6 +47,7 @@ struct IdeaRow: Identifiable, Equatable, Sendable {
     var body = ""
     var summary = ""
     var transcript = ""
+    var buildIdea: PhoneIdea?
 
     func matches(_ query: String) -> Bool {
         query.isEmpty || [title, body, summary, transcript].contains {
@@ -170,6 +171,8 @@ struct IdeasValues: Equatable, Sendable {
     var folders: [PhoneXFolder] = []
     /// The posts that the host keeps, listed or not.
     var postCount = 0
+    var bookmarks: XBookmarkFacts?
+    var ideaBuildVersion: Int?
     var xLine: XSyncLine? = nil
     /// Where the list of the posts stands; nil when it is there.
     var postsNote: IdeasNote? = nil
@@ -284,6 +287,7 @@ struct IdeasActions: Sendable {
     var resendRetry: @MainActor @Sendable (String) async -> Void = { _ in }
     /// Start of Build it: `start_build` with the ask's ID (CONTRACTS-18.md 5.1).
     var startBuild: @MainActor @Sendable (_ request: BuildRequest, _ askID: String) async throws -> Void = { _, _ in }
+    var canBuildIdea: @MainActor @Sendable (IdeaBuildTarget, BuildRequest?) -> Bool = { _, _ in false }
     /// Card A1805: the posts read again with other filters (CONTRACTS-18.md 11.2).
     var filterPosts: @MainActor @Sendable (XPostFilter) async -> Void = { _ in }
     /// A mark of a post (11.3): on the row at once, then on the host.
@@ -302,12 +306,11 @@ struct IdeasScreen: View {
     @State private var page: IdeasPage
     @State private var filter: IdeasFilter
     @State private var search = ""
-    /// The Build it sheet, from a long press on a row.
-    @State private var building: BuildItSource?
+    @State private var building: IdeaBuildPresentation?
     @State private var retrying: AskRetryDraft?
     /// "Started in <project>", for a while after a Build it.
     @State private var started: BuildStartedNote?
-    /// Card A1805: the post whose row is swiped open; one at a time.
+    /// One row open at a time across both ideas and posts.
     @State private var swiped: String?
     /// The post that "New category…" asks a name for.
     @State private var naming: String?
@@ -349,6 +352,11 @@ struct IdeasScreen: View {
                         XBookmarkSearch(text: $search, filter: filter)
                             .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.top, X.filterGap)
+                        if filter == .x, let bookmarks = values.bookmarks {
+                            bookmarks.line
+                                .padding(.horizontal, PhoneTheme.Metric.side)
+                                .padding(.top, X.lineTop)
+                        }
                         if filter != .ideas, let line = values.xLine {
                             XSyncLineView(line: line)
                                 .padding(.horizontal, PhoneTheme.Metric.side + 2)
@@ -398,6 +406,7 @@ struct IdeasScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .onChange(of: page) { _, shown in
+            clearSwipe()
             if shown == .asks { Task { await actions.refreshAsks() } }
         }
         .onChange(of: values.asksRequest) { _, _ in page = .asks }
@@ -409,10 +418,12 @@ struct IdeasScreen: View {
             retrying = nil
             started = nil
         }
-        .onChange(of: filter) { _, _ in swiped = nil }
-        .onChange(of: search) { _, _ in swiped = nil }
+        .onChange(of: filter) { _, _ in clearSwipe() }
+        .onChange(of: search) { _, _ in clearSwipe() }
+        .onChange(of: values.ideaBuildVersion) { _, _ in clearSwipe() }
         .onChange(of: values.filterRequest, initial: true) { _, request in
             guard request.count > 0 else { return }
+            clearSwipe()
             page = .ideas
             filter = request.filter
             if request.filter != .x, values.postFilter.isOn {
@@ -425,10 +436,13 @@ struct IdeasScreen: View {
                 start: { [actions] request, askID in try await actions.startRetry(draft, request, askID) },
                 draft: draft.failed.note)
         }
-        .sheet(item: $building) { source in
+        .sheet(item: $building) { proposal in
             BuildItSheet(
-                source: source, choices: values.build,
+                source: proposal.source, choices: values.build,
                 start: { [values, actions, $started] request, askID in
+                    if let target = proposal.target, !actions.canBuildIdea(target, request) {
+                        throw IdeasError.refused("The idea or Mac changed. Reopen Build it.")
+                    }
                     try await actions.startBuild(request, askID)
                     let project = values.build.projects.first { $0.id == request.projectID }?.name ?? ""
                     BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
@@ -440,6 +454,11 @@ struct IdeasScreen: View {
     }
 
     private static let space = "ideas.list"
+
+    private func clearSwipe() {
+        swiped = nil
+        if building?.target != nil { building = nil }
+    }
 
     /// The line above a row starts under its text, past the badge.
     private static let badgeInset = X.avatar + X.avatarGap
@@ -504,8 +523,7 @@ struct IdeasScreen: View {
     @ViewBuilder private func row(_ item: IdeasItem, first: Bool, last: Bool) -> some View {
         switch item {
         case .idea(let row):
-            Button { actions.open(row.id) } label: { IdeaRowView(row: row, load: actions.loadPhoto) }
-                .buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: Self.badgeInset))
+            let face = Button { actions.open(row.id) } label: { IdeaRowView(row: row, load: actions.loadPhoto) }
                 .contextMenu {
                     buildButton(.idea(id: row.id, title: row.title))
                     if !row.share.isEmpty {
@@ -514,6 +532,18 @@ struct IdeasScreen: View {
                 }
                 .accessibilityLabel(Self.spoken(row))
                 .accessibilityIdentifier("idea.\(row.id)")
+            if let target = IdeaBuildTarget(row, values: values, filter: filter, query: search) {
+                IdeaBuildSwipe(target: target, first: first, last: last, inset: Self.badgeInset, open: $swiped, build: {
+                    guard page == .ideas, target.matches(filter, query: search, request: values.filterRequest),
+                        actions.canBuildIdea(target, nil) else { return }
+                    swiped = nil
+                    building = IdeaBuildPresentation(source: target.source, target: target)
+                }) {
+                    face.buttonStyle(XCardFaceStyle())
+                }
+            } else {
+                face.buttonStyle(PhoneCardRowStyle(first: first, last: last, inset: Self.badgeInset))
+            }
         case .post(let row):
             XSwipeRow(
                 row: row, first: first, last: last, inset: Self.badgeInset, categories: values.categories, open: $swiped,
@@ -543,7 +573,7 @@ struct IdeasScreen: View {
     }
 
     private func buildButton(_ source: BuildItSource) -> some View {
-        Button { building = source } label: { Label("Build it", systemImage: "hammer") }
+        Button { building = IdeaBuildPresentation(source: source) } label: { Label("Build it", systemImage: "hammer") }
     }
 
     nonisolated static let noPosts = "Posts you bookmark on X show here, newest first, with their photos and videos."
@@ -1118,7 +1148,8 @@ extension IdeasScreen {
                 source: IdeaValues.sourceName(idea.source), thumb: idea.photos.first.map(tile),
                 site: idea.photos.isEmpty ? IdeaLinkValues.of(idea.url)?.site : nil, photoCount: idea.photos.count,
                 share: IdeaShare.text(title: idea.title, body: idea.body, summary: idea.summary, url: idea.url), createdMs: idea.createdMs,
-                body: idea.body, summary: idea.summary, transcript: idea.transcript)
+                body: idea.body, summary: idea.summary, transcript: idea.transcript,
+                buildIdea: pending.contains(idea.ideaID) ? nil : idea)
             if sections.last?.title == title {
                 sections[sections.count - 1].rows.append(row)
             } else {
