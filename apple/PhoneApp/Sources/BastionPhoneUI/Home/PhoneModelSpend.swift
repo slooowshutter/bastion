@@ -1,0 +1,192 @@
+import BastionKit
+import SwiftUI
+
+struct PhoneModelSpendSource: Sendable {
+    struct ID: Equatable, Sendable {
+        let machine: PhoneToolActivity.Identity
+        let epoch: UInt32?
+    }
+
+    struct Request: Sendable {
+        let attempt: UUID
+        let id: ID
+        let period: PhoneUsagePeriod
+        let range: PhoneUsageRange
+        let zone: TimeZone
+
+        func matches(_ host: PhoneUsageSource, recordID: String?, period: PhoneUsagePeriod) -> Bool {
+            guard id.machine.recordID == recordID, self.period == period, host.models?.id == id,
+                  host.connectionID == id.machine.connection, host.now.timeIntervalSince1970 > 0,
+                  host.now < .distantFuture else { return false }
+            let current = PhoneUsageRange(period, now: host.now, timeZone: zone)
+            return current.tokensFromMs == range.tokensFromMs && current.toMs >= range.toMs
+        }
+    }
+
+    let id: ID
+    let current: @MainActor @Sendable () -> Bool
+    let query: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
+
+    @MainActor static func live(_ model: PhoneModel, recordID: String) -> Self? {
+        let identity: @MainActor () -> ID? = {
+            let matches = model.hosts.filter { $0.id == recordID }
+            guard !recordID.isEmpty, matches.count == 1, let host = matches.first, host.state == .ready,
+                  host.row == nil, !host.catchingUp, let paired = host.record.firstHostID, !paired.isEmpty,
+                  let connection = model.connection(ofRecord: recordID) else { return nil }
+            return ID(machine: .init(recordID: recordID, hostID: paired, connection: ObjectIdentifier(connection),
+                                     generation: model.modelListsConnection[recordID, default: 0]), epoch: host.host.epoch)
+        }
+        guard let id = identity(), let connection = model.connection(ofRecord: recordID) else { return nil }
+        return Self(id: id, current: { identity() == id }) { range in
+            try await connection.usageQuery(fromMs: range.tokensFromMs, toMs: range.toMs,
+                                            groupBy: [.model], utcOffsetMinutes: range.offsetMinutes)
+        }
+    }
+
+    @MainActor func read(_ request: Request) async -> Result<ModelSpend, PhoneCreateError>? {
+        guard !Task.isCancelled, request.id == id, current() else { return nil }
+        do {
+            let report = try await query(request.range)
+            guard !Task.isCancelled, current() else { return nil }
+            return .success(ModelSpend(report))
+        } catch {
+            guard !Task.isCancelled, current() else { return nil }
+            return .failure(PhoneCreateError.of(error))
+        }
+    }
+}
+
+private typealias C = PhoneTheme.Color
+private typealias H = PhoneTheme.Home
+private typealias M = PhoneTheme.Metric
+
+struct PhoneModelSpend: View {
+    let source: PhoneModelSpendSource
+    let request: PhoneModelSpendSource.Request
+    @Binding var expanded: Bool
+    @State private var response: Result<ModelSpend, PhoneCreateError>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: H.gap) {
+            Button {
+                response = nil
+                expanded.toggle()
+            } label: {
+                HStack {
+                    Text("Spend by model").phoneFont(H.rowSize, .medium)
+                    Spacer(minLength: 0)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                }
+                .frame(minHeight: M.tap)
+                .contentShape(Rectangle())
+            }
+            .foregroundStyle(C.accent)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("usage.models")
+            if expanded {
+                switch response {
+                case .success(let report):
+                    PhoneModelSpendRows(report: report, period: request.period)
+                case .failure(let error):
+                    Text(verbatim: "Couldn’t load model costs. " + error.message)
+                        .phoneFont(H.detailSize).foregroundStyle(C.del)
+                        .accessibilityIdentifier("usage.models.error")
+                case nil:
+                    ProgressView("Reading reported costs…")
+                }
+            }
+        }
+        .padding(.horizontal, M.cardInside)
+        .padding(.bottom, expanded ? M.cardInside : 0)
+        .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
+        .task(id: expanded) {
+            guard expanded else { return }
+            let next = await source.read(request)
+            if !Task.isCancelled { response = next }
+        }
+    }
+}
+
+struct PhoneModelSpendRows: View {
+    let report: ModelSpend
+    let period: PhoneUsagePeriod
+    @State private var selectedID: String?
+
+    var body: some View {
+        let selected = report.parts.first { $0.id == selectedID }
+        VStack(alignment: .leading, spacing: H.gap) {
+            if let amount = selected?.amount ?? report.total {
+                Text(verbatim: WorkspaceSpend.dollars(amount) + " reported")
+                    .phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text).monospacedDigit()
+                    .accessibilityIdentifier("usage.models.amount")
+                Text(verbatim: [period.rawValue, selected?.title ?? "All models", percent(selected)]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                    .accessibilityIdentifier("usage.models.selection")
+                if !report.cut {
+                    Canvas { context, size in
+                        var left: CGFloat = 0
+                        for (index, part) in report.parts.enumerated() {
+                            guard let share = part.share else { continue }
+                            let width = size.width * share
+                            let area = CGRect(x: left, y: 0, width: width, height: size.height)
+                            context.fill(Path(area), with: .color(tone(index)))
+                            left += width
+                        }
+                    }
+                    .frame(height: PhoneTheme.Workspaces.rowDot)
+                    .clipShape(Capsule())
+                    .accessibilityHidden(true)
+                }
+                ForEach(Array(report.parts.enumerated()), id: \.element.id) { index, part in
+                    model(part, index: index)
+                }
+            } else {
+                Text("No model costs reported for this period.")
+                    .accessibilityIdentifier("usage.models.empty")
+            }
+            if report.cut {
+                Text("Only part of this report is available. Model shares are unavailable.")
+            } else if report.partial && report.total != nil {
+                Text("Some costs are missing. Shares use reported prices only.")
+            } else if report.total != nil {
+                Text("Includes only prices reported by agents.")
+            }
+        }
+        .phoneFont(H.detailSize)
+        .foregroundStyle(C.soft)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("usage.models.report")
+    }
+
+    private func tone(_ index: Int) -> Color {
+        C.accent.opacity(1 - 0.7 * Double(index) / Double(report.parts.count))
+    }
+
+    private func percent(_ part: ModelSpend.Part?) -> String {
+        part?.share?.formatted(.percent.precision(.fractionLength(0...1))) ?? ""
+    }
+
+    private func model(_ part: ModelSpend.Part, index: Int) -> some View {
+        let selected = part.id == selectedID
+        let amount = [WorkspaceSpend.dollars(part.amount), percent(part)].filter { !$0.isEmpty }.joined(separator: " · ")
+        return Button {
+            selectedID = selected ? nil : part.id
+        } label: {
+            HStack(spacing: H.gap) {
+                Circle().fill(tone(index)).frame(width: PhoneTheme.Workspaces.rowDot, height: PhoneTheme.Workspaces.rowDot)
+                Text(verbatim: part.title).foregroundStyle(C.text).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Text(verbatim: amount).monospacedDigit().multilineTextAlignment(.trailing).layoutPriority(1)
+                if selected { Image(systemName: "checkmark").foregroundStyle(C.accent) }
+            }
+            .frame(minHeight: M.tap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: "\(part.title), \(amount) reported"))
+        .accessibilityHint(selected ? "Returns to all models" : "Shows this model’s reported spend")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("usage.models.row.\(index)")
+    }
+}

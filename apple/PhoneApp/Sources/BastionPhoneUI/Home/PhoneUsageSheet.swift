@@ -15,6 +15,7 @@ struct PhoneUsageSheet: View {
     @State private var choice = PhoneAccountWindow.five
     @State private var refresh: UUID?
     @State private var loader = PhoneUsageLoader()
+    @State private var modelsExpanded = false
 
     private var selected: PhoneMachineRow? {
         if let selectedID { return machines.first { $0.id == selectedID } }
@@ -85,6 +86,7 @@ struct PhoneUsageSheet: View {
             if selectedID == nil { selectedID = machine?.id }
         }
         .task(id: request) { await loader.load(request, source: host) }
+        .onChange(of: host?.models?.id) { _, _ in modelsExpanded = false }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.usage")
     }
@@ -138,7 +140,6 @@ struct PhoneUsageSheet: View {
                 .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
         }
 
-        title("Tokens by workspace")
         HStack(spacing: 0) {
             ForEach(PhoneUsagePeriod.allCases, id: \.self) { choice in
                 let active = period == choice
@@ -160,6 +161,12 @@ struct PhoneUsageSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Period")
         .accessibilityIdentifier("usage.period")
+        if let request = report.models, let source = host.models,
+           request.matches(host, recordID: selected?.id, period: period) {
+            PhoneModelSpend(source: source, request: request, expanded: $modelsExpanded)
+                .id(request.attempt)
+        }
+        title("Tokens by workspace")
         if let error = report.tokensError { message("Couldn’t load all tokens. " + error) }
         if report.tokensCut { message("The report is incomplete. Some workspaces may be missing.") }
         if report.workspaces.isEmpty && report.tokensError == nil && !report.tokensCut {

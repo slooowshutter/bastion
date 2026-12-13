@@ -136,6 +136,8 @@ private struct DashboardUsageBody: View {
             HStack { breakdownTitle; Spacer(); periods }
             VStack(alignment: .leading) { breakdownTitle; periods }
         }
+        DashboardModelSpend(usage: usage, look: look)
+            .id(usage.data.hostID)
         let layout = columns > 1 ? AnyLayout(HStackLayout(alignment: .top, spacing: DashboardMetrics.gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: DashboardMetrics.gap))
         layout {

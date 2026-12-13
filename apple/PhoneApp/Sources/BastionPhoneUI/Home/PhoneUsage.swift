@@ -46,6 +46,7 @@ struct PhoneUsageSource: Sendable {
     let limits: @Sendable (PhoneUsageRange) async throws -> BNLimitSamples
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
     var tools: PhoneToolActivity.Source?
+    var models: PhoneModelSpendSource?
 
     @MainActor
     static func live(recordID: String, model: PhoneModel, home: Bool = false) -> Self? {
@@ -66,7 +67,9 @@ struct PhoneUsageSource: Sendable {
                 try await connection.usageQuery(
                     fromMs: range.tokensFromMs, toMs: range.toMs, groupBy: [.workspace], utcOffsetMinutes: range.offsetMinutes)
             })
-        if home, let paired = host.record.firstHostID, !paired.isEmpty {
+        if !home {
+            source.models = PhoneModelSpendSource.live(model, recordID: recordID)
+        } else if let paired = host.record.firstHostID, !paired.isEmpty {
             let identity = PhoneToolActivity.Identity(
                 recordID: recordID, hostID: paired, connection: ObjectIdentifier(connection),
                 generation: model.modelListsConnection[recordID, default: 0])
@@ -115,6 +118,7 @@ struct PhoneUsageReport: Sendable {
     var tokensCut = false
     var limitsError: String?
     var tokensError: String?
+    var models: PhoneModelSpendSource.Request?
 
     mutating func read(_ history: BNLimitSamples, now: Date) {
         limitsCut = history.cut
@@ -193,6 +197,12 @@ final class PhoneUsageLoader {
         guard next.period != nil else {
             report = result
             return
+        }
+        // Keep the exact interval of the workspace report. Expanding the
+        // model list later must not move its upper bound to the time of the tap.
+        if let models = source.models, let period = next.period, models.id.machine.recordID == next.recordID,
+           models.id.machine.connection == source.connectionID, range.tokensFromMs < range.toMs {
+            result.models = .init(attempt: attempt, id: models.id, period: period, range: range, zone: timeZone)
         }
         do {
             result.read(try await source.tokens(range), workspaces: source.workspaces)

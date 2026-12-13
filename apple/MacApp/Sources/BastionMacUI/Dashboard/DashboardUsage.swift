@@ -375,6 +375,32 @@ final class DashboardUsage: ObservableObject {
                             interval: interval, timeZone: data.timeZone, revision: reportAsks)
     }
 
+    enum ModelReport: Equatable {
+        case reported(ModelSpend)
+        case failed(String)
+    }
+
+    /// The extra grouping is read only while the owner has the model list open.
+    func modelSpend(_ request: SpendRequest) async -> ModelReport? {
+        guard request == spendRequest, let connection, !Task.isCancelled else { return nil }
+        let disconnected = ModelReport.failed("Reconnect to this Mac and refresh usage.")
+        guard let generation = await connection.chatActionGeneration else { return disconnected }
+        guard request == spendRequest, !Task.isCancelled else { return nil }
+        let range = request.interval
+        let end = Date(timeIntervalSince1970: Double(range.upperBound) / 1000)
+        let offset = request.timeZone.secondsFromGMT(for: end) / 60
+        do {
+            let report = try await connection.usageQuery(fromMs: range.lowerBound, toMs: range.upperBound,
+                                                         groupBy: [.model], utcOffsetMinutes: offset)
+            guard await connection.chatActionGeneration == generation else { return disconnected }
+            guard request == spendRequest, !Task.isCancelled else { return nil }
+            return .reported(ModelSpend(report))
+        } catch {
+            guard request == spendRequest, !Task.isCancelled else { return nil }
+            return .failed("Couldn’t load model prices. \(AppModel.text(of: error))")
+        }
+    }
+
     enum Comparison: Equatable {
         case change(Double)
         case failed(String)
