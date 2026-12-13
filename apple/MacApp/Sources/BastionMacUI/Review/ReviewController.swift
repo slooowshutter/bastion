@@ -1014,6 +1014,15 @@ public final class ReviewController {
             self.goBack()
         }
         session.view.backEnabled = canGoBack
+        session.view.bindImports(files: { [weak self, weak session] in
+            guard let self, let session, self.shownEditor === session, self.key == key,
+                  self.movedReason(key) == nil, !session.model.isSaving, session.model.conflict == nil,
+                  session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true else { return nil }
+            return self.chatFiles(for: key)
+        }, open: { [weak self, weak session] file in
+            guard let self, let session, self.shownEditor === session, file.workspace == key else { return }
+            self.openChatFile(file)
+        })
         session.view.identifier = NSUserInterfaceItemIdentifier(ReviewID.editor)
         session.view.onAction = { [weak self, weak session] action in
             guard let self, let session else { return }

@@ -146,6 +146,8 @@ public final class CodeView: NSView {
     private let findNext = CodeBarView.makeIconButton("chevron.down", id: CodeViewID.findNext)
     private let findClose = CodeBarView.makeIconButton("xmark", id: CodeViewID.findClose)
 
+    var importFiles: (@MainActor () -> ChatFileListing?)?
+    var onImport: (@MainActor (ChatFileReference) -> Void)?
     var definitionPath: String? {
         didSet { cancelPreview() }
     }
@@ -1201,14 +1203,30 @@ extension CodeView {
         super.viewDidHide()
     }
 
-    /// The name at `point` of the text view and the line of its
-    /// definition in this file (`definitions`), when it is declared on
-    /// another line than this one; else `nil`.
-    fileprivate func link(at point: NSPoint) -> (range: NSRange, line: Int)? {
-        guard let range = nameRange(at: point) else { return nil }
-        let name = (text as NSString).substring(with: range)
-        guard let line = definitions()[name], line != self.line(at: range.location) else { return nil }
-        return (range, line)
+    fileprivate enum Target {
+        case local(Int)
+        case imported(ChatFileReference)
+    }
+
+    fileprivate func link(at point: NSPoint) -> (range: NSRange, target: Target)? {
+        guard let offset = character(at: point) else { return nil }
+        let ns = text as NSString
+        if language == .typescript, let spans, let span = Self.span(covering: offset, in: spans) {
+            if span.color == .comment { return nil }
+            if span.color == .string {
+                let range = NSRange(location: span.start, length: span.length)
+                let line = characterRange(ofLine: line(at: offset))
+                guard NSMaxRange(range) <= ns.length, NSLocationInRange(range.location, line),
+                      NSMaxRange(range) <= NSMaxRange(line), let path = definitionPath,
+                      let files = importFiles?() else { return nil }
+                let prefix = ns.substring(with: NSRange(location: line.location, length: range.location - line.location))
+                guard let module = CodeImportLink.specifier(before: prefix, literal: ns.substring(with: range)),
+                      let file = CodeImportLink.target(module, from: path, files: files) else { return nil }
+                return (range, .imported(file))
+            }
+        }
+        guard let line = definitionLine(ofNameAt: offset) else { return nil }
+        return (Self.name(around: offset, in: ns), .local(line))
     }
 
     /// The line of the definition of the name that holds the character at
@@ -1224,6 +1242,15 @@ extension CodeView {
 
     /// The characters of a name around the glyph at `point`, or `nil` when the point is on no name.
     private func nameRange(at point: NSPoint) -> NSRange? {
+        guard let offset = character(at: point) else { return nil }
+        if language == .typescript, let spans, let span = Self.span(covering: offset, in: spans),
+           span.color == .string || span.color == .comment { return nil }
+        let ns = text as NSString
+        guard Self.isNameUnit(ns.character(at: offset)) else { return nil }
+        return Self.name(around: offset, in: ns)
+    }
+
+    private func character(at point: NSPoint) -> Int? {
         let view: NSTextView = textView
         guard let manager = view.layoutManager, let container = view.textContainer else { return nil }
         let inner = NSPoint(x: point.x - view.textContainerOrigin.x, y: point.y - view.textContainerOrigin.y)
@@ -1233,9 +1260,7 @@ extension CodeView {
         let box = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
         guard box.insetBy(dx: -1, dy: 0).contains(inner) else { return nil }
         let offset = manager.characterIndexForGlyph(at: glyph)
-        let ns = text as NSString
-        guard offset < ns.length, Self.isNameUnit(ns.character(at: offset)) else { return nil }
-        return Self.name(around: offset, in: ns)
+        return offset < textLength ? offset : nil
     }
 
     private static func isNameUnit(_ unit: unichar) -> Bool {
@@ -1380,7 +1405,7 @@ private final class CodeTextView: NSTextView {
     // MARK: Card A936: ⌘ and a name
 
     /// The name that ⌘ arms under the pointer, underlined, with its line.
-    private var armed: (range: NSRange, line: Int)?
+    private var armed: NSRange?
     /// The area that tells the pointer's moves (the text view keeps its own).
     private var pointerArea: NSTrackingArea?
 
@@ -1416,7 +1441,10 @@ private final class CodeTextView: NSTextView {
         code?.cancelPreview()
         if Self.onlyCommand(event.modifierFlags), let code, let link = code.link(at: convert(event.locationInWindow, from: nil)) {
             disarm()
-            code.show(line: link.line, flash: true)
+            switch link.target {
+            case .local(let line): code.show(line: line, flash: true)
+            case .imported(let file): code.onImport?(file)
+            }
             return
         }
         super.mouseDown(with: event)
@@ -1430,13 +1458,13 @@ private final class CodeTextView: NSTextView {
     /// underlined in `text`, and the pointer is a hand; else nothing is.
     private func arm(at point: NSPoint, flags: NSEvent.ModifierFlags) {
         let link = Self.onlyCommand(flags) ? code?.link(at: point) : nil
-        guard link?.range != armed?.range else {
+        guard link?.range != armed else {
             if link != nil { NSCursor.pointingHand.set() }
             return
         }
         disarm()
         guard let link, let manager = layoutManager else { return }
-        armed = link
+        armed = link.range
         manager.addTemporaryAttributes(
             [.underlineStyle: CodeLook.linkUnderline.rawValue, .foregroundColor: Theme.Color.text], forCharacterRange: link.range)
         NSCursor.pointingHand.set()
@@ -1445,8 +1473,9 @@ private final class CodeTextView: NSTextView {
     private func disarm() {
         guard let armed, let manager = layoutManager else { return }
         self.armed = nil
-        manager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: armed.range)
-        manager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: armed.range)
+        guard NSMaxRange(armed) <= (textStorage?.length ?? 0) else { return }
+        manager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: armed)
+        manager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: armed)
         NSCursor.iBeam.set()
     }
 }

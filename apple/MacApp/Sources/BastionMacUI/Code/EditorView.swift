@@ -219,6 +219,12 @@ public final class EditorView: NSView {
 
     public var onAction: (@MainActor (EditorAction) -> Void)?
 
+    func bindImports(files: @escaping @MainActor () -> ChatFileListing?,
+                     open: @escaping @MainActor (ChatFileReference) -> Void) {
+        codeView.importFiles = files
+        codeView.onImport = open
+    }
+
     /// Card A936. The store of the Editor page of Settings that this editor follows.
     let settings: EditorSettings
 
