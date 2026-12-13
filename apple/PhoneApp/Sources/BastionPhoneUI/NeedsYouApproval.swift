@@ -97,6 +97,7 @@ struct NeedsYouCommandCard: View {
     let ask: NeedsYouAsk
     let target: NeedsYouCommandTarget
     let report: @MainActor (String) -> Void
+    var review: NeedsYouSteps.Review?
 
     @Environment(\.dynamicTypeSize) private var size
     @State private var displayed: NeedsYouApproval?
@@ -125,6 +126,13 @@ struct NeedsYouCommandCard: View {
                     action(.allow, card: card)
                 }
                 .padding(.bottom, N.cardVertical)
+                if let review, let run = NeedsYouSteps.current(in: source.model, approval: (ask, card)) {
+                    NeedsYouStepsView(run: run) {
+                        guard sending == nil, displayed == card else { return }
+                        run.open(in: source.model, approval: (ask, card), review: review)
+                    }
+                    .disabled(sending != nil)
+                }
             }
         }
         .task(id: target) {

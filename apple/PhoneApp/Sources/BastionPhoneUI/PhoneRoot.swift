@@ -983,7 +983,15 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
                         values: needs, actions: needsActions,
-                        approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen ? notifier : nil)
+                        approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen ? notifier : nil,
+                        review: { ref, workspaceID in
+                            let route = PhoneLiveRoute.chat(recordID: ref.recordID, workspaceID: workspaceID)
+                            guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen, showing == nil,
+                                  path.first == route, model.chatRecordID == ref.recordID, model.chat?.chatID == ref.chatID else { return }
+                            // Reveal the original chat and composer without asking for another watch.
+                            if path.count > 1 { path = [route] }
+                            tab = .workspaces
+                        })
                         .phoneHidesNavigationBar()
                         .navigationDestination(for: PhoneLiveRoute.self) { route in
                             destination(route, in: $needsPath)

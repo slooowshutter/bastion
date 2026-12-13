@@ -540,12 +540,13 @@ struct NeedsYouChatActions: View {
     let source: LocalNotifier?
     let open: @MainActor () -> Void
     let report: @MainActor (String) -> Void
+    var review: NeedsYouSteps.Review?
 
     var body: some View {
         if let chat = ask.stoppedAtLimit {
             NeedsYouLimitCard(ask: ask, chat: chat, model: source?.model, open: open, report: report)
         } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model) {
-            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report)
+            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review)
                 .id(target)
         }
     }
@@ -555,6 +556,7 @@ struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
     var approvalSource: LocalNotifier?
+    var review: NeedsYouSteps.Review?
 
     @Environment(\.scenePhase) private var phase
     @State private var response: String?
@@ -568,13 +570,26 @@ struct NeedsYouScreen: View {
 
     var body: some View {
         let matches = filter.apply(to: values)
+        let source = phase == .active && noting == nil ? approvalSource : nil
+        let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
             NeedsYouHead(values: values)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             NeedsYouResponse(response: $response)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if values.isEmpty {
+                    if let stopped, stopped.matches(filter), let source, let review {
+                        VStack(alignment: .leading, spacing: N.buttonGap) {
+                            Text(verbatim: stopped.context)
+                                .phoneFont(N.stepSize, .medium)
+                                .foregroundStyle(C.text)
+                            NeedsYouStepsView(run: stopped) {
+                                guard phase == .active, noting == nil, stopped.matches(filter) else { return }
+                                stopped.open(in: source.model, review: review)
+                            }
+                        }
+                        .padding(PhoneTheme.Metric.side)
+                    } else if values.isEmpty {
                         NothingWaits()
                     } else if matches.visible.isEmpty {
                         Text("No items match these filters.")
@@ -650,7 +665,7 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
                     NeedsYouChatActions(
                         ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
-                        open: { actions.openChat(ask) }, report: { response = $0 })
+                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review)
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }

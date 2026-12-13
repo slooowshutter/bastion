@@ -1435,6 +1435,14 @@ enum FixtureContent {
         log.add(completed(owner), item: owner.itemID)
         log.add(state(.running))
         log.tsMs += 4_000
+        if ProcessInfo.processInfo.arguments.contains("--fixture-before-request") {
+            var read = item("fixture-read", .toolCall)
+            read.name = "Read"
+            read.toolKind = .read
+            read.status = .completed
+            read.output = "First fixture line\nSecond fixture line"
+            log.add(completed(read), item: read.itemID)
+        }
         var plan = item("text-2", .assistantText)
         plan.model = FixtureHost.itemModel
         plan.text = markdown(ask)
