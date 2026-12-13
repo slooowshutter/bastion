@@ -918,7 +918,9 @@ struct PhoneLiveRoot: View {
                 }
                 .phoneTab(shown: tab == .chief)
                 NavigationStack(path: $needsPath) {
-                    NeedsYouScreen(values: needs, actions: needsActions)
+                    NeedsYouScreen(
+                        values: needs, actions: needsActions,
+                        approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen ? notifier : nil)
                         .phoneHidesNavigationBar()
                         .navigationDestination(for: PhoneLiveRoute.self) { route in
                             destination(route, in: $needsPath)

@@ -1,0 +1,159 @@
+import BastionKit
+import SwiftUI
+
+/// A host update, new pairing or reconnect invalidates buttons already on screen.
+struct NeedsYouCommandTarget: Hashable {
+    let chat: PhoneChatRef
+    let workspaceID: String
+    let workspace: String
+    let branch: String
+    let projectID: String
+    let createdMs: UInt64
+    let lastSeq: UInt64
+    let pending: UInt32
+    let hostID: String
+    let connection: ObjectIdentifier
+
+    @MainActor static func current(_ ask: NeedsYouAsk, model: PhoneModel) -> Self? {
+        guard let host = model.hosts.first(where: { $0.id == ask.recordID }),
+            let connection = model.connection(ofRecord: ask.recordID)
+        else { return nil }
+        return Self(ask, on: host, connection: ObjectIdentifier(connection))
+    }
+
+    @MainActor init?(_ ask: NeedsYouAsk, on host: PhoneHost, connection: ObjectIdentifier) {
+        guard host.id == ask.recordID, !ask.recordID.isEmpty, !ask.chatID.isEmpty, !ask.workspaceID.isEmpty,
+            host.state == .ready, !host.catchingUp, let paired = host.record.firstHostID, !paired.isEmpty,
+            let space = host.work.workspaces.first(where: { $0.workspaceID == ask.workspaceID }),
+            space.state == .ready, space.label == ask.workspace, !host.work.isChiefWorkspace(ask.workspaceID),
+            let row = host.work.chats.first(where: { $0.chatID == ask.chatID }),
+            row.workspaceID == ask.workspaceID, row.pendingApprovals > 0
+        else { return nil }
+        self.connection = connection
+        hostID = paired
+        workspaceID = space.workspaceID
+        workspace = space.label
+        branch = space.branch
+        projectID = space.projectID
+        chat = PhoneChatRef(recordID: ask.recordID, chatID: ask.chatID)
+        createdMs = row.createdMs
+        lastSeq = row.lastSeq
+        pending = row.pendingApprovals
+    }
+}
+
+struct NeedsYouApproval: Equatable {
+    let target: NeedsYouCommandTarget
+    let request: BNApprovalRequested
+    let command: String
+
+    @MainActor init?(_ request: BNApprovalRequested, for target: NeedsYouCommandTarget) {
+        guard !request.requestID.isEmpty, request.server.isEmpty, PhoneNotificationText.category(of: request) == .approval else { return nil }
+        let text = PhoneNotificationText.requestText(request).text
+        guard !text.allSatisfy(\.isWhitespace) else { return nil }
+        self.target = target
+        self.request = request
+        command = text
+    }
+
+    /// Borrow the notifier's short watch so the visible chat and its read position never move.
+    @MainActor static func read(_ ask: NeedsYouAsk, target: NeedsYouCommandTarget, from source: LocalNotifier) async -> Self? {
+        guard !Task.isCancelled, NeedsYouCommandTarget.current(ask, model: source.model) == target,
+            let first = await source.watch.approvals(of: target.chat, wait: source.approvalWait)?.first,
+            !Task.isCancelled, NeedsYouCommandTarget.current(ask, model: source.model) == target
+        else { return nil }
+        return Self(first, for: target)
+    }
+}
+
+private typealias C = PhoneTheme.Color
+private typealias N = PhoneTheme.NeedsYou
+
+struct NeedsYouCommandCard: View {
+    let source: LocalNotifier
+    let ask: NeedsYouAsk
+    let target: NeedsYouCommandTarget
+    let report: @MainActor (String) -> Void
+
+    @State private var displayed: NeedsYouApproval?
+    @State private var sending: PhoneNotificationAction?
+    @State private var submission: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: N.buttonGap) {
+            if let card = displayed, card.target == target {
+                if !card.request.description_p.isEmpty {
+                    Text(verbatim: card.request.description_p)
+                        .phoneFont(N.stepSize).foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(verbatim: "$ " + card.command)
+                    .phoneFont(N.stepSize, mono: true)
+                    .foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(N.buttonGap)
+                    .background(C.sunk, in: RoundedRectangle(cornerRadius: PhoneTheme.Approval.boxRadius))
+                    .accessibilityIdentifier("needsYou.command")
+                HStack(spacing: N.buttonGap) {
+                    action(.deny, card: card)
+                    action(.allow, card: card)
+                }
+                .padding(.bottom, N.cardVertical)
+            }
+        }
+        .task(id: target) {
+            let card = await NeedsYouApproval.read(ask, target: target, from: source)
+            if !Task.isCancelled { displayed = card }
+        }
+        .onDisappear {
+            submission?.cancel()
+            submission = nil
+            sending = nil
+            displayed = nil
+        }
+    }
+
+    private func action(_ action: PhoneNotificationAction, card: NeedsYouApproval) -> some View {
+        AnswerButton(
+            title: action == .allow ? "Allow once" : "Deny", filled: action == .allow,
+            sending: sending == action, off: sending != nil
+        ) {
+            guard sending == nil, displayed == card else { return }
+            sending = action
+            submission = Task { await submit(action, card: card) }
+        }
+        .accessibilityIdentifier(action == .allow ? "needsYou.allow" : "needsYou.deny")
+    }
+
+
+    private func submit(_ action: PhoneNotificationAction, card: NeedsYouApproval) async {
+        defer {
+            if !Task.isCancelled {
+                sending = nil
+                submission = nil
+            }
+        }
+        let fresh = await NeedsYouApproval.read(ask, target: target, from: source)
+        guard !Task.isCancelled else { return }
+        guard fresh == card, displayed == card,
+            let answer = PhoneNotificationText.answer(for: action, of: card.request)
+        else {
+            displayed = nil
+            report("Open \(ask.workspace) to check the latest request.")
+            return
+        }
+        let result = await source.model.answer(
+            answer, chatID: target.chat.chatID, requestID: card.request.requestID, onRecord: target.chat.recordID)
+        // The host can remove the row before the reply arrives. The message belongs to the page.
+        switch result {
+        case .done:
+            if !Task.isCancelled { displayed = nil }
+            report(action == .allow ? "Allowed once in \(ask.workspace)." : "Denied in \(ask.workspace).")
+        case .onItsWay:
+            report("An answer is already on its way to \(ask.machine.name).")
+        case .noConnection, .failed:
+            report("Couldn’t confirm the answer in \(ask.workspace). Check the chat.")
+        }
+    }
+}

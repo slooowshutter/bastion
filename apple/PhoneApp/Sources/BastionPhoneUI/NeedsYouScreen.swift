@@ -506,6 +506,10 @@ private enum NeedsYouNoting: Identifiable {
 struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
+    var approvalSource: LocalNotifier?
+
+    @Environment(\.scenePhase) private var phase
+    @State private var response: String?
 
     @State private var moved = false
     @State private var noting: NeedsYouNoting?
@@ -519,6 +523,21 @@ struct NeedsYouScreen: View {
         VStack(spacing: 0) {
             NeedsYouHead(values: values)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
+            if let response {
+                Button { self.response = nil } label: {
+                    HStack(spacing: N.buttonGap) {
+                        Text(verbatim: response).phoneFont(N.stepSize).foregroundStyle(C.text)
+                        Spacer(minLength: 0)
+                        Image(systemName: "xmark").foregroundStyle(C.soft)
+                    }
+                    .padding(.horizontal, PhoneTheme.Metric.side)
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .background(C.surface)
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityHint("Dismiss")
+                .accessibilityIdentifier("needsYou.response")
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if values.isEmpty {
@@ -585,11 +604,23 @@ struct NeedsYouScreen: View {
         if heads[0] {
             WorkspaceGroupHead(title: "Stops an agent", count: values.asks.count, first: !chief)
             ForEach(Array(values.asks.enumerated()), id: \.element.id) { place, ask in
-                Button { actions.openChat(ask) } label: { NeedsYouAskRow(ask: ask, manyMachines: values.manyMachines) }
-                    .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap))
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { actions.openChat(ask) } label: {
+                        NeedsYouAskRow(ask: ask, manyMachines: values.manyMachines)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
                     .accessibilityLabel(NeedsYouAskRow.spoken(ask, manyMachines: values.manyMachines))
                     .accessibilityHint("Opens the chat")
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
+                    if phase == .active, noting == nil, let source = approvalSource,
+                        let target = NeedsYouCommandTarget.current(ask, model: source.model) {
+                        NeedsYouCommandCard(source: source, ask: ask, target: target) { response = $0 }
+                            .id(target)
+                    }
+                }
+                .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }
         }
         if heads[1] {
