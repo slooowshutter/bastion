@@ -556,6 +556,37 @@ final class AgentsLink: ObservableObject {
         return state
     }
 
+    /// Only read the transcript of this exact chat. A fixture is keyed by chat ID alone, so a
+    /// moved chat on two machines cannot be disambiguated there.
+    func toolSource(_ agent: DashboardAgent) -> AgentsToolSource? {
+        guard let chat, let state = held(agent, in: chat), !agent.id.isEmpty, !agent.workspaceID.isEmpty,
+              chat.isReady(agent.hostID), !chat.isBehind(ofChat: agent.id, onHost: agent.hostID),
+              chat.movedReason(of: Self.shown(agent)) == nil else { return nil }
+        let hosts = chat.hosts()
+        let records = hosts.filter { $0.chip.id == agent.hostID }.flatMap { $0.work.chats }.filter { $0.chatID == agent.id }
+        guard records.count == 1, let record = records.first, record.workspaceID == agent.workspaceID,
+              record.parentChatID == (agent.parentID ?? ""), record.chatID == state.chat.chatID,
+              record.workspaceID == state.chat.workspaceID, record.parentChatID == state.chat.parentChatID,
+              record.agent == state.chat.agent, record.createdMs == state.chat.createdMs,
+              record.nativeSessionID == state.chat.nativeSessionID else { return nil }
+        let link = chat.connection(agent.hostID)
+        if chat.sampleState(agent.id) != nil {
+            guard hosts.count(where: { $0.work.chats.contains { $0.chatID == agent.id } }) == 1 else { return nil }
+        } else if link == nil {
+            return nil
+        }
+        return AgentsToolSource(id: .init(owner: ObjectIdentifier(chat), link: link.map(ObjectIdentifier.init),
+                                         host: agent.hostID, workspace: agent.workspaceID, project: agent.project?.id,
+                                         filter: projectID, chat: record.chatID, parent: record.parentChatID, agent: record.agent,
+                                         session: record.nativeSessionID, created: record.createdMs), state: state)
+    }
+
+    func showsTools(_ id: AgentsToolSource.ID, in model: DashboardModel) -> Bool {
+        guard model.page == .agents, projectID == id.filter, let agent = front(in: visible(in: model.state))
+        else { return false }
+        return toolSource(agent)?.id == id
+    }
+
     /// What says that the block of a chat is still the one kept: its last event, its entries, its requests, and
     /// what the block is read with.
     // ponytail: a sample of the fixture (no events) that changes a call in place keeps the old block; the stream's

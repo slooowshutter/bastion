@@ -612,10 +612,12 @@ struct AgentsTools: View {
                 EmptyView()
             } else if !detail.known {
                 Text("The tools it used show here while its chat shows in a group beside this tab.").font(look.ui(12.5)).foregroundStyle(look.muted)
-            } else if detail.tools.isEmpty {
-                Text("No tool call yet.").font(look.ui(12.5)).foregroundStyle(look.muted)
+            } else if let source = link.toolSource(front) {
+                AgentsGraph(model: model, agent: front, tools: detail.tools, source: source,
+                            current: { link.showsTools(source.id, in: model) })
+                    .id(source.id)
             } else {
-                AgentsGraph(model: model, agent: front, tools: detail.tools)
+                Text("No verified tool history is loaded.").font(look.ui(12.5)).foregroundStyle(look.muted)
             }
         }
         .accessibilityElement(children: .contain)
@@ -655,14 +657,32 @@ private struct AgentsGraph: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let tools: [AgentsTool]
+    let source: AgentsToolSource
+    let current: () -> Bool
+    @State private var opened: AgentsToolKind?
+    @State private var returning: AgentsToolKind?
+    @FocusState private var focused: AgentsToolKind?
 
     var body: some View {
+        if let opened {
+            AgentsToolCalls(model: model, kind: opened, calls: source.calls(of: opened, model: model)) {
+                returning = opened
+                self.opened = nil
+            }
+        } else if tools.isEmpty {
+            Text("No tool calls in the loaded history.").font(model.look.ui(12.5)).foregroundStyle(model.look.muted)
+        } else {
+            graph
+        }
+    }
+
+    private var graph: some View {
         let look = model.look
         let left = Array(tools.prefix((tools.count + 1) / 2))
         let right = Array(tools.dropFirst((tools.count + 1) / 2))
         let rows = max(left.count, right.count, 1)
         let height = CGFloat(rows) * DashboardAgentsMetrics.toolTile + CGFloat(rows - 1) * DashboardAgentsMetrics.toolGap
-        GeometryReader { room in
+        return GeometryReader { room in
             let width = room.size.width
             // Below about 400 wide the agent's card keeps `centerLeast`, and the tools' tiles give way.
             let center = max(DashboardAgentsMetrics.centerLeast, min(DashboardAgentsMetrics.toolCenter, width - 2 * DashboardAgentsMetrics.toolWidth - 2 * 24))
@@ -683,24 +703,44 @@ private struct AgentsGraph: View {
 
     private func column(_ tools: [AgentsTool], height: CGFloat, look: DashboardLook) -> some View {
         VStack(spacing: DashboardAgentsMetrics.toolGap) {
-            ForEach(tools) { tool in
-                HStack(spacing: 8) {
-                    Image(systemName: tool.kind.symbol).font(.system(size: 11)).foregroundStyle(look.muted).frame(width: 16)
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 4) {
-                            Text(tool.kind.name).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.strong).lineLimit(1)
-                            Spacer(minLength: 2)
-                            Text("\(tool.calls)×").font(look.ui(11.5)).monospacedDigit().foregroundStyle(look.muted)
-                        }
-                        Text(tool.lastMs.map { "Last call \(model.clock(of: Date(timeIntervalSince1970: Double($0) / 1000)))" } ?? "Time not known")
-                            .font(look.ui(11.5)).foregroundStyle(look.muted).lineLimit(1)
+            ForEach(tools, id: \.kind) { tool in
+                let name = AgentsToolCall.name(tool.kind)
+                Button {
+                    if current() { opened = tool.kind }
+                } label: {
+                    tile(tool, name: name, look: look)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show loaded calls for \(name), \(tool.calls)")
+                .accessibilityIdentifier("dashboard.agents.tool.\(self.tools.firstIndex(of: tool) ?? 0)")
+                .focused($focused, equals: tool.kind)
+                .onAppear {
+                    if returning == tool.kind {
+                        focused = tool.kind
+                        returning = nil
                     }
                 }
-                .padding(.horizontal, 10)
-                .frame(height: DashboardAgentsMetrics.toolTile)
-                .dashboardCard(look, radius: 9)
             }
         }
+    }
+
+    private func tile(_ tool: AgentsTool, name: String, look: DashboardLook) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: tool.kind.symbol).font(.system(size: 11)).foregroundStyle(look.muted).frame(width: 16)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Text(verbatim: name).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.strong).lineLimit(1)
+                    Spacer(minLength: 2)
+                    Text("\(tool.calls)×").font(look.ui(11.5)).monospacedDigit().foregroundStyle(look.muted)
+                }
+                Text(tool.lastMs.map { "Last call \(model.clock(of: Date(timeIntervalSince1970: Double($0) / 1000)))" } ?? "Time not known")
+                    .font(look.ui(11.5)).foregroundStyle(look.muted).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: DashboardAgentsMetrics.toolTile)
+        .dashboardCard(look, radius: 9)
+        .contentShape(Rectangle())
     }
 
     private func middle(_ look: DashboardLook) -> some View {
