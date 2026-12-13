@@ -47,6 +47,7 @@ struct PhoneUsageSource: Sendable {
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
     var tools: PhoneToolActivity.Source?
     var models: PhoneModelSpendSource?
+    var split: PhoneUsageSplitSource?
     var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
     var waiting: (@MainActor @Sendable () -> [UsageWaitAction.Target]?)?
 
@@ -72,6 +73,20 @@ struct PhoneUsageSource: Sendable {
         if !home {
             source.models = PhoneModelSpendSource.live(model, recordID: recordID)
             if let verified = source.models {
+                if verified.id.epoch != nil {
+                    let owners = host.work.organizations
+                    source.split = PhoneUsageSplitSource(
+                        id: verified.id,
+                        current: {
+                            guard verified.current(), let host = model.hosts.first(where: { $0.id == recordID }),
+                                  host.work.organizations == owners else { return nil }
+                            return (host.work, model.hostNow(of: recordID))
+                        },
+                        query: { request in
+                            try await connection.usageQuery(fromMs: request.fromMs, toMs: request.toMs,
+                                                            groupBy: request.groupBy, utcOffsetMinutes: 0)
+                        })
+                }
                 source.accountSwitch = { id in
                     targets(on: model, verified: verified) { work -> [AccountSwitch]? in
                         guard let owner = work.organizations.first(where: { $0.organizationID == id }),
@@ -136,6 +151,7 @@ struct PhoneUsageReport: Sendable {
         let percent: Double?
         let reset: Date?
         let expired: Bool
+        var point: LimitPoint?
     }
 
     struct Workspace: Equatable, Sendable {
@@ -154,6 +170,7 @@ struct PhoneUsageReport: Sendable {
     var models: PhoneModelSpendSource.Request?
     var limitOwners: [BNOrganization]?
     var limitSource: PhoneModelSpendSource.ID?
+    var historyRevision: UUID?
     var uncertainWindows = Set<Window>()
 
     mutating func read(_ history: BNLimitSamples, now: Date, range: PhoneUsageRange? = nil) {
@@ -186,7 +203,8 @@ struct PhoneUsageReport: Sendable {
             let reset = point.resetsAtMs > 0 && date < .distantFuture ? date : nil
             let expired = reset.map { $0 <= now } ?? false
             let percent = point.usedPercent.flatMap { $0.isFinite && $0 >= 0 && !expired ? $0 : nil }
-            return Limit(id: key, percent: percent, reset: reset, expired: expired)
+            return Limit(id: key, percent: percent, reset: reset, expired: expired,
+                         point: history.cut || uncertainWindows.contains(key) ? nil : point)
         }.sorted { ($0.id.kind, $0.id.account, $0.id.name) < ($1.id.kind, $1.id.account, $1.id.name) }
     }
 
@@ -263,6 +281,7 @@ final class PhoneUsageLoader {
             result.limitOwners = source.organizations
             // At midnight the token interval may be empty. Limits still have a full week.
             result.limitSource = source.models?.id
+            result.historyRevision = attempt
         }
         do {
             let history = try await source.limits(range)

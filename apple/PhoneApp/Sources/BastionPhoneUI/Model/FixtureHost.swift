@@ -1243,7 +1243,8 @@ enum FixtureContent {
         organization.accounts = [account]
         let waits = ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
         let priority = ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
-        if waits || priority {
+        let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
+        if waits || priority || split {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
         }
@@ -1265,11 +1266,21 @@ enum FixtureContent {
         project.originURL = PhoneShipSample.repository + ".git"
         // A second project, so "New workspace" offers a choice.
         var other = BNProject()
-        other.projectID = waits ? BastionID.make() : "proj-fitfight"
+        other.projectID = waits || split ? BastionID.make() : "proj-fitfight"
         other.name = "fitfight"
         other.organizationID = organization.organizationID
         other.kind = .git
         snapshot.projects = [project, other]
+        if split {
+            for name in ["Profile updates", "Team calendar"] {
+                var space = BNWorkspace()
+                space.workspaceID = BastionID.make()
+                space.projectID = other.projectID
+                space.name = name
+                space.state = .ready
+                snapshot.workspaces.append(space)
+            }
+        }
         // The workspaces of the sample are `created` 1 to 11: the time that
         // the host gives them, `created` days after a fixed day.
         for sample in PhoneSample.workspaces {
@@ -1849,6 +1860,18 @@ actor FixtureTransport: Transport {
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .usageQuery(let query) where query.groupBy == [.organization, .agent, .account, .model, .workspace]
+            && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-split"):
+            let snapshot = await world.hostState().snapshot
+            guard let usage = world.usage, case .success(let report) = usage.report(query),
+                  let row = report.rows.first else { return failed(command, .internal, "No fixture costs for that interval.") }
+            reply.commandResult.usageReport.rows = zip(snapshot.workspaces, [3.0, 1.0]).map { space, amount in
+                var part = row
+                part.keys = Array(row.keys.dropLast()) + [space.workspaceID]
+                part.costReportedUsd = amount
+                return part
+            }
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.workspace] && query.filter.isEmpty
             && ProcessInfo.processInfo.arguments.contains("--fixture-workspace-breakdown"):

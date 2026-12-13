@@ -110,6 +110,7 @@ struct PhoneAccountWindows: View {
     var settings: (@MainActor () -> Void)? = nil
     var priority: (picker: PhoneAccountPicker, recordID: String)?
     var showAllowances = false
+    var splitRevision: UUID?
     @State private var confirmation: PhoneAccountPicker.Confirmation?
     @State private var action: Task<Void, Never>?
 
@@ -160,6 +161,11 @@ struct PhoneAccountWindows: View {
                                 prominent: limit.id.name == choice.rawValue, scope: scope,
                                 settings: highlighted == limit.id ? settings : nil,
                                 allowance: showAllowances ? PhoneUsageWarning(limit, now: now) : nil)
+                            if let revision = splitRevision, let source = host.split,
+                               limit.id.name == choice.rawValue, account.usageNote == nil, account.organization != nil,
+                               let target = source.target(limit, revision: revision, now: now) {
+                                PhoneUsageSplit(source: source, target: target)
+                            }
                         }
                     }
                 }

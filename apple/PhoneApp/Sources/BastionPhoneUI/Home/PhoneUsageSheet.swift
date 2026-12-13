@@ -155,7 +155,8 @@ struct PhoneUsageSheet: View {
         }
         if !accounts.isEmpty {
             PhoneAccountWindows(
-                accounts: accounts, host: host, scope: "usage.accounts", choice: $choice, showAllowances: true)
+                accounts: accounts, host: host, scope: "usage.accounts", choice: $choice, showAllowances: true,
+                splitRevision: report.splitRevision(on: host, selected: selected?.id))
                 .padding(M.cardInside)
                 .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
         }
