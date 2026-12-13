@@ -1070,7 +1070,32 @@ struct PhoneLiveRoot: View {
                 showing = .newWorkspace
             },
             openWorkspace: { row, chatID in openRow(row, chatID: chatID) },
-            togglePin: { [pins] row in pins.toggle(row.id) },
+            workspaceAction: { action, row, source in
+                guard let host = row.currentHost(source, in: model) else { return }
+                switch action {
+                case .pin(let pin):
+                    if pins.ids.contains(row.id) != pin { pins.toggle(row.id) }
+                case .read:
+                    model.markRead(row, on: source)
+                case .terminal:
+                    guard let routes = row.terminalPath(on: host), let chatRoute = routes.first else { return }
+                    madeHere.remove(chatRoute)
+                    if path.first != chatRoute { model.unwatchChat() }
+                    tab = .workspaces
+                    path = routes
+                    drawerOpen = false
+                case .ship:
+                    guard let sheet = row.shipSheet(on: host) else { return }
+                    drawerOpen = false
+                    showing = sheet
+                case .archive:
+                    guard let target = row.archive,
+                        let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
+                        space.state == .ready, target == PhoneArchiveTarget(space, on: host) else { return }
+                    drawerOpen = false
+                    showing = .archive(target)
+                }
+            },
             openSettings: {
                 drawerOpen = false
                 showing = .settings
@@ -1078,10 +1103,6 @@ struct PhoneLiveRoot: View {
             openMachines: {
                 drawerOpen = false
                 showing = .machines
-            },
-            archive: { target in
-                drawerOpen = false
-                showing = .archive(target)
             },
             openArchived: {
                 drawerOpen = false
@@ -1230,7 +1251,7 @@ struct PhoneLiveRoot: View {
             PhoneChatLive(
                 model: model, talk: talk, dictation: dictation, recordID: recordID, workspaceID: id, back: back,
                 openTerminal: { stack.wrappedValue.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions,
-                startsChat: madeHere.contains(route))
+                startsChat: madeHere.contains(route), visible: stack.wrappedValue.last == route)
         case .terminal(let recordID, let id):
             PhoneTerminalLive(model: model, recordID: recordID, workspaceID: id, back: back, hostRow: actions)
         }
@@ -1462,6 +1483,7 @@ private struct PhoneChatLive: View {
     let hostRow: WorkspacesActions
     /// This phone made the workspace: its first chat starts by itself.
     var startsChat = false
+    var visible = true
 
     @State private var opened = false
     /// The chat on screen was made from the screen of a workspace with no chat.
@@ -1482,19 +1504,22 @@ private struct PhoneChatLive: View {
                         try await actions.newChat()
                         madeFirst = true
                     },
-                    startsChat: startsChat)
+                    startsChat: startsChat && visible)
             } else if opened {
                 PhoneNothingToShow(text: PhoneRoot.nothingToShow(host: PhoneRoot.hostName(of: model, recordID: recordID)), back: back)
             } else {
                 PhoneTheme.Color.bg.ignoresSafeArea()
             }
         }
-        .onAppear {
+        // A terminal opened from the drawer puts the chat below it. Only watch it once it is shown.
+        .onChange(of: visible, initial: true) {
+            guard visible else { return }
             PhoneRoot.chatScreenOpened(model: model, recordID: recordID, workspaceID: workspaceID)
             opened = true
         }
         // A chat made elsewhere (the Mac) in a workspace that had none comes on screen.
         .onChange(of: PhoneRoot.chatIDs(of: model, recordID: recordID, workspaceID: workspaceID)) {
+            guard visible else { return }
             PhoneRoot.chatScreenOpened(model: model, recordID: recordID, workspaceID: workspaceID)
         }
     }
@@ -1880,7 +1905,7 @@ extension PhoneRoot {
             workspace: workspace(space, on: host, chats: chats, facts: facts, now: Date()),
             tabs: chats.map { tab in
                 PhoneChatTab(
-                    id: tab.chatID, title: tab.title.isEmpty ? "New chat" : tab.title, state: PhoneAgentState(dot(of: tab, facts: facts)),
+                    id: tab.chatID, title: tab.title.isEmpty ? "New chat" : tab.title, state: PhoneAgentState(dot(of: tab, facts: facts, on: host)),
                     selected: tab.chatID == chat.chatID)
             },
             blocks: content.blocks, attachmentNames: content.attachmentNames,
@@ -1950,6 +1975,7 @@ extension PhoneRoot {
         guard
             let terminal = model.terminal,
             let host = model.hosts.first(where: { ($0.id == wanted || wanted == nil) && holds($0, workspaceID: workspaceID) }),
+            model.terminalRecordID == host.id,
             let space = host.work.workspaces.first(where: { $0.workspaceID == workspaceID })
         else { return nil }
         let listedHere = host.host.terminals.contains { $0.id == terminal.terminalID }
@@ -2323,9 +2349,10 @@ extension PhoneRoot {
     /// The dot of one chat, as the Mac app computes it: `seenSeq` and
     /// `lastTurnFailed` are known only for a chat that the phone watched in
     /// this run, so no other chat ever shows "failed" (9.1).
-    static func dot(of chat: BNChat, facts: [String: PhoneChatFacts]) -> AgentDot {
+    static func dot(of chat: BNChat, facts: [String: PhoneChatFacts], on host: PhoneHost? = nil) -> AgentDot {
         let known = facts[chat.chatID]
-        return AgentDot.of(chat: chat, seenSeq: known?.seenSeq ?? 0, lastTurnFailed: known?.lastTurnFailed ?? false)
+        let marked = host?.drawerReads[chat.chatID].flatMap { $0.matches(chat) ? $0.lastSeq : nil }
+        return AgentDot.of(chat: chat, seenSeq: max(known?.seenSeq ?? 0, marked ?? 0), lastTurnFailed: known?.lastTurnFailed ?? false)
     }
 
     /// The Mac app lists every workspace but an archived one and one that is
@@ -2393,7 +2420,7 @@ extension PhoneRoot {
         _ space: BNWorkspace, on host: PhoneHost, chats: [BNChat], facts: [String: PhoneChatFacts], now: Date,
         progress: BNWorkspaceProgress? = nil
     ) -> PhoneWorkspace {
-        let dots = chats.map { dot(of: $0, facts: facts) }
+        let dots = chats.map { dot(of: $0, facts: facts, on: host) }
         let agent = AgentDot.of(workspace: dots)
         var state = PhoneAgentState(agent)
         var detail = agent.label
@@ -2522,7 +2549,7 @@ extension PhoneRoot {
     static func terminalScreenOpened(model: PhoneModel, recordID: String, workspaceID: String) {
         guard let host = model.hosts.first(where: { $0.id == recordID }) else { return }
         let terminals = host.host.terminals.filter { $0.workspaceID == workspaceID }
-        if let watched = model.terminal, terminals.contains(where: { $0.id == watched.terminalID }) { return }
+        if let watched = model.terminal, model.terminalRecordID == recordID, terminals.contains(where: { $0.id == watched.terminalID }) { return }
         if let first = terminals.first { model.watchTerminal(first.id, on: recordID) }
     }
 

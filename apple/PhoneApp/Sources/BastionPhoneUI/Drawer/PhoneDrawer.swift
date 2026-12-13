@@ -78,6 +78,7 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var agent: String = ""
     var parentID: String = ""
     var activeMs: UInt64 = 0
+    var unread: PhoneWorkspaceRead?
 }
 
 /// One workspace of the drawer, with its project and its chats.
@@ -90,6 +91,7 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     var chats: [PhoneDrawerChat]
     var archive: PhoneArchiveTarget?
     var groupID = ""
+    var menu: PhoneWorkspaceMenu?
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -155,10 +157,9 @@ struct PhoneDrawerActions {
     var newWorkspace: @MainActor () -> Void = {}
     /// A row: its newest chat, or the chat given.
     var openWorkspace: @MainActor (PhoneDrawerRow, String?) -> Void = { _, _ in }
-    var togglePin: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    var workspaceAction: @MainActor (PhoneWorkspaceMenu.Action, PhoneDrawerRow, PhoneDrawerGroups) -> Void = { _, _, _ in }
     var openSettings: @MainActor () -> Void = {}
     var openMachines: @MainActor () -> Void = {}
-    var archive: @MainActor (PhoneArchiveTarget) -> Void = { _ in }
     var openArchived: @MainActor () -> Void = {}
     var moveGroup: (@MainActor (PhoneDrawerGroupMove) async throws -> Void)?
     var searchIdeas: @MainActor (String) -> PhoneDrawerSearch = { _ in PhoneDrawerSearch() }
@@ -408,6 +409,7 @@ struct PhoneDrawer: View {
         let here = onScreen(row)
         let expanded = isOpen(row)
         let pinned = values.pinned.contains(row.id)
+        let source = values.groupHosts.first { $0.recordID == row.recordID }
         return VStack(spacing: 0) {
             HStack(spacing: D.placeGap) {
                 Button { actions.openWorkspace(row, nil) } label: {
@@ -466,11 +468,11 @@ struct PhoneDrawer: View {
             .padding(.vertical, D.workspaceVertical)
             .background(RoundedRectangle(cornerRadius: D.rowRadius, style: .continuous).fill(here ? C.hover : .clear))
             .contextMenu {
-                Button { actions.togglePin(row) } label: {
-                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                if let source, let menu = row.menu {
+                    menu.buttons(for: row, pinned: pinned) { actions.workspaceAction($0, row, source) }
+                        .disabled(source.connectionID == nil)
                 }
-                if let source = values.groupHosts.first(where: { $0.recordID == row.recordID }),
-                   !source.groups.isEmpty, let send = actions.moveGroup {
+                if let source, !source.groups.isEmpty, let send = actions.moveGroup {
                     Menu("Move to group", systemImage: "folder") {
                         let selection = Binding(get: { source.selection(row) }, set: { id in
                             if let move = PhoneDrawerGroupMove(row, on: source, to: id) {
@@ -487,11 +489,14 @@ struct PhoneDrawer: View {
                     }
                     .disabled(mover.pending != nil)
                 }
-                if let target = row.archive {
-                    Button { actions.archive(target) } label: {
+                if let source, row.archive != nil {
+                    Button { actions.workspaceAction(.archive, row, source) } label: {
                         Label("Archive…", systemImage: "archivebox")
                     }
+                    .disabled(source.connectionID == nil)
                 }
+            } preview: {
+                PhoneWorkspacePreview(row: row, machine: source?.machine ?? row.workspace.machine.name)
             }
             if expanded {
                 chats(of: row)

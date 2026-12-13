@@ -55,6 +55,8 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     /// True from a (re)connection until the `resume_reset` of its `host`
     /// stream is applied (section 10, "Catching up…").
     public var catchingUp: Bool
+    // Two machines can list identical chat IDs. A manual read belongs only to this record.
+    var drawerReads: [String: PhoneWorkspaceRead] = [:]
 
     public var id: String { record.id }
 
@@ -460,7 +462,7 @@ public final class PhoneModel {
     /// The record of each chat that the model keeps facts or answers of:
     /// only the `host` stream of that record says that the chat is gone.
     @ObservationIgnored private var chatRecords: [String: String] = [:]
-    @ObservationIgnored private var terminalRecordID: String?
+    @ObservationIgnored private(set) var terminalRecordID: String?
     @ObservationIgnored private var terminalQueue: ConnectionQueue?
     /// The number of the `answer` call that each answer on its way is.
     @ObservationIgnored private var answerNumbers: [PhoneApprovalKey: Int] = [:]
@@ -1045,6 +1047,10 @@ extension PhoneModel {
             gone = true
         }
         if case .hostEvent(let event)? = message.body, case .chatRemoved? = event.event { gone = true }
+        if gone, !host.drawerReads.isEmpty {
+            let known = Set(host.work.chats.map(\.chatID))
+            host.drawerReads = host.drawerReads.filter { known.contains($0.key) }
+        }
         hosts[index] = host
         if chatRecordID == recordID, let chat {
             chat.receive(message)
@@ -1053,6 +1059,25 @@ extension PhoneModel {
         // A reset, or an event after it: the stream of this record is current.
         if gone { forgetGone(of: recordID, listed: host.work.chats) }
         notifyChanged?()
+    }
+
+    func markRead(_ row: PhoneDrawerRow, on source: PhoneDrawerGroups) {
+        guard row.menu?.ready == true, let host = row.currentHost(source, in: self),
+            let index = hosts.firstIndex(where: { $0.id == row.recordID }),
+            host.work.workspaces.contains(where: { $0.workspaceID == row.workspace.id && $0.state == .ready }),
+            host.work.projects.contains(where: { $0.projectID == row.projectID && !$0.chief && ($0.kind == .git || $0.kind == .folder) })
+        else { return }
+        let current = Dictionary(grouping: host.work.chats, by: \.chatID)
+        var reads = host.drawerReads
+        for item in row.chats where item.state == .unread && !item.id.isEmpty {
+            guard let read = item.unread, let matches = current[item.id], matches.count == 1, let chat = matches.first,
+                chat.workspaceID == row.workspace.id, read.matches(chat),
+                PhoneRoot.dot(of: chat, facts: chatFacts, on: host) == .unread
+            else { continue }
+            if let previous = reads[item.id], previous.matches(chat), previous.lastSeq >= read.lastSeq { continue }
+            reads[item.id] = read
+        }
+        if reads != host.drawerReads { hosts[index].drawerReads = reads }
     }
 
     /// What the model keeps of a chat of `recordID` that its `host` stream
