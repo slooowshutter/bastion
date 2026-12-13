@@ -85,9 +85,7 @@ final class DockProjectButton: HoverControl {
               spaces.count == 1, let space = spaces.first, space.projectID == project.id.projectID,
               NeedsYouWorkState.counts(space) else { return false }
 
-        dashboard.model.titleProject = project.id
-        if dashboard.model.page != .overview { dashboard.model.page = .overview }
-        owner.home.show(page: nil)
+        owner.showProjectInHome(project.id)
         return owner.home.isOn
     }
 
@@ -137,5 +135,14 @@ final class DockProjectButton: HoverControl {
         }
         let label = PaletteText.line(project.name, tokens.font(DockMetrics.branchFont), active ? tokens.text.color() : Theme.List.mute)
         PaletteText.draw(label, x: x, midY: bounds.midY, width: bounds.maxX - x)
+    }
+}
+
+extension DockWindowController {
+    func showProjectInHome(_ id: AgentsProject.ID) {
+        guard let dashboard, !root.hasSheet else { return }
+        dashboard.model.titleProject = id
+        if dashboard.model.page != .overview { dashboard.model.page = .overview }
+        home.show(page: nil)
     }
 }

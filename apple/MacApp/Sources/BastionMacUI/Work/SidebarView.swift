@@ -603,6 +603,10 @@ final class SidebarView: FlippedView {
             block.view.removeFromSuperview()
         }
         blocks = []
+        if let project, !archived.contains(where: { archivedProjects[$0.id] == project.id }),
+           let link = emptyProjectLink(project) {
+            add(link, key: "emptyProject", height: M.headingHeight * 2, gap: 0)
+        }
         if byOwner {
             let rows = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
             let buckets = Dictionary(grouping: rows) { owner.members[$0.row.id]?.groupID ?? "" }
