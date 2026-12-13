@@ -123,6 +123,7 @@ impl Body {
             Body::CreateOrganization(_) => v1("create_organization").stored(),
             Body::UpdateOrganization(_) => v1("update_organization"),
             Body::PreferClaudeAccount(_) => v2("prefer_claude_account").stored().app_only(),
+            Body::SetAccountChange(_) => v2("set_account_change").stored().app_only(),
             Body::CreateGitLogin(_) => v1("create_git_login").stored(),
             Body::CheckGitLogin(_) => v1("check_git_login").beside(),
             // Part 3 (CONTRACTS-3.md section 11.1). A process that does not

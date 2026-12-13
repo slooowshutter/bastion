@@ -1253,6 +1253,10 @@ impl Engine {
                 .store_blocking(move |engine| engine.prefer_claude_account(request))
                 .await
                 .map(Outcome::Organization),
+            Body::SetAccountChange(request) => self
+                .store_blocking(move |engine| engine.set_account_change(request))
+                .await
+                .map(Outcome::Organization),
             Body::CreateGitLogin(create) => self.create_git_login(&create.name).await.map(Outcome::GitLogin),
             Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
             Body::OpenTerminal(open) => self.open_terminal(open, local).await.map(Outcome::Terminal),
@@ -1696,6 +1700,50 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    fn set_account_change(&self, request: pb::SetAccountChange) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id)
+            || request.organization_name.trim().is_empty()
+            || !matches!(request.expected_account_change.as_str(), "" | "automatic" | "manual")
+            || !matches!(request.account_change.as_str(), "automatic" | "manual")
+        {
+            return Err(EngineError::invalid("choose an organization and automatic or manual switching"));
+        }
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.created_ms != request.created_ms
+                || org.name != request.organization_name
+                || org.accounts != request.expected_accounts
+                || org.account_change != request.expected_account_change
+            {
+                return Err(StoreError::Refused(
+                    "the organization or switching order changed, review it again".into(),
+                ));
+            }
+            let mut ids = HashSet::new();
+            let mut names = HashSet::new();
+            for account in &org.accounts {
+                let name = account.name.trim().to_lowercase();
+                if !is_valid_id(&account.account_id)
+                    || !ids.insert(&account.account_id)
+                    || bastion_agent::decode::AgentKind::from_name(&account.agent).is_none()
+                    || name.is_empty()
+                    || !names.insert((&account.agent, name))
+                {
+                    return Err(StoreError::Refused("the organization needs distinct, valid accounts".into()));
+                }
+            }
+            if org.account_change != request.account_change {
+                store.set_account_change(&org.organization_id, &org.account_change, &request.account_change)?;
+                org.account_change = request.account_change;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
     }
 
     fn prefer_claude_account(&self, request: pb::PreferClaudeAccount) -> Result<pb::Organization, EngineError> {

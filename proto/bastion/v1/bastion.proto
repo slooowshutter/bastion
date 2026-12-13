@@ -715,6 +715,8 @@ message Command {
     CheckedChatAction checked_chat_action = 351;
     // Protocol 2, app only. Returns the organization with its new account order.
     PreferClaudeAccount prefer_claude_account = 352;
+    // Change the switch at a limit, preserving account order and login settings.
+    SetAccountChange set_account_change = 353;
   }
 }
 
@@ -1032,6 +1034,17 @@ message PreferClaudeAccount {
   string organization_name = 2;
   repeated AgentAccount expected_accounts = 3;
   string account_id = 4;
+}
+
+// Compare the organization and account order accepted by the user.
+// Only the account_change field changes. Replies with Organization.
+message SetAccountChange {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  repeated AgentAccount expected_accounts = 4;
+  string expected_account_change = 5;
+  string account_change = 6;
 }
 
 // ------------------------------------------------------------ GitHub logins
