@@ -7,8 +7,8 @@ import BastionKit
 // it does with them: the hosts as A947's feed gives them (`MachinesFeed`,
 // `AppModel.machineFacts`), their workspaces from the app's work, their agents
 // from the Dashboard's own state, and this Mac's room as this Mac reads it. An
-// engine reports no processor, memory or disk, and the app times no round trip
-// to a host: neither is here, and the page says so. Each action is the app's
+// engine reports no processor, memory or disk. The connection measures its
+// own round trip to a remote host. Each action is the app's
 // own (the host chip's menu, "Add a phone", "Add a machine…"), bound to the
 // host it was drawn for.
 
@@ -43,6 +43,7 @@ struct DashboardMachine: Equatable, Identifiable {
     let alive: [DashboardAgent]
     /// Its chip menu's "Add a phone…" is on.
     let canTakePhone: Bool
+    var pingMs: Int?
 
     /// Its agents at work.
     var atWork: Int { alive.filter { $0.status == .running }.count }
@@ -52,13 +53,22 @@ struct DashboardMachine: Equatable, Identifiable {
     var failed: Int { alive.filter { $0.status == .failed }.count }
     /// How the app reaches it: the Local engine of this Mac, or a WebSocket on the tailnet (ARCHITECTURE.md 1).
     var link: String { isLocal ? "This computer" : "Tailscale" }
+    var latency: String? {
+        guard !isLocal, state == .connected, let pingMs else { return nil }
+        return AppStatusState.Machine(id: id, name: name, pingMs: pingMs).latency
+    }
+
+    var timedLink: String { latency.map { "\(link), \($0)" } ?? link }
     /// The build as the page shows it: never a line break or a control.
     var engine: String? { build.isEmpty ? nil : PairSheetModel.shown(build) }
 
     /// The hosts of `facts`, this Mac first, then the chip menu's order; their workspaces from `hosts`, their agents
     /// from `state`.
     @MainActor
-    static func make(facts: [AppModel.MachineFacts], hosts: [WorkHost], state: DashboardState, thisMac: MachinesThisMac) -> [DashboardMachine] {
+    static func make(
+        facts: [AppModel.MachineFacts], hosts: [WorkHost], state: DashboardState, thisMac: MachinesThisMac,
+        roundTrip: (AppModel.MachineFacts) -> Int? = { _ in nil }
+    ) -> [DashboardMachine] {
         let works = Dictionary(hosts.map { ($0.chip.id, $0.work) }, uniquingKeysWith: { first, _ in first })
         let agents = state.all
         return (facts.filter(\.isLocal) + facts.filter { !$0.isLocal }).map { fact in
@@ -68,7 +78,7 @@ struct DashboardMachine: Equatable, Identifiable {
                 glyph: fact.isLocal ? thisMac.glyph : .machine, kind: fact.isLocal ? thisMac.kind : nil,
                 system: fact.isLocal ? thisMac.system : MachineEntry.system(fact.os), build: fact.build,
                 workspaces: fact.workspaces == nil ? nil : workspaces(works[fact.id] ?? WorkState(), agents: mine),
-                alive: mine.filter { $0.status == .running || $0.status.needsOwner }, canTakePhone: fact.canApprove)
+                alive: mine.filter { $0.status == .running || $0.status.needsOwner }, canTakePhone: fact.canApprove, pingMs: roundTrip(fact))
         }
     }
 
@@ -162,7 +172,55 @@ final class DashboardMachinesSource: ObservableObject {
     /// Selects a workspace of a host, as a click in the workspaces list does.
     let openWorkspace: @MainActor (_ hostID: String, _ workspaceID: String) -> Void
     /// A page shows the hosts (true) or no longer does: the feed reads them only meanwhile (card A951b).
-    let watch: @MainActor (Bool) -> Void
+    private let watchFeed: @MainActor (Bool) -> Void
+    private weak var app: AppModel?
+    private weak var owner: DashboardModel?
+    private var viewers = 0
+    private var pingChanges: AnyCancellable?
+    // Compare values only to avoid redrawing on unrelated app renders.
+    // A card always reads the connection again, never this array.
+    private var previous: [Int?] = []
+
+    func watch(_ visible: Bool) {
+        watchFeed(visible)
+        viewers = max(0, viewers + (visible ? 1 : -1))
+        guard viewers > 0, app != nil else {
+            pingChanges = nil
+            previous = []
+            return
+        }
+        if pingChanges == nil {
+            pingChanges = NotificationCenter.default.publisher(for: Connection.roundTripChanged).sink { [weak self] note in
+                guard let self, let connection = note.object as? Connection,
+                      self.app?.hosts.values.contains(where: { !$0.record.isLocal && $0.connection === connection }) == true
+                else { return }
+                // A sample may have expired between renders. A new one with
+                // the same number of milliseconds can make the time visible again.
+                self.refreshMeasurements(newSample: true)
+            }
+        }
+        refreshMeasurements()
+    }
+
+    private func refreshMeasurements(newSample: Bool = false) {
+        guard viewers > 0 else { return }
+        let readings = facts().map { roundTrip($0) }
+        guard newSample || readings != previous else { return }
+        previous = readings
+        objectWillChange.send()
+    }
+
+    func roundTrip(_ fact: AppModel.MachineFacts) -> Int? {
+        guard viewers > 0, let app, owner == nil || owner?.registeredApp() === app,
+              !fact.isLocal, !fact.failed, fact.connection == .ready, !fact.id.isEmpty,
+              let host = app.hosts[fact.id], !host.record.isLocal, host.record.name == fact.name,
+              host.record.id.utf8.elementsEqual(fact.id.utf8), host.connectionState == .ready, host.failure == nil,
+              !host.welcomeHostID.isEmpty, host.record.firstHostID?.utf8.elementsEqual(host.welcomeHostID.utf8) == true,
+              host.connection === app.chat.connection(fact.id), !app.keychainWaits.contains(where: { $0.id == fact.id })
+        else { return nil }
+        return host.connection.roundTripMilliseconds
+    }
+
     private var follow: AnyCancellable?
     /// Card A974. This Mac's room as last read: on the page's appearing and on its minute tick, never at each draw.
     @Published private(set) var roomNow: DashboardMachinesRoom?
@@ -197,7 +255,7 @@ final class DashboardMachinesSource: ObservableObject {
         self.addPhone = addPhone
         self.addMachine = addMachine
         self.openWorkspace = openWorkspace
-        self.watch = watch
+        self.watchFeed = watch
         follow = changes?.sink { [weak self] in self?.objectWillChange.send() }
     }
 
@@ -207,11 +265,15 @@ final class DashboardMachinesSource: ObservableObject {
         -> DashboardMachinesSource
     {
         let feed = MachinesFeed.of(app)
-        return DashboardMachinesSource(
+        let source = DashboardMachinesSource(
             facts: { feed.facts }, hosts: { [weak app] in app?.work.hosts() ?? [] }, thisMac: thisMac, room: room,
             openMenu: { feed.openMenu(forHost: $0, under: $1) }, canAddPhone: { feed.canAddPhone }, addPhone: { feed.addPhone(under: $0) },
             addMachine: { feed.addMachine() }, openWorkspace: { [weak app] hostID, workspaceID in app?.work.show(workspaceID: workspaceID, onHost: hostID) },
             watch: { feed.watch($0) }, changes: feed.objectWillChange.map { _ in () }.eraseToAnyPublisher())
+        source.app = app
+        // A replaced connection can have exactly the same published machine facts.
+        app.followChanges { [weak source] in source?.refreshMeasurements() }
+        return source
     }
 
     /// The fixture's: its window's hosts, each connected as the fixture's sample is, its host "this" (fixture.json)
@@ -262,6 +324,7 @@ final class DashboardMachinesSource: ObservableObject {
         let source: DashboardMachinesSource
         if let app = model.registeredApp(), app.work === work {
             source = .app(app)
+            source.owner = model
         } else if model.isFixture {
             source = .sample(work: work)
         } else {
