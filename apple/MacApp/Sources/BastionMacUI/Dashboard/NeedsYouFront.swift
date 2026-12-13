@@ -398,7 +398,6 @@ private struct PermissionCard: View {
                 if let off = item.offReason {
                     Text(off).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                NeedsYouStatus(model: model, key: key)
                 if model.needsYou.tooTall.contains(key) {
                     NeedsYouTooShort(model: model, item: item)
                         .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
@@ -408,6 +407,8 @@ private struct PermissionCard: View {
                         .background(NeedsYouSeen(model: model, key: key, token: token, part: .buttons))
                     NeedsYouWait(model: model, key: key).frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                // A refused second click must not push the next answer below the visible area.
+                NeedsYouStatus(model: model, key: key)
                 if let note = approval.denyNote {
                     Text(note).font(look.ui(12)).foregroundStyle(look.muted).frame(maxWidth: .infinity, alignment: .trailing)
                 }
