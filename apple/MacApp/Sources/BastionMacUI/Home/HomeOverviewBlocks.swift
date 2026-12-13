@@ -322,6 +322,15 @@ struct HomeLimits: View {
                 .foregroundStyle(Color(tokens.soft))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, M.subTop)
+            if !usage.hostChanged, !data.loadingRows, data.dayError.isEmpty, let amount = data.spend.total {
+                let period = data.period == .today ? "today" : "in the last 7 days"
+                let note = data.spend.partial ? " · Partial report" : ""
+                Text(verbatim: "\(WorkspaceSpend.dollars(amount)) reported \(period)\(note)")
+                    .font(tokens.ui(M.accountFont, .medium))
+                    .foregroundStyle(Color(tokens.text))
+                    .padding(.top, M.subTop)
+                    .accessibilityIdentifier("home-overview.spend")
+            }
             if !data.notConnected, !sections.isEmpty {
                 VStack(alignment: .leading, spacing: M.accountGap) {
                     ForEach(sections, id: \.account.name) { section in

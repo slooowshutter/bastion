@@ -63,6 +63,9 @@ struct DashboardUsageData: Equatable {
         Array(rows.lazy.filter { ($0.tokens ?? 0) > 0 }.prefix(limit))
     }
 
+    var reportInterval: Range<UInt64>?
+    var spend: WorkspaceSpend { WorkspaceSpend(rows: workspaces.rows, cut: workspaces.cut) }
+
     var dayTokens: UInt64? { workspaces.total }
 }
 
@@ -217,6 +220,7 @@ final class DashboardUsage: ObservableObject {
         var loading = data
         loading.loadingRows = true
         loading.dayError = ""
+        loading.reportInterval = nil
         loading.workspaces = DashboardUsageBreakdown()
         loading.chats = DashboardUsageBreakdown()
         data = loading
@@ -241,6 +245,9 @@ final class DashboardUsage: ObservableObject {
             guard mine == self.reportAsks else { return }
             guard !self.hostChanged else { self.show(); return }
             var result = self.data
+            result.reportInterval = fromMs..<toMs
+            result.now = now
+            result.timeZone = timeZone
             result.workspaces = DashboardUsageBreakdown(reports.0)
             result.chats = DashboardUsageBreakdown(reports.1)
             result.loadingRows = false
@@ -348,6 +355,48 @@ final class DashboardUsage: ObservableObject {
             dashboard.openChat(agent)
         } else {
             usage()?.openChat(chatID)
+        }
+    }
+
+    /// Classic Overview reads the cached report. Only an explicit request asks for a comparison.
+    struct SpendRequest: Equatable {
+        let host: String
+        let connection: ObjectIdentifier
+        let period: DashboardUsagePeriod
+        let interval: Range<UInt64>
+        let timeZone: TimeZone
+        let revision: Int
+    }
+
+    var spendRequest: SpendRequest? {
+        guard !data.loadingRows, !hostChanged, let connection, let interval = data.reportInterval,
+              data.dayError.isEmpty, !data.hostID.isEmpty else { return nil }
+        return SpendRequest(host: data.hostID, connection: ObjectIdentifier(connection), period: data.period,
+                            interval: interval, timeZone: data.timeZone, revision: reportAsks)
+    }
+
+    enum Comparison: Equatable {
+        case change(Double)
+        case failed(String)
+    }
+
+    func compare(_ request: SpendRequest) async -> Comparison? {
+        guard request == spendRequest, let connection, !Task.isCancelled,
+              let range = WorkspaceSpend.previous(request.interval, relativeTo: request.period == .today ? .previousDay : .rolling,
+                                                  in: request.timeZone) else { return nil }
+        let current = data.spend
+        guard current.total != nil, !current.partial else { return nil }
+        let end = Date(timeIntervalSince1970: Double(range.upperBound) / 1000)
+        let offset = request.timeZone.secondsFromGMT(for: end) / 60
+        do {
+            let previous = try await connection.usageQuery(fromMs: range.lowerBound, toMs: range.upperBound,
+                                                           groupBy: [.workspace], utcOffsetMinutes: offset)
+            guard request == spendRequest, !Task.isCancelled,
+                  let fraction = current.change(from: WorkspaceSpend(previous)) else { return nil }
+            return .change(fraction)
+        } catch {
+            guard request == spendRequest, !Task.isCancelled else { return nil }
+            return .failed("Comparison unavailable. \(AppModel.text(of: error))")
         }
     }
 
