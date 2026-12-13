@@ -366,6 +366,8 @@ final class AgentsLink: ObservableObject {
     }
     /// The agent in front: pinned when first drawn, or by a click.
     private(set) var pinned: String?
+    private var pinnedChat: ShownChat?
+    private(set) var projectID: AgentsProject.ID?
     /// The owner put `pinned` in front: kept while its chat is gone for a moment.
     private var pinnedByOwner = false
     /// Since when the owner's pinned agent has been gone; after `ownerAbsence`, what shows is pinned instead.
@@ -417,10 +419,42 @@ final class AgentsLink: ObservableObject {
 
     // MARK: - The agent in front
 
+    func focus(_ id: AgentsProject.ID?) {
+        guard id != projectID else { return }
+        objectWillChange.send()
+        projectID = id
+        pinnedByOwner = false
+        ownerGoneSince = nil
+        front = nil
+        arming.restart()
+    }
+
+    /// Descendants always share the lead's workspace. Only this page sees the filtered list.
+    func visible(in state: DashboardState) -> DashboardState {
+        guard let projectID else { return state }
+        let leads = state.leads.filter { $0.project?.id == projectID }
+        if !leads.isEmpty { return DashboardState(leads: leads) }
+        // The last lead left the selected project. Fall back to All without carrying over an armed answer.
+        self.projectID = nil
+        front = nil
+        arming.restart()
+        return state
+    }
+
     /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on. One the owner
     /// pinned stays pinned while its chat is gone for a moment (a reconnect): it comes back in front with it.
     func front(in state: DashboardState) -> DashboardAgent? {
-        if let agent = AgentsData.agent(pinned, in: state) {
+        let current = selection(in: state)
+        if let front, current.map({ Self.key(front.request.requestID, of: $0) }) != front.key {
+            self.front = nil
+            arming.restart()
+        }
+        return current
+    }
+
+    private func selection(in state: DashboardState) -> DashboardAgent? {
+        if let agent = AgentsData.agent(pinned, in: state), pinnedChat == nil || pinnedChat == Self.shown(agent) {
+            pinnedChat = Self.shown(agent)
             ownerGoneSince = nil
             return agent
         }
@@ -435,14 +469,27 @@ final class AgentsLink: ObservableObject {
             }
         }
         // Drawn now: no other drawing to ask for.
-        if !pinnedByOwner { pinned = first?.id }
+        if !pinnedByOwner {
+            pinned = first?.id
+            pinnedChat = first.map { Self.shown($0) }
+        }
         return first
+    }
+
+    /// A menu may have been open while the list changed or a chat moved to another host.
+    func pin(_ agent: DashboardAgent, in state: DashboardState) -> Bool {
+        guard let live = AgentsData.agent(agent.id, in: visible(in: state)),
+              Self.shown(live) == Self.shown(agent), live.project?.id == agent.project?.id else { return false }
+        pin(agent.id)
+        pinnedChat = Self.shown(agent)
+        return true
     }
 
     /// Puts an agent in front, the one in front too: its request waits its delay again (a double click that put it
     /// there, and scrolled to it, answers nothing).
     func pin(_ id: String) {
         pinned = id
+        pinnedChat = nil
         pinnedByOwner = true
         ownerGoneSince = nil
         arming.restart()
@@ -491,9 +538,9 @@ final class AgentsLink: ObservableObject {
         ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id)
     }
 
-    /// A request by its host, its chat and its id.
+    /// A request by its host, workspace, chat and id.
     static func key(_ requestID: String, of agent: DashboardAgent) -> String {
-        "\(agent.hostID)/\(agent.id)/\(requestID)"
+        "\(agent.hostID)/\(agent.workspaceID)/\(agent.id)/\(requestID)"
     }
 
     /// The state of `agent`'s chat that the app holds: a chat of the fixture, or a chat with a pane that shows that

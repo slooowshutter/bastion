@@ -1668,6 +1668,7 @@ final class WorkPanelView: FlippedView {
         }
         if list.sections != sections { list.sections = sections }
         if list.selectedWorkspaceID != selectedWorkspaceID { list.selectedWorkspaceID = selectedWorkspaceID }
+        sidebar.hostID = currentHostID
         sidebar.sections = sections
         sidebar.selectedWorkspaceID = selectedWorkspaceID
         // Card A914. The usual machine is the first host: the list of

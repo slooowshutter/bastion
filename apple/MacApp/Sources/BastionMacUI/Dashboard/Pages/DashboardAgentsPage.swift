@@ -63,7 +63,7 @@ struct DashboardAgentsPage: View {
     }
 
     var body: some View {
-        let state = model.state
+        let state = link.visible(in: model.state)
         let front = link.front(in: state)
         GeometryReader { proxy in
             let stacked = proxy.size.width < DashboardAgentsMetrics.sideFrom
@@ -71,17 +71,17 @@ struct DashboardAgentsPage: View {
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                        AgentsHead(model: model) { choose($0) }
+                        AgentsHead(model: model, link: link, state: state) { choose($0) }
                         if state.all.isEmpty {
                             AgentsEmpty(look: model.look)
                         } else if !stacked {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                                tree(front)
-                                side(front, visible: visible).frame(width: DashboardAgentsMetrics.side)
+                                tree(front, in: state)
+                                side(front, in: state, visible: visible).frame(width: DashboardAgentsMetrics.side)
                             }
                         } else {
-                            tree(front)
-                            side(front, visible: visible).id(AgentsID.monitor)
+                            tree(front, in: state)
+                            side(front, in: state, visible: visible).id(AgentsID.monitor)
                         }
                     }
                     .padding(.top, DashboardMetrics.pageTop + 6)
@@ -115,17 +115,17 @@ struct DashboardAgentsPage: View {
     }
 
     /// Puts an agent in front.
-    private func choose(_ id: String) {
+    private func choose(_ agent: DashboardAgent) {
+        guard link.pin(agent, in: model.state) else { return }
         let current = folded ?? AgentsData.foldedAtFirst(model.state)
-        let revealed = AgentsData.revealing(id, in: model.state, folded: current)
+        let revealed = AgentsData.revealing(agent.id, in: model.state, folded: current)
         if revealed != current { folded = revealed }
-        link.pin(id)
         clicks += 1
     }
 
-    private func tree(_ front: DashboardAgent?) -> some View {
+    private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
         AgentsTree(
-            model: model, front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
+            model: model, state: state, front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
             select: { choose($0) },
             fold: { id in
                 var next = folded ?? AgentsData.foldedAtFirst(model.state)
@@ -136,12 +136,12 @@ struct DashboardAgentsPage: View {
     }
 
     @ViewBuilder
-    private func side(_ front: DashboardAgent?, visible: CGRect) -> some View {
+    private func side(_ front: DashboardAgent?, in state: DashboardState, visible: CGRect) -> some View {
         if let front {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                 AgentsMonitor(model: model, link: link, detail: detail, visible: visible)
-                AgentsTools(model: model, link: link, front: front, detail: detail) { choose($0) }
+                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0) }
             }
         }
     }

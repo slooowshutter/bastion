@@ -35,6 +35,7 @@ enum SidebarID {
     static func restore(_ workspaceID: String) -> String { "sidebar.restore.\(workspaceID)" }
     static func delete(_ workspaceID: String) -> String { "sidebar.delete.\(workspaceID)" }
     static let footer = "sidebar.footer"
+    static let footerProject = "sidebar.footerProject"
     static let footerName = "sidebar.footerName"
     static let footerUsage = "sidebar.footerUsage"
     /// The items of the menu of New workspace, and of a row's menu.
@@ -49,12 +50,33 @@ private typealias M = SidebarMetrics
 /// layout, and only while it shows.
 @MainActor
 final class SidebarView: FlippedView {
+    var hostID: String? {
+        didSet {
+            guard hostID != oldValue else { return }
+            projectID = nil
+            invalidate()
+        }
+    }
+
+    /// Only the Sidebar's list is filtered. The host's workspace selection stays as it was.
+    private(set) var projectID: String? {
+        didSet { if projectID != oldValue { invalidate() } }
+    }
+
     /// The workspaces of the host picked, as the old list has them, and the one selected.
     var sections: [OrganizationSection] = [] {
-        didSet { if sections != oldValue { invalidate() } }
+        didSet {
+            guard sections != oldValue else { return }
+            if projectID != nil, project == nil { projectID = nil }
+            invalidate()
+        }
     }
     var selectedWorkspaceID: String? {
-        didSet { if selectedWorkspaceID != oldValue { invalidate() } }
+        didSet {
+            guard selectedWorkspaceID != oldValue else { return }
+            if let selectedWorkspaceID { reveal(selectedWorkspaceID) }
+            invalidate()
+        }
     }
     /// The progress of the workspaces that show a stage (`WorkspaceStages.shown`): their group and their lines.
     var progress: [String: BNWorkspaceProgress] = [:] {
@@ -154,6 +176,7 @@ final class SidebarView: FlippedView {
         needsYouRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showNeedsYou(_:))) }
         newRow.onClick = { [weak self] in self?.showNewWorkspaceMenu() }
         newRow.toolTip = "New workspace in a project"
+        footer.onClick = { [weak self] in self?.showProjectMenu() }
 
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -175,11 +198,22 @@ final class SidebarView: FlippedView {
 
     // MARK: What it shows
 
-    /// The organization of the selected workspace, else the first one with a project, else the first: the footer
-    /// names it, and New workspace lists its projects.
+    /// The footer names the filtered project's organization. In All, follow the selected workspace as before.
     var organization: OrganizationSection? {
-        sections.first { section in section.projects.contains { project in project.rows.contains { $0.id == selectedWorkspaceID } } }
+        if let projectID { return sections.first { $0.projects.contains { $0.id == projectID } } }
+        return sections.first { section in section.projects.contains { project in project.rows.contains { $0.id == selectedWorkspaceID } } }
             ?? sections.first { !$0.projects.isEmpty } ?? sections.first
+    }
+
+    private var project: ProjectSection? {
+        guard let projectID else { return nil }
+        return organization?.projects.first { $0.id == projectID }
+    }
+
+    private func reveal(_ workspaceID: String) {
+        if let project, !project.rows.contains(where: { $0.id == workspaceID }) {
+            projectID = nil
+        }
     }
 
     /// The views are made again at the next layout.
@@ -241,16 +275,69 @@ final class SidebarView: FlippedView {
         (window?.windowController as? DockWindowController)?.showSearch()
     }
 
+    // MARK: Project switcher
+
+    /// The host can change while a menu is open. An ID on another host is another project.
+    private struct ProjectChoice {
+        let hostID: String?
+        let projectID: String?
+    }
+
+    func projectMenu() -> NSMenu {
+        let menu = NSMenu()
+        let archivedCounts = Dictionary(grouping: archived.compactMap { archivedProjects[$0.id] }, by: { $0 })
+        let projects = sections.flatMap(\.projects)
+        let total = projects.reduce(archived.count) { $0 + $1.rows.count }
+        func add(_ name: String, count: Int, id: String?) {
+            let item = NSMenuItem(title: "\(name) (\(count))", action: #selector(filterProject(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = ProjectChoice(hostID: hostID, projectID: id)
+            item.state = projectID == id ? .on : .off
+            item.image = id.flatMap { ProjectIcon.of(projectID: $0).image() }
+                ?? NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        add("All projects", count: total, id: nil)
+        if !projects.isEmpty { menu.addItem(.separator()) }
+        for section in sections {
+            for project in section.projects {
+                let name = project.name.isEmpty ? project.id : project.name
+                let label = section.name.isEmpty ? name : "\(name) · \(section.name)"
+                let count = project.rows.count + (archivedCounts[project.id]?.count ?? 0)
+                add(label, count: count, id: project.id)
+            }
+        }
+        return menu
+    }
+
+    private func showProjectMenu() {
+        let menu = projectMenu()
+        shownMenu = menu
+        menu.popUp(positioning: nil, at: NSPoint(x: M.rowPaddingX, y: -menu.size.height), in: footer)
+        shownMenu = nil
+    }
+
+    @objc private func filterProject(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID else { return }
+        if let id = choice.projectID, !sections.contains(where: { $0.projects.contains { $0.id == id } }) { return }
+        projectID = choice.projectID
+    }
+
     // MARK: New workspace
+
+    private var newWorkspaceProjects: [ProjectSection] {
+        if let project { return project.isGit ? [project] : [] }
+        return organization?.projects.filter(\.isGit) ?? []
+    }
 
     /// The menu of New workspace: the git projects of `organization`, each with its icon, then "Add a project…".
     /// A pick sends what the old list's "+" and "Add a project" send.
     func newWorkspaceMenu() -> NSMenu {
         let menu = NSMenu()
-        for project in organization?.projects.filter(\.isGit) ?? [] {
+        for project in newWorkspaceProjects {
             let item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = project.id
+            item.representedObject = ProjectChoice(hostID: hostID, projectID: project.id)
             item.image = ProjectIcon.of(projectID: project.id).image()
             item.identifier = NSUserInterfaceItemIdentifier(SidebarID.newWorkspaceItem(project.id))
             menu.addItem(item)
@@ -258,6 +345,7 @@ final class SidebarView: FlippedView {
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         let add = NSMenuItem(title: "Add a project…", action: #selector(addProject(_:)), keyEquivalent: "")
         add.target = self
+        add.representedObject = hostID
         add.identifier = NSUserInterfaceItemIdentifier(SidebarID.addProjectItem)
         menu.addItem(add)
         return menu
@@ -271,11 +359,13 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func pickProject(_ item: NSMenuItem) {
-        guard let projectID = item.representedObject as? String else { return }
+        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID,
+              let projectID = choice.projectID, newWorkspaceProjects.contains(where: { $0.id == projectID }) else { return }
         onAction?(.newWorkspace(projectID: projectID))
     }
 
     @objc private func addProject(_ item: NSMenuItem) {
+        guard item.representedObject as? String == hostID else { return }
         onAction?(.addProject)
     }
 
@@ -286,7 +376,7 @@ final class SidebarView: FlippedView {
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         let settings = NSMenuItem(title: "Project settings…", action: #selector(projectSettings(_:)), keyEquivalent: "")
         settings.target = self
-        settings.representedObject = item.projectID
+        settings.representedObject = ProjectChoice(hostID: hostID, projectID: item.projectID)
         settings.identifier = NSUserInterfaceItemIdentifier(SidebarID.projectSettingsItem)
         settings.isEnabled = true
         menu.addItem(settings)
@@ -294,7 +384,8 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func projectSettings(_ item: NSMenuItem) {
-        guard let projectID = item.representedObject as? String else { return }
+        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID,
+              let projectID = choice.projectID else { return }
         onAction?(.projectSettings(projectID: projectID))
     }
 
@@ -306,10 +397,11 @@ final class SidebarView: FlippedView {
             block.view.removeFromSuperview()
         }
         blocks = []
-        let groups = SidebarGroup.rows(sections, progress: progress)
+        let groups = SidebarGroup.rows(sections, progress: progress, projectID: projectID)
+        let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
         let folds = SidebarFolds.current
         for group in SidebarGroup.allCases {
-            let count = group == .archived ? archived.count : groups[group]?.count ?? 0
+            let count = group == .archived ? visibleArchive.count : groups[group]?.count ?? 0
             guard count > 0 else { continue }
             let open = !folds.isFolded(group)
             let heading = SidebarHeading(group: group, count: count, open: open)
@@ -317,7 +409,7 @@ final class SidebarView: FlippedView {
             add(heading, key: "g:" + group.rawValue, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
             guard open else { continue }
             if group == .archived {
-                for row in archived {
+                for row in visibleArchive {
                     let view = SidebarArchivedRow(row: row, projectID: archivedProjects[row.id])
                     view.onRestore = { [weak self] in self?.onArchivedAction?(.restore(row.id)) }
                     view.onDelete = { [weak self] in self?.onArchivedAction?(.delete(row.id)) }
@@ -387,6 +479,7 @@ final class SidebarView: FlippedView {
             rebuild()
         }
         footer.name = organization?.name
+        footer.project = project.map { $0.name.isEmpty ? $0.id : $0.name } ?? "All projects"
         let inner = max(0, bounds.width - 2 * M.inset)
         var y = M.top
         searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
@@ -419,6 +512,7 @@ final class SidebarView: FlippedView {
 
     /// CONTRACTS-2.md 6.7: the field over the name of `workspaceID`'s row, with `title` selected.
     func beginRename(_ workspaceID: String, title: String) {
+        reveal(workspaceID)
         layoutSubtreeIfNeeded()
         renamer.begin(workspaceID, title: title, nameID: SidebarID.rowName(workspaceID), in: self)
     }

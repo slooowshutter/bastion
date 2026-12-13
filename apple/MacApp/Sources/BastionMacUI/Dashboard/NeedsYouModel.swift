@@ -214,7 +214,7 @@ extension DashboardModel {
     }
 
     /// The item drawn in front stays there (no redraw: it is already in front).
-    func pinNeedsYou(_ id: String) {
+    func pinNeedsYou(_ id: String?) {
         if needsYou.picked != id { needsYou.picked = id }
     }
 

@@ -310,6 +310,10 @@ extension PaletteController {
             list.append(PaletteCommand(id: "go.line", title: "Go to line", keys: ["⌃", "G"], keepOpen: true) { [weak self] in self?.setText(":") })
             list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keys: ["⇧", "⌘", "O"], keepOpen: true) { [weak self] in self?.setText("@") })
         }
+        if let selection = owner.work?.selected, selection.workspace.state == .ready,
+           selection.project?.chief != true {
+            list.append(PaletteCommand(id: "feed.open", title: "Workspace: Show activity feed") { [weak owner] in owner?.feed.open() })
+        }
         if owner.data != nil, owner.search?.key != nil {
             list.append(PaletteCommand(id: "data.open", title: "Data: Open the databases") { [weak owner] in owner?.data?.open() })
         }

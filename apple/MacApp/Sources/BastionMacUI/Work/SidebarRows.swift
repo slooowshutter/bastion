@@ -582,11 +582,17 @@ struct SidebarUsage: Equatable {
     var tooltip: String
 }
 
-/// The footer (306): the organization's initial in a square on `press` and its name in the soft text, and at the
-/// right "21% used", the 5-hour window of the account in front, hidden while unknown. Under the pointer it is on
-/// `tint`, the name in the text color shrinks toward its end and the initial grows.
+/// The project switcher keeps the organization's initial, name and 5-hour usage in the footer.
 @MainActor
 final class SidebarFooter: SidebarButton {
+    var project = "" {
+        didSet {
+            guard project != oldValue else { return }
+            projectField.stringValue = project
+            describe()
+        }
+    }
+
     /// The organization. `nil`: there is none, and the footer hides.
     var name: String? {
         didSet {
@@ -607,19 +613,25 @@ final class SidebarFooter: SidebarButton {
 
     private let square = FlippedView()
     private let initialField = shellLabel("", font: SidebarColors.font(M.initialSize, .semibold), color: SidebarColors.text)
-    let nameField = shellLabel("", font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
+    private let projectField = shellLabel("", font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
+    private let chevron = NSImageView()
+    let nameField = shellLabel("", font: SidebarColors.font(M.detailSize), color: SidebarColors.mute)
     private let usageField = shellLabel("", font: SidebarColors.digits(M.usageSize), color: SidebarColors.mute)
 
     override init() {
         super.init()
         identifier = NSUserInterfaceItemIdentifier(SidebarID.footer)
+        projectField.identifier = NSUserInterfaceItemIdentifier(SidebarID.footerProject)
+        chevron.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: M.keysSize, weight: .medium))
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.footerName)
         usageField.identifier = NSUserInterfaceItemIdentifier(SidebarID.footerUsage)
         nameField.wantsLayer = true
         usageField.isHidden = true
         square.wantsLayer = true
         square.addSubview(initialField)
-        [square, nameField, usageField].forEach(addSubview)
+        [square, projectField, nameField, usageField, chevron].forEach(addSubview)
+        setAccessibilityHelp("Choose which project's workspaces to show")
         changed(animated: false)
     }
 
@@ -629,8 +641,8 @@ final class SidebarFooter: SidebarButton {
     }
 
     private func describe() {
-        toolTip = usage?.tooltip ?? name
-        setAccessibilityLabel([name, usage.map { "\($0.text) of the 5-hour window used" }].compactMap { $0 }.joined(separator: ", "))
+        toolTip = usage?.tooltip ?? project
+        setAccessibilityLabel([project, name, usage.map { "\($0.text) of the 5-hour window used" }].compactMap { $0 }.joined(separator: ", "))
         needsLayout = true
     }
 
@@ -641,7 +653,9 @@ final class SidebarFooter: SidebarButton {
         square.layer?.backgroundColor = SidebarColors.press.cgColor
         square.layer?.cornerRadius = M.initialRadius
         initialField.textColor = SidebarColors.text
-        nameField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
+        projectField.textColor = isHovered ? SidebarColors.text : SidebarColors.soft
+        chevron.contentTintColor = SidebarColors.mute
+        nameField.textColor = SidebarColors.mute
         usageField.textColor = SidebarColors.mute
     }
 
@@ -653,14 +667,19 @@ final class SidebarFooter: SidebarButton {
         let initial = fittedSize(initialField)
         initialField.frame = NSRect(
             x: ((side - initial.width) / 2).rounded(), y: ((side - initial.height) / 2).rounded(), width: initial.width, height: initial.height)
-        var right = bounds.width - M.rowPaddingX
+        chevron.frame = NSRect(x: bounds.width - M.rowPaddingX - M.chevron, y: (middle - M.chevron / 2).rounded(),
+                               width: M.chevron, height: M.chevron)
+        var right = chevron.frame.minX - M.rowInnerGap
         if !usageField.isHidden {
             let size = fittedSize(usageField)
             usageField.frame = NSRect(x: right - size.width, y: (middle - size.height / 2).rounded(), width: size.width, height: size.height)
             right = usageField.frame.minX - M.rowInnerGap
         }
         let left = square.frame.maxX + M.rowInnerGap
+        let title = fittedSize(projectField)
         let size = fittedSize(nameField)
-        nameField.frame = NSRect(x: left, y: (middle - size.height / 2).rounded(), width: max(0, min(size.width, right - left)), height: size.height)
+        let top = (middle - (title.height + size.height) / 2).rounded()
+        projectField.frame = NSRect(x: left, y: top, width: max(0, min(title.width, right - left)), height: title.height)
+        nameField.frame = NSRect(x: left, y: projectField.frame.maxY, width: max(0, min(size.width, right - left)), height: size.height)
     }
 }

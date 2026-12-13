@@ -42,6 +42,8 @@ struct DashboardAgent: Equatable, Identifiable, Sendable {
     let id: String
     let hostID: String
     let workspaceID: String
+    /// The project of this workspace on this machine, when known.
+    var project: AgentsProject?
     /// A lead carries its workspace's name, as the web's agent of a workspace does; a sub-agent its chat's title.
     var name: String
     /// The model as the model picker names it ("Opus 5.5"), else the agent ("Claude Code").
@@ -96,6 +98,7 @@ struct DashboardState: Equatable, Sendable {
     @MainActor
     /// `lists`: the last model lists of each host, which name a chat's model.
     static func make(hosts: [WorkHost], dots: [ChatDotInfo], lists: ModelLists = ModelLists()) -> DashboardState {
+        let projects = AgentsProject.byID(hosts)
         var listing: [String: [Int]] = [:]
         for (index, host) in hosts.enumerated() {
             let rows = Set(WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows).map(\.id))
@@ -128,6 +131,9 @@ struct DashboardState: Equatable, Sendable {
             var agent = DashboardAgent(
                 id: chat.chatID, hostID: host.chip.id, workspaceID: chat.workspaceID, name: name, model: model(of: chat, agents: host.work.agents, lists: lists, hostID: host.chip.id),
                 task: title, status: DashboardAgent.Status(dot.dot), changedMs: chat.activeMs >= knownFrom ? chat.activeMs : nil)
+            if let workspace {
+                agent.project = projects[.init(hostID: host.chip.id, projectID: workspace.projectID)]
+            }
             if title.caseInsensitiveCompare(name) == .orderedSame, let branch = workspace?.branch, !branch.isEmpty {
                 agent.task = branch
                 agent.taskIsCode = true

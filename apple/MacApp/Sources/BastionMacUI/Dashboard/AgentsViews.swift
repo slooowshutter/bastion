@@ -11,26 +11,50 @@ import SwiftUI
 /// "Agents", how many and how many run, and the ones that wait or failed, each a menu that puts one in front.
 struct AgentsHead: View {
     @ObservedObject var model: DashboardModel
-    let select: @MainActor (String) -> Void
+    @ObservedObject var link: AgentsLink
+    let state: DashboardState
+    let select: @MainActor (DashboardAgent) -> Void
 
     var body: some View {
         let look = model.look
-        let all = model.state.all
-        HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                DashboardGlyph(icon: .sparkle, size: 14, color: look.strong)
-                Text("Agents").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong)
+        let all = state.all
+        let projects = AgentsProject.choices(in: model.state)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                title(look)
+                Spacer(minLength: 0)
+                HStack(spacing: 12) { counts(all, look: look) }
+                if !projects.isEmpty { AgentsProjectPicker(projects: projects, link: link, look: look) }
             }
-            Spacer(minLength: 8)
-            Text(all.count == 1 ? "1 agent" : "\(all.count) agents").foregroundStyle(look.muted)
-            Text("\(all.filter { $0.status == .running }.count) running").foregroundStyle(look.body)
-            let waiting = all.filter { $0.status == .needsYou }
-            chip(waiting, word: waiting.count == 1 ? "needs you" : "need you", status: .needsYou, look: look)
-            chip(all.filter { $0.status == .failed }, word: "failed", status: .failed, look: look)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    title(look)
+                    Spacer(minLength: 0)
+                    if !projects.isEmpty { AgentsProjectPicker(projects: projects, link: link, look: look) }
+                }
+                DashboardFlow { counts(all, look: look) }
+            }
         }
         .font(look.ui(DashboardMetrics.bodyFont))
         .monospacedDigit()
-        .frame(height: DashboardMetrics.filterHeight)
+        .frame(minHeight: DashboardMetrics.filterHeight)
+    }
+
+    private func title(_ look: DashboardLook) -> some View {
+        HStack(spacing: 8) {
+            DashboardGlyph(icon: .sparkle, size: 14, color: look.strong)
+            Text("Agents").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong)
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func counts(_ all: [DashboardAgent], look: DashboardLook) -> some View {
+        Text(all.count == 1 ? "1 agent" : "\(all.count) agents").foregroundStyle(look.muted)
+        Text("\(all.filter { $0.status == .running }.count) running").foregroundStyle(look.body)
+        let waiting = all.filter { $0.status == .needsYou }
+        chip(waiting, word: waiting.count == 1 ? "needs you" : "need you", status: .needsYou, look: look)
+        chip(all.filter { $0.status == .failed }, word: "failed", status: .failed, look: look)
     }
 
     @ViewBuilder
@@ -39,7 +63,7 @@ struct AgentsHead: View {
             let tone = look.tone(status)
             Menu {
                 ForEach(agents) { agent in
-                    Button("\(agent.name): \(agent.ask.isEmpty ? agent.task : agent.ask)") { select(agent.id) }
+                    Button("\(agent.name): \(agent.ask.isEmpty ? agent.task : agent.ask)") { select(agent) }
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -68,13 +92,14 @@ struct AgentsHead: View {
 /// at first, as on the web.
 struct AgentsTree: View {
     @ObservedObject var model: DashboardModel
+    let state: DashboardState
     let front: String?
     let folded: Set<String>
-    let select: @MainActor (String) -> Void
+    let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor (String) -> Void
 
     var body: some View {
-        let rows = AgentsData.tree(model.state, folded: folded)
+        let rows = AgentsData.tree(state, folded: folded)
         let depth = max(1, rows.map { $0.branches.count }.max() ?? 0)
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
             ForEach(rows) { row in
@@ -135,7 +160,7 @@ struct AgentsCard: View {
     let isFront: Bool
     let children: Int
     let open: Bool
-    let select: @MainActor (String) -> Void
+    let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor () -> Void
     @State private var hovering = false
 
@@ -191,7 +216,7 @@ struct AgentsCard: View {
         }
         .contentShape(Rectangle())
         // The first click puts it in front at once (no wait for a second); a second opens its chat.
-        .gesture(TapGesture(count: 2).onEnded { model.openChat(agent) }.simultaneously(with: TapGesture().onEnded { select(agent.id) }))
+        .gesture(TapGesture(count: 2).onEnded { model.openChat(agent) }.simultaneously(with: TapGesture().onEnded { select(agent) }))
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isFront ? [.isButton, .isSelected] : .isButton)
@@ -224,6 +249,16 @@ struct AgentsMonitor: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
                     Text(role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
+                    if let project = agent.project {
+                        HStack(spacing: 5) {
+                            project.mark
+                            Text(project.name).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(look.ui(DashboardMetrics.smallFont))
+                        .foregroundStyle(look.body)
+                        .help(project.title)
+                        .accessibilityIdentifier("\(AgentsID.monitor).project")
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 DashboardBadge(status: agent.status, look: look)
@@ -325,7 +360,8 @@ struct AgentsMonitor: View {
 
     /// "Opus 5.5 on Home Mac", as the web's role line.
     private func role(_ agent: DashboardAgent) -> String {
-        guard let host = link.chat?.chip(ofHost: agent.hostID)?.name, !host.isEmpty else { return agent.model }
+        let host = agent.project?.machine ?? link.chat?.chip(ofHost: agent.hostID)?.name ?? agent.hostID
+        guard !host.isEmpty else { return agent.model }
         return "\(agent.model) on \(host)"
     }
 
@@ -550,9 +586,10 @@ private struct AgentsAnswerButton: View {
 struct AgentsTools: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var link: AgentsLink
+    let state: DashboardState
     let front: DashboardAgent
     let detail: AgentsDetail
-    let select: @MainActor (String) -> Void
+    let select: @MainActor (DashboardAgent) -> Void
 
     var body: some View {
         let look = model.look
@@ -585,11 +622,11 @@ struct AgentsTools: View {
     /// The agent's lead and the agents it started, to switch the block between them.
     @ViewBuilder
     private func family(_ look: DashboardLook) -> some View {
-        if let lead = AgentsData.lead(of: front.id, in: model.state), !lead.children.isEmpty {
+        if let lead = AgentsData.lead(of: front.id, in: state), !lead.children.isEmpty {
             DashboardFlow(spacing: 6) {
                 ForEach([lead] + lead.children) { member in
                     Button {
-                        select(member.id)
+                        select(member)
                     } label: {
                         HStack(spacing: 7) {
                             DashboardAgentMark(id: member.id, look: look, size: 20)

@@ -34,6 +34,7 @@ final class DockRootView: NSView {
     /// Card A1901. The line of many chats that retry, under the title bar
     /// (and under the banner of a newer host).
     private(set) var retryBanner: DockRetryBannerView?
+    weak var feed: WorkspaceFeedPanel?
     weak var data: DataController? {
         didSet { updateDataButton() }
     }
@@ -133,6 +134,7 @@ final class DockRootView: NSView {
     /// false, the second part is no branch and has no glyph. Card A919:
     /// `detail`, the project and the port (`detail(of:)`).
     func show(title: String, branch: String, isBranch: Bool = true, detail: String = "") {
+        feed?.follow()
         data?.follow()
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
         self.title = title
@@ -526,6 +528,12 @@ public final class DockWindowController: NSWindowController {
             if review != nil, data == nil, search != nil { attachData(sample: false) }
         }
     }
+
+    private(set) lazy var feed: WorkspaceFeedPanel = {
+        let panel = WorkspaceFeedPanel(owner: self)
+        root.feed = panel
+        return panel
+    }()
 
     var dataHistoryURL: URL?
     private(set) var data: DataController?
