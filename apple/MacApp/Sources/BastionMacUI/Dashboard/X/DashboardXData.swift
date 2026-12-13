@@ -218,6 +218,13 @@ final class DashboardX: ObservableObject {
         readLists(commands, thenSync: true)
     }
 
+    /// Opening Bookmarks after a folder selection is a visit. A filter-only read would suppress the page's sync.
+    func clearFiltersForBookmarks() {
+        guard filter.isOn else { return }
+        filter = DashboardXFilter()
+        refresh(again: true)
+    }
+
     /// Shows the posts of one folder (empty: every post): the lists are read again, with no sync.
     func choose(folder: String) {
         var next = filter
@@ -308,8 +315,11 @@ final class DashboardX: ObservableObject {
             let kept = before.rows.filter { $0.post.seq < last && filter.keeps($0.post) }
             if !kept.isEmpty {
                 host.rows += kept
-                host.more = before.more
-                host.cursor = before.cursor
+                // Keep the new cursor when the fresh page has no overlap with the saved pages.
+                if let newest = before.rows.first, last <= newest.post.seq {
+                    host.more = before.more
+                    host.cursor = before.cursor
+                }
             }
         }
         hosts[hostID] = host
@@ -347,12 +357,14 @@ final class DashboardX: ObservableObject {
                 self.hosts[hostID]?.readingOlder = false
                 switch answer {
                 case .success(.xPosts(let page)):
-                    let known = Set(self.hosts[hostID]?.rows.map(\.id.id) ?? [])
-                    self.hosts[hostID]?.rows += self.rows(page.posts.filter { !known.contains($0.postID) }, on: hostID)
+                    var known = Set(self.hosts[hostID]?.rows.map(\.id.id) ?? [])
+                    let fillingGap = self.hosts[hostID]?.rows.last.map { $0.post.seq < cursor } ?? false
+                    self.hosts[hostID]?.rows += self.rows(page.posts.filter { known.insert($0.postID).inserted }, on: hostID)
+                    if fillingGap { self.hosts[hostID]?.rows.sort { $0.post.seq > $1.post.seq } }
                     // The next page starts under the last post X gave, read or not: a page of posts that do not
                     // read is never asked again.
                     let last = page.posts.last?.seq
-                    self.hosts[hostID]?.more = page.more && last != nil
+                    self.hosts[hostID]?.more = page.more && (last ?? cursor) < cursor
                     if let last { self.hosts[hostID]?.cursor = last }
                     self.hosts[hostID]?.folders = page.folders
                     self.hosts[hostID]?.categories = page.categories

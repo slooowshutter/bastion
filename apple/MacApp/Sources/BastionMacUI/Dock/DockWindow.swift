@@ -34,6 +34,17 @@ final class DockRootView: NSView {
     /// Card A1901. The line of many chats that retry, under the title bar
     /// (and under the banner of a newer host).
     private(set) var retryBanner: DockRetryBannerView?
+    weak var data: DataController? {
+        didSet { updateDataButton() }
+    }
+
+    func updateDataButton() {
+        guard let button = data?.button else { return }
+        button.isHidden = isPlace || button.title.isEmpty
+        needsLayout = true
+        needsDisplay = true
+    }
+
     private var headerRightWidth: CGFloat = 0
     /// Part 22, card A2206. The house at the right of the title bar, left of
     /// the host chip and the review's state, in a window that has Home.
@@ -74,6 +85,8 @@ final class DockRootView: NSView {
             headerRight?.isHidden = false
             headerRightHidByHome = false
         }
+        updateDataButton()
+        if isPlace, data?.model.isRunning == true { data?.model.stop() }
         hostChip.isHidden = isPlace || hostChip.host == nil
         needsLayout = true
         needsDisplay = true
@@ -120,6 +133,7 @@ final class DockRootView: NSView {
     /// false, the second part is no branch and has no glyph. Card A919:
     /// `detail`, the project and the port (`detail(of:)`).
     func show(title: String, branch: String, isBranch: Bool = true, detail: String = "") {
+        data?.follow()
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
         self.title = title
         self.branch = branch
@@ -257,6 +271,12 @@ final class DockRootView: NSView {
             headerRight.frame = CGRect(
                 x: bounds.width - DockMetrics.titleTrail - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
             if width > 0, !isPlace { right = headerRight.frame.minX - DockMetrics.hostGap }
+        }
+        if let button = data?.button, !button.isHidden {
+            let width = button.fittingSize.width + DockMetrics.hostPaddingX
+            let height = DockMetrics.headerButton
+            button.frame = CGRect(x: right - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
+            right = button.frame.minX - DockMetrics.hostGap
         }
         if !hostChip.isHidden {
             let size = hostChip.intrinsicContentSize
@@ -501,7 +521,21 @@ public final class DockWindowController: NSWindowController {
     /// The review whose views sit in the tabs Changes, Files and Checks
     /// (card A908). The window keeps it; its host gets the colors of each
     /// new theme.
-    public internal(set) var review: ReviewController?
+    public internal(set) var review: ReviewController? {
+        didSet {
+            if review != nil, data == nil, search != nil { attachData(sample: false) }
+        }
+    }
+
+    var dataHistoryURL: URL?
+    private(set) var data: DataController?
+
+    func attachData(sample: Bool) {
+        guard data == nil else { return }
+        data = DataController(owner: self, sample: sample)
+        root.data = data
+    }
+
     var reviewHost: DockReviewHost? {
         didSet {
             // Card A922. The command bar keeps the files opened in this run, and the list of the files it waits for.
@@ -591,6 +625,7 @@ public final class DockWindowController: NSWindowController {
         reviewHost?.applyColors()
         workShell?.applyColors()
         search?.view.applyColors()
+        data?.applyColors()
         root.applyColors()
     }
 

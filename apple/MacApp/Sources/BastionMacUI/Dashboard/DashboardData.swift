@@ -59,6 +59,8 @@ struct DashboardAgent: Equatable, Identifiable, Sendable {
     /// Card A955c. Since when it waits for the owner: the time of the tool call that waits, where the app holds the
     /// chat's state. `nil`: the app does not know when the wait began.
     var waitsSinceMs: UInt64?
+    /// The actual caller. The overview keeps all descendants in a single list under the lead.
+    var parentID: String?
     var children: [DashboardAgent] = []
 }
 
@@ -135,27 +137,32 @@ struct DashboardState: Equatable, Sendable {
         }
         // Each chat started by another goes under the lead at the top of its line.
         let byID = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func lead(of id: String) -> String {
-            var current = id
-            var steps = 0
-            while let parent = parents[current], byID[parent] != nil, steps < agents.count {
-                current = parent
-                steps += 1
+        // A missing caller or a corrupt loop must not hide a chat. Resolve each chain once, even when
+        // the rail gives us the youngest child first.
+        var roots: [String: String] = [:]
+        for agent in agents where roots[agent.id] == nil {
+            var current = agent.id
+            var path = Set<String>()
+            while roots[current] == nil, path.insert(current).inserted,
+                  let id = parents[current], let parent = byID[id],
+                  parent.hostID == agent.hostID, parent.workspaceID == agent.workspaceID {
+                current = id
             }
-            return current
+            let root = roots[current] ?? current
+            for id in path { roots[id] = root }
         }
         var state = DashboardState()
         var children: [String: [DashboardAgent]] = [:]
         for agent in agents {
-            let top = lead(of: agent.id)
-            guard top != agent.id, let parent = parents[agent.id], byID[parent] != nil else { continue }
+            guard let top = roots[agent.id], top != agent.id, let parent = parents[agent.id], byID[parent] != nil else { continue }
             var sub = agent
+            sub.parentID = parent
             sub.name = titles[agent.id] ?? agent.task
             sub.task = "Started by \(titles[parent] ?? "its lead")"
             sub.taskIsCode = false
             children[top, default: []].append(sub)
         }
-        for agent in agents where lead(of: agent.id) == agent.id {
+        for agent in agents where roots[agent.id] == agent.id {
             var lead = agent
             lead.children = children[agent.id] ?? []
             state.leads.append(lead)

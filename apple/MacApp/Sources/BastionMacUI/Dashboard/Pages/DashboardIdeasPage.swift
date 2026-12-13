@@ -273,6 +273,16 @@ private struct IdeasTop: View {
                     DashboardIdeasSearch(ideas: ideas, look: look)
                 }
             }
+            if ideas.kind == .x {
+                ForEach(x.order, id: \.self) { host in
+                    if let account = x.hosts[host]?.account, let words = DashboardXWords.bookmarks(account, in: model) {
+                        let name = x.manyMacs ? x.names[host] ?? "A Mac" : nil
+                        Text(verbatim: [name, words].compactMap { $0 }.joined(separator: " · "))
+                            .font(look.ui(12.5)).foregroundStyle(look.soft).padding(.leading, 4)
+                            .accessibilityIdentifier("ideas.bookmarks.\(host)")
+                    }
+                }
+            }
             // The setup in the pane says it all: no line pointing to the Vault over it.
             if let line = x.line, !DashboardXSetup.shows(ideas, x) {
                 DashboardXSyncLineView(line: line, look: look) { x.openVault() }.padding(.leading, 4)

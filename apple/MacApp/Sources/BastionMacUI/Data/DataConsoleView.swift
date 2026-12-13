@@ -1,0 +1,301 @@
+import AppKit
+import BastionKit
+import SwiftUI
+
+/// AppKit selections count UTF-16 units. Postgres counts characters in
+/// the submitted SQL, starting at one, even when it came from a selection.
+struct DataStatement {
+    private let document: String
+    private let start: Int
+    let sql: String
+
+    init?(_ document: String, selection: NSRange) {
+        let text = document as NSString
+        guard selection.location >= 0, selection.location <= text.length,
+              selection.length >= 0, selection.length <= text.length - selection.location else { return nil }
+
+        func line(at offset: Int) -> (start: Int, end: Int, contentsEnd: Int)? {
+            var start = 0, end = 0, contentsEnd = 0
+            text.getLineStart(&start, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
+            let contents = text.substring(with: NSRange(location: start, length: contentsEnd - start))
+            guard !contents.allSatisfy(\.isWhitespace) else { return nil }
+            return (start, end, contentsEnd)
+        }
+
+        var range = selection
+        if range.length == 0 {
+            guard let here = line(at: range.location) else { return nil }
+            var top = here.start
+            while top > 0, let previous = line(at: top - 1) { top = previous.start }
+            var bottom = here
+            while bottom.end < text.length, let next = line(at: bottom.end) { bottom = next }
+            range = NSRange(location: top, length: bottom.contentsEnd - top)
+        }
+        let sql = text.substring(with: range)
+        guard !sql.allSatisfy(\.isWhitespace) else { return nil }
+        self.sql = sql
+        self.start = range.location
+        self.document = document
+    }
+
+    func errorRange(_ position: UInt32, in current: String) -> NSRange? {
+        guard position > 0, document.utf8.elementsEqual(current.utf8) else { return nil }
+        let scalars = sql.unicodeScalars
+        guard let index = scalars.index(scalars.startIndex, offsetBy: Int(position) - 1, limitedBy: scalars.endIndex) else {
+            return nil
+        }
+        // Extend across the offending name. At end of input underline
+        // the last character of the statement.
+        let identifier = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_$"))
+        let end = scalars[index...].firstIndex { !identifier.contains($0) } ?? scalars.endIndex
+        let length = max(1, sql.utf16.distance(from: index, to: end))
+        let offset = min(sql.utf16.distance(from: sql.startIndex, to: index), sql.utf16.count - 1)
+        return (document as NSString).rangeOfComposedCharacterSequences(for: NSRange(location: start + offset, length: length))
+    }
+}
+
+/// Keep selection, find and undo in the app's editor. Both Run and ⌘↩
+/// read the selection at the time of the action, never on a text change.
+@MainActor
+final class DataSQLEditor: NSView, ObservableObject {
+    let code = CodeView()
+    var onRun: ((DataStatement) -> Void)?
+    private var marked: NSRange?
+
+    private var textView: NSTextView? {
+        code.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first
+    }
+
+    init() {
+        super.init(frame: .zero)
+        code.language = .sql
+        code.autoresizingMask = [.width, .height]
+        addSubview(code)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func submit() {
+        guard let selection = textView?.selectedRange(),
+              let statement = DataStatement(code.text, selection: selection) else { return }
+        onRun?(statement)
+    }
+
+    /// Keep a draft intact. Selecting the recalled SQL also lets Run send
+    /// a past selection containing blank lines exactly as it was.
+    func recall(_ statement: String) {
+        guard let textView else { return }
+        let draft = code.text
+        let gap = draft.isEmpty || draft.hasSuffix("\n\n") ? "" : draft.hasSuffix("\n") ? "\n" : "\n\n"
+        let end = draft.utf16.count
+        textView.insertText(gap + statement, replacementRange: NSRange(location: end, length: 0))
+        let inserted = NSRange(location: end + gap.utf16.count, length: statement.utf16.count)
+        textView.setSelectedRange(inserted)
+        textView.scrollRangeToVisible(inserted)
+        _ = code.takeKeyboard()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        guard modifiers == .command, event.keyCode == 36 || event.keyCode == 76,
+              let textView, window?.firstResponder === textView else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if !event.isARepeat { submit() }
+        return true
+    }
+
+    func mark(_ range: NSRange?) {
+        guard let textView, let layout = textView.layoutManager, marked != range else { return }
+        let all = NSRange(location: 0, length: textView.string.utf16.count)
+        layout.removeTemporaryAttribute(.underlineColor, forCharacterRange: all)
+        layout.removeTemporaryAttribute(.underlineStyle, forCharacterRange: all)
+        marked = range
+        if let range {
+            layout.addTemporaryAttributes([
+                .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                .underlineColor: Theme.Color.del
+            ], forCharacterRange: range)
+            textView.scrollRangeToVisible(range)
+        }
+    }
+}
+
+private struct DataCode: NSViewRepresentable {
+    let editor: DataSQLEditor
+    @ObservedObject var model: DataModel
+    @Binding var showingHistory: Bool
+
+    func makeNSView(context: Context) -> DataSQLEditor { editor }
+
+    func updateNSView(_ view: DataSQLEditor, context: Context) {
+        view.code.applyColors()
+        view.code.text = model.sql
+        view.code.onAction = { [weak model, weak view] action in
+            guard action == .textChanged, let view else { return }
+            model?.sql = view.code.text
+        }
+        view.onRun = { [weak model, history = $showingHistory] statement in
+            guard let model, model.page == .console, !model.isRunning else { return }
+            history.wrappedValue = false
+            model.run(statement.sql, source: statement)
+        }
+        let position = model.console?.error.position ?? 0
+        if position > 0, !model.isRunning {
+            view.mark(model.consoleStatement?.errorRange(position, in: model.sql))
+        } else {
+            view.mark(nil)
+        }
+    }
+}
+
+struct DataConsoleView: View {
+    @ObservedObject var model: DataModel
+    @StateObject private var editor = DataSQLEditor()
+    @State private var showingHistory = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            VSplitView {
+                DataCode(editor: editor, model: model, showingHistory: $showingHistory)
+                    .frame(minHeight: 100, maxHeight: .infinity)
+                output.frame(minHeight: 100, maxHeight: .infinity, alignment: .top)
+            }
+        }
+        .font(DataLook.ui())
+        .foregroundStyle(DataLook.text)
+        .buttonStyle(.plain)
+        .onChange(of: model.selectedID) { showingHistory = false }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            if let connection = model.selected {
+                Text(verbatim: connection.name).font(DataLook.ui(14, .semibold)).layoutPriority(1)
+                DataTagMark(tag: connection.tag).fixedSize()
+                DataSourceLabel(connection: connection)
+            }
+            Spacer(minLength: 0)
+            Text(verbatim: model.schema?.server ?? "").foregroundStyle(DataLook.mute)
+            if model.isRunning {
+                Button(action: model.stop) {
+                    Label("Stop", systemImage: "stop.fill")
+                        .foregroundStyle(DataLook.red)
+                        .padding(.horizontal, 12).frame(height: 28)
+                        .background(DataLook.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                }
+            } else {
+                Button(action: editor.submit) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "play").font(DataLook.ui(11))
+                        Text("Run")
+                        Text("⌘↩").font(DataLook.ui(11)).opacity(0.70)
+                    }
+                    .font(DataLook.ui(12.5, .medium))
+                    .foregroundStyle(DataLook.work)
+                    .padding(.horizontal, 12).frame(height: 28)
+                    .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .disabled(model.sql.allSatisfy(\.isWhitespace))
+                .help("Run the selection or the statement under the cursor (⌘↩)")
+                .accessibilityIdentifier("data.console.run")
+            }
+        }
+        .lineLimit(1).padding(.leading, 20).padding(.trailing, 12).frame(height: 52)
+    }
+
+    private var output: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                HStack(spacing: 2) {
+                    DataSegment(title: "Results", selected: !showingHistory) { showingHistory = false }
+                    DataSegment(title: "History", selected: showingHistory) { showingHistory = true }
+                }
+                .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+                if showingHistory {
+                    Text("\(model.statements.count) queries")
+                } else if model.isRunning {
+                    ProgressView().controlSize(.small)
+                    Text("Running")
+                } else if let result = model.console {
+                    Text(verbatim: Self.summary(result))
+                        .monospacedDigit().textSelection(.enabled)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(DataLook.mute).padding(.horizontal, 16).frame(height: 44)
+            if showingHistory {
+                history
+            } else if let result = model.console, !model.isRunning {
+                if !result.notice.isEmpty {
+                    Text(verbatim: result.notice).foregroundStyle(DataLook.mute)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
+                }
+                if result.hasError {
+                    error(result.error)
+                } else if !result.columns.isEmpty {
+                    DataResultGrid(result: result)
+                }
+            } else if !model.isRunning, model.error == nil {
+                Text("Nothing has run yet")
+                    .foregroundStyle(DataLook.mute)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    static func summary(_ result: BNDataResult) -> String {
+        var facts = [result.tag, "\(result.elapsedMs) ms"]
+        if result.more {
+            let rows = Limits.dataQueryRowsMax.formatted(.number.locale(Locale(identifier: "en_US")))
+            facts.append("First \(rows) rows")
+        }
+        return facts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
+    }
+
+    @ViewBuilder private var history: some View {
+        let items = model.statements
+        if items.isEmpty {
+            Text("No history for this connection").foregroundStyle(DataLook.mute)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(items.indices, id: \.self) { i in
+                        Button {
+                            editor.recall(items[i])
+                            showingHistory = false
+                        } label: {
+                            Text(verbatim: items[i]).font(DataLook.mono()).lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 9))
+                        }
+                        .help("Put it in the editor")
+                    }
+                }
+                .padding(.horizontal, 8)
+            }
+        }
+    }
+
+    private func error(_ error: BNDataQueryError) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(verbatim: error.message).font(DataLook.ui(13.5)).foregroundStyle(DataLook.red)
+                if !error.detail.isEmpty { Text(verbatim: error.detail) }
+                if !error.hint.isEmpty { Text(verbatim: "Hint  \(error.hint)") }
+                if !error.code.isEmpty {
+                    let label = model.selected?.kind == .sqlite ? "SQLite" : "SQLSTATE"
+                    Text(verbatim: "\(label)  \(error.code)").font(DataLook.mono()).foregroundStyle(DataLook.mute)
+                }
+            }
+            .foregroundStyle(DataLook.soft).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16).background(DataLook.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 16)
+        }
+    }
+}

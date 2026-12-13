@@ -310,6 +310,9 @@ extension PaletteController {
             list.append(PaletteCommand(id: "go.line", title: "Go to line", keys: ["⌃", "G"], keepOpen: true) { [weak self] in self?.setText(":") })
             list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keys: ["⇧", "⌘", "O"], keepOpen: true) { [weak self] in self?.setText("@") })
         }
+        if owner.data != nil, owner.search?.key != nil {
+            list.append(PaletteCommand(id: "data.open", title: "Data: Open the databases") { [weak owner] in owner?.data?.open() })
+        }
         // Card A923. The web's `search.files`, with a workspace to search.
         if owner.search?.key != nil {
             list.append(PaletteCommand(id: "search.files", title: "Search: Find in files", keys: ["⇧", "⌘", "F"]) { [weak owner] in owner?.showSearch() })
@@ -351,6 +354,15 @@ extension PaletteController {
         // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
         if owner.dashboard != nil {
             list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
+            list.append(PaletteCommand(id: "bookmarks.open", title: "Bookmarks: Open saved posts from X") { [weak owner] in
+                guard let owner, let dashboard = owner.dashboard else { return }
+                owner.chief.leave()
+                let ideas = DashboardIdeas.of(dashboard.model)
+                ideas.search("")
+                ideas.show(kind: .x)
+                ideas.x?.clearFiltersForBookmarks()
+                if owner.home.isOn { owner.home.show(page: .ideas) } else { owner.openDashboard(page: .ideas) }
+            })
             for page in DashboardPage.shown {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in

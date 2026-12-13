@@ -1,0 +1,437 @@
+import BastionKit
+import Combine
+import Foundation
+
+enum DataPage { case rows, structure, console }
+
+/// One workspace's discovery and open schemas. Only explicit actions go beyond discovery.
+@MainActor
+final class DataModel: ObservableObject {
+    typealias Request = @MainActor (BNCommand.OneOf_Body) async throws -> BNCommandResult.OneOf_Result
+    static let unexpected = CommandError(code: .internal, message: "The host returned an unexpected database result.")
+
+    var hostID: String
+    var hostName: String
+    var workspaceID: String
+    let history: DataHistory
+    var request: Request
+    var onCount: ((Int) -> Void)?
+
+    @Published var connections: [BNDataConnection] = [] {
+        didSet { onCount?(connections.count) }
+    }
+    @Published var cut = false
+    @Published var schemas: [String: BNDataSchema] = [:]
+    @Published var failures: [String: String] = [:]
+    @Published var error: String?
+    @Published private(set) var busy = false
+    @Published var selectedID = ""
+    @Published var search = "" { didSet { matchSelection() } }
+    @Published var tag: BNDataTag = .unspecified { didSet { matchSelection() } }
+    @Published var kind = "" { didSet { matchSelection() } }
+    @Published var browsing = false
+    @Published var namespace = ""
+    @Published var object: BNDataObject?
+    @Published var page: DataPage = .rows
+    @Published var rows: BNDataResult?
+    @Published var sortColumn = ""
+    @Published var descending = false
+    @Published var filters: [BNDataFilter] = []
+    @Published var filterOpen = false
+    @Published var count: String?
+    @Published var rowIndex: Int?
+    @Published var columnIndex: Int?
+    @Published private var expandedCell: BNDataCell?
+    @Published var structure: BNDataStructure?
+    @Published var sql = ""
+    @Published var console: BNDataResult?
+    var consoleStatement: DataStatement?
+
+    private var pending: Task<Void, Never>?
+    private var drafts: [String: String] = [:]
+    private var requestedSort: (column: String, descending: Bool)?
+    private var ticket = 0
+    private var runID: String?
+    private var readingCell = false
+    private var discovering = false
+    var isRunning: Bool { runID != nil }
+
+    init(hostID: String, hostName: String, workspaceID: String, history: DataHistory, request: @escaping Request) {
+        self.hostID = hostID
+        self.hostName = hostName
+        self.workspaceID = workspaceID
+        self.history = history
+        self.request = request
+    }
+
+    var selected: BNDataConnection? { connections.first { $0.connectionID == selectedID } }
+    var schema: BNDataSchema? { schemas[selectedID] }
+    var visibleConnections: [BNDataConnection] { connections.filter { matches($0, tag: tag) } }
+
+    func kindName(_ c: BNDataConnection) -> String {
+        if c.kind == .sqlite { return "SQLite" }
+        let host = URLComponents(string: c.address)?.host?.lowercased() ?? ""
+        func inDomain(_ domain: String) -> Bool { host == domain || host.hasSuffix("." + domain) }
+        if inDomain("supabase.co") || inDomain("pooler.supabase.com")
+            || c.sources.contains(where: { $0.path == "supabase/config.toml" || $0.path.hasSuffix("/supabase/config.toml") }) {
+            return "Supabase Postgres"
+        }
+        return inDomain("neon.tech") ? "Neon" : "Postgres"
+    }
+
+    func matches(_ c: BNDataConnection, tag: BNDataTag) -> Bool {
+        guard tag == .unspecified || tag == c.tag, kind.isEmpty || kindName(c) == kind else { return false }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fields = [c.name, kindName(c), c.address] + c.sources.flatMap { [$0.path, $0.key] }
+        return query.isEmpty || fields.contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func matchSelection() {
+        let visible = visibleConnections
+        if !visible.contains(where: { $0.connectionID == selectedID }) { select(visible.first?.connectionID ?? "") }
+    }
+
+    func select(_ id: String) {
+        guard id != selectedID else { return }
+        if !discovering { stop() }
+        selectedID = id
+        error = nil
+    }
+
+    func refresh() {
+        guard !workspaceID.isEmpty else { return }
+        if browsing {
+            open(selectedID, refresh: true)
+            return
+        }
+        let list = BNListDataConnections.with { $0.workspaceID = workspaceID }
+        ask(.listDataConnections(list)) { model, answer in
+            guard case .dataConnections(let found) = answer else { throw DataModel.unexpected }
+            let ids = Set(found.connections.map(\.connectionID))
+            model.schemas = model.schemas.filter { ids.contains($0.key) }
+            model.failures = model.failures.filter { ids.contains($0.key) }
+            model.cut = found.cut
+            model.connections = found.connections
+            model.matchSelection()
+        }
+    }
+
+    func open(_ id: String, refresh: Bool = false) {
+        guard connections.contains(where: { $0.connectionID == id }) else { return }
+        if !browsing { select(id) }
+        // The engine caches schemas but may have restarted since this connection was last opened.
+        let read = BNReadDataSchema.with {
+            $0.workspaceID = workspaceID
+            $0.connectionID = id
+            $0.refresh = refresh
+        }
+        ask(.readDataSchema(read)) { model, answer in
+            guard case .dataSchema(let schema) = answer else { throw DataModel.unexpected }
+            model.enter(id, schema: schema)
+        }
+    }
+
+    private func enter(_ id: String, schema: BNDataSchema) {
+        error = nil
+        failures[id] = nil
+        schemas[id] = schema
+        if browsing, selectedID != id { clearConsole() }
+        if !browsing || selectedID != id { sql = drafts[id] ?? "" }
+        selectedID = id
+        clearTable()
+        namespace = schema.namespaces.first?.name ?? ""
+        browsing = true
+    }
+
+    func home() {
+        if !discovering { stop() }
+        if browsing {
+            error = nil
+            clearConsole()
+        }
+        browsing = false
+        clearTable()
+        matchSelection()
+    }
+
+    private func clearConsole() {
+        drafts[selectedID] = sql.isEmpty ? nil : sql
+        console = nil
+        consoleStatement = nil
+        sql = ""
+    }
+
+    private func clearTable() {
+        object = nil
+        rows = nil
+        count = nil
+        sortColumn = ""
+        descending = false
+        filters = []
+        filterOpen = false
+        structure = nil
+        page = .rows
+        clearSelection()
+    }
+
+    func showTable(namespace: String, name: String) {
+        guard let space = schema?.namespaces.first(where: { $0.name == namespace }),
+              let table = space.objects.first(where: { $0.name == name }) else {
+            error = "No table \(namespace).\(name). Refresh the schema."
+            return
+        }
+        clearTable()
+        self.namespace = namespace
+        object = table
+        readRows()
+    }
+
+    func show(_ next: DataPage) {
+        guard page != next, next != .structure || object != nil else { return }
+        stop()
+        error = nil
+        page = next
+        if next == .rows, rows == nil { readRows() }
+        if next == .structure, let object {
+            let read = BNReadDataStructure.with {
+                $0.workspaceID = workspaceID
+                $0.connectionID = selectedID
+                $0.namespace = namespace
+                $0.name = object.name
+            }
+            ask(.readDataStructure(read)) { model, answer in
+                guard case .dataStructure(let structure) = answer else { throw DataModel.unexpected }
+                model.structure = structure
+            }
+        }
+    }
+
+    func sort(_ column: String) {
+        let current = requestedSort ?? (column: sortColumn, descending: descending)
+        readRows(sort: column, descending: current.column == column && !current.descending)
+    }
+
+    func apply(_ filters: [BNDataFilter]) {
+        readRows(filters: filters)
+    }
+
+    func more() {
+        guard !busy, rows?.more == true, let amount = rows?.rows.count, amount > 0 else { return }
+        readRows(offset: UInt64(amount))
+    }
+
+    private func readRows(sort: String? = nil, descending: Bool? = nil, filters: [BNDataFilter]? = nil, offset: UInt64 = 0) {
+        guard page == .rows, let object else { return }
+        let read = BNReadDataRows.with {
+            $0.workspaceID = workspaceID
+            $0.connectionID = selectedID
+            $0.runID = UUID().uuidString.lowercased()
+            $0.namespace = namespace
+            $0.name = object.name
+            $0.sortColumn = sort ?? sortColumn
+            $0.descending = descending ?? self.descending
+            $0.filters = filters ?? self.filters
+            $0.offset = offset
+        }
+        ask(.readDataRows(read), run: read.runID) { model, answer in
+            guard case .dataResult(var page) = answer else { throw DataModel.unexpected }
+            if offset > 0, let previous = model.rows {
+                guard previous.columns == page.columns else {
+                    model.error = "The columns changed. Open the table again."
+                    return
+                }
+                page.rows = previous.rows + page.rows
+            } else {
+                model.clearSelection()
+                model.sortColumn = read.sortColumn
+                model.descending = read.descending
+                model.filters = read.filters
+            }
+            model.rows = page
+        }
+    }
+
+    func requestCount() {
+        guard let object else { return }
+        query(Connection.dataCountSQL(namespace: namespace, name: object.name), isCount: true)
+    }
+
+    // SQLite IDs hash a relative filename. The same filename can name different databases.
+    private var historyKey: String {
+        selected?.kind == .sqlite ? "\(selectedID)/\(workspaceID)" : selectedID
+    }
+
+    var statements: [String] {
+        history.statements(host: hostID, connection: historyKey)
+    }
+
+    func run(_ statement: String, source: DataStatement? = nil) {
+        guard browsing, page == .console, !isRunning else { return }
+        consoleStatement = nil
+        guard statement.utf8.count < Limits.maxMessageFrame else {
+            error = "The selection is too large to send."
+            return
+        }
+        let trimmed = statement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard trimmed.utf8.count <= Limits.dataSqlMaxBytes else {
+            error = "SQL must be at most \(Limits.dataSqlMaxBytes) bytes after trimming."
+            return
+        }
+        guard !statement.utf8.contains(0) else {
+            error = "SQL cannot contain a NUL character."
+            return
+        }
+        query(statement, isCount: false, source: source)
+    }
+
+    private func query(_ statement: String, isCount: Bool, source: DataStatement? = nil) {
+        let query = BNRunDataQuery.with {
+            $0.workspaceID = workspaceID
+            $0.connectionID = selectedID
+            $0.runID = UUID().uuidString.lowercased()
+            $0.sql = statement
+        }
+        if !isCount {
+            // A padded selection can fit the trimmed SQL limit but exceed a message frame.
+            if statement.utf8.count > Limits.dataSqlMaxBytes {
+                var message = BNClientMessage()
+                message.command.commandID = BastionID.make()
+                message.command.runDataQuery = query
+                do {
+                    _ = try FrameCodec.encode(message)
+                } catch {
+                    self.error = "Could not send this selection: \(error.localizedDescription)"
+                    return
+                }
+            }
+            history.record(statement, host: hostID, connection: historyKey)
+        }
+        ask(.runDataQuery(query), run: query.runID) { model, answer in
+            guard case .dataResult(let result) = answer else { throw DataModel.unexpected }
+            if isCount {
+                if result.hasError { model.error = result.error.message }
+                else if let value = result.rows.first?.cells.first { model.count = value.text }
+                else { model.error = "The count returned no value." }
+            } else {
+                model.consoleStatement = source
+                model.console = result
+            }
+        }
+    }
+
+    var cell: BNDataCell? {
+        guard let rowIndex, let columnIndex, let rows, rows.rows.indices.contains(rowIndex),
+              rows.rows[rowIndex].cells.indices.contains(columnIndex) else { return nil }
+        return expandedCell ?? rows.rows[rowIndex].cells[columnIndex]
+    }
+
+    private func clearSelection() {
+        rowIndex = nil
+        columnIndex = nil
+        expandedCell = nil
+    }
+
+    func selectCell(row: Int, column: Int) {
+        if readingCell { stop() }
+        rowIndex = row
+        columnIndex = column
+        expandedCell = nil
+    }
+
+    private var key: [String]? {
+        guard let rowIndex, let object, let rows, rows.rows.indices.contains(rowIndex) else { return nil }
+        let cells = rows.rows[rowIndex].cells
+        let columns = object.columns.filter { $0.keyPosition > 0 }.sorted { $0.keyPosition < $1.keyPosition }
+        guard !columns.isEmpty else { return nil }
+        var values: [String] = []
+        for column in columns {
+            guard let index = rows.columns.firstIndex(where: { $0.name == column.name }),
+                  cells.indices.contains(index), !cells[index].cut, !cells[index].isNull else { return nil }
+            values.append(cells[index].text)
+        }
+        return values
+    }
+
+    var canShowAll: Bool { cell?.cut == true && expandedCell == nil && key != nil }
+
+    func showAll() {
+        guard canShowAll, let key, let object, let columnIndex, let rows, rows.columns.indices.contains(columnIndex) else { return }
+        let read = BNReadDataCell.with {
+            $0.workspaceID = workspaceID
+            $0.connectionID = selectedID
+            $0.runID = UUID().uuidString.lowercased()
+            $0.namespace = namespace
+            $0.name = object.name
+            $0.column = rows.columns[columnIndex].name
+            $0.key = key
+        }
+        ask(.readDataCell(read), run: read.runID) { model, answer in
+            guard case .dataResult(let result) = answer else { throw DataModel.unexpected }
+            guard let value = result.rows.first?.cells.first else {
+                model.error = "This row is no longer available."
+                return
+            }
+            model.expandedCell = value
+        }
+    }
+
+    /// The host cancels by run ID. A reply can still arrive after Stop, including after another run has started.
+    func stop() {
+        ticket += 1
+        // Cancelling the waiter also drops a queued command before a reconnect can replay it.
+        pending?.cancel()
+        pending = nil
+        requestedSort = nil
+        busy = false
+        discovering = false
+        readingCell = false
+        guard let id = runID else { return }
+        runID = nil
+        if page == .console {
+            error = console == nil ? "Query stopped." : "Query stopped. Showing the previous result."
+        } else if page == .rows && rows == nil && object != nil {
+            error = "Loading stopped. Select the table again to reload."
+        }
+        Task { [request] in
+            do { _ = try await request(.stopDataRun(.with { $0.runID = id })) }
+            catch { NSLog("Bastion: could not stop the database run (%@)", String(describing: type(of: error))) }
+        }
+    }
+
+    private func ask(_ body: BNCommand.OneOf_Body, run: String? = nil,
+                     receive: @escaping @MainActor (DataModel, BNCommandResult.OneOf_Result) throws -> Void) {
+        stop()
+        if case .listDataConnections = body { discovering = true }
+        if case .readDataCell = body { readingCell = true }
+        if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending) }
+        runID = run
+        busy = true
+        error = nil
+        let current = ticket
+        pending = Task { [weak self, request] in
+            guard self?.ticket == current else { return }
+            do {
+                let answer = try await request(body)
+                guard let self, ticket == current else { return }
+                if case .dataResult(let result) = answer, result.hasError, page != .console {
+                    self.error = result.error.message
+                } else {
+                    try receive(self, answer)
+                }
+            } catch {
+                guard let self, ticket == current else { return }
+                let message = (error as? CommandError)?.message ?? error.localizedDescription
+                self.error = message
+                if case .readDataSchema(let read) = body { failures[read.connectionID] = message }
+            }
+            guard let self, ticket == current else { return }
+            pending = nil
+            requestedSort = nil
+            runID = nil
+            readingCell = false
+            discovering = false
+            busy = false
+        }
+    }
+}

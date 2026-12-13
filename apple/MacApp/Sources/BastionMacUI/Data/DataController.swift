@@ -1,0 +1,182 @@
+import AppKit
+import BastionKit
+import SwiftUI
+
+@MainActor
+final class DataController {
+    nonisolated static let panelID = "data"
+
+    private weak var owner: DockWindowController?
+    fileprivate let sample: Bool
+    private(set) lazy var history = DataHistory(url: sample ? nil : owner?.dataHistoryURL)
+    private var cache: [ReviewController.Key: DataModel] = [:]
+    private var key: ReviewController.Key?
+    private weak var currentConnection: Connection?
+    private var versionCheck: Task<Void, Never>?
+    private let view: NSHostingView<DataBrowserView>
+    private(set) var model: DataModel
+    let button = NSButton()
+
+    init(owner: DockWindowController, sample: Bool) {
+        self.owner = owner
+        self.sample = sample
+        model = Self.empty()
+        view = NSHostingView(rootView: DataBrowserView(model: model))
+        view.sizingOptions = []
+        view.identifier = NSUserInterfaceItemIdentifier(Self.panelID)
+        button.identifier = NSUserInterfaceItemIdentifier("data.button")
+        button.isBordered = false
+        button.image = NSImage(systemSymbolName: "cylinder", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.font = Theme.Font.ui(12)
+        button.contentTintColor = Theme.Color.mute
+        button.target = self
+        button.action = #selector(open)
+        button.toolTip = "Open the databases"
+        owner.root.addSubview(button)
+        setCount(0)
+        owner.dock.onPlace.append { [weak self] in self?.placed() }
+        if sample {
+            let fixture = DataModel(hostID: "sample", hostName: "This Mac", workspaceID: "fitfight",
+                                    history: history, request: { try DataSample.answer($0) })
+            DataSample.show("home", on: fixture)
+            present(fixture)
+        } else {
+            follow()
+        }
+    }
+
+    private static func empty() -> DataModel {
+        let model = DataModel(hostID: "", hostName: "", workspaceID: "", history: DataHistory(url: nil)) { _ in
+            throw CommandError(code: .unspecified, message: "No connection to this host.")
+        }
+        model.error = "Select a ready workspace to browse databases."
+        return model
+    }
+
+    func follow() {
+        guard !sample, let owner else { return }
+        guard let selection = owner.work?.selected, selection.workspace.state == .ready else {
+            if key != nil {
+                versionCheck?.cancel()
+                key = nil
+                present(Self.empty())
+            }
+            return
+        }
+        let next = ReviewController.Key(hostID: selection.hostID, workspaceID: selection.workspace.workspaceID)
+        let ready = owner.review?.isReady(next.hostID) == true
+        let connection = ready ? owner.review?.connection(next.hostID) : nil
+        guard next != key || currentConnection !== connection else { return }
+        versionCheck?.cancel()
+        key = next
+        currentConnection = connection
+        let host = owner.review?.hosts().first { $0.chip.id == next.hostID }?.chip.name ?? next.hostID
+        let placeholder = Self.empty()
+        placeholder.error = connection == nil ? "No connection to \(host)." : nil
+        present(placeholder)
+        guard let connection else { return }
+        versionCheck = Task { [weak self] in
+            let version = await connection.connectionVersion
+            guard let self, !Task.isCancelled, key == next else { return }
+            guard let version else {
+                // A workspace from the saved list can appear before the welcome.
+                currentConnection = nil
+                model.error = "Waiting for \(host) to connect."
+                return
+            }
+            if version == 1 {
+                model.error = "Update Bastion on \(host) to browse its databases."
+            } else if let saved = cache[next] {
+                saved.hostName = host
+                saved.request = Self.live(connection)
+                present(saved)
+            } else {
+                let fresh = DataModel(hostID: next.hostID, hostName: host, workspaceID: next.workspaceID,
+                                      history: history, request: Self.live(connection))
+                cache[next] = fresh
+                present(fresh)
+                fresh.refresh()
+            }
+        }
+    }
+
+    private static func live(_ connection: Connection) -> DataModel.Request {
+        { [weak connection] body in
+            guard let connection else { throw CommandError(code: .unspecified, message: "No connection to this host.") }
+            switch body {
+            case .listDataConnections(let read): return .dataConnections(try await connection.listDataConnections(read))
+            case .readDataSchema(let read): return .dataSchema(try await connection.readDataSchema(read))
+            case .readDataStructure(let read): return .dataStructure(try await connection.readDataStructure(read))
+            case .readDataRows(let read): return .dataResult(try await connection.readDataRows(read))
+            case .runDataQuery(let query): return .dataResult(try await connection.runDataQuery(query))
+            case .readDataCell(let read): return .dataResult(try await connection.readDataCell(read))
+            case .stopDataRun(let stop):
+                try await connection.stopDataRun(stop)
+                return .done(BNDone())
+            default: throw DataModel.unexpected
+            }
+        }
+    }
+
+    private func present(_ next: DataModel) {
+        model.onCount = nil
+        model.home()
+        model = next
+        model.onCount = { [weak self] count in self?.setCount(count) }
+        setCount(model.connections.count)
+        applyColors()
+    }
+
+    func applyColors() {
+        button.contentTintColor = Theme.Color.mute
+        view.rootView = DataBrowserView(model: model)
+    }
+
+    private func setCount(_ count: Int) {
+        button.title = count == 0 ? "" : " \(count)"
+        button.setAccessibilityLabel("Open the databases (\(count))")
+        owner?.root.updateDataButton()
+    }
+
+    @objc func open() {
+        guard let owner, !owner.root.hasSheet else { return }
+        owner.home.leave()
+        owner.chief.leave()
+        let dock = owner.dock
+        if let group = dock.model.group(holding: Self.panelID) {
+            dock.change {
+                if let maximized = $0.maximized, maximized != group.id { $0.restore() }
+                $0.activate(Self.panelID)
+            }
+        } else {
+            var panel = DockPanel(id: Self.panelID, title: "Data", isWork: true, view: view)
+            panel.glyph = .database
+            let chats = dock.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }?.id
+            let tools = dock.model.group(holding: SearchController.panelID)?.id
+            dock.open(panel, in: dock.model.maximized ?? chats ?? tools)
+        }
+        owner.root.layoutSubtreeIfNeeded()
+    }
+
+    private func placed() {
+        guard let dock = owner?.dock else { return }
+        let group = dock.model.group(holding: Self.panelID)
+        if group == nil { dock.forget(Self.panelID) }
+        if model.isRunning, group?.active != Self.panelID || (dock.model.maximized != nil && dock.model.maximized != group?.id) {
+            model.stop()
+        }
+    }
+}
+
+extension DockWindowController {
+    public func showDataSample(_ state: String?) {
+        guard let data, data.sample else { return }
+        DataSample.show(state ?? "home", on: data.model)
+        data.open()
+        if dock.model.maximized == nil, let group = dock.model.group(holding: DataController.panelID)?.id {
+            dock.change { $0.maximize(group) }
+        }
+        root.layoutSubtreeIfNeeded()
+    }
+}

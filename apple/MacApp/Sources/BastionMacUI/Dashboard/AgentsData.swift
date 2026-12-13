@@ -222,6 +222,43 @@ struct AgentsDetail: Equatable, Sendable {
 }
 
 enum AgentsData {
+    struct TreeRow: Identifiable {
+        var id: String { agent.id }
+        let agent: DashboardAgent
+        let childCount: Int
+        /// At each depth, does the line continue to a later sibling?
+        let branches: [Bool]
+    }
+
+    static func tree(_ state: DashboardState, folded: Set<String>) -> [TreeRow] {
+        var rows: [TreeRow] = []
+        for lead in state.leads {
+            let children = Dictionary(grouping: lead.children) { $0.parentID ?? lead.id }
+            var stack: [(DashboardAgent, [Bool])] = [(lead, [])]
+            while let (agent, branches) = stack.popLast() {
+                let next = children[agent.id] ?? []
+                rows.append(TreeRow(agent: agent, childCount: next.count, branches: branches))
+                if folded.contains(agent.id) { continue }
+                for index in next.indices.reversed() {
+                    stack.append((next[index], branches + [index < next.count - 1]))
+                }
+            }
+        }
+        return rows
+    }
+
+    static func revealing(_ id: String, in state: DashboardState, folded: Set<String>) -> Set<String> {
+        guard let lead = lead(of: id, in: state), id != lead.id else { return folded }
+        let parents = Dictionary(uniqueKeysWithValues: lead.children.map { ($0.id, $0.parentID ?? lead.id) })
+        var next = folded
+        var current = id
+        while let parent = parents[current] {
+            next.remove(parent)
+            current = parent
+        }
+        return next
+    }
+
     /// How many of the last calls the block lists.
     static let stepCount = 6
 

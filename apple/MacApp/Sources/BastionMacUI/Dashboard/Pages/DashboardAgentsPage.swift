@@ -116,6 +116,9 @@ struct DashboardAgentsPage: View {
 
     /// Puts an agent in front.
     private func choose(_ id: String) {
+        let current = folded ?? AgentsData.foldedAtFirst(model.state)
+        let revealed = AgentsData.revealing(id, in: model.state, folded: current)
+        if revealed != current { folded = revealed }
         link.pin(id)
         clicks += 1
     }

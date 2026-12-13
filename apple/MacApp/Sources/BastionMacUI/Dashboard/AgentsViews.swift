@@ -74,44 +74,52 @@ struct AgentsTree: View {
     let fold: @MainActor (String) -> Void
 
     var body: some View {
+        let rows = AgentsData.tree(model.state, folded: folded)
+        let depth = max(1, rows.map { $0.branches.count }.max() ?? 0)
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
-            ForEach(model.state.leads) { lead in
-                let open = !folded.contains(lead.id)
-                AgentsCard(model: model, agent: lead, isFront: lead.id == front, children: lead.children.count, open: open, select: select) {
-                    fold(lead.id)
-                }
-                if open, !lead.children.isEmpty {
-                    VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
-                        ForEach(lead.children) { sub in
-                            AgentsCard(model: model, agent: sub, isFront: sub.id == front, children: 0, open: true, select: select) {}
+            ForEach(rows) { row in
+                GeometryReader { proxy in
+                    // Leave room for the card even when a long chain opens in a narrow split.
+                    let indent = min(DashboardAgentsMetrics.indent, proxy.size.width / CGFloat(depth) / 3)
+                    HStack(spacing: 0) {
+                        if !row.branches.isEmpty {
+                            AgentsLines(branches: row.branches, indent: indent, look: model.look)
+                                .frame(width: CGFloat(row.branches.count) * indent)
                         }
+                        AgentsCard(model: model, agent: row.agent, isFront: row.id == front, children: row.childCount,
+                                   open: !folded.contains(row.id), select: select) { fold(row.id) }
                     }
-                    .padding(.leading, DashboardAgentsMetrics.indent)
-                    .background(alignment: .topLeading) { AgentsLines(count: lead.children.count, look: model.look) }
                 }
+                .frame(height: DashboardAgentsMetrics.cardHeight)
             }
         }
     }
 }
 
-/// The line from a lead down its sub-agents, with an elbow into each one's head.
+/// A row carries the lines of its ancestors and the elbow into its own card.
 private struct AgentsLines: View {
-    let count: Int
+    let branches: [Bool]
+    let indent: CGFloat
     let look: DashboardLook
 
     var body: some View {
-        let step = DashboardAgentsMetrics.cardHeight + DashboardAgentsMetrics.cardGap
-        let x = DashboardAgentsMetrics.lineInset
-        let radius: CGFloat = 8
+        let inset = indent * DashboardAgentsMetrics.lineInset / DashboardAgentsMetrics.indent
+        let radius = min(8, indent - inset)
         Path { path in
-            let last = CGFloat(count - 1) * step + DashboardAgentsMetrics.elbowY
-            path.move(to: CGPoint(x: x, y: -DashboardAgentsMetrics.cardGap))
-            path.addLine(to: CGPoint(x: x, y: last - radius))
-            for index in 0..<count {
-                let y = CGFloat(index) * step + DashboardAgentsMetrics.elbowY
-                path.move(to: CGPoint(x: x, y: y - radius))
-                path.addQuadCurve(to: CGPoint(x: x + radius, y: y), control: CGPoint(x: x, y: y))
-                path.addLine(to: CGPoint(x: DashboardAgentsMetrics.indent, y: y))
+            for (depth, continues) in branches.enumerated() {
+                let x = CGFloat(depth) * indent + inset
+                let top = CGPoint(x: x, y: -DashboardAgentsMetrics.cardGap)
+                if continues {
+                    path.move(to: top)
+                    path.addLine(to: CGPoint(x: x, y: DashboardAgentsMetrics.cardHeight))
+                }
+                if depth == branches.count - 1 {
+                    let y = DashboardAgentsMetrics.elbowY
+                    path.move(to: top)
+                    path.addLine(to: CGPoint(x: x, y: y - radius))
+                    path.addQuadCurve(to: CGPoint(x: x + radius, y: y), control: CGPoint(x: x, y: y))
+                    path.addLine(to: CGPoint(x: x + indent - inset, y: y))
+                }
             }
         }
         .stroke(Color(look.tokens.accent, alpha: 0.55), lineWidth: 1.5)
