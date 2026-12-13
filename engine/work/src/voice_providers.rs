@@ -334,7 +334,7 @@ async fn elevenlabs_speaks(primary: &str, keys: &Keys) -> Result<(), String> {
 pub(crate) async fn elevenlabs_probe(key: &str, api: &str, loopback: bool) -> Result<(), (Option<u16>, String)> {
     let headers = [("xi-api-key", key), ("content-type", "application/json")];
     let url = format!("{api}/v1/text-to-speech/{}", bastion_core::limits::VOICE_DEFAULT_ID);
-    let answer = mcp_http::request(
+    let answer = requests::request(
         "POST",
         &url,
         &headers,
@@ -346,10 +346,7 @@ pub(crate) async fn elevenlabs_probe(key: &str, api: &str, loopback: bool) -> Re
     .await
     .map_err(|error| (None, format!("ElevenLabs could not be reached ({error}).")))?;
     let reason = match answer.status {
-        401 if String::from_utf8_lossy(&answer.body).contains("text_to_speech") => {
-            "Its key has no Text to speech access: turn it on for the key on ElevenLabs.".to_string()
-        }
-        401 | 403 => "ElevenLabs refused its key.".to_string(),
+        401 | 403 => "ElevenLabs refused its key. Check the key and its Text to Speech access.".to_string(),
         400 | 200 => return Ok(()),
         status => format!("ElevenLabs answered HTTP {status}."),
     };

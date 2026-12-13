@@ -605,7 +605,7 @@ async fn request_with_key(
             }
         }
         let headers = [("xi-api-key", key.expose()), ("accept", "application/json")];
-        let call = mcp_http::request("GET", &url, &headers, None, max_bytes, waits, loopback);
+        let call = crate::voice_providers::requests::request("GET", &url, &headers, None, max_bytes, waits, loopback);
         match tokio::time::timeout_at(deadline, call).await {
             Ok(Ok(answer)) if crate::vault::key_refused(answer.status) && keys.peek().is_some() => continue,
             Ok(Ok(answer)) => return Ok((answer, TalkKey::of(key))),
@@ -987,6 +987,29 @@ mod tests {
     fn e1001_a_query_value_is_percent_encoded() {
         assert_eq!(query_value("agent_01-x.y~z"), "agent_01-x.y~z");
         assert_eq!(query_value("a&b=c#d%"), "a%26b%3Dc%23d%25");
+    }
+
+    #[tokio::test]
+    async fn e3508_elevenlabs_uses_headers_for_signing_and_speech_eligibility() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::voice_providers::requests::e3508::{Reply, serve};
+
+        let (_dir, paths) = voice_pool().await?;
+        let file = paths.voice_file();
+        let keys = crate::vault::keys_for_voice_file(&file, KEY).await?;
+        let first = keys[0].expose();
+        let signed = r#"{"signed_url":"wss://example.test/talk"}"#;
+        let replies = [(first, Reply::Held(429)), (KEY, Reply::Complete(200, signed))];
+        let address = serve("xi-api-key", &replies, async |api| talk_address(&file, &api, true).await).await??;
+        assert_eq!(address, "wss://example.test/talk");
+        let voices = r#"{"voices":[{"voice_id":"sample","name":"Sample"}]}"#;
+        let replies = [
+            (first, Reply::Held(401)),
+            (KEY, Reply::Complete(400, "")),
+            (KEY, Reply::Complete(200, voices)),
+        ];
+        let list = serve("xi-api-key", &replies, async |api| voices_at(&file, &api, true, true).await).await??;
+        assert_eq!(list.voices[0].name, "Sample");
+        Ok(())
     }
 
     // A real loopback request reads the Vault beside this host's voice file.

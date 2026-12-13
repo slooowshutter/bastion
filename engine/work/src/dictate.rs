@@ -17,7 +17,7 @@ use bastion_core::limits::{
     DICTATION_BATCH_WAIT, DICTATION_DONE_WAIT, DICTATION_MAX_BYTES, TALK_NO_AUDIO_END, VOICE_AZURE_WAIT, VOICE_EARS_REOPENS,
 };
 use bastion_net::azure_speech::{Ears, Heard};
-use bastion_net::mcp_http::{self, HttpWaits};
+use bastion_net::mcp_http::HttpWaits;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
 use bastion_protocol::pb::TalkEndReason;
@@ -29,7 +29,7 @@ use tokio::time::Instant;
 
 use crate::engine::{Engine, now_ms};
 use crate::voice_local::EarsSetup;
-use crate::voice_providers::requests::Keys;
+use crate::voice_providers::requests::{self, Keys};
 
 /// How one dictation turns his words into text.
 pub(crate) enum DictationSetup {
@@ -344,7 +344,7 @@ async fn transcribe(setup: &BatchSetup, keys: &Keys, pcm: &[u8]) -> Result<Strin
         async move {
             let auth = format!("Bearer {key}");
             let headers = [(setup.auth.0.as_str(), auth.as_str()), ("content-type", kind)];
-            let answer = mcp_http::request("POST", &setup.url, &headers, payload, 1_000_000, waits, setup.loopback)
+            let answer = requests::request("POST", &setup.url, &headers, payload, 1_000_000, waits, setup.loopback)
                 .await
                 .map_err(|error| {
                     tracing::warn!(provider, %error, "the speech to text of a dictation could not be reached");
@@ -423,6 +423,36 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{mpsc, oneshot};
+
+    #[tokio::test]
+    async fn e3508_batch_dictation_rotates_only_after_a_decisive_refusal() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::voice_providers::requests::e3508::{Reply, pair, serve};
+        use bastion_protocol::ids::new_id;
+
+        let (first, second) = (new_id(), new_id());
+        let keys = pair(&first, &second);
+        let original = format!("Bearer {first}");
+        let backup = format!("Bearer {second}");
+        let run = async |url| {
+            let setup = BatchSetup {
+                url,
+                auth: ("authorization".into(), original.clone()),
+                model: "test".into(),
+                provider: "OpenRouter",
+                loopback: true,
+            };
+            transcribe(&setup, &keys, &[0, 0]).await
+        };
+        let replies = [
+            (original.as_str(), Reply::Held(402)),
+            (backup.as_str(), Reply::Complete(200, r#"{"text":"Received"}"#)),
+        ];
+        assert_eq!(serve("authorization", &replies, &run).await??, "Received");
+        for reply in [Reply::Complete(503, "{}"), Reply::Partial, Reply::Lost] {
+            assert!(serve("authorization", &[(&original, reply)], &run).await?.is_err());
+        }
+        Ok(())
+    }
 
     const PATIENCE: Duration = Duration::from_secs(10);
 

@@ -507,7 +507,7 @@ pub async fn voices(site: &SpeechSite, key: &SpeechKey, wait: Duration) -> Resul
         connect: wait,
         answer: wait,
     };
-    let answer = mcp_http::request("GET", &url, &headers, None, 4_000_000, waits, site.loopback)
+    let answer = mcp_http::request_streamed("GET", &url, &headers, None, waits, site.loopback)
         .await
         .map_err(|error| SpeechError::new(format!("{error:?}")))?;
     if answer.status != 200 {
@@ -516,7 +516,11 @@ pub async fn voices(site: &SpeechSite, key: &SpeechKey, wait: Duration) -> Resul
             status: Some(answer.status),
         });
     }
-    match serde_json::from_slice::<Value>(&answer.body) {
+    let body = tokio::time::timeout(waits.answer, answer.rest(4_000_000))
+        .await
+        .map_err(|_| SpeechError::new("the list of voices took too long"))?
+        .map_err(|error| SpeechError::new(format!("{error:?}")))?;
+    match serde_json::from_slice::<Value>(&body) {
         Ok(Value::Array(list)) => Ok(list),
         _ => Err(SpeechError::new("the list of voices is not a JSON list")),
     }

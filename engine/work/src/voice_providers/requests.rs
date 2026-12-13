@@ -3,8 +3,37 @@ use crate::engine::Engine;
 use crate::vault::{key_refused, ordered_keys};
 use crate::voice_out::VoiceSetup;
 use bastion_core::{EngineError, Secret};
-use bastion_net::mcp_http::{self, HttpWaits, StreamedAnswer};
+use bastion_net::mcp_http::{self, HttpAnswer, HttpError, HttpWaits, StreamedAnswer};
 use std::sync::Arc;
+
+/// Provider calls only need status and body. A refusal is definitive even
+/// when its body never arrives. All other bodies keep the HTTP read limits.
+pub(crate) async fn request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<Vec<u8>>,
+    max_bytes: usize,
+    waits: HttpWaits,
+    loopback: bool,
+) -> Result<HttpAnswer, HttpError> {
+    let response = mcp_http::request_streamed(method, url, headers, body, waits, loopback).await?;
+    let status = response.status;
+    let body = if key_refused(status) {
+        Vec::new()
+    } else {
+        tokio::time::timeout(waits.answer, response.rest(max_bytes))
+            .await
+            .map_err(|_| HttpError::Timeout {
+                at: "voice provider".into(),
+            })??
+    };
+    Ok(HttpAnswer {
+        status,
+        headers: Vec::new(),
+        body,
+    })
+}
 
 /// Snapshot one service and resource per talk. An empty list uses the original key alone.
 #[derive(Clone, Default)]
@@ -97,6 +126,110 @@ impl Keys {
             }
         })
         .await
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod e3508 {
+    use super::*;
+    use bastion_core::limits::VOICE_AZURE_WAIT;
+    use bastion_net::azure_speech::{self, SpeechKey, SpeechSite};
+    use bastion_protocol::ids::new_id;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    pub(crate) enum Reply {
+        Held(u16),
+        Complete(u16, &'static str),
+        Partial,
+        Lost,
+    }
+
+    pub(crate) fn pair(first: &str, second: &str) -> Keys {
+        Keys(Arc::new([Secret::new(first.to_owned()), Secret::new(second.to_owned())]))
+    }
+
+    /// Keep refused responses open until the caller returns, and reject
+    /// any request past the scripted replies (including retries on errors).
+    pub(crate) async fn serve<T>(
+        header: &str,
+        replies: &[(&str, Reply)],
+        run: impl AsyncFnOnce(String) -> T,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let mut seen = 0;
+        let server = async {
+            let mut held = Vec::new();
+            loop {
+                let (mut client, _) = listener.accept().await?;
+                let (wanted, reply) = replies.get(seen).ok_or("unexpected extra request")?;
+                seen += 1;
+                let mut reader = BufReader::new(&mut client);
+                let mut valid = false;
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await? == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case(header) {
+                            valid = value.trim() == *wanted;
+                        } else if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>()?;
+                        }
+                    }
+                }
+                assert!(valid, "wrong account on request {seen}");
+                reader.read_exact(&mut vec![0; length]).await?;
+                let response = match reply {
+                    Reply::Held(status) => format!("HTTP/1.1 {status} X\r\nContent-Length: 1\r\n\r\n"),
+                    Reply::Complete(status, body) => format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+                    Reply::Partial => "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}".into(),
+                    Reply::Lost => continue,
+                };
+                client.write_all(response.as_bytes()).await?;
+                if matches!(reply, Reply::Held(_)) {
+                    held.push(client);
+                }
+            }
+        };
+        let result = tokio::select! {
+            result = tokio::time::timeout(VOICE_AZURE_WAIT, run(base)) => result?,
+            error = server => return error,
+        };
+        assert_eq!(seen, replies.len());
+        Ok(result)
+    }
+
+    #[tokio::test]
+    async fn e3508_azure_voices_can_list_with_the_next_key() -> Result<(), Box<dyn std::error::Error>> {
+        let (first, second) = (new_id(), new_id());
+        let keys = pair(&first, &second);
+        let replies = [
+            (first.as_str(), Reply::Held(403)),
+            (second.as_str(), Reply::Complete(200, r#"[{"Name":"Sample"}]"#)),
+        ];
+        let list = serve("ocp-apim-subscription-key", &replies, async |tts| {
+            let site = SpeechSite {
+                stt: String::new(),
+                tts,
+                loopback: true,
+            };
+            let site = &site;
+            keys.attempt(&first, |value| async move {
+                let key = SpeechKey {
+                    key: value.to_owned(),
+                    region: String::new(),
+                };
+                azure_speech::voices(site, &key, VOICE_AZURE_WAIT).await.map_err(|e| (e.status, e))
+            })
+            .await
+        })
+        .await??;
+        assert_eq!(list[0]["Name"], "Sample");
+        Ok(())
     }
 }
 
