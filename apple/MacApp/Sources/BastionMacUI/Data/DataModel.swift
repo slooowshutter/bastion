@@ -98,9 +98,11 @@ final class DataModel: ObservableObject {
     @Published var console: BNDataResult? {
         didSet {
             exportID = UUID()
+            errorSchemaID = nil
             if consolePlan != nil { consolePlan = nil }
         }
     }
+    private(set) var errorSchemaID: UUID?
     @Published private(set) var consolePlan: DataExplainPlan?
     @Published private(set) var consoleRun: DataConsoleRun?
     @Published private(set) var stoppedQuery: DataConsoleRun.Stop?
@@ -488,6 +490,7 @@ final class DataModel: ObservableObject {
             }
             history.record(explain?.statement.sql ?? statement, host: hostID, connection: historyKey)
         }
+        let queriedSchema = structureID
         ask(.runDataQuery(query), run: query.runID, explain: explain) { model, answer in
             guard case .dataResult(var result) = answer else { throw DataModel.unexpected }
             if isCount {
@@ -510,6 +513,7 @@ final class DataModel: ObservableObject {
                 model.console = result
                 if plan && !result.hasError { model.consolePlan = DataExplainPlan(result) }
             }
+            if !isCount, result.hasError { model.errorSchemaID = queriedSchema }
         }
         if !isCount { consoleRun = DataConsoleRun(id: query.runID, statement: source) }
     }

@@ -247,6 +247,75 @@ struct DataSQLFormatter {
         "PARTITION", "WINDOW", "FETCH", "NEXT", "ROWS", "ONLY", "ARRAY", "MATERIALIZED", "GLOB", "REGEXP",
     ]
 
+    static func bareTableName(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first, !("0"..."9").contains(first),
+              name.unicodeScalars.allSatisfy({ $0.isASCII && ($0 == "_" || $0.properties.isAlphabetic || ("0"..."9").contains($0)) })
+        else { return false }
+        let word = name.uppercased()
+        return !words.contains(word) && !["TABLE", "USER", "VIEW", "INDEX", "TABLESAMPLE"].contains(word)
+    }
+
+    static func suggestion(
+        _ document: String, selection: NSRange, kind: BNDataKind, catalog: DataSQLSuggestion.Catalog
+    ) throws -> DataSQLSuggestion.Edit? {
+        guard kind == .postgres || kind == .sqlite, document.utf8.count <= Limits.dataSqlMaxBytes,
+              !document.utf8.contains(0), !document.unicodeScalars.contains(where: { $0.properties.isBidiControl }),
+              let statement = DataStatement(document, selection: selection), let range = Range(statement.range, in: document),
+              document[..<range.lowerBound].allSatisfy(\.isWhitespace), document[range.upperBound...].allSatisfy(\.isWhitespace)
+        else { return nil }
+        let scalars = document.unicodeScalars
+        let start = scalars.distance(from: scalars.startIndex, to: range.lowerBound)
+        var scanner = Self(text: Array(scalars), sqlite: kind == .sqlite)
+        let tokens = try scanner.scan(start..<(start + statement.sql.unicodeScalars.count), raw: true)
+        func key(_ i: Int) -> String { tokens.indices.contains(i) ? tokens[i].key : "" }
+        guard key(0) == "SELECT",
+              !["WHERE", "JOIN", "ON", "GROUP", "ORDER", "HAVING", "AND", "OR", "AS", "LIMIT", "=", ",", "."]
+                .contains(key(tokens.count - 1)) else { return nil }
+        var unknown: (name: String, space: String?, token: Token)?
+        var stack: [String] = []
+        var from = false
+        var ended = false
+        for i in tokens.indices.dropFirst() {
+            switch tokens[i].key {
+            case ";", "SELECT", "WITH", "UNION", "INTERSECT", "EXCEPT", "INTO", "INSERT", "DELETE", "UPDATE": return nil
+            case "(": stack.append(")")
+            case "[": stack.append("]")
+            case ")", "]": guard stack.popLast() == key(i) else { return nil }
+            case "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT":
+                if stack.isEmpty { ended = true }
+            case "," where stack.isEmpty && from && !ended: return nil
+            case "FROM", "JOIN":
+                guard stack.isEmpty else { continue }
+                guard !ended, i > 1, key(i - 1) != "DISTINCT", key(i) == "FROM" ? !from : from else { return nil }
+                from = true
+                var nameIndex = i + 1
+                var space: String?
+                guard bareTableName(key(nameIndex)) else { return nil }
+                if key(nameIndex + 1) == "." {
+                    space = key(nameIndex)
+                    nameIndex += 2
+                }
+                guard bareTableName(key(nameIndex)) else { return nil }
+                if nameIndex + 1 < tokens.count {
+                    let next = key(nameIndex + 1)
+                    guard bareTableName(next) || ["AS", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL",
+                                                   "ON", "USING", "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT"].contains(next)
+                    else { return nil }
+                }
+                let name = scanner.string(tokens[nameIndex].range)
+                guard !catalog.contains(name, in: space) else { continue }
+                guard unknown == nil else { return nil }
+                unknown = (name, space, tokens[nameIndex])
+            default: break
+            }
+        }
+        guard stack.isEmpty, let unknown else { return nil }
+        let lower = scalars.index(scalars.startIndex, offsetBy: unknown.token.range.lowerBound)
+        let upper = scalars.index(lower, offsetBy: unknown.token.range.count)
+        let edit = NSRange(lower..<upper, in: document)
+        return catalog.replacement(for: unknown.name, in: unknown.space, range: edit)
+    }
+
     private mutating func layout(_ bounds: Range<Int>) throws -> String {
         let tokens = try scan(bounds)
         func key(_ i: Int) -> String { tokens.indices.contains(i) ? tokens[i].key : "" }
