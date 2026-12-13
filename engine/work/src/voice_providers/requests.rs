@@ -113,6 +113,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn e3222_azure_speech_tries_the_next_key_before_the_error_body_arrives() -> Result<(), Box<dyn std::error::Error>> {
+        use bastion_net::azure_speech::{SpeechKey, SpeechSite};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let keys = ordered();
+        let setup = VoiceSetup::Azure {
+            site: SpeechSite {
+                stt: String::new(),
+                tts: format!("http://{}", listener.local_addr()?),
+                loopback: true,
+            },
+            key: SpeechKey {
+                key: keys.0[0].expose().to_owned(),
+                region: String::new(),
+            },
+            voice: "en-US-Test".into(),
+        };
+        let expected = keys.clone();
+        let host = async {
+            let mut sockets = Vec::new();
+            for (index, reply) in [
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 1\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nab",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (mut client, _) = tokio::time::timeout(VOICE_AZURE_WAIT, listener.accept()).await??;
+                let mut data = Vec::new();
+                while !data.ends_with(b"</speak>") {
+                    if client.read_buf(&mut data).await? == 0 {
+                        break;
+                    }
+                }
+                let valid = String::from_utf8_lossy(&data)
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .any(|(name, value)| {
+                        name.eq_ignore_ascii_case("ocp-apim-subscription-key") && value.trim() == expected.0[index].expose()
+                    });
+                assert!(valid);
+                client.write_all(reply.as_bytes()).await?;
+                // Keep the 429 open until the second response has been sent.
+                sockets.push(client);
+            }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let (result, audio) = tokio::join!(host, crate::voice_out::preview(setup, "test".into(), keys));
+        result?;
+        assert_eq!(audio?, b"ab");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn e3121_refusal_advances_once_and_success_stops() {
         let keys = ordered();
         for status in [401, 402, 403, 429] {

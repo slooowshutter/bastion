@@ -79,7 +79,6 @@ async fn speak(setup: &VoiceSetup, keys: &Keys, text: &str, pieces: &mpsc::Sende
                     azure_speech::speak(site, &current, voice, text, VOICE_AZURE_WAIT)
                         .await
                         .map_err(|error| {
-                            // An HTTP refusal includes Azure's raw response in its description.
                             let cause = match error.status {
                                 Some(status) => format!("Azure Speech: HTTP {status}"),
                                 None => error.to_string(),

@@ -475,10 +475,9 @@ pub async fn speak(site: &SpeechSite, key: &SpeechKey, voice: &str, text: &str, 
         .map_err(|error| SpeechError::new(format!("{error:?}")))?;
     if answer.status != 200 {
         let status = answer.status;
-        // Azure's error text names the problem, never the key.
-        let said = answer.rest(2_000).await.unwrap_or_default();
+        // A refusal is final at the headers. Its body can stall or echo request data.
         return Err(SpeechError {
-            cause: format!("the voice answered HTTP {status}: {}", String::from_utf8_lossy(&said).trim()),
+            cause: format!("the voice answered HTTP {status}"),
             status: Some(status),
         });
     }
