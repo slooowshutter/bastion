@@ -3601,25 +3601,30 @@ impl Engine {
                 self.begin_stop(&chat, &mut st, "stopped");
             }
         }
-        // To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for
-        // this chat. On: a wait arms again, also one that stopped by itself.
         if let Some(on) = update.continue_at_reset {
-            let value = if on { "on" } else { "off" };
-            self.store(|s| s.set_chat_continue_at_reset(&chat.chat_id, value))?;
-            st.continue_choice = value.to_string();
-            st.wait_no += 1;
-            st.continues_at = 0;
-            if on {
-                st.at_reset = AtReset::No;
-                let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
-                if st.limit_wait().is_some() && !busy {
-                    self.arm_reset(&chat, &mut st);
-                }
-            }
+            self.set_reset_choice(&chat, &mut st, on)?;
         }
         self.store(|s| s.update_chat(&st.row))?;
         self.publish_chat(&mut st);
         Ok(st.chat())
+    }
+
+    /// CONTRACTS-6.md 9.4. Turning the switch on also arms a wait that
+    /// stopped by itself after a failed start.
+    fn set_reset_choice(&self, chat: &Chat, st: &mut State, on: bool) -> Result<(), EngineError> {
+        let value = if on { "on" } else { "off" };
+        self.store(|s| s.set_chat_continue_at_reset(&chat.chat_id, value))?;
+        st.continue_choice = value.to_string();
+        st.wait_no += 1;
+        st.continues_at = 0;
+        if on {
+            st.at_reset = AtReset::No;
+            let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
+            if st.limit_wait().is_some() && !busy {
+                self.arm_reset(chat, st);
+            }
+        }
+        Ok(())
     }
 
     /// Section 7.2: the blocks of a prompt.
@@ -3823,7 +3828,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Dashboard actions follow one observed turn or failed start. Keep the
+    /// Dashboard actions follow one observed turn, failed start or limit wait. Keep the
     /// chat locked from the comparison through the ordinary command.
     pub(crate) async fn checked_chat_action(&self, request: pb::CheckedChatAction) -> Result<(), EngineError> {
         use pb::checked_chat_action::Action;
@@ -3837,6 +3842,7 @@ impl Engine {
             }
             Action::Interrupt(stop) => &stop.chat_id,
             Action::Retry(retry) => &retry.chat_id,
+            Action::ContinueAtReset(_) => &expected.chat_id,
         };
         if !is_valid_id(chat_id) || chat_id != &expected.chat_id || expected.workspace_id.is_empty() || expected.last_seq == 0 {
             return Err(EngineError::invalid(
@@ -3845,51 +3851,49 @@ impl Engine {
         }
 
         let chat = self.chat(chat_id)?;
-        let mut st = chat.state.lock().await;
-        let workspace = self.workspace(&chat.workspace_id)?;
-        crate::chief::home::refuse_own(&self.project(&workspace.project_id)?)?;
-        self.not_archived(&workspace)?;
-        if workspace.state() != pb::WorkspaceState::Ready || !st.parent_chat_id.is_empty() || !st.pending.is_empty() {
-            return Err(failed(
-                ErrorCode::FailedPrecondition,
-                "open a primary chat in a ready workspace and resolve any pending approval",
-            ));
-        }
-        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != st.stops_seen || st.next_account.is_some() {
-            return Err(failed(ErrorCode::FailedPrecondition, "the chat is stopping or changing account"));
-        }
-
-        // The host stream omits sequence and timestamp changes alone. The
-        // session stream may already have advanced within the running turn.
-        let mut actual = st.chat();
-        if st.published.as_ref().is_some_and(|last| last.active_ms == expected.active_ms) {
-            actual.active_ms = expected.active_ms;
-        }
-        if let Action::Interrupt(_) = action {
-            let live = st.session == pb::SessionState::Running
-                && st.process.is_some()
-                && st.run.as_ref().is_some_and(|run| run.ready && run.reason.is_none())
-                && st
-                    .turn
-                    .as_ref()
-                    .is_some_and(|turn| !turn.interrupted && (turn.first_seq..=actual.last_seq).contains(&expected.last_seq));
-            if !live {
-                return Err(failed(
-                    ErrorCode::FailedPrecondition,
-                    "the observed turn is no longer running or was already interrupted",
-                ));
-            }
-            actual.last_seq = expected.last_seq;
-        }
-        if actual != expected {
-            return Err(failed(
-                ErrorCode::FailedPrecondition,
-                "the chat changed since it was shown. Refresh and try again",
-            ));
-        }
         match action {
-            Action::Interrupt(_) => self.interrupt_chat_locked(&chat, &mut st).await,
+            Action::ContinueAtReset(on) => {
+                // Keep the lock, SQLite write and in-memory timer update in one
+                // blocking task, even if the caller disconnects during the write.
+                self.store_blocking(move |engine| {
+                    let mut st = chat.state.blocking_lock();
+                    engine.check_dashboard_chat(&chat, &st)?;
+                    if st.session != pb::SessionState::LimitWait
+                        || st.limit_wait() != Some(expected.resets_at_ms)
+                        || st.chat() != expected
+                        || st.turn.is_some()
+                        || st.starting.is_some()
+                        || st.start_prompt.as_ref().is_some_and(|start| start.retryable)
+                        || st.want_start
+                        || st.codex.restart
+                        || st.loading
+                        || st.steer_holds()
+                        || st.again.is_some()
+                        || st.again_accepted()
+                        || st
+                            .run
+                            .as_ref()
+                            .is_some_and(|run| !run.ready || run.reason.is_some() || st.process.is_none())
+                    {
+                        return Err(failed(
+                            ErrorCode::FailedPrecondition,
+                            "the chat is no longer waiting at the observed limit",
+                        ));
+                    }
+                    engine.set_reset_choice(&chat, &mut st, on)?;
+                    engine.publish_chat(&mut st);
+                    Ok(())
+                })
+                .await
+            }
+            Action::Interrupt(_) => {
+                let mut st = chat.state.lock().await;
+                self.check_dashboard_turn(&chat, &st, &expected, &action)?;
+                self.interrupt_chat_locked(&chat, &mut st).await
+            }
             Action::Retry(_) => {
+                let mut st = chat.state.lock().await;
+                self.check_dashboard_turn(&chat, &st, &expected, &action)?;
                 let waiting = st.start_prompt.as_ref().zip(st.queue.first()).is_some_and(|(prompt, head)| {
                     prompt.retryable && prompt.prompt_id == head.row.prompt_id && head.row.state == pb::PromptState::Accepted
                 });
@@ -3913,6 +3917,62 @@ impl Engine {
                 Ok(())
             }
         }
+    }
+
+    fn check_dashboard_chat(&self, chat: &Chat, st: &State) -> Result<(), EngineError> {
+        let workspace = self.workspace(&chat.workspace_id)?;
+        crate::chief::home::refuse_own(&self.project(&workspace.project_id)?)?;
+        self.not_archived(&workspace)?;
+        if workspace.state() != pb::WorkspaceState::Ready || !st.parent_chat_id.is_empty() || !st.pending.is_empty() {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "open a primary chat in a ready workspace and resolve any pending approval",
+            ));
+        }
+        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != st.stops_seen || st.next_account.is_some() {
+            return Err(failed(ErrorCode::FailedPrecondition, "the chat is stopping or changing account"));
+        }
+        Ok(())
+    }
+
+    fn check_dashboard_turn(
+        &self,
+        chat: &Chat,
+        st: &State,
+        expected: &pb::Chat,
+        action: &pb::checked_chat_action::Action,
+    ) -> Result<(), EngineError> {
+        self.check_dashboard_chat(chat, st)?;
+
+        // The host stream omits sequence and timestamp changes alone. The
+        // session stream may already have advanced within the running turn.
+        let mut actual = st.chat();
+        if st.published.as_ref().is_some_and(|last| last.active_ms == expected.active_ms) {
+            actual.active_ms = expected.active_ms;
+        }
+        if let pb::checked_chat_action::Action::Interrupt(_) = action {
+            let live = st.session == pb::SessionState::Running
+                && st.process.is_some()
+                && st.run.as_ref().is_some_and(|run| run.ready && run.reason.is_none())
+                && st
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| !turn.interrupted && (turn.first_seq..=actual.last_seq).contains(&expected.last_seq));
+            if !live {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "the observed turn is no longer running or was already interrupted",
+                ));
+            }
+            actual.last_seq = expected.last_seq;
+        }
+        if &actual != expected {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "the chat changed since it was shown. Refresh and try again",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) async fn interrupt_chat(&self, interrupt: pb::InterruptChat) -> Result<(), EngineError> {
@@ -5926,5 +5986,253 @@ mod e417_tests {
         assert_eq!(turn_starts.len(), 1);
         assert!(turn_starts[0] > processes[1], "the first process got no prompt");
         c.w.engine.stop_agents().await;
+    }
+}
+
+#[cfg(test)]
+mod e3596_tests {
+    use super::world::codex_world::CodexWorld;
+    use super::*;
+    use bastion_net::{devices::CLI_DEVICE_ID, version::check_command};
+    use bastion_term::registry::Caller;
+    use pb::{checked_chat_action::Action, command::Body, command_result::Result as Outcome};
+
+    fn choice(observed: &pb::Chat, on: bool) -> pb::CheckedChatAction {
+        pb::CheckedChatAction {
+            expected: Some(observed.clone()),
+            action: Some(Action::ContinueAtReset(on)),
+        }
+    }
+
+    async fn waiting() -> (CodexWorld, pb::Chat) {
+        let c = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        c.set("mode", "limit-reset");
+        c.set("limit", "");
+        let reset = now_ms() / 1_000 + LIMIT_RESET_GRACE.as_secs();
+        c.set("resets-at", &reset.to_string());
+        let id = c.chat().await.chat_id;
+        c.send(&id, "one").await;
+        c.wait_listed(&id, "an armed limit wait", |chat| {
+            chat.state() == pb::SessionState::LimitWait && chat.resets_at_ms == reset * 1_000 && chat.continues_at_ms > 0
+        })
+        .await;
+        let observed = c.listed(&id);
+        (c, observed)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3596_updates_the_observed_wait_once_and_preserves_its_queue_and_account() -> Result<(), EngineError> {
+        let (c, initial) = waiting().await;
+        let engine = &c.w.engine;
+        let other = c.chat().await;
+        let chat = engine.chat(&initial.chat_id)?;
+        let prompt_id = new_id();
+        let original_timer = {
+            let mut st = chat.state.lock().await;
+            let block = pb::PromptBlock {
+                block: Some(Block::Text("next".into())),
+            };
+            engine.accept(&chat, &mut st, &prompt_id, &[block], false, "")?;
+            engine.publish_chat(&mut st);
+            st.wait_no
+        };
+        let observed = c.listed(&chat.chat_id);
+        assert_eq!(observed.queued, 1);
+        assert!(engine.checked_chat_action(choice(&initial, false)).await.is_err());
+        let off = Body::CheckedChatAction(choice(&observed, false));
+        let (a, b) = tokio::join!(c.w.run(off.clone()), c.w.run(off));
+        let refused = match (a, b) {
+            (Ok(Outcome::Done(_)), Err(error)) | (Err(error), Ok(Outcome::Done(_))) => error,
+            other => panic!("expected exactly one accepted change, got {other:?}"),
+        };
+        assert_eq!(refused.code(), ErrorCode::FailedPrecondition);
+        let disarmed = pb::Chat {
+            continue_at_reset: "off".into(),
+            continues_at_ms: 0,
+            ..observed.clone()
+        };
+        assert_eq!(c.listed(&chat.chat_id), disarmed);
+        assert_eq!(engine.store(|s| s.chat_continue_at_reset(&chat.chat_id))?, "off");
+        assert_ne!(chat.state.lock().await.wait_no, original_timer);
+        engine.clone().continue_at_reset(chat.chat_id.clone(), original_timer).await;
+        assert_eq!(c.listed(&chat.chat_id), disarmed);
+
+        // A start failed after a reset. An explicit on is allowed to arm
+        // this wait again, without directly retrying that start.
+        chat.state.lock().await.at_reset = AtReset::Stopped;
+        engine.checked_chat_action(choice(&disarmed, true)).await?;
+        let armed = c.listed(&chat.chat_id);
+        assert_eq!(armed.continue_at_reset, "on");
+        assert_eq!(armed.continues_at_ms, initial.continues_at_ms);
+        assert_eq!(
+            armed,
+            pb::Chat {
+                continue_at_reset: "on".into(),
+                ..observed
+            }
+        );
+        assert_eq!(engine.store(|s| s.chat_continue_at_reset(&chat.chat_id))?, "on");
+        assert_eq!(c.listed(&other.chat_id), other);
+        {
+            let st = chat.state.lock().await;
+            assert_eq!(st.at_reset, AtReset::No);
+            assert_eq!(st.queue.first().map(|head| &head.row.prompt_id), Some(&prompt_id));
+            assert!(st.again.is_none() && st.next_account.is_none());
+        }
+        assert_eq!(c.sent_requests(&chat.chat_id, "turn/start").len(), 1);
+        let legacy = engine
+            .update_chat(pb::UpdateChat {
+                chat_id: chat.chat_id.clone(),
+                continue_at_reset: Some(false),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(legacy, disarmed);
+        engine.stop_agents().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3596_cannot_change_a_stale_wait_or_a_chat_that_is_restarting_or_stopping() -> Result<(), EngineError> {
+        let (c, observed) = waiting().await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&observed.chat_id)?;
+        for stale in [
+            pb::Chat {
+                resets_at_ms: 0,
+                ..observed.clone()
+            },
+            pb::Chat {
+                continues_at_ms: 0,
+                ..observed.clone()
+            },
+            pb::Chat {
+                last_seq: observed.last_seq + 1,
+                ..observed.clone()
+            },
+            pb::Chat {
+                active_ms: observed.active_ms + 1,
+                ..observed.clone()
+            },
+            pb::Chat {
+                workspace_id: new_id(),
+                ..observed.clone()
+            },
+            pb::Chat {
+                account: "changed".into(),
+                ..observed.clone()
+            },
+        ] {
+            assert!(engine.checked_chat_action(choice(&stale, false)).await.is_err());
+        }
+        let refuse = || engine.checked_chat_action(choice(&observed, false));
+        chat.state.lock().await.want_start = true;
+        assert!(refuse().await.is_err());
+        {
+            let mut st = chat.state.lock().await;
+            st.want_start = false;
+            st.start_prompt = Some(StartPrompt {
+                prompt_id: new_id(),
+                retryable: true,
+            });
+        }
+        assert!(refuse().await.is_err());
+        let pending = {
+            let mut st = chat.state.lock().await;
+            st.start_prompt = None;
+            st.pending.push(Pending {
+                request_id: new_id(),
+                input: Value::Null,
+                request: Value::Null,
+                event: pb::AgentEvent::default(),
+            });
+            st.chat()
+        };
+        assert!(engine.checked_chat_action(choice(&pending, false)).await.is_err());
+        chat.state.lock().await.pending.clear();
+        let archived = pb::Workspace {
+            state: pb::WorkspaceState::Archived as i32,
+            ..c.workspace.clone()
+        };
+        engine.store(|s| s.update_workspace(&archived))?;
+        assert!(refuse().await.is_err());
+        engine.store(|s| s.update_workspace(&c.workspace))?;
+        chat.stops.fetch_add(1, Ordering::SeqCst);
+        assert!(refuse().await.is_err());
+        assert_eq!(engine.store(|s| s.chat_continue_at_reset(&chat.chat_id))?, "");
+        assert_eq!(c.listed(&chat.chat_id), observed);
+        engine.stop_agents().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3596_requires_a_real_wait_in_a_primary_chat_from_a_protocol_two_app() -> Result<(), EngineError> {
+        let c = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&c.chat().await.chat_id)?;
+        let missing = {
+            let mut st = chat.state.lock().await;
+            engine.notice(&chat, &mut st, pb::NoticeLevel::Info, "ready");
+            st.session = pb::SessionState::LimitWait;
+            st.chat()
+        };
+        assert!(engine.checked_chat_action(choice(&missing, true)).await.is_err());
+        let absent = pb::CheckedChatAction {
+            expected: None,
+            ..choice(&missing, false)
+        };
+        assert!(
+            engine
+                .checked_chat_action(absent)
+                .await
+                .is_err_and(|e| e.code == ErrorCode::InvalidArgument)
+        );
+        let command = |request| pb::Command {
+            command_id: new_id(),
+            body: Some(Body::CheckedChatAction(request)),
+        };
+        let change = command(choice(&missing, false));
+        assert!(check_command(1, &change).is_err());
+        assert!(check_command(2, &change).is_ok());
+        let upper =
+            c.w.registry
+                .upper()
+                .ok_or_else(|| EngineError::internal("registry", "missing engine"))?;
+        let cli = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            ..Default::default()
+        };
+        let refused = upper.execute_from(change, &cli).await;
+        assert!(matches!(refused.result, Some(Outcome::Error(e)) if e.message == "Use the app."));
+        let chief = engine.open_chief().await?;
+        for (workspace_id, parent, reason) in [
+            (chief.workspace_id, "", "Chief"),
+            (c.workspace.workspace_id.clone(), chat.chat_id.as_str(), "primary chat"),
+        ] {
+            let create = pb::CreateChat {
+                workspace_id,
+                agent: "codex".into(),
+                ..Default::default()
+            };
+            let mut protected = engine.create_chat_in(create, parent, String::new()).await?;
+            protected.last_seq = missing.last_seq;
+            let change = command(choice(&protected, false));
+            assert!(
+                engine
+                    .checked_chat_action(choice(&protected, false))
+                    .await
+                    .is_err_and(|e| e.message.contains(reason))
+            );
+            if parent.is_empty() {
+                let app = Caller {
+                    device_id: new_id(),
+                    ..Default::default()
+                };
+                let result = upper.execute_from(change, &app).await;
+                assert!(matches!(result.result, Some(Outcome::Error(e)) if e.message.contains("Chief")));
+            }
+        }
+        Ok(())
     }
 }

@@ -2077,12 +2077,13 @@ message InterruptChat {
   bool cancel_queued = 2;
 }
 
-// Applied only to the same turn or failure under the host's chat lock.
+// Applied only to the same turn, failure or limit wait under the host's chat lock.
 message CheckedChatAction {
   Chat expected = 1;
   oneof action {
     InterruptChat interrupt = 2;
     RetryChat retry = 3;
+    bool continue_at_reset = 4;
   }
 }
 

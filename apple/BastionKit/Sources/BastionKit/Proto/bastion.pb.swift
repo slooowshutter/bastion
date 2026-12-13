@@ -10868,7 +10868,7 @@ public nonisolated struct BNInterruptChat: Sendable {
   public init() {}
 }
 
-/// Applied only to the same turn or failure under the host's chat lock.
+/// Applied only to the same turn, failure or limit wait under the host's chat lock.
 public nonisolated struct BNCheckedChatAction: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -10901,11 +10901,20 @@ public nonisolated struct BNCheckedChatAction: Sendable {
     set {action = .retry(newValue)}
   }
 
+  public var continueAtReset: Bool {
+    get {
+      if case .continueAtReset(let v)? = action {return v}
+      return false
+    }
+    set {action = .continueAtReset(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
     case interrupt(BNInterruptChat)
     case retry(BNRetryChat)
+    case continueAtReset(Bool)
 
   }
 
@@ -30638,7 +30647,7 @@ nonisolated extension BNInterruptChat: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension BNCheckedChatAction: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CheckedChatAction"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}expected\0\u{1}interrupt\0\u{1}retry\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}expected\0\u{1}interrupt\0\u{1}retry\0\u{3}continue_at_reset\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -30673,6 +30682,14 @@ nonisolated extension BNCheckedChatAction: SwiftProtobuf.Message, SwiftProtobuf.
           self.action = .retry(v)
         }
       }()
+      case 4: try {
+        var v: Bool?
+        try decoder.decodeSingularBoolField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .continueAtReset(v)
+        }
+      }()
       default: break
       }
     }
@@ -30694,6 +30711,10 @@ nonisolated extension BNCheckedChatAction: SwiftProtobuf.Message, SwiftProtobuf.
     case .retry?: try {
       guard case .retry(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .continueAtReset?: try {
+      guard case .continueAtReset(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 4)
     }()
     case nil: break
     }
