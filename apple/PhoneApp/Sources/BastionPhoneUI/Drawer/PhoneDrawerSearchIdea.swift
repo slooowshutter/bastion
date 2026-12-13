@@ -53,14 +53,24 @@ struct PhoneDrawerSearchIdea {
     }
 
     func save(_ term: String, query: String, previous: Receipt?) throws -> Receipt {
-        guard previous == nil, Self.offered(term), term == query.trimmingCharacters(in: .whitespacesAndNewlines), available,
-              let owner, let hostID = owner.hostID else { throw XStore.hostChanged }
+        guard previous == nil, Self.offered(term), term == query.trimmingCharacters(in: .whitespacesAndNewlines), available
+        else { throw XStore.hostChanged }
+        return try saveTyped(term, excluding: [])
+    }
+
+    /// Search requires a live connection. The rail can also queue a short
+    /// note offline, after validating the same pairing on the phone.
+    func saveTyped(_ term: String, excluding earlier: Set<String>) throws -> Receipt {
+        guard let owner, let hostID = owner.hostID, !hostID.isEmpty, version == store.x.hostVersion
+        else { throw XStore.hostChanged }
         guard let idea = PhoneIdea.typed(term, id: BastionID.make(), now: Date()), idea == idea.cutToLimits else {
             throw IdeasError.refused("This idea is too long. Shorten it or add the details in Ideas.")
         }
-        // Clearing and retyping the same search while its save waits must not enqueue another ID.
-        let pending = store.pending.first { $0.source == idea.source && $0.title == idea.title && $0.body == idea.body
-            && $0.editedMs == 0 && $0.photos.isEmpty && $0.url.isEmpty }
+        // Retyping the same note while its save waits must not enqueue another ID.
+        let pending = store.pending.first {
+            !earlier.contains($0.ideaID) && $0.source == idea.source && $0.title == idea.title && $0.body == idea.body
+                && $0.editedMs == 0 && $0.photos.isEmpty && $0.url.isEmpty
+        }
         if pending == nil { store.save(idea) }
         return Receipt(idea: pending ?? idea, recordID: owner.recordID, hostID: hostID, version: version)
     }

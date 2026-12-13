@@ -124,8 +124,10 @@ final class IdeasStore {
     /// idea stays in the file, and its screen says why.
     private(set) var refused: [String: String] = [:]
     /// Card A1101: the talks of the host, as the last `list_talks` gave them.
-    private(set) var talks: [PhoneTalk] = []
-    private(set) var talksList: IdeasListState = .notLoaded
+    var talks: [PhoneTalk] { owner == x.hostVersion ? listedTalks : [] }
+    var talksList: IdeasListState { owner == x.hostVersion ? talksState : .notLoaded }
+    private var listedTalks: [PhoneTalk] = []
+    private var talksState: IdeasListState = .notLoaded
 
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let file: PendingIdeasFile
@@ -192,6 +194,9 @@ final class IdeasStore {
         answered = [:]
         listing = false
         listState = .notLoaded
+        listedTalks = []
+        listingTalks = false
+        talksState = .notLoaded
     }
 
     func isPending(_ ideaID: String) -> Bool {
@@ -276,35 +281,39 @@ final class IdeasStore {
     /// Asks the host for its talks, when its connection is ready. While it is
     /// not, the last list stays.
     func refreshTalks() async {
+        prepareList()
+        let requested = owner
         guard !listingTalks else { return }
         guard host.isReady() else {
-            if talksList == .loading { talksList = .notLoaded }
+            if talksState == .loading { talksState = .notLoaded }
             return
         }
         listingTalks = true
-        defer { listingTalks = false }
-        if talksList != .loaded { talksList = .loading }
+        defer { if requested == owner { listingTalks = false } }
+        if talksState != .loaded { talksState = .loading }
         do {
             let result = try await host.run(.listTalks(BNListTalks()))
+            guard requested == x.hostVersion else { return }
             switch result.result {
             case .talks(let list)?:
-                talks = list.talks.map(PhoneTalk.init)
-                talksList = .loaded
+                listedTalks = list.talks.map(PhoneTalk.init)
+                talksState = .loaded
             case .error(let error)?:
                 ideasLog.error("list_talks failed: \(error.message, privacy: .public)")
-                talksList = .failed(error.message)
+                talksState = .failed(error.message)
             default:
                 ideasLog.error("list_talks got another result")
-                talksList = .failed(IdeasError.unexpected.description)
+                talksState = .failed(IdeasError.unexpected.description)
             }
         } catch {
+            guard requested == x.hostVersion else { return }
             // The view that asked went: the command was dropped, as when the host is not ready.
             if Task.isCancelled {
-                if talksList == .loading { talksList = .notLoaded }
+                if talksState == .loading { talksState = .notLoaded }
                 return
             }
             ideasLog.error("list_talks failed: \(String(describing: error), privacy: .public)")
-            talksList = .failed(Self.reason(error, host: host.name()))
+            talksState = .failed(Self.reason(error, host: host.name()))
         }
     }
 

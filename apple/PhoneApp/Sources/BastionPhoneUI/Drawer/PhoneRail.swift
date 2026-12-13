@@ -141,7 +141,8 @@ struct PhoneRail: View {
     var owner = PhoneDrawerValues()
     var usage: PhoneDrawerUsage?
     var attention: PhoneRailNeeds?
-    var hasPanel: Bool { panel != nil || attention != nil }
+    var ideas: PhoneRailIdeas?
+    var hasPanel: Bool { panel != nil || attention != nil || ideas != nil }
 
     var body: some View {
         VStack(spacing: R.spacing) {
@@ -172,12 +173,12 @@ struct PhoneRail: View {
         VStack(spacing: 0) {
             place("Home", "house", "home", .home)
             place("Needs you", "hand.raised", "needs", .needs, count: needs, active: attention != nil)
-            place("Ideas", "lightbulb", "ideas", .ideas)
+            place("Ideas", "lightbulb", "ideas", .ideas, active: ideas != nil)
             Capsule().fill(C.lineStrong)
                 .frame(width: R.divider, height: PhoneTheme.Metric.hairline * 2)
                 .padding(.vertical, R.news)
             ForEach(projects) { project in
-                let active = attention == nil && (panel.map { $0 == project.id } ?? project.selected)
+                let active = attention == nil && ideas == nil && (panel.map { $0 == project.id } ?? project.selected)
                 let fresh = project.state == .needsYou || project.state == .failed || project.state == .unread
                 Button { pick(.project(project)) } label: {
                     PhoneProjectBadge(face: project.face, size: PhoneTheme.Metric.tap, state: project.state)

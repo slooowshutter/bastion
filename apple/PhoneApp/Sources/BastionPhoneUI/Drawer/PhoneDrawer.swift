@@ -204,6 +204,12 @@ struct PhoneDrawer: View {
     @Environment(\.phoneRailCovered) private var railCovered
     @Environment(\.dynamicTypeSize) private var textSize
 
+    private var panelIdentifier: String {
+        if visible, rail?.attention != nil { return "rail.needs.panel" }
+        if visible, rail?.ideas != nil { return "rail.ideas.panel" }
+        return cancelCommand == nil ? "drawer" : "commands"
+    }
+
     private var matches: PhoneDrawerSearchResults {
         guard project != nil else {
             return PhoneDrawerSearchResults(query: query, values: values, actions: actions, grouping: grouping)
@@ -291,6 +297,8 @@ struct PhoneDrawer: View {
         VStack(spacing: 0) {
             if visible, let attention = rail?.attention {
                 attention.transition(.identity)
+            } else if visible, let ideas = rail?.ideas {
+                ideas.transition(.identity)
             } else if !railCovered {
                 controls
             }
@@ -298,7 +306,7 @@ struct PhoneDrawer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(visible && rail?.attention != nil ? "rail.needs.panel" : (cancelCommand == nil ? "drawer" : "commands"))
+        .accessibilityIdentifier(panelIdentifier)
         .onAppear { if cancelCommand != nil { searching = true } }
         .onChange(of: visible) {
             if !visible {

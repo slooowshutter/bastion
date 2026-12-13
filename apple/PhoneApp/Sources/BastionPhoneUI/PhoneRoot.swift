@@ -676,7 +676,7 @@ struct PhoneLiveRoot: View {
     /// The answers of the test items sent from this phone.
     @State private var answers = NeedsYouAnswers()
     /// The drawer of the Drawer design, and the sheets it opens.
-    private enum DrawerMode: Equatable { case menu, commands, rail, project(PhoneRailProject.ID), needsPanel }
+    private enum DrawerMode: Equatable { case menu, commands, rail, project(PhoneRailProject.ID), needsPanel, ideasPanel }
     @State private var drawer: DrawerMode?
     private var drawerOpen: Bool {
         get { drawer != nil }
@@ -687,6 +687,7 @@ struct PhoneLiveRoot: View {
     @State private var searchStart: PhoneWorkspaceStart?
     @State private var archiveUndo = PhoneArchiveUndo()
     @State private var savedSearchIdea: PhoneIdea?
+    @State private var railDraft = PhoneRailIdeaDraft()
     @State private var usageMachineID: String?
     @State private var agentControls: PhoneAgentControls
     @State private var pins = PhonePins()
@@ -801,9 +802,10 @@ struct PhoneLiveRoot: View {
             // The composer of a dictation went out of sight: done, the words go to its chat.
             dictation.finish()
         }
-        .onChange(of: ideas.x.hostVersion) { _, _ in
+        .onChange(of: ideas.x.hostVersion) { old, _ in
             // Detail IDs are local to the Mac selected when the row was opened.
             ideaPath = []
+            if old != 0 { railDraft.ownerChanged(pending: ideas.pending) }
         }
     }
 
@@ -1022,7 +1024,7 @@ struct PhoneLiveRoot: View {
                 rail: rail, project: project)
         }
         .onChange(of: rail?.place) {
-            if drawer == .rail || drawer == .needsPanel || project != nil { drawer = nil }
+            if drawer == .rail || drawer == .needsPanel || drawer == .ideasPanel || project != nil { drawer = nil }
         }
         .onChange(of: project?.id) {
             if case .project = drawer, project == nil { drawer = nil }
@@ -1201,8 +1203,9 @@ struct PhoneLiveRoot: View {
         let panel: PhoneRailProject?
         if case .project(let id) = mode { panel = projects.first { $0.id == id } } else { panel = nil }
         let selected = panel ?? current
-        let visible = mode == .rail || panel != nil || mode == .needsPanel
-        let target = visible && mode != .needsPanel ? selected.startTarget(in: model, busy: homeStart.busy || searchStart != nil) : nil
+        let projectVisible = mode == .rail || panel != nil
+        let visible = projectVisible || mode == .needsPanel || mode == .ideasPanel
+        let target = projectVisible ? selected.startTarget(in: model, busy: homeStart.busy || searchStart != nil) : nil
         let organization = model.hosts.first?.work.organizations.first?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let owner = PhoneDrawerValues(accountName: organization, accountDetail: contents.accountDetail, machines: contents.machines)
         let pick: @MainActor (PhoneRail.Pick) -> Void = { destination in
@@ -1216,14 +1219,19 @@ struct PhoneLiveRoot: View {
             case _ where !visible: return
             case .home: actions.openDashboard()
             case .needs:
-                if panel != nil {
+                if panel != nil || mode == .ideasPanel {
                     drawer = .needsPanel
                     return
                 }
                 needsPath = []
                 actions.openNeedsYou()
             case .ideas:
+                if panel != nil || mode == .needsPanel {
+                    drawer = .ideasPanel
+                    return
+                }
                 ideaPath = []
+                ideasFilter = ideasFilter.next(.all)
                 actions.openIdeas()
             case .settings: actions.openSettings()
             case .machines: actions.openMachines()
@@ -1253,6 +1261,24 @@ struct PhoneLiveRoot: View {
                     openRow(card.row, chatID: card.chatID)
                     return true
                 })
+        } else if mode == .ideasPanel {
+            let actions = drawerActions(for: contents)
+            if let source = actions.searchIdea {
+                rail.ideas = PhoneRailIdeas(
+                    source: source, draft: railDraft, host: { model.hosts.first },
+                    active: {
+                        drawer == .ideasPanel && contents.place == drawerPlace && showing == nil
+                            && atRoot && scenePhase == .active && current.current(model)
+                    },
+                    canTalk: { talk.phase == .idle && !dictation.isRunning },
+                    talk: startTalk, back: { pick(.reveal) },
+                    page: { page in
+                        ideasFilter = ideasFilter.next(.all, page: page)
+                        ideaPath = []
+                        actions.openIdeas()
+                    },
+                    open: actions.openResult)
+            }
         }
         return rail
     }
