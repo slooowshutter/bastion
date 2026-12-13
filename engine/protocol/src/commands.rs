@@ -131,6 +131,7 @@ impl Body {
             Body::SendPrompt(_) => v1("send_prompt"),
             Body::CancelPrompt(_) => v1("cancel_prompt"),
             Body::InterruptChat(_) => v1("interrupt_chat"),
+            Body::CheckedChatAction(_) => v2("checked_chat_action").app_only(),
             Body::AnswerApproval(_) => v1("answer_approval"),
             Body::StopChat(_) => v1("stop_chat").beside(),
             Body::RetryChat(_) => v1("retry_chat"),

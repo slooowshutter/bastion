@@ -1095,6 +1095,7 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
             // Part 30 (CONTRACTS-30.md section 3 rule 5 and 4.3): the command
             // line is not the owner for Chief, so no agent of a workspace
@@ -1252,6 +1253,7 @@ impl Engine {
             Body::CancelPrompt(cancel) => self.cancel_prompt(cancel).await.map(done),
             Body::SteerPrompt(steer) => self.steer_prompt(steer).await.map(Outcome::Prompt),
             Body::InterruptChat(interrupt) => self.interrupt_chat(interrupt).await.map(done),
+            Body::CheckedChatAction(request) => self.checked_chat_action(request).await.map(done),
             Body::AnswerApproval(answer) => self.answer_approval(answer).await.map(done),
             Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
