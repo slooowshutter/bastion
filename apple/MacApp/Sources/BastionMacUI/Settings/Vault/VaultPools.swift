@@ -55,6 +55,8 @@ extension BNVaultPool {
         case "azure":
             if let azureResource { return "Only for the Azure resource at \(azureResource)." }
             return "Only for this Azure resource."
+        case "elevenlabs" where !isInactiveBackupList:
+            return "Each ElevenLabs alternative needs Text to Speech access. Grant Voices Read to list voices and ElevenAgents Write for Talk through ElevenAgents."
         case "elevenlabs", "openrouter":
             return "Only for \(name)."
         case _ where name.lowercased() == "azure speech":

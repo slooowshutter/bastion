@@ -113,7 +113,8 @@ enum VaultX {
 enum VaultElevenLabs {
     static let steps = [
         "Open [API keys](https://elevenlabs.io/app/developers/api-keys) on ElevenLabs and click **Create Key**.",
-        "Keep **Restrict Key** on. Give **ElevenAgents** Write and **Voices** Read, and leave the rest at No Access.",
+        "Keep **Restrict Key** on. An original key used only for Talk through ElevenAgents needs **ElevenAgents** Write and **Voices** Read.",
+        "Enable **Text to Speech** for a key that speaks directly or serves as an alternative. Leave unused permissions at No Access.",
         "Click **Create Key**, copy the key into the field of ElevenLabs above, and Save.",
     ]
     static let note = "A machine's first key also needs its voice agent, made once: `deploy/voice-agent/apply.sh`, then `bastion voice key --agent <id>`."
@@ -248,6 +249,7 @@ final class VaultFeed: ObservableObject {
     static let poolValue = "vault.pool.value"
     private var poolEdit: VaultPoolEdit?
     private var poolBusy: String?
+    private var refreshAfterPool = false
     private var poolErrors: [String: String] = [:]
     lazy var providers: VoiceProvidersFeed = {
         let feed = VoiceProvidersFeed(send: source.send)
@@ -376,6 +378,7 @@ final class VaultFeed: ObservableObject {
         stopSignIn()
         poolEdit = nil
         poolBusy = nil
+        refreshAfterPool = false
         poolErrors = [:]
         if hostID != nil { providers.leaveHost() }
         visit += 1
@@ -402,6 +405,11 @@ final class VaultFeed: ObservableObject {
     private func read(includeAccount: Bool = true) {
         guard let hostID, hosts.first(where: { $0.id == hostID })?.isReady == true else { return }
         if poolEdit?.mode == .removeInactive { clearPoolEdit() }
+        // A list can finish before the host validates a key and supersede the save's reply.
+        if poolBusy != nil {
+            refreshAfterPool = true
+            return
+        }
         reading = asked + 1
         sendForVault(.listVault(BNListVault()), to: hostID) { [weak self] failure in
             self?.listError = failure
@@ -635,11 +643,14 @@ final class VaultFeed: ObservableObject {
         sendForVault(.changeVaultPool(command), to: hostID) { [weak self] failure in
             self?.poolErrors[pool.statusID] = failure
         } done: { [weak self] taken in
-            self?.poolBusy = nil
-            if taken {
-                self?.clearPoolEdit()
-            } else if case .order = action {
-                self?.read(includeAccount: false)
+            guard let self else { return }
+            self.poolBusy = nil
+            if taken { self.clearPoolEdit() }
+            if self.refreshAfterPool {
+                self.refreshAfterPool = false
+                self.read()
+            } else if !taken, case .order = action {
+                self.read(includeAccount: false)
             }
         }
         publish()
