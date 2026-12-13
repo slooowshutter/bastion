@@ -493,6 +493,13 @@ final class DockGroupView: NSView {
         return owner
     }
 
+    private var menuData: DataController? {
+        guard let owner = homeOwner, owner.dock.openDashboard != nil, owner.dock.groupView(group.id) === self,
+              let data = owner.data, owner.root.data === data, data.button.window === window
+        else { return nil }
+        return data
+    }
+
     /// The menu of the "+" (card A913). A new tab opens in this group, in front.
     func plusMenu() -> NSMenu {
         guard let dock else { return NSMenu() }
@@ -508,6 +515,15 @@ final class DockGroupView: NSView {
             home = { [weak self, weak owner] in
                 guard let owner, self?.homeOwner === owner, !owner.root.hasSheet else { return }
                 owner.showHome(nil)
+            }
+        }
+        var data: (@MainActor () -> Void)?
+        if let controller = menuData, let window {
+            data = { [weak self, weak window, weak controller, weak model = controller.model] in
+                guard let window, self?.window === window, window.attachedSheet == nil,
+                      let controller, self?.menuData === controller, controller.model === model
+                else { return }
+                controller.open()
             }
         }
         return DockPlusMenu.make(
@@ -526,7 +542,7 @@ final class DockGroupView: NSView {
             },
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
             reset: { [weak dock] in dock?.reset() },
-            dashboard: dashboard, home: home)
+            dashboard: dashboard, home: home, data: data)
     }
 
     private func showMenu() {

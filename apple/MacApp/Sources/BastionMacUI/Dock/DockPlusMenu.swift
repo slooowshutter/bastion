@@ -3,7 +3,7 @@ import BastionKit
 
 // Card A913. The menu of the "+" of a tab bar, as the web's `GroupActions`
 // (testing-ui/shots/v11-plus-menu.png): "New chat", "New terminal", the window's
-// Dashboard and Home, "Open again" with the closed tabs, then "Reset the layout".
+// Dashboard, Home and Data, "Open again" with the closed tabs, then "Reset the layout".
 
 /// What the owner of the dock (the app, or the fixture) gives the "+": the
 /// agents that a new chat can have, the machines that a new terminal can
@@ -51,6 +51,7 @@ enum DockPlusID {
     /// Card A955.
     static let dashboard = NSUserInterfaceItemIdentifier("dock.plus.dashboard")
     static let home = NSUserInterfaceItemIdentifier("dock.plus.home")
+    static let data = NSUserInterfaceItemIdentifier("dock.plus.data")
     static func agent(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.agent.\(id)") }
     static func machine(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.machine.\(id)") }
     static func reopen(_ panel: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.reopen.\(panel)") }
@@ -75,7 +76,7 @@ enum DockPlusMenu {
         tokens: StyleTokens, closed: [DockPanel], agents: [DockPlusSource.Agent]?, machines: [DockPlusSource.Machine]?,
         newChat: @escaping @MainActor (String?) -> Void, newTerminal: @escaping @MainActor (String) -> Void,
         reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void,
-        dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil
+        dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -142,6 +143,12 @@ enum DockPlusMenu {
             let item = DockMenuAction.item(HomeText.title) { home() }
             item.identifier = DockPlusID.home
             item.image = glyph(HomeGlyph.draw, color: tokens.soft.color())
+            menu.addItem(item)
+        }
+        if let data {
+            let item = DockMenuAction.item("Data") { data() }
+            item.identifier = DockPlusID.data
+            item.image = glyph(DockGlyph.database.draw, color: tokens.soft.color())
             menu.addItem(item)
         }
 
