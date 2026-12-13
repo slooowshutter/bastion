@@ -1445,6 +1445,10 @@ enum NeedsYouFixture {
         progress.tests = tests
         progress.idleSinceMs = idleSinceMs
         progress.updatedMs = updatedMs
+        if workspaceID == FixtureChanges.id {
+            progress.linesAdded = UInt32(FixtureChanges.summary.added)
+            progress.linesRemoved = UInt32(FixtureChanges.summary.removed)
+        }
         return progress
     }
 

@@ -343,6 +343,10 @@ actor FixtureWorld {
             for space in base.workspaces {
                 var git = PhoneShipSample.git(of: space.workspaceID)
                 git.branch = space.branch
+                if space.workspaceID == FixtureChanges.id {
+                    git.linesAdded = UInt32(FixtureChanges.summary.added)
+                    git.linesRemoved = UInt32(FixtureChanges.summary.removed)
+                }
                 gits[space.workspaceID] = git
                 pullWords[space.workspaceID] = PhoneShipSample.details(of: space.workspaceID, now: now)
             }
@@ -799,6 +803,15 @@ actor FixtureWorld {
         ask.state = "starting"
         asks.insert(ask, at: 0)
         return .success(ask)
+    }
+
+    func changes(_ id: String) throws(FixtureRefusal) -> BNWorkspaceDiff {
+        guard id == FixtureChanges.id else {
+            throw FixtureRefusal(code: .notFound, message: "Only Admin charts has a sample diff.")
+        }
+        // The archive preview validates the workspace and branch without mutating either.
+        _ = try archiveReview(id)
+        return FixtureChanges.summary
     }
 
     func archiveReview(_ id: String, restoring: Bool = false) throws(FixtureRefusal) -> FixtureArchive {
@@ -1631,6 +1644,21 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .diffWorkspace(let request):
+            do {
+                reply.commandResult.diff = try await world.changes(request.workspaceID)
+                return [.message(reply)]
+            } catch {
+                return failed(command, error.code, error.message)
+            }
+        case .diffFile(let request):
+            do {
+                _ = try await world.changes(request.workspaceID)
+                reply.commandResult.fileDiff = try FixtureChanges.file(request)
+                return [.message(reply)]
+            } catch {
+                return failed(command, error.code, error.message)
+            }
         case .previewArchive(let request):
             do {
                 let review = try await world.archiveReview(request.workspaceID)
