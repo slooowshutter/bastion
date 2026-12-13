@@ -331,20 +331,10 @@ private struct PhoneToolActivityChart: View {
             }
             .frame(height: H.rowHeight, alignment: .bottom)
             let start = day + " " + first.formatted(timeStyle)
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    Text(start).fixedSize()
-                    Spacer()
-                    if marker != nil { Text("Midnight").fixedSize() }
-                    Spacer()
-                    Text("Now").fixedSize()
-                }
-                VStack(alignment: .leading) {
-                    Text(start)
-                    if marker != nil { Text("Midnight") }
-                    Text("Now")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            PhoneToolAxis(marker: marker) {
+                Text(start)
+                Text("Now")
+                if marker != nil { Text("Midnight") }
             }
             .phoneFont(H.detailSize).foregroundStyle(C.soft)
             note("Through " + window.now.formatted(timeStyle.month(.abbreviated).day()) + " · Refresh for newer calls.")
@@ -361,5 +351,47 @@ private struct PhoneToolActivityChart: View {
             }
         }
         .accessibilityIdentifier("home.tools.hours")
+    }
+}
+
+/// The chart uses equal-width bars. The midnight marker moves every hour,
+/// so a label at an endpoint may need to sit on the next line.
+struct PhoneToolAxis: Layout {
+    let marker: Int?
+    private let gap = PhoneTheme.Workspaces.rowLineGap
+
+    func frames(width: CGFloat, sizes: [CGSize]) -> [CGRect] {
+        var frames = sizes.map { CGRect(origin: .zero, size: $0) }
+        guard frames.count >= 2 else { return frames }
+        frames[1].origin.x = max(0, width - frames[1].width)
+        if let marker, frames.count == 3 {
+            let stride = (width + gap) / CGFloat(PhoneActivity.hourCount)
+            let center = (CGFloat(marker) + 0.5) * stride - gap / 2
+            frames[2].origin.x = max(0, min(width - frames[2].width, center - frames[2].width / 2))
+            if frames[0].maxX + gap > frames[2].minX { frames[0].origin.y = frames[2].maxY + gap }
+            if frames[2].maxX + gap > frames[1].minX { frames[1].origin.y = frames[2].maxY + gap }
+        }
+        if frames[0].maxX + gap > frames[1].minX {
+            frames[1].origin.y = max(frames[1].minY, frames[0].maxY + gap)
+        }
+        return frames
+    }
+
+    private func labels(width: CGFloat, subviews: Subviews) -> [CGRect] {
+        let proposal = ProposedViewSize(width: width, height: nil)
+        return frames(width: width, sizes: subviews.map { $0.sizeThatFits(proposal) })
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.reduce(0) { $0 + $1.sizeThatFits(.unspecified).width + gap }
+        let frames = labels(width: width, subviews: subviews)
+        return CGSize(width: width, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, labels(width: bounds.width, subviews: subviews)) {
+            let location = frame.offsetBy(dx: bounds.minX, dy: bounds.minY)
+            view.place(at: location.origin, anchor: .topLeading, proposal: ProposedViewSize(location.size))
+        }
     }
 }
