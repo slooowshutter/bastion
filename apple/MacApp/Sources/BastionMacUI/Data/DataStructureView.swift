@@ -29,9 +29,16 @@ struct DataStructureView: View {
     var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
 
     var body: some View {
-        if let table = model.structure {
+        if let table = model.currentStructure {
             DataStructureDocument(model: model, table: table, target: model.structureTarget, writeDefinition: writeDefinition)
                 .id(model.structureID)
+        } else if let object = model.object, model.structure?.object == object {
+            // Workspace search uses the current selection, not the previous host’s metadata.
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Refresh the schema to read the structure again.").foregroundStyle(DataLook.mute)
+                DataStructureCodeView(model: model, search: model.structureCode, name: object.name, revision: model.gridID)
+            }
+            .padding(20)
         }
     }
 

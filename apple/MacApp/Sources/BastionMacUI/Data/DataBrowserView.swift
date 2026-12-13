@@ -4,6 +4,7 @@ import SwiftUI
 
 struct DataBrowserView: View {
     @ObservedObject var model: DataModel
+    var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
     @State private var choosingTable = false
     @State private var inspecting = false
 
@@ -41,7 +42,9 @@ struct DataBrowserView: View {
                 case .console:
                     DataConsoleView(model: model)
                 case .structure:
-                    DataStructureView(model: model)
+                    DataStructureView(model: model, writeDefinition: writeDefinition)
+                case .sql:
+                    DataSQLPage(model: model, writeDefinition: writeDefinition)
                 case .rows:
                     if let object = model.object {
                         DataRowsView(model: model, inspecting: inspector ? nil : $inspecting)
@@ -111,6 +114,12 @@ struct DataBrowserView: View {
                 DataSegment(title: "Rows", selected: model.page == .rows) { model.show(.rows) }
                 DataSegment(title: "Structure", selected: model.page == .structure) { model.show(.structure) }
                     .disabled(model.object == nil)
+                DataSegment(title: "SQL", selected: model.page == .sql) { [source = model.structureID] in
+                    if model.structureID == source { model.show(.sql) }
+                }
+                .disabled(model.object == nil || model.selected == nil)
+                .help("Read the SQL definition")
+                .accessibilityIdentifier("data.sql")
                 DataSegment(title: "Console", selected: model.page == .console) { model.show(.console) }
             }
             .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
@@ -122,6 +131,7 @@ struct DataBrowserView: View {
         switch model.page {
         case .rows: model.object?.name ?? model.selected?.name ?? ""
         case .structure: "Table structure"
+        case .sql: "SQL definition"
         case .console: "SQL console"
         }
     }

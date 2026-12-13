@@ -2,7 +2,7 @@ import BastionKit
 import Combine
 import Foundation
 
-enum DataPage { case rows, structure, console }
+enum DataPage { case rows, structure, sql, console }
 
 /// One workspace's discovery and open schemas. Only explicit actions go beyond discovery.
 @MainActor
@@ -14,18 +14,18 @@ final class DataModel: ObservableObject {
     var hostName: String
     var workspaceID: String { didSet { if workspaceID != oldValue { clearSelection() } } }
     let history: DataHistory
-    var request: Request { didSet { resetStructureTarget() } }
+    var request: Request { didSet { invalidateStructure() } }
     var onCount: ((Int) -> Void)?
 
     @Published var connections: [BNDataConnection] = [] {
         didSet {
-            resetStructureTarget()
+            invalidateStructure()
             exportID = UUID()
             onCount?(connections.count)
         }
     }
     @Published var cut = false
-    @Published var schemas: [String: BNDataSchema] = [:] { didSet { resetStructureTarget() } }
+    @Published var schemas: [String: BNDataSchema] = [:] { didSet { invalidateStructure() } }
     @Published var failures: [String: String] = [:]
     @Published var error: String?
     @Published private(set) var busy = false
@@ -37,11 +37,22 @@ final class DataModel: ObservableObject {
     @Published var browsing = false
     @Published var namespace = "" { didSet { if namespace != oldValue { clearSelection() } } }
     @Published var object: BNDataObject? { didSet { clearSelection() } }
-    @Published var page: DataPage = .rows { didSet { if page != oldValue { clearSelection() } } }
-    @Published var rows: BNDataResult? { didSet { clearSelection() } }
+    @Published var page: DataPage = .rows {
+        didSet {
+            guard page != oldValue else { return }
+            structureCode.cancel()
+            if page == .console || oldValue == .console {
+                clearCells()
+            } else {
+                gridID = UUID()
+                exportID = UUID()
+            }
+        }
+    }
+    @Published var rows: BNDataResult? { didSet { clearCells() } }
     @Published var sortColumn = "" { didSet { if sortColumn != oldValue { exportID = UUID() } } }
     @Published var descending = false { didSet { if descending != oldValue { exportID = UUID() } } }
-    @Published var filters: [BNDataFilter] = [] { didSet { if filters != oldValue { clearSelection() } } }
+    @Published var filters: [BNDataFilter] = [] { didSet { if filters != oldValue { clearCells() } } }
     @Published var filterOpen = false
     @Published var count: String?
     @Published var rowIndex: Int?
@@ -58,9 +69,20 @@ final class DataModel: ObservableObject {
         let id = UUID()
     }
 
-    @Published var structure: BNDataStructure? { didSet { resetStructureTarget() } }
+    @Published var structure: BNDataStructure? {
+        didSet {
+            resetStructureTarget()
+            structureReplyID = structureID
+        }
+    }
     @Published private(set) var structureTarget: StructureTarget?
-    private(set) var structureID = UUID()
+    @Published private(set) var structureID = UUID()
+    private var structureReplyID: UUID?
+    var currentStructure: BNDataStructure? {
+        guard structureReplyID == structureID, let structure, structure.hasObject, structure.object == object else { return nil }
+        return structure
+    }
+    private var readingStructure: (page: DataPage, part: DataStructureSection?)?
     private(set) var exportID = UUID()
     @Published var sql = "" { didSet { if page == .console { exportID = UUID() } } }
     @Published var console: BNDataResult? { didSet { exportID = UUID() } }
@@ -233,8 +255,13 @@ final class DataModel: ObservableObject {
         return table
     }
 
+    private func invalidateStructure() {
+        if structure == nil { resetStructureTarget() } else { structure = nil }
+    }
+
     private func resetStructureTarget() {
         structureCode.cancel()
+        readingStructure = nil
         structureID = UUID()
         if structureTarget != nil { structureTarget = nil }
     }
@@ -243,31 +270,44 @@ final class DataModel: ObservableObject {
         guard browsing, selected != nil, revision == structureID,
               let table = resolveTable(namespace: namespace, name: name) else { return }
         let same = self.namespace.utf8.elementsEqual(namespace.utf8) && object?.name.utf8.elementsEqual(name.utf8) == true
-        if same, page == .structure, structure?.object == table, !busy {
-            error = nil
-            structureTarget = StructureTarget(part: part)
-            return
-        }
-        stop()
         if !same {
+            stop()
             clearTable()
             self.namespace = namespace
             object = table
         }
-        page = .structure
-        readStructure(table, target: part)
+        readStructure(table, destination: .structure, target: part)
     }
 
     func show(_ next: DataPage) {
-        guard page != next, next != .structure || object != nil else { return }
+        guard page != next || readingStructure != nil else { return }
+        if next == .structure || next == .sql {
+            guard browsing, selected != nil, let object,
+                  resolveTable(namespace: namespace, name: object.name) == object else { return }
+            readStructure(object, destination: next, target: nil)
+            return
+        }
         stop()
         error = nil
         page = next
         if next == .rows, rows == nil { readRows() }
-        if next == .structure, let object { readStructure(object, target: nil) }
     }
 
-    private func readStructure(_ table: BNDataObject, target: DataStructureSection?) {
+    private func readStructure(_ table: BNDataObject, destination: DataPage, target: DataStructureSection?) {
+        // A switch during a read changes its destination, never the request.
+        if let pending = readingStructure {
+            readingStructure = (destination, target ?? pending.part)
+            return
+        }
+        if currentStructure?.object == table {
+            if busy { stop() }
+            error = nil
+            page = destination
+            if let target { structureTarget = StructureTarget(part: target) }
+            return
+        }
+        if destination == .structure { page = .structure }
+        let origin = page
         let source = structureID
         let read = BNReadDataStructure.with {
             $0.workspaceID = workspaceID
@@ -276,14 +316,17 @@ final class DataModel: ObservableObject {
             $0.name = table.name
         }
         ask(.readDataStructure(read)) { model, answer in
-            guard model.structureID == source, model.browsing, model.page == .structure else { return }
+            guard model.structureID == source, model.browsing, model.page == origin,
+                  let pending = model.readingStructure else { return }
             guard case .dataStructure(let details) = answer, details.hasObject,
-                  details.object.name.utf8.elementsEqual(table.name.utf8), details.object.kind == table.kind else {
+                  details.object.name.utf8.elementsEqual(table.name.utf8), details.object == table else {
                 throw DataModel.unexpected
             }
             model.structure = details
-            if let target { model.structureTarget = StructureTarget(part: target) }
+            model.page = pending.page
+            if let target = pending.part { model.structureTarget = StructureTarget(part: target) }
         }
+        readingStructure = (destination, target)
     }
 
     func sort(_ column: String) {
@@ -413,6 +456,10 @@ final class DataModel: ObservableObject {
 
     private func clearSelection() {
         resetStructureTarget()
+        clearCells()
+    }
+
+    private func clearCells() {
         gridID = UUID()
         exportID = UUID()
         if rowIndex != nil { rowIndex = nil }
@@ -491,6 +538,7 @@ final class DataModel: ObservableObject {
     /// The host cancels by run ID. A reply can still arrive after Stop, including after another run has started.
     func stop() {
         ticket += 1
+        readingStructure = nil
         consoleRun = nil
         stoppedQuery = nil
         // Cancelling the waiter also drops a queued command before a reconnect can replay it.
@@ -555,6 +603,7 @@ final class DataModel: ObservableObject {
             }
             guard let self, ticket == current else { return }
             pending = nil
+            readingStructure = nil
             requestedSort = nil
             counting = false
             consoleRun = nil

@@ -39,8 +39,8 @@ struct DataDefinition: View {
     private func copyDefinition() {
         // Swift strings may compare equal even if their original UTF-8 bytes differ.
         let message: String
-        if model.browsing, model.page == .structure, !model.busy, model.gridID == revision,
-           model.selected == source, model.object == table.object, let loaded = model.structure,
+        if model.browsing, model.page == .structure || model.page == .sql, !model.busy, model.gridID == revision,
+           model.selected == source, model.object == table.object, let loaded = model.currentStructure,
            loaded.object == table.object, loaded.definition.utf8.elementsEqual(table.definition.utf8),
            DataStructureSection.definition.count(loaded) > 0 {
             message = write(loaded.definition) ? "Definition copied." : "Couldn’t write the definition to the clipboard."
@@ -58,7 +58,7 @@ struct DataDefinition: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
-                .accessibilityLabel("View definition")
+                .accessibilityLabel(model.page == .sql ? "SQL definition" : "View definition")
                 .accessibilityValue(Text(verbatim: table.definition))
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Button(action: copyDefinition) {

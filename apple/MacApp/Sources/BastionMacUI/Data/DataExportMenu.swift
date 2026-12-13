@@ -103,7 +103,7 @@ final class DataExportButton: NSPopUpButton {
         switch model.page {
         case .rows: return model.object == nil ? nil : model.rows
         case .console: return model.console
-        case .structure: return nil
+        case .structure, .sql: return nil
         }
     }
 
