@@ -36,6 +36,9 @@ import Testing
 }
 
 @MainActor @Test func a3206_noUnknownTabsOrInertResetButton() throws {
+    let appearance = AppearanceSettings.current
+    AppearanceSettings.current = AppearanceSettings(defaults: MemoryDefaults())
+    defer { AppearanceSettings.current = appearance }
     for layout in [DockLayout(), .standard(left: ["gone"], middle: [], right: [], bottom: [])] {
         let scene = try A905Scene(theme: "notion", panels: [], layout: layout)
         defer { scene.finish() }
