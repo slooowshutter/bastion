@@ -691,6 +691,25 @@ public actor Connection {
         return status
     }
 
+    /// A delayed edit of a group could otherwise recreate it after removal.
+    public func runWorkspaceGroup(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult.OneOf_Result {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .invalidArgument, message: "Update this host to use workspace groups.")
+        }
+        switch command {
+        case .upsertWorkspaceGroup, .removeWorkspaceGroup, .reorderWorkspaceGroups, .setWorkspaceGroup:
+            break
+        default:
+            throw CommandError(code: .invalidArgument, message: "This command cannot edit a workspace group.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard let result = reply.result else { throw CommandError(code: .internal, message: "The host sent no group result.") }
+        if case .error(let error) = result { throw CommandError(code: error.code, message: error.message) }
+        return result
+    }
+
     /// The first-message flow opts out of replay for these commands.
     /// Each step depends on the state confirmed by the preceding one.
     public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
