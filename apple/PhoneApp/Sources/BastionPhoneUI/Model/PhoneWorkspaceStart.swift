@@ -40,7 +40,7 @@ struct PhoneWorkspaceProject: Equatable, Identifiable {
     }
 }
 
-/// One explicit Create, owned by the sheet. No draft or work survives dismissal.
+/// One explicit Create. Home keeps unsubmitted drafts in memory between presentations.
 @MainActor @Observable
 final class PhoneWorkspaceStart {
     enum Phase {
@@ -135,10 +135,30 @@ final class PhoneWorkspaceStart {
         if choice == nil { choice = options.first }
     }
 
-    var validation: String? {
+    var draftProblem: String? {
         guard let target else { return nil }
         if target.current(model) == nil { return "The Mac or project changed. Select a connected project again." }
         if draft.utf8.count > Limits.promptTextMaxBytes { return "Shorten your first message before creating the workspace." }
+        return nil
+    }
+
+    var canReview: Bool {
+        phase == .editing && target != nil && draftProblem == nil && !draft.allSatisfy(\.isWhitespace)
+    }
+
+    /// A completed or uncertain attempt cannot be submitted again. Keep drafts
+    /// for the other projects the owner visited before pressing Create.
+    func nextHomeStart() -> PhoneWorkspaceStart {
+        guard phase == .stopped || phase == .sent else { return self }
+        let next = PhoneWorkspaceStart(model: model)
+        next.drafts = drafts
+        if let target { next.drafts[target.id] = nil }
+        return next
+    }
+
+    var validation: String? {
+        guard target != nil else { return nil }
+        if let draftProblem { return draftProblem }
         if loading { return nil }
         if generation == nil { return "The Mac is not ready. Select a connected project again." }
         if choice.map({ !models.contains($0) }) ?? !models.isEmpty { return "Choose a model available on this Mac." }

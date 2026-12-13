@@ -78,8 +78,13 @@ struct ChatScreen: View {
 
     var body: some View {
         let dock = live.flatMap(PhoneApprovalDock.init)
+        let info = dock == nil && !thread ? live.flatMap { ship?.bar?($0.values) } : nil
+        let track = shipRoute != nil && PhoneCompactProgress.fits(height: height) ? info?.progress : nil
         VStack(spacing: 0) {
-            head
+            head(hasTrack: track != nil)
+            if let track, let info {
+                PhoneTrackButton(progress: track) { openShip(.ship(info.target.id), from: info) }
+            }
             if let row = live?.values.hostRow {
                 HostRowSlot { PairedHostRowView(row: row, actions: hostActions) }
             }
@@ -103,11 +108,9 @@ struct ChatScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, PhoneTheme.Composer.side)
                     .padding(.bottom, PhoneTheme.Composer.bottom)
-            } else if let values = live?.values, let bar = ship?.bar, let info = bar(values), let shipRoute {
+            } else if let info, shipRoute != nil {
                 PhoneShipBar(info: info, availableHeight: height) { sheet in
-                    guard let current = bar(values), current.target == info.target,
-                        current.stage == info.stage, current.number == info.number else { return }
-                    shipRoute(sheet)
+                    openShip(sheet, from: info)
                 }
                 .id(info.checks?.id)
             }
@@ -153,13 +156,19 @@ struct ChatScreen: View {
     /// The host is not current: no new chat.
     private var addOff: Bool { live.map { ChatScreen.isWaiting($0.values) } ?? false }
 
-    private var head: ChatHead {
+    private func openShip(_ sheet: PhoneRootSheet, from info: PhoneShipBar.Info) {
+        guard let values = live?.values, let current = ship?.bar?(values), current.target == info.target,
+              current.stage == info.stage, current.number == info.number else { return }
+        shipRoute?(sheet)
+    }
+
+    private func head(hasTrack: Bool) -> ChatHead {
         let open: @MainActor () -> Void = { showingChats = true }
         // A thread of Chief: its title only shows, and it has no new chat (Chief's list makes threads).
         return ChatHead(
             workspace: workspace, tabs: tabs, onBack: onBack, onTerminal: onTerminal, onTitle: thread ? nil : open,
             onCompose: thread ? nil : addChat, composeOff: making || addOff, thread: thread, level: thread ? nil : level,
-            openLevel: { showingLevel = true }, stage: thread ? nil : stage)
+            openLevel: { showingLevel = true }, stage: thread || hasTrack ? nil : stage)
     }
 
     private var chatsSheet: ChatsSheet {

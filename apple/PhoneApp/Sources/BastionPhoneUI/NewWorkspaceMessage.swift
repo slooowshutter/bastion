@@ -10,6 +10,10 @@ struct NewWorkspaceMessage: View {
     @Bindable var start: PhoneWorkspaceStart
     let open: @MainActor (PhoneGitKey, String?) -> Void
 
+    var fromHome = false
+    @State private var reviewing = false
+    private var composing: Bool { fromHome && !reviewing && start.phase == .editing }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @FocusState private var writing: Bool
@@ -17,14 +21,32 @@ struct NewWorkspaceMessage: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: N.gap) {
-                Button(start.busy ? "Stop waiting" : "Close") {
-                    if start.busy { start.stop() } else { dismiss() }
+                if reviewing && start.phase == .editing {
+                    headerAction("Back") {
+                        writing = false
+                        reviewing = false
+                    }
+                    .foregroundStyle(C.soft)
+                    .accessibilityIdentifier("home.start.back")
+                } else {
+                    headerAction(start.busy ? "Stop waiting" : "Close") {
+                        if start.busy { start.stop() } else { dismiss() }
+                    }
+                    .foregroundStyle(C.soft)
+                    .accessibilityIdentifier("newWorkspace.close")
                 }
-                .foregroundStyle(C.soft)
-                .accessibilityIdentifier("newWorkspace.close")
                 Spacer(minLength: 0)
-                if start.phase == .editing {
-                    Button("Create") {
+                if composing {
+                    headerAction("Review") {
+                        guard scene == .active, start.canReview else { return }
+                        writing = false
+                        reviewing = true
+                    }
+                    .foregroundStyle(start.canReview ? C.accent : C.faint)
+                    .disabled(scene != .active || !start.canReview)
+                    .accessibilityIdentifier("home.start.review")
+                } else if start.phase == .editing {
+                    headerAction("Create") {
                         writing = false
                         guard scene == .active else { return }
                         start.create()
@@ -42,23 +64,31 @@ struct NewWorkspaceMessage: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: N.gap) {
-                    Text("What are you building?")
+                    Text(composing ? "What should we build?" : fromHome ? "Review workspace" : "What are you building?")
                         .phoneFont(N.titleSize, .semibold)
                         .accessibilityAddTraits(.isHeader)
                     if start.phase == .editing {
                         projectMenu
-                        if start.target != nil {
-                            modelMenu
-                            if let notice = start.modelNotice { detail(notice) }
-                            if let problem = start.validation { detail(problem, color: C.del) }
+                        if composing {
+                            if let problem = start.draftProblem { detail(problem, color: C.del) }
+                        } else {
+                            if start.target != nil {
+                                modelMenu
+                                if let notice = start.modelNotice { detail(notice) }
+                                if let problem = start.validation { detail(problem, color: C.del) }
+                            }
+                            detail("Create makes a new branch on the selected Mac. Keep this sheet open. When setup finishes, the first chat starts and your message is sent once.")
                         }
-                        detail("Create makes a new branch on the selected Mac. Keep this sheet open. When setup finishes, the first chat starts and your message is sent once.")
                     } else {
                         progress
                     }
                     Text("First message").phoneFont(S.lineSize, .medium)
                     if start.phase == .editing {
-                        TextField("Tell the agent what to do", text: $start.draft, axis: .vertical)
+                        let target = start.target
+                        TextField("Tell the agent what to do", text: Binding(
+                            get: { start.draft },
+                            set: { if start.target == target && start.phase == .editing { start.draft = $0 } }
+                        ), axis: .vertical)
                             .focused($writing)
                             .textFieldStyle(.plain)
                             .phoneFont(N.cancelSize)
@@ -68,6 +98,7 @@ struct NewWorkspaceMessage: View {
                             .disabled(start.target == nil)
                             .accessibilityLabel("First message")
                             .accessibilityIdentifier("newWorkspace.prompt")
+                            .id(target?.id)
                     } else {
                         Text(verbatim: start.draft)
                             .phoneFont(S.lineSize)
@@ -82,6 +113,7 @@ struct NewWorkspaceMessage: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {
+            guard !fromHome && start.target == nil else { return }
             let projects = start.projects
             if projects.count == 1, let project = projects.first { start.select(project) }
         }
@@ -95,6 +127,14 @@ struct NewWorkspaceMessage: View {
             if scene != .active { start.stop() }
         }
         .onDisappear { start.stop() }
+    }
+
+    private func headerAction(_ title: String, action: @escaping @MainActor () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: title)
+                .frame(minWidth: M.tap, minHeight: M.tap)
+                .contentShape(Rectangle())
+        }
     }
 
     private func showWorkspace() {
@@ -120,6 +160,7 @@ struct NewWorkspaceMessage: View {
             ForEach(projects) { project in
                 Button {
                     writing = false
+                    if project != start.target { reviewing = false }
                     start.select(project)
                 } label: {
                     Text(verbatim: projectLabel(project, in: projects))

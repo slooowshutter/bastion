@@ -146,6 +146,10 @@ struct PhoneWorkspacePreview: View {
                     }
                 }
             }
+            if row.fromSyncedHost, row.menu?.canShip == true,
+               let progress = PhoneCompactProgress(row.stage, number: row.menu?.pull) {
+                PhoneCompactTrack(progress: progress)
+            }
             Text(verbatim: space.detail).phoneFont(PhoneTheme.Drawer.detailSize)
             Text(verbatim: machine).phoneFont(PhoneTheme.Drawer.detailSize, .medium)
             Text(verbatim: summary).phoneFont(PhoneTheme.Drawer.detailSize).monospacedDigit()

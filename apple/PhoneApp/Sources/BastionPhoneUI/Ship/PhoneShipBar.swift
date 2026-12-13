@@ -66,6 +66,7 @@ struct PhoneShipBar: View {
         let detail: String
         let spokenDetail: String
         var checks: CheckSource?
+        var progress: PhoneCompactProgress?
 
         @MainActor
         static func current(on hosts: [PhoneHost], _ key: PhoneGitKey, values: ChatValues, git: BNGitState?) -> Self? {
@@ -122,7 +123,9 @@ struct PhoneShipBar: View {
             }
             return Self(
                 target: target, stage: progress.stage, number: number, title: title,
-                detail: note(detail), spokenDetail: note(spoken ?? detail))
+                detail: note(detail), spokenDetail: note(spoken ?? detail),
+                progress: PhoneCompactProgress(progress.stage, number: number, waiting: progress.waitsOn == .you,
+                                               checksRunning: (pull?.checksPending ?? 0) > 0))
         }
     }
 

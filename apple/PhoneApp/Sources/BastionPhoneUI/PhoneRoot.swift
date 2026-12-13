@@ -638,6 +638,7 @@ struct PhoneLiveRoot: View {
         model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier, ideas: IdeasStore, talk: VoiceTalk,
         dictation: Dictation
     ) {
+        _homeStart = State(initialValue: PhoneWorkspaceStart(model: model))
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         _network = State(initialValue: PhoneNetwork.live(model))
         let bridge = PhoneBridgeManager(deviceName: { model.names.name })
@@ -676,6 +677,7 @@ struct PhoneLiveRoot: View {
     /// The drawer of the Drawer design, and the sheets it opens.
     @State private var drawerOpen = false
     @State private var showing: PhoneRootSheet?
+    @State private var homeStart: PhoneWorkspaceStart
     @State private var archiveUndo = PhoneArchiveUndo()
     @State private var savedSearchIdea: PhoneIdea?
     @State private var usageMachineID: String?
@@ -918,7 +920,11 @@ struct PhoneLiveRoot: View {
                                     openSettings: { showing = .settings }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
-                                approvalSource: loaded ? notifier : nil)
+                                approvalSource: loaded ? notifier : nil,
+                                workspaceStart: PhoneHomeStart(start: homeStart) {
+                                    guard onDashboard, showing == nil, scenePhase == .active else { return }
+                                    showing = .homeStart
+                                })
                             .environment(\.phoneUsageMachine, $usageMachineID)
                         }
                     }
@@ -989,19 +995,30 @@ struct PhoneLiveRoot: View {
                     shown: drawerOpen && scenePhase == .active && showing == nil, hosts: model.hosts,
                     source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) }))
         }
-        .sheet(item: $showing) { shown in
+        .onChange(of: onDashboard) {
+            if !onDashboard && showing == .homeStart {
+                homeStart.stop()
+                showing = nil
+            }
+        }
+        .sheet(item: $showing, onDismiss: { homeStart = homeStart.nextHomeStart() }) { shown in
             switch shown {
+            case .homeStart:
+                NewWorkspaceMessage(start: homeStart, open: { key, chatID in
+                    guard onDashboard, showing == .homeStart else { return }
+                    openFirstChat(key, chatID)
+                }, fromHome: true)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(PhoneTheme.Color.surface)
+                .interactiveDismissDisabled(homeStart.busy)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("sheet.homeStart")
             case .newWorkspace:
                 NewWorkspaceSheet(
                     projects: values.projects, hostsAway: values.hostRows.map(\.name), hosts: values.machines.map(\.machine.name),
                     make: { [actions] in try await actions.makeWorkspace($0) }, model: model,
-                    open: { key, chatID in
-                        let route = PhoneLiveRoute.chat(recordID: key.recordID, workspaceID: key.workspaceID)
-                        // The first-message flow manages its own chat, even if a command failed.
-                        madeHere.remove(route)
-                        if let chatID { model.watchChat(chatID, on: key.recordID) }
-                        path = [route]
-                    })
+                    open: openFirstChat)
             case .machines:
                 MachinesSheet(machines: values.machines, actions: actions)
             case .ship(let key):
@@ -1020,6 +1037,16 @@ struct PhoneLiveRoot: View {
             }
         }
         .environment(\.phoneShipRoute, { [$showing] sheet in $showing.wrappedValue = sheet })
+    }
+
+    private var onDashboard: Bool { tab == .workspaces && path.isEmpty && !drawerOpen }
+
+    private func openFirstChat(_ key: PhoneGitKey, _ chatID: String?) {
+        let route = PhoneLiveRoute.chat(recordID: key.recordID, workspaceID: key.workspaceID)
+        // The first-message flow manages its own chat, even if a command failed.
+        madeHere.remove(route)
+        if let chatID { model.watchChat(chatID, on: key.recordID) }
+        path = [route]
     }
 
     private func archiveSheet(_ target: PhoneArchiveTarget?) -> some View {
@@ -1338,7 +1365,7 @@ struct PhoneLiveRoot: View {
 
 /// The sheets the drawer opens over every place.
 enum PhoneRootSheet: Hashable, Identifiable {
-    case newWorkspace, machines, settings
+    case newWorkspace, homeStart, machines, settings
     case archive(PhoneArchiveTarget?)
     /// The Ship sheet of a workspace, from a row of Ready to ship.
     case ship(PhoneGitKey)

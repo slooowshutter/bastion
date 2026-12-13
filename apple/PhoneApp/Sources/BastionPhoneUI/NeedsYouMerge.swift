@@ -47,6 +47,9 @@ struct NeedsYouMergeRow: View {
                     .phoneFont(N.titleSize, .semibold)
                     .foregroundStyle(C.text)
                     .lineLimit(2)
+                if let progress = PhoneCompactProgress(.readyToMerge, number: row.number, waiting: true) {
+                    PhoneCompactTrack(progress: progress)
+                }
                 Text(verbatim: row.detail)
                     .phoneFont(N.metaSize)
                     .foregroundStyle(C.soft)

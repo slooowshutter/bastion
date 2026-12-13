@@ -120,6 +120,7 @@ struct PhoneHomeScreen: View {
     var actions = PhoneHomeActions()
     var shown = true
     var approvalSource: LocalNotifier?
+    var workspaceStart: PhoneHomeStart?
     @State private var response: String?
     @State private var browser: PhoneAgentsPage?
     @State private var showingActivity = false
@@ -215,6 +216,8 @@ struct PhoneHomeScreen: View {
                 .padding(.bottom, H.sectionTop)
             }
             .scrollIndicators(.hidden)
+            workspaceStart
+                .disabled(!shown || browser != nil || showingActivity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.bg.ignoresSafeArea())
