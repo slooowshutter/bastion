@@ -187,6 +187,7 @@ struct PhoneDrawer: View {
     @State private var mover = PhoneDrawerGroupMover()
     @State private var swiped: PhoneDrawerSwipeTarget?
     @Environment(\.phoneDrawerVisible) private var visible
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -451,57 +452,75 @@ struct PhoneDrawer: View {
         let expanded = isOpen(row)
         let pinned = values.pinned.contains(row.id)
         let source = values.groupHosts.first { $0.recordID == row.recordID }
+        let next = grouping == .stages && source?.connectionID != nil ? row.stageAction : nil
+        let detail = next.flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? row.workspace.detail
+        let below = next != nil && (textSize >= .xLarge || row.chats.count > 1)
+        let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
         return VStack(spacing: 0) {
-            HStack(spacing: D.placeGap) {
-                Button { actions.openWorkspace(row, nil) } label: {
-                    HStack(spacing: D.placeGap) {
-                        PhoneProjectBadge(projectID: row.projectID, size: D.project, state: row.workspace.state)
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(alignment: .firstTextBaseline, spacing: D.rowInset) {
-                                Text(row.workspace.name)
-                                    .phoneFont(D.nameSize, row.workspace.state == .needsYou || row.workspace.state == .unread ? .semibold : .medium)
-                                    .foregroundStyle(C.text)
+            layout {
+                HStack(spacing: D.placeGap) {
+                    Button { actions.openWorkspace(row, nil) } label: {
+                        HStack(spacing: D.placeGap) {
+                            PhoneProjectBadge(projectID: row.projectID, size: D.project, state: row.workspace.state)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(alignment: .firstTextBaseline, spacing: D.rowInset) {
+                                    Text(row.workspace.name)
+                                        .phoneFont(D.nameSize, row.workspace.state == .needsYou || row.workspace.state == .unread ? .semibold : .medium)
+                                        .foregroundStyle(C.text)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    if next == nil {
+                                        Text(row.workspace.age)
+                                            .phoneFont(D.ageSize)
+                                            .monospacedDigit()
+                                            .foregroundStyle(C.faint)
+                                    }
+                                }
+                                Text(verbatim: detail)
+                                    .phoneFont(D.detailSize)
+                                    .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
                                     .lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text(row.workspace.age)
-                                    .phoneFont(D.ageSize)
-                                    .monospacedDigit()
-                                    .foregroundStyle(C.faint)
-                            }
-                            Text(row.workspace.detail)
-                                .phoneFont(D.detailSize)
-                                .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
-                                .lineLimit(1)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PhonePlainStyle())
-                .accessibilityLabel(row.workspace.spoken(host: row.workspace.machine))
-                .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
-                if row.chats.count > 1 {
-                    Button {
-                        withAnimation(.spring(duration: 0.3)) {
-                            if expanded {
-                                open.remove(row.id)
-                                closed.insert(row.id)
-                            } else {
-                                open.insert(row.id)
-                                closed.remove(row.id)
                             }
                         }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .phoneFont(D.chevron, .semibold)
-                            .foregroundStyle(C.faint)
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                            .frame(width: D.chevronWidth, height: PhoneTheme.Metric.tap)
-                            .contentShape(Rectangle())
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(expanded ? "Hide chats" : "Show chats")
-                } else {
-                    Color.clear.frame(width: D.chevronWidth, height: 1)
+                    .accessibilityLabel(row.workspace.spoken(host: row.workspace.machine))
+                    .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
+                    if row.chats.count > 1 {
+                        Button {
+                            withAnimation(.spring(duration: 0.3)) {
+                                if expanded {
+                                    open.remove(row.id)
+                                    closed.insert(row.id)
+                                } else {
+                                    open.insert(row.id)
+                                    closed.remove(row.id)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .phoneFont(D.chevron, .semibold)
+                                .foregroundStyle(C.faint)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                                .frame(width: D.chevronWidth, height: PhoneTheme.Metric.tap)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PhonePlainStyle())
+                        .accessibilityLabel(expanded ? "Hide chats" : "Show chats")
+                    } else if next == nil {
+                        Color.clear.frame(width: D.chevronWidth, height: 1)
+                    }
+                }
+                if let next, let source {
+                    PhoneDrawerStageButton(action: next, row: row, machine: source.machine) {
+                        guard visible else { return }
+                        searching = false
+                        swiped = nil
+                        actions.workspaceAction(.ship, row, source)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.leading, below ? D.project + D.placeGap : 0)
                 }
             }
             .padding(.leading, D.searchRadius)
