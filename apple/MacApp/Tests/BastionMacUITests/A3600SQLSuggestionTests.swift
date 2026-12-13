@@ -82,7 +82,7 @@ private struct A3600Scene {
     let spy = DataRequests()
     let wire = A923Host()
 
-    func use(_ action: (DataSQLEditor, NSTextView, NSWindow, NSView) async throws -> Void) async throws {
+    func use(_ action: @MainActor (DataSQLEditor, NSTextView, NSWindow, NSView) async throws -> Void) async throws {
         spy.model.connections = DataSample.connections
         try await spy.openBrowser()
         spy.model.show(.console)

@@ -94,7 +94,7 @@ private struct A3586Scene {
     let spy = DataRequests()
     let wire = A923Host()
 
-    func use(_ action: (DataSQLEditor, NSTextView, NSWindow, NSView) async throws -> Void) async throws {
+    func use(_ action: @MainActor (DataSQLEditor, NSTextView, NSWindow, NSView) async throws -> Void) async throws {
         var database = DataSample.local
         database.tag = .production
         spy.model.connections = [database]
