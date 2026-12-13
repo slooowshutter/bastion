@@ -87,6 +87,7 @@ public final class WorkController: ObservableObject {
     var showTerminal: @MainActor (String) -> Void = { _ in }
     /// Gives the keyboard back to the terminal after a sheet.
     var focusTerminal: @MainActor () -> Void = {}
+    let machineTerminal = DashboardMachineTerminal()
     /// True while the chat has its own sheet over the window (card A23):
     /// this controller then leaves the sheet of the shell alone.
     var chatSheetIsOpen: @MainActor () -> Bool = { false }
@@ -496,6 +497,18 @@ public final class WorkController: ObservableObject {
         // Card A3001: Chief's place is of one host; the list of another one leaves it.
         if chiefWorkspace?.hostID != hostID { replaceChief() }
         changed()
+    }
+
+    /// A machine shell, like a login terminal, lives outside every workspace.
+    func showMachineTerminal(_ terminalID: String, onHost hostID: String) {
+        replaceChief()
+        pickedHostID = hostID
+        selectedHostID = nil
+        selectedWorkspaceID = nil
+        isListOpen = false
+        showTerminal(terminalID)
+        changed()
+        focusTerminal()
     }
 
     // MARK: - Chief's place (part 30, card A3001)

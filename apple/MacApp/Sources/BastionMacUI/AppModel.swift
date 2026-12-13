@@ -1061,7 +1061,12 @@ public final class AppModel {
         case .host(let message):
             // Card A725. Drawn by the `render` at the end.
             newerHosts.received(message, from: hostID)
+            let previous = host.state.seq
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
+            if host.state.seq != previous, case .hostEvent(let event) = message.body,
+               case .terminalRemoved(let gone) = event.event {
+                work.machineTerminal.removed(gone.terminalID, hostID: hostID, connection: host.connection)
+            }
             if effect == .subscribeAgain {
                 // The connection follows the `host` stream by itself: a gap
                 // there ends with a new snapshot at the next connection.
@@ -1910,7 +1915,11 @@ public final class AppModel {
         }
         if !tabs.contains(where: { $0.id == selectedTabID }) {
             // Back in a workspace: the tab that was selected there last.
-            selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last?.id
+            // A machine shell can reach the list before its command reply. Its
+            // action decides whether to focus it once both have arrived.
+            selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last {
+                !work.machineTerminal.awaiting($0, on: hosts[$0.hostID])
+            }?.id
         }
         lastTabs[workspaceID] = selectedTabID
         let selected = tabs.first { $0.id == selectedTabID }

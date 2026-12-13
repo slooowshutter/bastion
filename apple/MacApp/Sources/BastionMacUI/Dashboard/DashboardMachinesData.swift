@@ -173,8 +173,9 @@ final class DashboardMachinesSource: ObservableObject {
     let openWorkspace: @MainActor (_ hostID: String, _ workspaceID: String) -> Void
     /// A page shows the hosts (true) or no longer does: the feed reads them only meanwhile (card A951b).
     private let watchFeed: @MainActor (Bool) -> Void
-    private weak var app: AppModel?
-    private weak var owner: DashboardModel?
+    private(set) weak var app: AppModel?
+    private(set) weak var owner: DashboardModel?
+    private(set) var sleepRows: [String: DashboardMachineSleep] = [:]
     private var viewers = 0
     private var pingChanges: AnyCancellable?
     // Compare values only to avoid redrawing on unrelated app renders.
@@ -184,6 +185,7 @@ final class DashboardMachinesSource: ObservableObject {
     func watch(_ visible: Bool) {
         watchFeed(visible)
         viewers = max(0, viewers + (visible ? 1 : -1))
+        refreshSleep()
         guard viewers > 0, app != nil else {
             pingChanges = nil
             previous = []
@@ -210,15 +212,57 @@ final class DashboardMachinesSource: ObservableObject {
         objectWillChange.send()
     }
 
-    func roundTrip(_ fact: AppModel.MachineFacts) -> Int? {
+    private func readyHost(_ fact: AppModel.MachineFacts) -> AppModel.Host? {
         guard viewers > 0, let app, owner == nil || owner?.registeredApp() === app,
-              !fact.isLocal, !fact.failed, fact.connection == .ready, !fact.id.isEmpty,
-              let host = app.hosts[fact.id], !host.record.isLocal, host.record.name == fact.name,
+              !fact.failed, fact.connection == .ready, !fact.id.isEmpty,
+              let host = app.hosts[fact.id], host.record.isLocal == fact.isLocal, host.record.name == fact.name,
               host.record.id.utf8.elementsEqual(fact.id.utf8), host.connectionState == .ready, host.failure == nil,
-              !host.welcomeHostID.isEmpty, host.record.firstHostID?.utf8.elementsEqual(host.welcomeHostID.utf8) == true,
+              fact.isLocal || (!host.welcomeHostID.isEmpty && host.record.firstHostID?.utf8.elementsEqual(host.welcomeHostID.utf8) == true),
               host.connection === app.chat.connection(fact.id), !app.keychainWaits.contains(where: { $0.id == fact.id })
         else { return nil }
-        return host.connection.roundTripMilliseconds
+        return host
+    }
+
+    func roundTrip(_ fact: AppModel.MachineFacts) -> Int? {
+        fact.isLocal ? nil : readyHost(fact)?.connection.roundTripMilliseconds
+    }
+
+    /// An action belongs to this page, this app and exactly one current host.
+    func verifiedHost(_ id: String) -> AppModel.Host? {
+        guard let owner, owner.page == .machines, !owner.isFixture, let app, !app.stopping,
+              Self.kept[ObjectIdentifier(owner)]?.source === self,
+              owner.registeredApp() === app else { return nil }
+        if let window = owner.owner {
+            guard window.work === app.work, let dashboard = window.dashboard,
+                  dashboard.isInFront || dashboard.isInHome else { return nil }
+        }
+        let matches = facts().filter { $0.id == id }
+        guard matches.count == 1, let fact = matches.first, fact.id.utf8.elementsEqual(id.utf8),
+              let host = readyHost(fact), host.connection === app.work.connection(id),
+              host.welcomeOS == fact.os, host.welcomeBuild == fact.build else { return nil }
+        return host
+    }
+
+    func refreshSleep() {
+        guard owner != nil || !sleepRows.isEmpty else { return }
+        var current: [String: DashboardMachineSleep] = [:]
+        if viewers > 0, owner != nil {
+            for fact in facts() where fact.os == "macos" {
+                guard let host = verifiedHost(fact.id) else { continue }
+                if let row = sleepRows[fact.id], row.matches(host) {
+                    row.refreshRunning(on: host)
+                    current[fact.id] = row
+                } else {
+                    current[fact.id] = DashboardMachineSleep(host: host, source: self)
+                }
+            }
+        }
+        let added = current.filter { sleepRows[$0.key] !== $0.value }
+        guard !added.isEmpty || current.count != sleepRows.count else { return }
+        for (id, row) in sleepRows where current[id] !== row { row.cancel() }
+        sleepRows = current
+        objectWillChange.send()
+        for row in added.values { row.read() }
     }
 
     private var follow: AnyCancellable?
@@ -272,7 +316,10 @@ final class DashboardMachinesSource: ObservableObject {
             watch: { feed.watch($0) }, changes: feed.objectWillChange.map { _ in () }.eraseToAnyPublisher())
         source.app = app
         // A replaced connection can have exactly the same published machine facts.
-        app.followChanges { [weak source] in source?.refreshMeasurements() }
+        app.followChanges { [weak source] in
+            source?.refreshMeasurements()
+            source?.refreshSleep()
+        }
         return source
     }
 
@@ -310,6 +357,7 @@ final class DashboardMachinesSource: ObservableObject {
     /// A test's source for `model`'s page.
     static func register(_ source: DashboardMachinesSource, for model: DashboardModel) {
         kept = kept.filter { $0.value.model != nil }
+        if let app = source.app, model.registeredApp() === app { source.owner = model }
         kept[ObjectIdentifier(model)] = Kept(model: model, source: source)
     }
 
@@ -324,7 +372,6 @@ final class DashboardMachinesSource: ObservableObject {
         let source: DashboardMachinesSource
         if let app = model.registeredApp(), app.work === work {
             source = .app(app)
-            source.owner = model
         } else if model.isFixture {
             source = .sample(work: work)
         } else {

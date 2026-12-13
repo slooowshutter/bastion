@@ -10,7 +10,7 @@ import SwiftUI
 // ("…"). Under them, "Add a phone" and "Add a machine…". A click on a card
 // shows that Mac in depth below: its facts, and its workspaces, a click on
 // one opening it. What no engine reports (the processor, another Mac's memory
-// and disk) is left out, and the page says so. The web's keep-awake switch, server, setup trail and
+// and disk) is left out, and the page says so. The web's server, setup trail and
 // allow list have no part in the app yet.
 
 extension DashboardPage {
@@ -147,6 +147,14 @@ private struct DashboardMachinesBody: View {
                             }
                             .padding(.top, 20)
                         }
+                        if !source.sleepRows.isEmpty {
+                            Text("Keep awake prevents idle sleep during chat turns and terminal commands. The display can still turn off and lock.")
+                                .font(look.ui(DashboardMetrics.smallFont))
+                                .foregroundStyle(look.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, DashboardMetrics.gap)
+                                .padding(.horizontal, 4)
+                        }
                         Text(DashboardMachinesWords.leftOut)
                             .font(look.ui(DashboardMetrics.smallFont))
                             .foregroundStyle(look.muted)
@@ -168,6 +176,8 @@ private struct DashboardMachinesBody: View {
         }
         // This Mac's room, again with the page's minute.
         .onChange(of: model.now) { _, _ in source.readRoom() }
+        .onChange(of: model.forward) { _, _ in source.refreshSleep() }
+        .onChange(of: model.appGeneration) { _, _ in source.refreshSleep() }
         .onDisappear { source.watch(false) }
     }
 
@@ -354,7 +364,7 @@ private struct DashboardMachineCard: View {
     let choose: () -> Void
     @State private var hovering = false
 
-    var body: some View {
+    private var summary: some View {
         VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
             HStack(alignment: .top, spacing: 12) {
                 DashboardMachinesTile(glyph: machine.glyph, look: look)
@@ -391,6 +401,20 @@ private struct DashboardMachineCard: View {
                 DashboardMachinesRoomView(room: room, look: look)
             }
             .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
+            summary.contentShape(Rectangle()).onTapGesture(perform: choose)
+            if let row = source.sleepRows[machine.id] {
+                DashboardMachineSleepView(row: row, look: look)
+                    .id(ObjectIdentifier(row))
+            } else if source.owner != nil {
+                Text(machine.system == "Linux" ? "Keep awake requires macOS." : "Sleep settings unavailable.")
+                    .font(look.ui(DashboardMetrics.smallFont))
+                    .foregroundStyle(look.soft)
+            }
             HStack(spacing: 8) {
                 Text(machine.engine.map { "Engine \($0)" } ?? "Engine not known yet")
                     .font(look.ui(DashboardMetrics.badgeFont))
@@ -416,8 +440,6 @@ private struct DashboardMachineCard: View {
                 RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).strokeBorder(look.accent, lineWidth: DashboardMachinesMetrics.selectedRing)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous))
-        .onTapGesture(perform: choose)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(machine.name)
@@ -577,8 +599,15 @@ private struct DashboardMachinesFacts: View {
                     "Round trip", machine.isLocal ? "None: it runs here" : (machine.latency ?? "No recent measurement"),
                     known: machine.isLocal || machine.latency != nil)
             }
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 DashboardMachinesMenuButton(hostID: machine.id, name: machine.name, look: look, source: source)
+                if let action = source.app?.work.machineTerminal {
+                    DashboardMachineTerminalButton(machine: machine, look: look, source: source, action: action)
+                } else {
+                    DashboardSmallButton(title: "Open a terminal", look: look, action: {})
+                        .disabled(true).opacity(0.6)
+                        .help("The sample cannot open terminals.")
+                }
                 Spacer(minLength: 0)
             }
         }
