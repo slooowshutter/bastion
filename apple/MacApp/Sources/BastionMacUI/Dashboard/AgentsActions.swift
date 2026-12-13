@@ -1,0 +1,193 @@
+import BastionKit
+import SwiftUI
+
+/// The host checks this exact chat against the running turn or failed start while holding its lock.
+struct AgentsAction: Equatable {
+    let host: String
+    let project: String
+    let filter: AgentsProject.ID?
+    let connection: ObjectIdentifier
+    let expected: BNChat
+    let failure: Failure?
+
+    struct Failure: Equatable {
+        let promptID: String
+        let noticeID: String
+        let notice: BNNotice
+    }
+
+    var key: ChatKey { ChatKey(hostID: host, chatID: expected.chatID) }
+    var title: String { failure == nil ? "Stop current turn" : "Try again" }
+
+    var request: BNCheckedChatAction {
+        var request = BNCheckedChatAction()
+        request.expected = expected
+        if failure == nil {
+            request.interrupt.chatID = expected.chatID
+            request.interrupt.cancelQueued = false
+        } else {
+            request.retry.chatID = expected.chatID
+        }
+        return request
+    }
+}
+
+struct AgentsCall {
+    let action: AgentsAction
+    var waiting = true
+    var error: String?
+    /// Only a definite preflight refusal can renew the button without a newer chat snapshot.
+    var recheck: UUID?
+
+    /// Host errors can include the command or its output. Only display the reason code's meaning.
+    static func explanation(_ error: any Error) -> String {
+        switch (error as? CommandError)?.code {
+        case .invalidArgument, .unspecified, .badFrame:
+            "Update Bastion on the host to control agents here."
+        case .failedPrecondition, .notFound, .staleEpoch:
+            "The chat changed. Open its log to check the current turn."
+        case nil:
+            "No confirmation from the host. Check the chat before trying again."
+        default:
+            "The host could not confirm the action. Check the chat or update Bastion on the host."
+        }
+    }
+}
+
+extension AgentsLink {
+    func action(for agent: DashboardAgent) -> AgentsAction? {
+        let shown = Self.shown(agent)
+        guard let chat, agent.parentID == nil, !agent.id.isEmpty, !agent.workspaceID.isEmpty,
+              chat.isReady(agent.hostID), let connection = chat.connection(agent.hostID),
+              let work = chat.workHost(agent.hostID)?.work, !work.isChiefWorkspace(agent.workspaceID),
+              let workspace = work.workspaces.first(where: { $0.workspaceID == agent.workspaceID }),
+              workspace.state == .ready, chat.movedReason(of: shown) == nil,
+              let project = work.projects.first(where: { $0.projectID == workspace.projectID }), !project.chief,
+              agent.project?.id == AgentsProject.ID(hostID: agent.hostID, projectID: project.projectID),
+              var record = work.chats.first(where: { $0.chatID == agent.id }),
+              record.workspaceID == agent.workspaceID, record.parentChatID.isEmpty,
+              record.lastSeq > 0, record.pendingApprovals == 0,
+              !chat.isBehind(ofChat: agent.id, onHost: agent.hostID) else { return nil }
+
+        let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID)
+        if let held {
+            guard held.chat.chatID == agent.id, held.chat.workspaceID == agent.workspaceID, held.chat.parentChatID.isEmpty,
+                  held.sessionState == record.state, held.approvals.isEmpty,
+                  held.lastSeq >= record.lastSeq else { return nil }
+        }
+
+        let failure: AgentsAction.Failure?
+        switch record.state {
+        case .running where agent.status == .running:
+            // A running chat's published sequence identifies the turn even when its pane is closed.
+            failure = nil
+        case .exited where agent.status != .running && agent.status != .needsYou:
+            guard let held, let start = retryableStart(held, record: record, shown: shown, chat: chat) else { return nil }
+            // A notice can follow the last published update. The host requires the exact sequence for Retry.
+            record.lastSeq = held.lastSeq
+            failure = start
+        default: return nil
+        }
+        return AgentsAction(host: agent.hostID, project: project.projectID, filter: projectID,
+                            connection: ObjectIdentifier(connection), expected: record, failure: failure)
+    }
+
+    private func retryableStart(_ state: ChatState, record: BNChat, shown: ShownChat, chat: ChatController) -> AgentsAction.Failure? {
+        guard state.startSteps == nil, state.retry == nil, !record.hasRetry,
+              state.queue.count == Int(record.queued), let head = state.queue.first,
+              !head.id.isEmpty, head.state == .accepted else { return nil }
+        for entry in state.entries.reversed() {
+            switch entry.body {
+            case .turn, .item: return nil
+            case .notice(let notice) where notice.level == .error:
+                guard notice.action == "retry", !entry.id.isEmpty, entry.turnID.isEmpty else { return nil }
+                let context = chat.noticeContext(of: shown, record: record, state: state)
+                let buttons = NoticeActions.buttons(action: notice.action, subject: notice.subject, text: notice.text, context: context)
+                guard buttons.contains(where: { $0.action == .retry }) else { return nil }
+                return .init(promptID: head.id, noticeID: entry.id, notice: notice)
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    func call(for action: AgentsAction) -> AgentsCall? {
+        guard let call = turnCalls[action.key], call.waiting || call.action.request == action.request else { return nil }
+        return call
+    }
+
+    private func stillShowing(_ action: AgentsAction, in model: DashboardModel) -> Bool {
+        guard arming.onScreen, model.page == .agents, let agent = front(in: visible(in: model.state)) else { return false }
+        return self.action(for: agent) == action
+    }
+
+    @discardableResult
+    func perform(_ action: AgentsAction, generation: Int, in model: DashboardModel) -> Bool {
+        if let prior = call(for: action), prior.recheck == nil { return false }
+        guard stillShowing(action, in: model), let chat,
+              let connection = chat.connection(action.host), ObjectIdentifier(connection) == action.connection else { return false }
+        turnCalls = turnCalls.filter { key, call in
+            call.waiting || model.state.leads.contains { $0.hostID == key.hostID && $0.id == key.chatID }
+        }
+        turnCalls[action.key] = AgentsCall(action: action)
+        let request = action.request
+        let call = chat.enqueue(on: connection, ofHost: action.host, checking: { [weak self, weak model] in
+            guard let self, let model else { return false }
+            return self.stillShowing(action, in: model)
+        }) { connection in
+            guard connection.chatActionGeneration == generation else { throw ChatController.Unsent() }
+            try await connection.checkedChatAction(request, generation: generation)
+        }
+        Task { [weak self] in
+            var result = AgentsCall(action: action, waiting: false)
+            do { try await call.value }
+            catch is ChatController.Unsent {
+                result.recheck = UUID()
+                result.error = "The chat or connection changed. Nothing was sent. Check the chat before trying again."
+            }
+            catch { result.error = AgentsCall.explanation(error) }
+            self?.turnCalls[action.key] = result
+        }
+        return true
+    }
+}
+
+struct AgentsActionButton: View {
+    @ObservedObject var model: DashboardModel
+    @ObservedObject var link: AgentsLink
+    let action: AgentsAction
+    private struct Target: Equatable {
+        let action: AgentsAction
+        let recheck: UUID?
+    }
+
+    @State private var displayed: (target: Target, generation: Int)?
+
+    var body: some View {
+        let call = link.call(for: action)
+        let target = Target(action: action, recheck: call?.recheck)
+        let enabled = (call == nil || call?.recheck != nil) && displayed?.target == target
+        VStack(alignment: .leading, spacing: 6) {
+            DashboardSmallButton(title: action.title, look: model.look) {
+                guard let displayed, displayed.target == target else { return }
+                link.perform(action, generation: displayed.generation, in: model)
+            }
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.5)
+            .accessibilityIdentifier(action.failure == nil ? "dashboard.agents.stop" : "dashboard.agents.retry")
+            .help(action.failure == nil ? "Stop this turn and keep queued messages" : "Retry the first queued message")
+            if let call {
+                Text(call.error ?? (call.waiting ? "Sending…" : "Waiting for the chat to update…"))
+                    .font(model.look.ui(12.5)).foregroundStyle(call.error == nil ? model.look.muted : model.look.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.agents.actionStatus")
+            }
+        }
+        .task(id: target) {
+            displayed = nil
+            guard let connection = link.chat?.connection(action.host), ObjectIdentifier(connection) == action.connection,
+                  let generation = await connection.chatActionGeneration, !Task.isCancelled else { return }
+            displayed = (target, generation)
+        }
+    }
+}

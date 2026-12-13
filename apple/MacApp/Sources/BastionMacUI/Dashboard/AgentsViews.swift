@@ -275,6 +275,9 @@ struct AgentsMonitor: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             steps(look)
+            if detail.request == nil, let action = link.action(for: agent) {
+                AgentsActionButton(model: model, link: link, action: action)
+            }
             footer(look, agent)
                 .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
                     link.saw(.buttons, $0.frame, in: $0.visible)

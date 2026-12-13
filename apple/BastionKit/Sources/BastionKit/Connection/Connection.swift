@@ -345,8 +345,13 @@ public actor Connection {
         /// Its place among all commands of this connection object. Commands
         /// that wait are sent again in this order (CONTRACTS.md section 8.1).
         var number: UInt64
-        /// Vault writes have no stored result on the host. Keep only their waiter once sent.
-        var replayFrame: Data?
+        /// A delayed chat action could affect another turn. Like Vault writes, it leaves no frame to replay.
+        enum Delivery {
+            case replay(Data)
+            case vaultWrite
+            case checkedChatAction
+        }
+        var delivery: Delivery
         var waiter: CheckedContinuation<BNCommandResult, any Error>
     }
 
@@ -593,8 +598,11 @@ public actor Connection {
         }
     }
 
+    /// A Dashboard action is valid only on the connection that showed it.
+    public var chatActionGeneration: Int? { state == .ready ? generation : nil }
+
     /// Sends a command and waits for its result. Replayable commands keep
-    /// their ID over a reconnect. Vault writes require a ready connection
+    /// their ID over a reconnect. Vault writes and checked chat actions require a ready connection
     /// and fail if it drops before the reply. A command whose frame
     /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
     /// once, and nothing of it is sent or kept. With
@@ -605,10 +613,6 @@ public actor Connection {
     /// `command_id`: a caller that follows the command's live steps (part 17,
     /// `HostState.commandSteps`) makes it first.
     public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
-        let vaultWrite: Bool = switch command {
-        case .setVaultKey, .removeVaultKey, .changeVaultPool, .setVoiceProvider, .removeVoiceProvider: true
-        default: false
-        }
         var message = BNClientMessage()
         message.command.commandID = id
         message.command.body = command
@@ -624,8 +628,20 @@ public actor Connection {
             try await withCheckedThrowingContinuation { waiter in
                 // Cancelled before it could wait: nothing is kept.
                 guard !Task.isCancelled else { return waiter.resume(throwing: CancellationError()) }
-                if vaultWrite && state != .ready { return waiter.resume(throwing: VaultWriteError.offline) }
-                commands[id] = PendingCommand(number: number, replayFrame: vaultWrite ? nil : frame, waiter: waiter)
+                let delivery: PendingCommand.Delivery
+                switch command {
+                case .setVaultKey, .removeVaultKey, .changeVaultPool, .setVoiceProvider, .removeVoiceProvider:
+                    guard state == .ready else { return waiter.resume(throwing: VaultWriteError.offline) }
+                    delivery = .vaultWrite
+                case .checkedChatAction:
+                    guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
+                    guard connectionVersion == Limits.protocolVersion else {
+                        return waiter.resume(throwing: CommandError(code: .invalidArgument, message: "Update Bastion on the host to control agents here."))
+                    }
+                    delivery = .checkedChatAction
+                default: delivery = .replay(frame)
+                }
+                commands[id] = PendingCommand(number: number, delivery: delivery, waiter: waiter)
                 if state == .ready { send(frame) }
             }
         } onCancel: {
@@ -821,8 +837,12 @@ public actor Connection {
                 return
             }
             endConnection()
-            for (id, command) in commands where command.replayFrame == nil {
-                commands.removeValue(forKey: id)?.waiter.resume(throwing: VaultWriteError.unconfirmed)
+            for (id, command) in commands {
+                switch command.delivery {
+                case .replay: continue
+                case .vaultWrite: commands.removeValue(forKey: id)?.waiter.resume(throwing: VaultWriteError.unconfirmed)
+                case .checkedChatAction: commands.removeValue(forKey: id)?.waiter.resume(throwing: ConnectionError.stopped)
+                }
             }
             if let stop = refusal.map(ConnectionState.rejected) ?? stopIn {
                 set(stop)
@@ -1007,7 +1027,7 @@ public actor Connection {
         // At most `Limits.commandsWaitingMax`: `run` keeps no more, so the
         // host never gets more than its queue holds.
         for pending in commands.values.sorted(by: { $0.number < $1.number }) {
-            if let frame = pending.replayFrame { send(frame) }
+            if case .replay(let frame) = pending.delivery { send(frame) }
         }
         syncDevice()
         syncPhone()

@@ -1866,6 +1866,9 @@ public final class ChatController {
         }
     }
 
+    /// A target changed before anything was sent. A lost reply must never be treated as this case.
+    struct Unsent: Error {}
+
     /// Cards A929, A929b. Every call that a chat makes to its host goes
     /// through here, or through `enqueue(_:through:on:ofHost:)` for a
     /// prompt of a chat model, so the calls of a host leave in the order
@@ -1878,11 +1881,17 @@ public final class ChatController {
     /// The task gives the answer. It runs at the priority of the caller, at
     /// least `.medium` (`callPriority`).
     func enqueue<T: Sendable>(
-        on connection: Connection, ofHost hostID: String, _ run: @escaping @Sendable (isolated Connection) async throws -> T
+        on connection: Connection, ofHost hostID: String, checking current: (@MainActor () -> Bool)? = nil,
+        _ run: @escaping @Sendable (isolated Connection) async throws -> T
     ) -> Task<T, any Error> {
         let (before, sent) = takePlace(ofHost: hostID)
         return Task(priority: Self.callPriority) {
             if let before { for await _ in before {} }
+            // A Dashboard selection can change while an earlier command is waiting for its place.
+            if let current, !current() {
+                sent.finish()
+                throw Unsent()
+            }
             return try await Self.send(on: connection, run, sent: sent)
         }
     }

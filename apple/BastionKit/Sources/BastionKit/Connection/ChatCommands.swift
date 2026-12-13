@@ -1,8 +1,7 @@
 import Foundation
 
 // Card A17. The commands of a chat (CONTRACTS-3.md section 11.1), as calls
-// of a connection. Each one waits for its result over any reconnect, as
-// `Connection.run` does.
+// of a connection. Checked Dashboard actions are bound to one connection.
 
 /// The host answered a command with an error, or with a result of another
 /// kind than the command has.
@@ -131,6 +130,12 @@ extension Connection {
         var retry = BNRetryChat()
         retry.chatID = chatID
         try await done(.retryChat(retry))
+    }
+
+    /// The host checks the displayed chat and turn under its lock. An older host must never get an unchecked retry.
+    public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
+        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
+        try await done(.checkedChatAction(request))
     }
 
     /// The stored events that end just before `beforeSeq`, oldest first: one
