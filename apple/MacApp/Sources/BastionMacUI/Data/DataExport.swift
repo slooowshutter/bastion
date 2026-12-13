@@ -23,12 +23,19 @@ struct DataExport: Sendable {
     let omitted: Bool
 
     init(_ result: BNDataResult, as format: Format) throws {
+        try self.init(result, as: format, forChat: false)
+    }
+
+    init(_ result: BNDataResult, as format: Format, forChat: Bool) throws {
         guard !result.hasError, !result.columns.isEmpty else { throw Failure.invalidResult }
         var cut = false
         var skipped = false
-        let privateColumns = result.columns.map(Self.isPrivate)
+        func omit(_ text: String) -> Bool {
+            Self.hasPrivateContent(text) || (forChat && Self.unsafeForChat(text))
+        }
+        let privateColumns = result.columns.map { Self.isPrivate($0) || (forChat && omit($0.name)) }
         let names = result.columns.map { column in
-            if Self.hasPrivateContent(column.name) {
+            if omit(column.name) {
                 skipped = true
                 return "[omitted]"
             }
@@ -39,7 +46,7 @@ struct DataExport: Sendable {
             return row.cells.enumerated().map { index, cell -> String? in
                 guard !cell.isNull else { return nil }
                 if cell.cut { cut = true }
-                if privateColumns[index] || cell.text.utf8.count > Limits.dataCellMaxBytes || Self.hasPrivateContent(cell.text) {
+                if privateColumns[index] || cell.text.utf8.count > Limits.dataCellMaxBytes || omit(cell.text) {
                     skipped = true
                     return "[omitted]"
                 }
@@ -74,7 +81,14 @@ struct DataExport: Sendable {
         return key.contains(/(?i)(?:api_?key|authorization|base64|(?:file|image|binary)_(?:body|data|bytes|content))/)
     }
 
-    private static func hasPrivateContent(_ text: String) -> Bool {
+    static func unsafeForChat(_ text: String) -> Bool {
+        text.contains("://") || text.contains(/(?i)\b(?:password|passwd|secret|token|key|host|dbname|authorization)\s*[:=]/)
+            || text.unicodeScalars.contains {
+                $0.properties.isBidiControl || ($0.properties.generalCategory == .control && !$0.properties.isWhitespace)
+            }
+    }
+
+    static func hasPrivateContent(_ text: String) -> Bool {
         // The console's Postgres columns have no types. Check the string
         // representations of bytea and SQLite blobs as well as file signatures.
         if text.contains(/(?i)^\s*(?:\\x[0-9a-f]*|x'[0-9a-f]*'?)\s*$/) { return true }
@@ -82,7 +96,7 @@ struct DataExport: Sendable {
         if text.contains(/iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB/) { return true }
         if text.contains(/(?i)(?:password|passwd|secret|token|(?:api|access|private)[_-]?key|authorization|credentials?)["']?\s*[:=]/) { return true }
         if text.contains(/(?:^|[\s"'])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[\w-]+\.)/) { return true }
-        return text.contains(/(?i)[a-z][a-z0-9+.-]*:\/\/[^\s]*@/)
+        return text.contains("://") && text.contains(/(?i)[a-z][a-z0-9+.-]*:\/\/[^\s]*@/)
     }
 
     private static func csv(_ field: String) -> String {

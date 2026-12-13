@@ -43,8 +43,10 @@ struct DataStatement {
     }
 
     func matches(_ text: String, selection: NSRange) -> Bool {
-        self.selection == selection && document.utf8.elementsEqual(text.utf8)
+        self.selection == selection && matchesDocument(text)
     }
+
+    func matchesDocument(_ text: String) -> Bool { document.utf8.elementsEqual(text.utf8) }
 
     func errorRange(_ position: UInt32, in current: String) -> NSRange? {
         guard position > 0, document.utf8.elementsEqual(current.utf8) else { return nil }
@@ -366,7 +368,7 @@ struct DataConsoleView: View {
                     error(result.error)
                 } else if !result.columns.isEmpty {
                     DataResultGrid(result: result)
-                    DataExportBar(model: model, result: result)
+                    DataAgentBar(model: model, result: result)
                 }
             } else if !showingHistory, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
                 Text("Nothing has run yet")

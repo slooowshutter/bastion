@@ -140,6 +140,9 @@ public final class ChatController {
     /// The block of each attachment that is on its host.
     private var uploaded: [String: BNAttachment] = [:]
     private var uploads: [String: Task<Void, Never>] = [:]
+    private var dataTargets: [String: (target: DataAgentTarget, generation: Int)] = [:]
+    private var dataRevision: [ChatKey: UUID] = [:]
+    private var pendingDataModel: [ChatKey: (id: UUID, model: String)] = [:]
     /// Card A35: the change of account that the owner must confirm.
     public private(set) var accountChange: (chat: ShownChat, model: AccountChangeModel)?
     /// The chats in `LIMIT_WAIT` whose line the owner hid with "Wait",
@@ -1505,7 +1508,9 @@ public final class ChatController {
                 }
             }
         case .removeAttachment(let id):
+            guard attachments[chatID]?.contains(where: { $0.id == id }) == true else { return }
             uploads.removeValue(forKey: id)?.cancel()
+            dataTargets[id] = nil
             uploaded[id] = nil
             attachments[chatID]?.removeAll { $0.id == id }
             renderPane(slot)
@@ -1544,6 +1549,7 @@ public final class ChatController {
                 return
             }
             accountChange?.model.isChanging = true
+            dataRevision[ChatKey(hostID: chat.hostID, chatID: chat.chatID)] = UUID()
             accountChange?.model.error = ""
             renderSheet()
             // A chat that waits at a limit goes on at once on the account
@@ -1614,6 +1620,7 @@ public final class ChatController {
             // The change first, then the turn again (9.2). The turn takes its
             // place once the change is answered: it needs the change.
             let changes = account != current
+            if changes { dataRevision[ChatKey(hostID: shown.hostID, chatID: shown.chatID)] = UUID() }
             let first =
                 changes
                 ? enqueue(on: connection, ofHost: shown.hostID) { _ = try await $0.updateChat(shown.chatID, account: account) }
@@ -1687,6 +1694,7 @@ public final class ChatController {
             return
         }
         let files = attachments[chat.chatID] ?? []
+        let data = files.first { dataTargets[$0.id] != nil }
         var blocks: [BNPromptBlock] = []
         if !text.isEmpty {
             var block = BNPromptBlock()
@@ -1726,14 +1734,28 @@ public final class ChatController {
         let promptID = BastionID.make()
         signposts[promptID] = ChatSignposts.begin(chatID: chat.chatID)
         // It shows as "Sending" once it leaves, before the host answers.
-        let sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID, steer: steer)
+        let sent: Task<Void, any Error>
+        if let data, let consent = dataTargets[data.id] {
+            // Repeat after older commands have left the queue. An account change can be ahead of us.
+            sent = enqueue(through: model, on: connection, ofHost: chat.hostID) { [blocks] model in
+                guard case .ready = data.state, self.uploaded[data.id] != nil,
+                      self.dataTargets[data.id]?.target == consent.target, self.dataTarget() == consent.target,
+                      consent.target.chat == chat, self.slots[chat.chatID]?.model === model else { throw Unsent() }
+                try await model.sendWithDataAttachment(blocks, promptID: promptID, steer: steer, on: connection, generation: consent.generation)
+            }
+        } else {
+            sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID, steer: steer)
+        }
         Task {
             do {
                 try await sent.value
-                for file in files { self.uploaded[file.id] = nil }
+                for file in files {
+                    self.uploaded[file.id] = nil
+                    self.dataTargets[file.id] = nil
+                }
             } catch {
                 self.signposts.removeValue(forKey: promptID)?.endFailed()
-                giveBack(Self.text(of: error))
+                giveBack(data == nil ? Self.text(of: error) : "could not confirm delivery. Check the chat and remove or preview the Data attachment again")
             }
             if let slot = self.slots[chat.chatID], slot.model === model { self.stateChanged(slot, from: self.shellKey(slot)) }
         }
@@ -1741,6 +1763,73 @@ public final class ChatController {
     }
 
     // MARK: - Attachments
+
+    /// Rejecting an older picker request must not release a newer one.
+    func dataModelPick(_ model: String, in chat: ShownChat) -> @MainActor () -> Void {
+        let key = ChatKey(hostID: chat.hostID, chatID: chat.chatID)
+        let id = UUID()
+        dataRevision[key] = id
+        pendingDataModel[key] = (id, model)
+        return { [weak self] in
+            if self?.pendingDataModel[key]?.id == id { self?.pendingDataModel[key] = nil }
+        }
+    }
+
+    func dataTarget() -> DataAgentTarget? {
+        guard let chat = shown, chat == target(), !chat.hostID.isEmpty, !chat.workspaceID.isEmpty, !chat.chatID.isEmpty,
+              !hasSheet, !otherSheetIsOpen(), !frontIsStale, chief.edits[chat.chatID] == nil,
+              isReady(chat.hostID), !isBehind(ofChat: chat.chatID, onHost: chat.hostID),
+              movedReason(of: chat) == nil, let link = connection(chat.hostID), let selection = selection(),
+              selection.workspace.state == .ready, selection.workspace.workspaceID == chat.workspaceID,
+              selection.hostID == chat.hostID, selection.project?.chief != true else { return nil }
+        let machines = hosts()
+        guard let host = machines.first(where: { $0.chip.id == chat.hostID }),
+              machines.filter({ $0.chip.id == chat.hostID || $0.chip.name == host.chip.name }).count == 1,
+              !host.work.isChiefWorkspace(chat.workspaceID),
+              host.work.workspaces.filter({ $0.workspaceID == chat.workspaceID }) == [selection.workspace],
+              let record = host.work.chats.first(where: { $0.chatID == chat.chatID }), record.workspaceID == chat.workspaceID,
+              host.work.chats.filter({ $0.chatID == chat.chatID || ($0.workspaceID == chat.workspaceID && $0.title == record.title) }).count == 1,
+              record.parentChatID.isEmpty, record.state == .idle, record.pendingApprovals == 0, record.queued == 0, !record.hasRetry,
+              let agent = host.work.agents.first(where: { $0.agentID == record.agent }),
+              host.work.agents.filter({ $0.agentID == record.agent }).count == 1,
+              [.claude, .codex, .acp].contains(agent.kind)
+        else { return nil }
+        for label in [host.chip.name, record.title, record.agent, record.model] {
+            guard !label.allSatisfy(\.isWhitespace), !label.contains(where: \.isNewline),
+                  !DataExport.hasPrivateContent(label), !DataExport.unsafeForChat(label) else { return nil }
+        }
+        if let state = heldState(ofChat: chat.chatID, onHost: chat.hostID) {
+            let held = state.chat
+            guard held.chatID == record.chatID, held.workspaceID == record.workspaceID, held.parentChatID.isEmpty,
+                  held.agent == record.agent, held.account == record.account, held.model == record.model,
+                  held.nativeSessionID == record.nativeSessionID, held.createdMs == record.createdMs,
+                  state.sessionState == .idle, state.lastSeq >= record.lastSeq, state.queue.isEmpty, state.approvals.isEmpty,
+                  state.retry == nil, state.startSteps == nil else { return nil }
+        }
+        let key = ChatKey(hostID: chat.hostID, chatID: chat.chatID)
+        if let requested = pendingDataModel[key] {
+            guard record.model == requested.model else { return nil }
+            pendingDataModel[key] = nil
+        }
+        return DataAgentTarget(chat: chat, link: ObjectIdentifier(link), machine: host.chip.name, title: record.title,
+                               created: record.createdMs, session: record.nativeSessionID, agent: agent, account: record.account,
+                               model: record.model, revision: dataRevision[key])
+    }
+
+    func attachData(_ file: DataAgentFile, to target: DataAgentTarget, generation: Int, current: @escaping @MainActor () -> Bool) throws {
+        guard current(), dataTarget() == target else { throw DataAgentError.changed }
+        guard !dataTargets.values.contains(where: { $0.target.chat.chatID == target.chat.chatID })
+        else { throw DataAgentError.duplicate }
+        let id = BastionID.make()
+        dataTargets[id] = (target, generation)
+        attachments[target.chat.chatID, default: []].append(
+            ComposerAttachment(id: id, name: file.label, bytes: UInt64(file.text.utf8.count), isImage: false, state: .uploading(0)))
+        renderPane(of: target.chat)
+        uploads[id] = Task {
+            await self.upload(Data(file.text.utf8), id: id, name: file.name, mediaType: file.mediaType, to: target.chat,
+                              generation: generation, checking: { self.dataTargets[id]?.target == target && current() })
+        }
+    }
 
     static let tooLargeText = "Larger than \(Limits.attachmentMaxBytes / 1_048_576) MB"
 
@@ -1792,7 +1881,9 @@ public final class ChatController {
         uploads[id] = Task { await self.upload(data, id: id, name: name, mediaType: mediaType, to: chat) }
     }
 
-    private func upload(_ data: Data, id: String, name: String, mediaType: String, to chat: ShownChat) async {
+    private func upload(_ data: Data, id: String, name: String, mediaType: String, to chat: ShownChat,
+                        generation: Int? = nil, checking current: (@MainActor () -> Bool)? = nil) async {
+        defer { uploads[id] = nil }
         guard data.count <= Limits.attachmentMaxBytes else {
             change(id, in: chat.chatID) { $0.state = .failed(Self.tooLargeText) }
             return
@@ -1804,7 +1895,12 @@ public final class ChatController {
         do {
             let attachment = try await AttachmentUpload.send(
                 data, name: name, mediaType: mediaType, workspaceID: chat.workspaceID,
-                through: { part in try await self.enqueue(on: connection, ofHost: chat.hostID) { try await $0.uploadAttachment(part) }.value },
+                through: { part in
+                    try await self.enqueue(on: connection, ofHost: chat.hostID, checking: current) { link in
+                        if let generation { return try await link.uploadDataAttachment(part, generation: generation) }
+                        return try await link.uploadAttachment(part)
+                    }.value
+                },
                 progress: { [weak self] share in
                     Task { @MainActor in
                         self?.change(id, in: chat.chatID) { chip in
@@ -1814,15 +1910,21 @@ public final class ChatController {
                     }
                 })
             guard !Task.isCancelled else { return }
+            if let generation {
+                guard await connection.chatActionGeneration == generation, current?() == true else { throw Unsent() }
+            }
             uploaded[id] = attachment
             change(id, in: chat.chatID) { $0.state = .ready(path: attachment.path) }
         } catch {
             guard !Task.isCancelled else { return }
+            if generation != nil {
+                change(id, in: chat.chatID) { $0.state = .failed("Upload or chat changed. Remove and preview again.") }
+                return
+            }
             let text = Self.text(of: error)
             change(id, in: chat.chatID) { $0.state = .failed(text) }
             notice("\(name) was not uploaded: \(text)")
         }
-        uploads[id] = nil
     }
 
     private func change(_ id: String, in chatID: String, _ change: (inout ComposerAttachment) -> Void) {

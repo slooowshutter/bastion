@@ -13,7 +13,7 @@ struct DataRowsView: View {
             if let result = model.rows {
                 DataResultGrid(result: result, model: model, inspecting: inspecting)
                     .id(model.sortColumn).id(model.descending).id(model.filters)
-                DataExportBar(model: model, result: result)
+                DataAgentBar(model: model, result: result)
                 if let row = model.rowIndex, let column = model.columnIndex,
                    result.rows.indices.contains(row), result.columns.indices.contains(column) {
                     HStack {

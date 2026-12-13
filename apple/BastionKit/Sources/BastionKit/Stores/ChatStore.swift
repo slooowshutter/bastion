@@ -746,9 +746,35 @@ public final class ChatModel {
     /// Card A1201: the caller may give the `prompt_id` (it times the prompt).
     /// Card A318: `steer`, as `Connection.sendPrompt` takes it.
     public func send(_ blocks: [BNPromptBlock], promptID: String = BastionID.make(), steer: Bool = false) async throws {
+        try await send(blocks, promptID: promptID, steer: steer, generation: nil)
+    }
+
+    /// Only the composer's explicit Send can use an approved Data chip.
+    public func sendWithDataAttachment(
+        _ blocks: [BNPromptBlock], promptID: String, steer: Bool, on link: Connection, generation: Int
+    ) async throws {
+        guard link === connection else { throw ConnectionError.stopped }
+        try await send(blocks, promptID: promptID, steer: steer, generation: generation)
+    }
+
+    private func send(_ blocks: [BNPromptBlock], promptID: String, steer: Bool, generation: Int?) async throws {
         ChatStore.sending(&state, promptID: promptID, blocks: blocks)
         do {
-            ChatStore.sent(&state, try await connection.sendPrompt(blocks, to: chatID, promptID: promptID, steer: steer))
+            let status: BNPromptStatus
+            if let generation {
+                var request = BNSendPrompt()
+                request.chatID = chatID
+                request.promptID = promptID
+                request.blocks = blocks
+                request.steer = steer
+                status = try await connection.sendReviewPrompt(request, generation: generation)
+                guard status.state == .accepted || status.state == .delivered else {
+                    throw CommandError(code: .internal, message: "The host did not confirm delivery.")
+                }
+            } else {
+                status = try await connection.sendPrompt(blocks, to: chatID, promptID: promptID, steer: steer)
+            }
+            ChatStore.sent(&state, status)
         } catch {
             ChatStore.sendFailed(&state, promptID: promptID)
             throw error

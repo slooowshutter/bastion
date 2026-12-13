@@ -14,11 +14,15 @@ final class DataModel: ObservableObject {
     var hostName: String
     var workspaceID: String { didSet { if workspaceID != oldValue { resetConnections(); clearSelection() } } }
     let history: DataHistory
-    var request: Request { didSet { resetConnections(); invalidateStructure() } }
+    var request: Request { didSet { currentDiscovery = false; resetConnections(); invalidateStructure() } }
+    var attachmentChat: () -> ChatController? = { nil }
+    // A cached connection list might predate a change to the Production tag.
+    private(set) var currentDiscovery = false
     var onCount: ((Int) -> Void)?
 
     @Published var connections: [BNDataConnection] = [] {
         didSet {
+            currentDiscovery = true
             resetConnections()
             invalidateStructure()
             exportID = UUID()
@@ -206,6 +210,7 @@ final class DataModel: ObservableObject {
             return
         }
         let list = BNListDataConnections.with { $0.workspaceID = workspaceID }
+        currentDiscovery = false
         ask(.listDataConnections(list)) { model, answer in
             guard case .dataConnections(let found) = answer else { throw DataModel.unexpected }
             let ids = Set(found.connections.map(\.connectionID))

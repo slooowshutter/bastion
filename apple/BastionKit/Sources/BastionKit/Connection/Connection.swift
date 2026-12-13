@@ -602,6 +602,17 @@ public actor Connection {
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
 
+    /// Data consent expires on disconnect, including for a part awaiting its acknowledgement.
+    public func uploadDataAttachment(_ part: BNUploadAttachment, generation: Int) async throws -> BNUploadStatus {
+        let reply = try await enqueue(.uploadAttachment(part), id: BastionID.make(), boundTo: generation)
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .upload(let status) = reply.result,
+              status.received >= part.offset, status.received - part.offset == UInt64(part.data.count), status.complete == part.last,
+              part.last ? status.path == ".context/attachments/\(part.uploadID)/\(part.name)" : status.path.isEmpty
+        else { throw CommandError(code: .internal, message: "The host did not confirm the requested attachment.") }
+        return status
+    }
+
     /// A Ship review prompt belongs to the branch and chat that were confirmed on this connection.
     public func sendReviewPrompt(_ prompt: BNSendPrompt, generation: Int) async throws -> BNPromptStatus {
         let reply = try await enqueue(.sendPrompt(prompt), id: BastionID.make(), boundTo: generation)

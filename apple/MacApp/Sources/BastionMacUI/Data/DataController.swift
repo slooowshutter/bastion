@@ -124,7 +124,7 @@ final class DataController {
         model.onCount = nil
         model.home()
         model = next
-        model.codeSource = { [weak self, weak next] in
+        let current: @MainActor () -> (DockWindowController, ReviewController, ReviewController.Key)? = { [weak self, weak next] in
             guard let self, let next, model === next, let owner, owner.data === self,
                   let window = owner.window, window.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
                   let group = owner.dock.model.group(holding: Self.panelID), group.active == Self.panelID,
@@ -134,7 +134,17 @@ final class DataController {
                   let review = owner.review, review.key == key, review.movedReason(key) == nil,
                   let currentConnection, review.connection(key.hostID) === currentConnection, review.isReady(key.hostID)
             else { return nil }
+            return (owner, review, key)
+        }
+        model.codeSource = {
+            guard let (_, review, key) = current() else { return nil }
             return DataStructureCode.Source(key: key, listing: review.chatFiles(for: key), open: review.openChatFile)
+        }
+        model.attachmentChat = {
+            guard let (owner, review, key) = current(), let chat = owner.chat,
+                  let link = review.connection(key.hostID), chat.connection(key.hostID) === link,
+                  chat.selection() == owner.work?.selected else { return nil }
+            return chat
         }
         model.onCount = { [weak self] count in self?.setCount(count) }
         setCount(model.connections.count)

@@ -255,6 +255,9 @@ private struct DataStructureDocument: View {
         case .size:
             size
         case .definition:
+            if model.selected?.kind == .sqlite {
+                DataAgentBar(model: model, result: nil).frame(width: width, alignment: .leading)
+            }
             if table.object.kind == .view || table.object.kind == .materializedView {
                 if let source = model.selected, model.object == table.object {
                     DataDefinition(model: model, table: table, source: source, revision: model.gridID, write: writeDefinition)
