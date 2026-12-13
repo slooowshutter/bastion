@@ -95,7 +95,8 @@ public struct ModelSpend: Equatable, Sendable {
     }
 }
 
-private struct ReportedSpend {
+struct ReportedSpend {
+    let valid: Bool
     let amounts: [(key: String, value: Double)]
     let total: Double?
     let partial: Bool
@@ -108,6 +109,7 @@ private struct ReportedSpend {
         for row in rows {
             guard row.keys.count == 1, let id = row.keys.first, seen.insert(id).inserted,
                   row.costUsd.isFinite, row.costUsd >= 0, (sum + row.costUsd).isFinite else {
+                valid = false
                 amounts = []
                 total = nil
                 partial = true
@@ -117,6 +119,7 @@ private struct ReportedSpend {
             sum += row.costUsd
             priced.append((id, row.costUsd))
         }
+        valid = true
         total = sum > 0 ? sum : nil
         partial = missing
         amounts = priced.sorted { left, right in
