@@ -113,6 +113,7 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
     var output = ""
     var outputCut = false
     var status = ToolLineStatus.done
+    var editCount: EditCount?
     var redacted = false
 
     init(
@@ -142,6 +143,12 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
             id: line.id, kind: .of(verb: line.verb), label: line.verb, preview: line.name,
             input: line.command.isEmpty ? Self.printed(line.inputJSON) : line.command, output: line.output,
             outputCut: line.outputCut, status: line.status)
+        editCount = line.editCount
+    }
+
+    var spokenLabel: String {
+        [label, redacted ? "" : preview, status.label, editCount?.accessibilityLabel ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// A JSON input printed again, a key a line, as the approval card prints one; the text as it is when it is no
@@ -369,13 +376,21 @@ struct PhoneStepsView: View {
                         .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
                 }
                 Spacer(minLength: 0)
+                if let count = step.editCount {
+                    HStack(spacing: S.gap) {
+                        Text(verbatim: count.addedText).foregroundStyle(C.add)
+                        Text(verbatim: count.removedText).foregroundStyle(C.del)
+                    }
+                    .phoneFont(S.markSize, mono: true)
+                    .fixedSize()
+                }
                 mark(step.status)
             }
             .frame(maxWidth: .infinity, minHeight: S.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(Text(verbatim: [step.label, step.redacted ? "" : step.preview, step.status.label].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: step.spokenLabel))
         .accessibilityValue(shown.contains(step.id) ? "Shown" : "")
         .accessibilityIdentifier("chat.step.\(step.id)")
     }

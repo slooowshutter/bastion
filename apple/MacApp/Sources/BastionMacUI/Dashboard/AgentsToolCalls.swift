@@ -46,62 +46,27 @@ struct AgentsToolCall: Identifiable {
     var status: String { line.status == .running ? "running" : line.status.label }
 
     static func name(_ kind: AgentsToolKind) -> String {
-        guard !kind.name.isEmpty, !sensitive(kind.name) else { return "Tool" }
+        guard !kind.name.isEmpty, !ToolCallText.sensitive(kind.name) else { return "Tool" }
         return String(kind.name.unicodeScalars.prefix(Limits.toolTitleMax))
     }
 
     var brief: String {
         let fallback = Self.name(AgentsToolKind(verb: line.verb, name: line.name))
-        guard !inputCut, !line.name.isEmpty, !Self.sensitive(line.name) else { return fallback }
+        guard !inputCut, !line.name.isEmpty, !ToolCallText.sensitive(line.name) else { return fallback }
         return String(line.name.unicodeScalars.prefix(Limits.toolTitleMax))
     }
 
     var input: String {
         guard !inputCut, line.inputJSON != #"{"cut":true}"# else { return "Input was cut by the host." }
         guard !line.inputJSON.isEmpty else { return "No input recorded." }
-        return Self.safe(line.inputJSON)
+        return ToolCallText.safe(line.inputJSON)
     }
 
     var output: String {
         if line.status == .running { return "Waiting for the result…" }
         if line.outputCut { return "Output was cut by the host." }
         guard !line.output.isEmpty else { return failed ? "No error details recorded." : "No output recorded." }
-        return Self.safe(line.output)
-    }
-
-    private static func sensitive(_ value: String) -> Bool {
-        DataExport.unsafeForChat(value) || DataExport.hasPrivateContent(value)
-            || value.contains(/(?i)(?:^|[^\w])\.env\b|(?:^|[\s"'-])(?:\w+[_-])?(?:pass(?:word|wd)?|pwd|token|key|auth|secret|credentials?|cookie|signature|dsn|api[_-]?key)\b/)
-    }
-
-    private static func safe(_ value: String) -> String {
-        guard value.count <= AgentsRequest.mostShown else { return "Too long to display here." }
-        let hidden = "Sensitive content hidden."
-        if sensitive(value) { return hidden }
-        let first = value.first { !$0.isWhitespace }
-        guard first == "{" || first == "[" else { return value }
-        // Check decoded fields as well, including escaped keys inside arrays.
-        var pending: [Any]
-        do {
-            pending = [try JSONSerialization.jsonObject(with: Data(value.utf8))]
-        } catch {
-            return "Incomplete or unreadable JSON."
-        }
-        while let node = pending.popLast() {
-            if let object = node as? [String: Any] {
-                for (key, child) in object {
-                    if EnvFile.shown(EnvVar(line: 1, end: 1, key: key, value: "value"), template: false).hidden || sensitive(key) {
-                        return hidden
-                    }
-                    pending.append(child)
-                }
-            } else if let list = node as? [Any] {
-                pending += list
-            } else if let text = node as? String, sensitive(text) {
-                return hidden
-            }
-        }
-        return value
+        return ToolCallText.safe(line.output)
     }
 
     static func destination(_ key: KeyEquivalent, current: Int, count: Int) -> Int? {

@@ -506,7 +506,15 @@ public enum ChatBlockViews {
         verb.frame = NSRect(x: 0, y: (height - verb.fittingSize.height) / 2, width: verb.fittingSize.width, height: verb.fittingSize.height)
         control.addSubview(verb)
 
-        let status = lineStatus(line)
+        let nameX = column + Theme.Chat.toolLineGap
+        var status = lineStatus(line)
+        if line.status == .done, let count = line.editCount {
+            control.setAccessibilityLabel("\(line.verb) \(line.name), \(count.accessibilityLabel)")
+            // Keep the file link usable when there is no room for both.
+            if width - nameX - (status?.frame.width ?? 0) - Theme.Chat.toolLineGap < Theme.Chat.toolVerbWidth {
+                status = nil
+            }
+        }
         let statusWidth = status?.frame.width ?? 0
         let name: NSTextField
         if line.isPath {
@@ -516,7 +524,6 @@ public enum ChatBlockViews {
         } else {
             name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.text, truncating: true)
         }
-        let nameX = column + Theme.Chat.toolLineGap
         let nameWidth = max(0, width - nameX - statusWidth - Theme.Chat.toolLineGap)
         name.frame = NSRect(x: nameX, y: (height - name.fittingSize.height) / 2, width: nameWidth, height: name.fittingSize.height)
         control.addSubview(name)
@@ -530,9 +537,17 @@ public enum ChatBlockViews {
 
     private static func lineStatus(_ line: ToolLine) -> NSView? {
         if line.status == .running { return spinner(Theme.Chat.toolSpinner) }
-        // The web's line ends with its result in `mute` (427). A call that
-        // went well says nothing more: only the other states speak.
-        guard line.status != .done else { return nil }
+        if line.status == .done {
+            guard let count = line.editCount else { return nil }
+            let font = Theme.Font.mono(Theme.Chat.toolMetaSize)
+            let field = oneLineLabel("", font: font, color: Theme.Color.add)
+            let text = NSMutableAttributedString(string: count.addedText + " ", attributes: [.font: font, .foregroundColor: Theme.Color.add])
+            text.append(NSAttributedString(string: count.removedText, attributes: [.font: font, .foregroundColor: Theme.Color.del]))
+            field.attributedStringValue = text
+            field.setAccessibilityLabel(count.accessibilityLabel)
+            field.frame.size = field.fittingSize
+            return field
+        }
         return oneLineLabel(line.status.label, font: Theme.Font.ui(Theme.Chat.toolMetaSize), color: lineColor(line.status))
     }
 

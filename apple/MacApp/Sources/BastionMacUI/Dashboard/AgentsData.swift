@@ -58,10 +58,7 @@ struct AgentsRequest: Equatable, Sendable {
     var box: String { summary.box }
     var boxIsCommand: Bool { summary.boxIsCommand }
 
-    /// The most text (the input, what is under it, and the detail) the page draws, in characters.
-    // ponytail: a fixed budget: SwiftUI lays out a text whole, so one of the host's 256 KB would stall the page. A
-    // text view that lays out lazily (as the chat's card) would lift it.
-    static let mostShown = 20_000
+    static let mostShown = Limits.toolCallMostShown
 
     /// The request of `row`, `moved` naming why its workspace's requests are not answered.
     @MainActor
