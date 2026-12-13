@@ -8,7 +8,9 @@ public struct LoadedToolCall: Identifiable, Sendable {
     public let inputCut: Bool
     public let pending: Bool
     public private(set) var durationMs: UInt64?
-    public var duration: String? {
+    public var duration: String? { Self.formatted(durationMs) }
+
+    private static func formatted(_ durationMs: UInt64?) -> String? {
         guard let durationMs else { return nil }
         return durationMs < 1_000 ? "\(durationMs) ms" : ChatRows.duration(durationMs)
     }
@@ -54,26 +56,60 @@ public struct LoadedToolCall: Identifiable, Sendable {
         return ToolCallText.safe(line.output)
     }
 
-    public static func history(in state: ChatState, rows: [ChatRow]) -> [Self] {
-        let entries = Dictionary(grouping: state.entries, by: \.id)
-        var counts: [String: Int] = [:]
-        for entry in state.entries {
-            if case .item(let item) = entry.body { counts[item.itemID, default: 0] += 1 }
+    /// Keep only metadata for the transcript. Reading times must not parse
+    /// inputs, build a second list of calls or retain the loaded messages.
+    public struct Observations {
+        public struct Call {
+            fileprivate let id: String
+            fileprivate let when: UInt64
+            fileprivate let status: BNToolStatus
+            fileprivate let inputCut: Bool
+            fileprivate let durationMs: UInt64?
+            public var duration: String? { LoadedToolCall.formatted(durationMs) }
         }
+
+        private var calls: [String: Call] = [:]
+
+        public init(in state: ChatState) {
+            var seen = Set<String>()
+            for entry in state.entries {
+                let unique = seen.insert(entry.id).inserted
+                if !unique { calls[entry.id] = nil }
+                guard case .item(let item) = entry.body else { continue }
+                // A malformed item claims both IDs, even if it is hidden or waiting.
+                guard entry.id.utf8.elementsEqual(item.itemID.utf8) else {
+                    seen.insert(item.itemID)
+                    calls[item.itemID] = nil
+                    continue
+                }
+                guard unique, item.kind == .toolCall, !item.redacted, !entry.id.isEmpty,
+                      !entry.id.unicodeScalars.contains(where: {
+                          $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isBidiControl
+                      }), item.status != .unspecified, item.status != .awaitingApproval, item.toolKind != .unspecified
+                else { continue }
+                if case .UNRECOGNIZED = item.status { continue }
+                if case .UNRECOGNIZED = item.toolKind { continue }
+                calls[entry.id] = Call(id: entry.id, when: entry.tsMs, status: item.status, inputCut: item.inputCut,
+                                       durationMs: ChatRows.status(item.status) == .running ? nil : entry.toolDurationMs)
+            }
+        }
+
+        public subscript(_ line: ToolLine) -> Call? {
+            guard let call = calls[line.id], call.id.utf8.elementsEqual(line.id.utf8),
+                  ChatRows.status(call.status) == line.status else { return nil }
+            return call
+        }
+    }
+
+    public static func history(in state: ChatState, rows: [ChatRow]) -> [Self] {
+        let observed = Observations(in: state)
         var calls: [Self] = []
         for row in rows {
             guard case .tools(let tools) = row else { continue }
-            for line in tools.lines where line.status != .waiting {
-                guard !line.id.isEmpty, !line.id.unicodeScalars.contains(where: {
-                    $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isBidiControl
-                }), counts[line.id] == 1, let matches = entries[line.id], matches.count == 1, let entry = matches.first,
-                      case .item(let item) = entry.body, entry.id.utf8.elementsEqual(item.itemID.utf8),
-                      item.itemID.utf8.elementsEqual(line.id.utf8), item.kind == .toolCall, !item.redacted,
-                      item.status != .unspecified, item.toolKind != .unspecified else { continue }
-                if case .UNRECOGNIZED = item.status { continue }
-                if case .UNRECOGNIZED = item.toolKind { continue }
-                var call = Self(line: line, when: entry.tsMs, inputCut: item.inputCut, pending: item.status == .pending)
-                if line.status != .running { call.durationMs = entry.toolDurationMs }
+            for line in tools.lines {
+                guard let entry = observed[line] else { continue }
+                var call = Self(line: line, when: entry.when, inputCut: entry.inputCut, pending: entry.status == .pending)
+                call.durationMs = entry.durationMs
                 calls.append(call)
             }
         }

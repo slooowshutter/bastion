@@ -1099,7 +1099,7 @@ public enum ChatRows {
         }
     }
 
-    private static func status(_ status: BNToolStatus) -> ToolLineStatus {
+    static func status(_ status: BNToolStatus) -> ToolLineStatus {
         switch status {
         case .pending, .running: return .running
         case .completed: return .done

@@ -2946,9 +2946,11 @@ extension PhoneRoot {
             markdown = []
         }
         var approvals: [String: ChatCommandApproval] = [:]
-        if !chatID.isEmpty, state.chat.chatID == chatID {
+        let current = !chatID.isEmpty && state.chat.chatID.utf8.elementsEqual(chatID.utf8)
+        if current {
             for entry in state.entries where entry.commandApproval != nil { approvals[entry.id] = entry.commandApproval }
         }
+        var observed: LoadedToolCall.Observations?
         var steps = PhoneStepGroup()
         var outcomes: [String: ChatCommandApproval] = [:]
         func flushSteps() {
@@ -2972,7 +2974,8 @@ extension PhoneRoot {
                 for line in tools.lines where !line.command.isEmpty {
                     if let outcome = approvals[line.id] { outcomes[line.id] = outcome }
                 }
-                steps.add(tools)
+                if current, observed == nil { observed = .init(in: state) }
+                steps.add(tools, observed: observed)
                 continue
             case .working:
                 continue
