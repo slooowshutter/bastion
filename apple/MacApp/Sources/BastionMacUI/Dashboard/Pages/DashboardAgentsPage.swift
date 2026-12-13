@@ -109,7 +109,12 @@ struct DashboardAgentsPage: View {
                 moved: { [link] in link.pageMoved() },
                 shows: { [link] shows in if shows { link.cameBack() } else { link.disappeared() } })
         )
-        .onAppear { link.appeared() }
+        .onAppear {
+            link.appeared()
+            guard let run = link.runToReveal else { return }
+            link.runToReveal = nil
+            if let front, AgentsLink.shown(front) == run { reveal(front) }
+        }
         .onDisappear { link.disappeared() }
         .accessibilityIdentifier(AgentsID.page)
     }
@@ -117,6 +122,10 @@ struct DashboardAgentsPage: View {
     /// Puts an agent in front.
     private func choose(_ agent: DashboardAgent) {
         guard link.pin(agent, in: model.state) else { return }
+        reveal(agent)
+    }
+
+    private func reveal(_ agent: DashboardAgent) {
         let current = folded ?? AgentsData.foldedAtFirst(model.state)
         let revealed = AgentsData.revealing(agent.id, in: model.state, folded: current)
         if revealed != current { folded = revealed }

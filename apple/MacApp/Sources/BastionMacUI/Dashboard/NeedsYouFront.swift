@@ -52,6 +52,12 @@ struct NeedsYouFront: View {
                 }
                 .id(item.frontKey ?? item.id)
             }
+            // Outside the watched request and buttons. A long history
+            // must never push a decision below its confirmation.
+            if let before = item.before {
+                NeedsYouStepsView(model: model, item: item, history: before)
+                    .padding(.top, NeedsYouMetrics.frontInset)
+            }
         }
         .padding(.horizontal, NeedsYouMetrics.frontInset)
         .padding(.top, 20)
