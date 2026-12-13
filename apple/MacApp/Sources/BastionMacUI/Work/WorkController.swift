@@ -156,6 +156,8 @@ public final class WorkController: ObservableObject {
     private var bar: WorkspaceBarView?
     private var moveBarView: MoveBarView?
     private var panel: WorkPanelView?
+    private var groupByOwner = false
+    private var savingGroups: Set<String> = []
     private var overlay: SheetOverlay?
 
     /// Card A927. Opens the Settings window at a page. A test gives its own, so that no window comes on the screen.
@@ -357,6 +359,10 @@ public final class WorkController: ObservableObject {
                 self?.send(action)
             }
             view.sidebar.onAction = { [weak self] action in self?.send(action) }
+            view.sidebar.onGrouping = { [weak self] value in self?.groupByOwner = value }
+            view.sidebar.onOwnerChange = { [weak self] source, command in
+                self?.changeGroup(source, command)
+            }
             view.hostMenu = { [weak self] id in self?.hostMenu(id) }
             let rowMenu: (String) -> NSMenu? = { [weak self] id in
                 guard let self, let hostID = self.currentHostID else { return nil }
@@ -376,7 +382,11 @@ public final class WorkController: ObservableObject {
         view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
         // Card A926. The rows of part 8 in the web's list: a workspace that
         // moves or moved is read-only, one that moves has the turning arc.
-        let workspaces = work(of: currentHostID)?.workspaces ?? []
+        let state = work(of: currentHostID) ?? WorkState()
+        view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
+        view.sidebar.byOwner = groupByOwner
+        view.sidebar.ownerBusy = currentHostID.map(savingGroups.contains) ?? false
+        let workspaces = state.workspaces
         let moveStates = Dictionary(
             workspaces.filter(WorkspaceMoveRows.isReadOnly).map { ($0.workspaceID, $0.state) }, uniquingKeysWith: { first, _ in first })
         view.list.moveStates = moveStates
@@ -1493,6 +1503,42 @@ public final class WorkController: ObservableObject {
     }
 
     // MARK: - Sheets and commands
+
+    /// Only the host stream changes membership and order. The owner can switch hosts during a save.
+    private func changeGroup(_ source: SidebarOwnerGroups, _ command: BNCommand.OneOf_Body) {
+        guard let id = source.hostID, id == currentHostID, savingGroups.insert(id).inserted else { return }
+        panel?.sidebar.ownerBusy = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.savingGroups.remove(id)
+                if self.currentHostID == id { self.panel?.sidebar.ownerBusy = false }
+            }
+            @MainActor func failed(_ message: String) {
+                if self.currentHostID == id { self.panel?.sidebar.ownerError = message }
+                self.notice("\(self.name(of: id)) did not save the group change: \(message)")
+            }
+            guard let connection = self.connection(id), let version = await connection.connectionVersion else {
+                failed("No connection to this host.")
+                return
+            }
+            guard version != 1 else {
+                failed("Update this host to use workspace groups.")
+                return
+            }
+            guard self.currentHostID == id, let work = self.work(of: id),
+                  source.permits(command, now: SidebarOwnerGroups(hostID: id, work: work)) else {
+                failed("Groups changed. Open the menu again.")
+                return
+            }
+            switch await self.run(command, onHost: id) {
+            case .success(let result):
+                if !SidebarOwnerGroups.matches(command, result) { failed("Unexpected answer from the host.") }
+            case .failure(let failure):
+                failed(failure.message)
+            }
+        }
+    }
 
     /// Opens a sheet. For the fixture mode too, which shows a sheet with no host.
     func open(_ sheet: Sheet, onHost hostID: String) {

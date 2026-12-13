@@ -30,6 +30,13 @@ struct DashboardBuildSource: Equatable {
         }
     }
 
+    init(retrying row: DashboardAskRow) {
+        item = row.item
+        title = PairSheetModel.shown(row.ask.sourceTitle)
+        handle = ""
+        detail = row.isPost ? "Bookmarked post" : "Idea"
+    }
+
     init(_ item: DashboardIdeasItem) {
         self.item = item.id
         switch item {
@@ -58,11 +65,15 @@ struct DashboardBuildDraft: Equatable {
     var projectID: String
     var agentID: String
     var note = ""
+    var retryOf: DashboardAskRow?
 
     /// The note's size is within the engine's limit.
     var noteFits: Bool { note.utf8.count <= Limits.buildNoteMaxBytes }
 
-    var canStart: Bool { projects.contains { $0.projectID == projectID } && noteFits }
+    var canStart: Bool {
+        projects.contains { $0.projectID == projectID } && noteFits
+            && (retryOf == nil || agents.contains { $0.agentID == agentID })
+    }
 
     func project(_ id: String) -> String {
         projects.first { $0.projectID == id }.map { PairSheetModel.shown($0.name) } ?? "No project"
@@ -101,8 +112,16 @@ enum DashboardAskBecame: Equatable {
     case failed(String)
 }
 
+enum DashboardAskRetry: Equatable {
+    case stale
+    case sending
+    case unconfirmed(BNStartBuild, String)
+    case sent
+}
+
 @MainActor
 final class DashboardAsks: ObservableObject {
+    @Published private(set) var retries: [DashboardRowKey: DashboardAskRetry] = [:]
     @Published private(set) var lists = DashboardHostLists<BNAsk>()
     /// The last Build it of each item, while the page lives.
     @Published private(set) var builds: [DashboardIdeasItem.ID: DashboardBuildState] = [:]
@@ -138,7 +157,10 @@ final class DashboardAsks: ObservableObject {
     /// The sheet for `item`: the projects and agents of its host, the ones used last there picked, else the first
     /// project and the default agent (the Chat settings' agent for a new chat, else Claude Code).
     func draft(for item: DashboardIdeasItem) -> DashboardBuildDraft {
-        let source = DashboardBuildSource(item)
+        draft(source: DashboardBuildSource(item))
+    }
+
+    private func draft(source: DashboardBuildSource) -> DashboardBuildDraft {
         let work = commands?.hosts().first { $0.chip.id == source.hostID }?.work ?? WorkState()
         // Part 30, card A3001: Chief's project is in no picker of a project.
         let projects = WorkController.withoutChief(work).projects
@@ -171,9 +193,54 @@ final class DashboardAsks: ObservableObject {
         return name.isEmpty ? AgentKinds.name(ofAgent: agent.agentID, in: []) : name
     }
 
+    private func live(_ row: DashboardAskRow) -> WorkState? {
+        let hostID = row.id.hostID
+        guard row.ask.state == "failed", !row.ask.sourceID.isEmpty, !row.ask.askID.isEmpty,
+              row.ask.door == "idea" || row.isPost, let commands, commands.isReady(hostID),
+              !lists.waiting.contains(hostID), lists.errors[hostID] == nil,
+              lists.lists[hostID]?.contains(row.ask) == true else { return nil }
+        return commands.hosts().first { $0.chip.id == hostID }?.work
+    }
+
+    func retryDraft(for row: DashboardAskRow) -> DashboardBuildDraft? {
+        guard retries[row.id] == nil || retries[row.id] == .stale else { return nil }
+        guard live(row) != nil else {
+            retries[row.id] = .stale
+            return nil
+        }
+        var result = draft(source: DashboardBuildSource(retrying: row))
+        result.retryOf = row
+        result.note = row.ask.note
+        result.projectID = row.ask.projectID
+        result.agentID = row.ask.agent.isEmpty ? "claude" : row.ask.agent
+        return result
+    }
+
+    private func valid(_ row: DashboardAskRow, project: String, agent: String) -> Bool {
+        guard let work = live(row) else { return false }
+        return WorkController.withoutChief(work).projects.contains { $0.projectID == project }
+            && Self.agents(work.agents, preferred: nil).contains { $0.agentID == agent }
+    }
+
+    func resend(_ row: DashboardAskRow) {
+        guard case .unconfirmed(let start, _) = retries[row.id], let commands else { return }
+        guard valid(row, project: start.projectID, agent: start.agent) else {
+            retries[row.id] = .unconfirmed(start, "Check the Mac, project and agent. Refresh before retrying.")
+            return
+        }
+        send(start, source: DashboardBuildSource(retrying: row), project: project(row), retry: row, commands: commands)
+    }
+
     /// Start: `start_build` to the source's host with the sheet's ask ID; the project and agent are kept as the ones
     /// used last on that host. The item says how it went. Nothing is sent while a Build it of the item is on its way.
     func start(_ draft: DashboardBuildDraft) {
+        if let row = draft.retryOf {
+            guard retries[row.id] == nil || retries[row.id] == .stale else { return }
+            guard draft.source.item == row.item, valid(row, project: draft.projectID, agent: draft.agentID) else {
+                retries[row.id] = .stale
+                return
+            }
+        }
         guard draft.canStart, let commands else { return }
         if case .starting? = builds[draft.source.item] { return }
         let askID = draft.askID
@@ -193,18 +260,30 @@ final class DashboardAsks: ObservableObject {
         start.model = choices.model
         start.effort = choices.effort
         start.note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let item = draft.source.item
+        send(start, source: draft.source, project: project, retry: draft.retryOf, commands: commands)
+    }
+
+    private func send(_ start: BNStartBuild, source: DashboardBuildSource, project: String, retry: DashboardAskRow?, commands: DashboardCommands) {
+        let item = source.item
+        let hostID = source.hostID
+        let askID = start.askID
+        if case .starting? = builds[item] { return }
+        if let retry { retries[retry.id] = .sending }
         builds[item] = .starting(project: project)
         commands.send(hostID, .startBuild(start)) { [weak self] answer in
             guard let self else { return }
             switch answer {
             case .success(.ask(let ask)) where ask.askID == askID:
+                if let retry { self.retries[retry.id] = .sent }
                 self.builds[item] = ask.state == "failed" ? .failed(PairSheetModel.shown(ask.problem)) : .started(project: project)
                 if self.lists.asked { self.refresh(again: true) }
             case .success:
+                if let retry { self.retries[retry.id] = .unconfirmed(start, DashboardCommandFailure.unexpected.text) }
                 self.builds[item] = .failed(DashboardCommandFailure.unexpected.text)
             case .failure(let failure):
-                self.builds[item] = .failed(PairSheetModel.shown(failure.text))
+                let reason = PairSheetModel.shown(failure.text)
+                if let retry { self.retries[retry.id] = .unconfirmed(start, reason) }
+                self.builds[item] = .failed(reason)
             }
         }
     }

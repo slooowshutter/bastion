@@ -37,16 +37,19 @@ enum SidebarGroup: String, CaseIterable, Sendable {
     /// newest first), with the stages of `progress` (`WorkspaceStages.shown`). Archived workspaces are not in
     /// `sections`: their group is filled by the archive.
     static func rows(_ sections: [OrganizationSection], progress: [String: BNWorkspaceProgress], projectID: String? = nil) -> [SidebarGroup: [SidebarRow]] {
-        var groups: [SidebarGroup: [SidebarRow]] = [:]
+        Dictionary(grouping: entries(sections, progress: progress, projectID: projectID)) { of($0.progress?.stage) }
+    }
+
+    static func entries(_ sections: [OrganizationSection], progress: [String: BNWorkspaceProgress], projectID: String?) -> [SidebarRow] {
+        var rows: [SidebarRow] = []
         for organization in sections {
             for project in organization.projects where projectID == nil || project.id == projectID {
                 for row in project.rows {
-                    let stage = progress[row.id]?.stage
-                    groups[of(stage), default: []].append(SidebarRow(row: row, projectID: project.id, progress: progress[row.id]))
+                    rows.append(SidebarRow(row: row, projectID: project.id, progress: progress[row.id]))
                 }
             }
         }
-        return groups
+        return rows
     }
 }
 

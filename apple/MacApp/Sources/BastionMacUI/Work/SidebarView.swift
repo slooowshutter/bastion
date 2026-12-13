@@ -54,6 +54,8 @@ final class SidebarView: FlippedView {
         didSet {
             guard hostID != oldValue else { return }
             projectID = nil
+            ownerForm = nil
+            ownerError = nil
             invalidate()
         }
     }
@@ -62,6 +64,41 @@ final class SidebarView: FlippedView {
     private(set) var projectID: String? {
         didSet { if projectID != oldValue { invalidate() } }
     }
+
+    var owner = SidebarOwnerGroups() {
+        didSet { if owner != oldValue { invalidate() } }
+    }
+    var byOwner = false {
+        didSet {
+            guard byOwner != oldValue else { return }
+            ownerForm = nil
+            ownerError = nil
+            onGrouping?(byOwner)
+            invalidate()
+        }
+    }
+    var onGrouping: ((Bool) -> Void)?
+    var onOwnerChange: ((SidebarOwnerGroups, BNCommand.OneOf_Body) -> Void)?
+    var ownerBusy = false {
+        didSet { if ownerBusy != oldValue { needsLayout = true } }
+    }
+    var ownerForm: SidebarOwnerForm? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let ownerForm { addSubview(ownerForm) }
+            needsLayout = true
+        }
+    }
+    var ownerError: String? {
+        didSet {
+            ownerMessage.stringValue = ownerError ?? ""
+            ownerMessage.toolTip = ownerError
+            ownerMessage.isHidden = ownerError == nil
+            needsLayout = true
+        }
+    }
+    private let grouping = SidebarOwnerHeading()
+    private let ownerMessage = shellLabel("", font: SidebarColors.font(M.headingSize), color: SidebarColors.red)
 
     /// The workspaces of the host picked, as the old list has them, and the one selected.
     var sections: [OrganizationSection] = [] {
@@ -177,6 +214,9 @@ final class SidebarView: FlippedView {
         newRow.onClick = { [weak self] in self?.showNewWorkspaceMenu() }
         newRow.toolTip = "New workspace in a project"
         footer.onClick = { [weak self] in self?.showProjectMenu() }
+        grouping.contextMenu = { [weak self] in self?.groupingMenu() }
+        ownerMessage.identifier = NSUserInterfaceItemIdentifier("sidebar.owner.error")
+        ownerMessage.isHidden = true
 
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -187,7 +227,7 @@ final class SidebarView: FlippedView {
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
         content.onLeave = { [weak self] in self?.hover(nil) }
-        [searchRow, homeRow, chiefRow, needsYouRow, newRow, scroll, footer].forEach(addSubview)
+        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -225,7 +265,8 @@ final class SidebarView: FlippedView {
     /// The colors of the theme in front, after the window changed it.
     func applyColors() {
         layer?.backgroundColor = SidebarColors.frame.cgColor
-        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, footer] as [SidebarButton] {
+        ownerMessage.textColor = SidebarColors.red
+        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, footer] as [SidebarButton] {
             part.changed(animated: false)
         }
         invalidate()
@@ -374,6 +415,7 @@ final class SidebarView: FlippedView {
     func menu(forRow item: SidebarRow) -> NSMenu {
         let menu = rowMenu?(item.row.id) ?? NSMenu()
         if !menu.items.isEmpty { menu.addItem(.separator()) }
+        addGroupMenu(to: menu, workspaceID: item.row.id, projectID: item.projectID)
         let settings = NSMenuItem(title: "Project settings…", action: #selector(projectSettings(_:)), keyEquivalent: "")
         settings.target = self
         settings.representedObject = ProjectChoice(hostID: hostID, projectID: item.projectID)
@@ -397,7 +439,20 @@ final class SidebarView: FlippedView {
             block.view.removeFromSuperview()
         }
         blocks = []
-        let groups = SidebarGroup.rows(sections, progress: progress, projectID: projectID)
+        if byOwner {
+            let rows = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
+            let buckets = Dictionary(grouping: rows) { owner.members[$0.row.id]?.groupID ?? "" }
+            func addGroup(_ group: BNWorkspaceGroup?) {
+                let id = group?.groupID ?? ""
+                let items = buckets[id] ?? []
+                let header = ownerHeading(group, count: items.count)
+                add(header, key: "owner:" + id, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
+                for item in items { addRow(item) }
+            }
+            for group in owner.groups { addGroup(group) }
+            if buckets[""] != nil { addGroup(nil) }
+        }
+        let groups = byOwner ? [:] : SidebarGroup.rows(sections, progress: progress, projectID: projectID)
         let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
         let folds = SidebarFolds.current
         for group in SidebarGroup.allCases {
@@ -413,25 +468,36 @@ final class SidebarView: FlippedView {
                     let view = SidebarArchivedRow(row: row, projectID: archivedProjects[row.id])
                     view.onRestore = { [weak self] in self?.onArchivedAction?(.restore(row.id)) }
                     view.onDelete = { [weak self] in self?.onArchivedAction?(.delete(row.id)) }
+                    view.contextMenu = { [weak self, hostID] in
+                        guard let self, self.hostID == hostID else { return nil }
+                        let menu = NSMenu()
+                        self.addGroupMenu(to: menu, workspaceID: row.id, projectID: self.archivedProjects[row.id])
+                        return menu.items.isEmpty ? nil : menu
+                    }
                     add(view, key: "a:" + row.id, height: SidebarArchivedRow.height(row), gap: M.rowGap)
                 }
                 continue
             }
-            for item in groups[group] ?? [] {
-                let id = item.row.id
-                let moving = moveStates[id]
-                let view = SidebarWorkspaceRow(
-                    item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn || isChiefOn,
-                    mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
-                    retrying: retrying.contains(id), level: levels[id])
-                view.onClick = { [weak self] in self?.pick(id) }
-                view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
-                view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
-                view.contextMenu = { [weak self] in self?.menu(forRow: item) }
-                add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
-            }
+            for item in groups[group] ?? [] { addRow(item) }
         }
         if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
+    }
+
+    private func addRow(_ item: SidebarRow) {
+        let id = item.row.id
+        let moving = moveStates[id]
+        let view = SidebarWorkspaceRow(
+            item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn || isChiefOn,
+            mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
+            retrying: retrying.contains(id), level: levels[id])
+        view.onClick = { [weak self] in self?.pick(id) }
+        view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
+        view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
+        view.contextMenu = { [weak self, hostID] in
+            guard let self, self.hostID == hostID else { return nil }
+            return self.menu(forRow: item)
+        }
+        add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
     }
 
     private func add(_ view: SidebarButton, key: String, height: CGFloat, gap: CGFloat) {
@@ -489,6 +555,17 @@ final class SidebarView: FlippedView {
             y += M.rowHeight + M.rowGap
         }
         y += M.listTop - M.rowGap
+        grouping.showGrouping(byOwner: byOwner, busy: ownerBusy)
+        grouping.frame = NSRect(x: M.inset, y: y, width: inner, height: M.headingHeight)
+        y += M.headingHeight
+        if let ownerForm {
+            ownerForm.frame = NSRect(x: M.inset, y: y, width: inner, height: ownerForm.height)
+            y += ownerForm.height
+        }
+        if !ownerMessage.isHidden {
+            ownerMessage.frame = NSRect(x: M.inset, y: y, width: inner, height: fittedSize(ownerMessage).height)
+            y += M.headingHeight
+        }
         footer.isHidden = footer.name == nil
         let footTop = footer.isHidden ? bounds.height : bounds.height - M.inset - M.footerHeight
         footer.frame = NSRect(x: M.inset, y: footTop, width: inner, height: M.footerHeight)
