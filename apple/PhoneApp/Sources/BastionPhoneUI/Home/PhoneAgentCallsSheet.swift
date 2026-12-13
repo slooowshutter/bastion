@@ -73,7 +73,7 @@ struct PhoneAgentCallsSheet: View {
         let title = call.title
         let when = call.when == 0 ? "" : Date(timeIntervalSince1970: Double(call.when) / 1000)
             .formatted(date: .abbreviated, time: .standard)
-        let detail = [title == call.category ? "" : call.category, call.status, when]
+        let detail = [title == call.category ? "" : call.category, call.statusWithDuration, when]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: H.gap) {
             Button {
@@ -96,7 +96,7 @@ struct PhoneAgentCallsSheet: View {
             .accessibilityIdentifier("calls.row.\(index)")
             if open {
                 field("Input", text: call.input, id: "calls.input")
-                field(call.failed ? "Error" : "Output", text: call.output, id: "calls.output")
+                field(call.resultTitle, text: call.output, id: "calls.output")
             }
         }
         .padding(M.cardInside)

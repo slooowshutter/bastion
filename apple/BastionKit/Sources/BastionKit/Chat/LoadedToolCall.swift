@@ -7,6 +7,11 @@ public struct LoadedToolCall: Identifiable, Sendable {
     public let when: UInt64
     public let inputCut: Bool
     public let pending: Bool
+    public private(set) var durationMs: UInt64?
+    public var duration: String? {
+        guard let durationMs else { return nil }
+        return durationMs < 1_000 ? "\(durationMs) ms" : ChatRows.duration(durationMs)
+    }
     public var id: String { line.id }
     public var failed: Bool { line.status == .failed || line.status == .declined }
     public var status: String { line.status == .running ? "running" : line.status.label }
@@ -21,6 +26,15 @@ public struct LoadedToolCall: Identifiable, Sendable {
             safeLine.name = ""
         }
         self.line = safeLine
+    }
+
+    public var statusWithDuration: String {
+        duration.map { "\(status) · \($0)" } ?? status
+    }
+
+    public var resultTitle: String {
+        let title = failed ? "Error" : "Output"
+        return duration.map { "\(title) · \($0)" } ?? title
     }
 
     public var shortName: String? {
@@ -58,7 +72,9 @@ public struct LoadedToolCall: Identifiable, Sendable {
                       item.status != .unspecified, item.toolKind != .unspecified else { continue }
                 if case .UNRECOGNIZED = item.status { continue }
                 if case .UNRECOGNIZED = item.toolKind { continue }
-                calls.append(Self(line: line, when: entry.tsMs, inputCut: item.inputCut, pending: item.status == .pending))
+                var call = Self(line: line, when: entry.tsMs, inputCut: item.inputCut, pending: item.status == .pending)
+                if line.status != .running { call.durationMs = entry.toolDurationMs }
+                calls.append(call)
             }
         }
         return calls

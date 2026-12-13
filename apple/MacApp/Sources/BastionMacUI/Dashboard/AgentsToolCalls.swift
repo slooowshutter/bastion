@@ -83,7 +83,7 @@ struct AgentsToolCalls: View {
             if let call {
                 list(selected: call.id)
                 block("Input", text: call.input, time: call.when, id: "input")
-                block(call.failed ? "Error" : "Output", text: call.output, id: "output")
+                block(call.resultTitle, text: call.output, id: "output")
             } else {
                 Text("No calls for this tool in the loaded history.").foregroundStyle(look.muted)
             }
@@ -114,14 +114,14 @@ struct AgentsToolCalls: View {
                                 }
                                 Text(verbatim: call.brief).lineLimit(1)
                                 Spacer(minLength: 0)
-                                Text(verbatim: call.status).foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
+                                Text(verbatim: call.statusWithDuration).foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
                             }
                             .padding(7)
                             .background(id == call.id ? look.accentWash : .clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(call.brief), \(call.status)")
+                        .accessibilityLabel("\(call.brief), \(call.statusWithDuration)")
                         .accessibilityAddTraits(id == call.id ? .isSelected : [])
                         .accessibilityIdentifier("dashboard.agents.call.\(index)")
                         .focused($focus, equals: call.id)
