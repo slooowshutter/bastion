@@ -54,28 +54,28 @@ extension PhoneHomeUsageAccount {
     /// A vendor-specific weekly window never stands in for the all-model week.
     static func claudeRows(_ report: PhoneUsageReport, organizations: [BNOrganization]) -> [Self] {
         let kind = AgentKinds.claude.id
-        var rows = rows(report, organizations: organizations).filter { $0.id.kind == kind }
-        var seen = Set(rows.map(\.id.name))
-        for org in organizations {
-            for account in org.accounts where AgentKinds.orClaude(account.agent) == kind {
-                guard !account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    seen.insert(account.name).inserted else { continue }
-                let owners = organizations.filter { org in
-                    org.accounts.contains { AgentKinds.orClaude($0.agent) == kind && $0.name == account.name }
-                }
-                rows.append(Self(id: ID(kind: kind, name: account.name), title: account.name,
-                    organization: owners.count == 1 ? org.name : nil, windows: []))
-            }
+        let reported = rows(report, organizations: organizations).filter { $0.id.kind == kind }
+        let configured = organizations.flatMap { org in
+            org.accounts.filter { AgentKinds.orClaude($0.agent) == kind }.map { ($0.name, org.name) }
         }
-        return rows.map { account in
+        let ownership = Dictionary(grouping: configured, by: { $0.0.lowercased() })
+        var seen = Set<String>()
+        let names = configured.map(\.0) + reported.map(\.id.name)
+        return names.compactMap { name in
+            guard seen.insert(name).inserted else { return nil }
+            let owners = ownership[name.lowercased()] ?? []
+            let row = reported.first { $0.id.name.utf8.elementsEqual(name.utf8) }
+            guard row != nil || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let verified = owners.count == 1 && owners.first?.0 == name
+            let readings = !report.limitsCut && report.limitsError == nil && (verified || owners.isEmpty)
+                ? row?.windows ?? [] : []
             let windows = PhoneAccountWindow.allCases.map { window in
-                account.windows.first { $0.id.name == window.rawValue } ??
+                readings.first { $0.id.name == window.rawValue } ??
                     PhoneUsageReport.Limit(
-                        id: .init(kind: kind, account: account.id.name, name: window.rawValue), percent: nil, reset: nil, expired: false)
+                        id: .init(kind: kind, account: name, name: window.rawValue), percent: nil, reset: nil, expired: false)
             }
-            return Self(
-                id: account.id, title: account.id.name.isEmpty ? account.title : account.id.name,
-                organization: account.organization, windows: windows)
+            return Self(id: .init(kind: kind, name: name), title: name.isEmpty ? row?.title ?? "" : name,
+                        organization: verified ? owners.first?.1 : nil, windows: windows)
         }
     }
 
@@ -108,6 +108,9 @@ struct PhoneAccountWindows: View {
     let scope: String
     @Binding var choice: PhoneAccountWindow
     var settings: (@MainActor () -> Void)? = nil
+    var priority: (picker: PhoneAccountPicker, recordID: String)?
+    @State private var confirmation: PhoneAccountPicker.Confirmation?
+    @State private var action: Task<Void, Never>?
 
     var body: some View {
         let highlighted = settings == nil || choice != .five ? nil : PhoneHomeUsageAccount.highlightedSession(accounts, host: host)
@@ -117,6 +120,10 @@ struct PhoneAccountWindows: View {
         VStack(alignment: .leading, spacing: H.gap) {
             if accounts.contains(where: { $0.windows.contains { PhoneAccountWindow(rawValue: $0.id.name) != nil } }) {
                 selector
+            }
+            if let priority, let message = priority.picker.message(on: priority.recordID) {
+                Text(verbatim: message).phoneFont(H.rowSize).foregroundStyle(C.text)
+                    .accessibilityIdentifier("settings.accounts.message")
             }
             // Expire the displayed readings at the reported reset times, without polling.
             TimelineView(.explicit([local] + resets)) { time in
@@ -128,6 +135,11 @@ struct PhoneAccountWindows: View {
                             VStack(alignment: .leading) { title(account) }
                         }
                         .accessibilityElement(children: .combine)
+                        if let priority, let order = priority.picker.option(account.id.name, on: priority.recordID),
+                           order.owner.name == account.organization, order.identity.connection == host.connectionID,
+                           host.organizations.contains(order.owner) {
+                            priorityRow(order, picker: priority.picker)
+                        }
                         ForEach(account.windows(first: choice)) { limit in
                             PhoneHomeUsageMeter(
                                 limit: limit, now: time.date.addingTimeInterval(offset),
@@ -137,6 +149,52 @@ struct PhoneAccountWindows: View {
                     }
                 }
             }
+        }
+        .alert("Try this account first?", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+            presenting: confirmation
+        ) { decision in
+            Button("Use first") {
+                guard let priority, decision.order.identity.recordID == priority.recordID, action == nil else { return }
+                action = Task {
+                    defer { action = nil }
+                    await priority.picker.confirm(decision)
+                }
+            }
+            Button("Cancel", role: .cancel) { priority?.picker.cancel() }
+        } message: { decision in
+            Text(verbatim: decision.order.explanation)
+        }
+        .onChange(of: host.organizations) { _, _ in
+            confirmation = nil
+            priority?.picker.updated()
+        }
+        .onDisappear {
+            confirmation = nil
+            action?.cancel()
+            priority?.picker.cancel()
+        }
+    }
+
+    @ViewBuilder private func priorityRow(_ order: PhoneAccountOrder, picker: PhoneAccountPicker) -> some View {
+        if order.first {
+            Label("First for new chats", systemImage: "checkmark")
+                .phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
+                .accessibilityLabel(Text(verbatim: "\(order.account.name), first for new chats in \(order.owner.name)"))
+                .accessibilityIdentifier("settings.accounts.first")
+        } else {
+            Button("Use first for new chats") {
+                guard action == nil else { return }
+                action = Task {
+                    defer { action = nil }
+                    confirmation = await picker.prepare(order)
+                }
+            }
+            .phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
+            .frame(minHeight: M.tap)
+            .disabled(picker.busy || action != nil)
+            .accessibilityLabel(Text(verbatim: "Use \(order.account.name) first for new chats in \(order.owner.name)"))
+            .accessibilityIdentifier("settings.accounts.pick")
         }
     }
 

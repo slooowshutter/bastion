@@ -1101,6 +1101,7 @@ struct PhoneLiveRoot: View {
                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model) },
                     limitsSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
+                    accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
                 ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))

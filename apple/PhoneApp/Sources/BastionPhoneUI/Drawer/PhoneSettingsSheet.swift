@@ -12,6 +12,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var usageSource: @MainActor (String) -> PhoneUsageSource?
     var limitsSource: @MainActor (String) -> PhoneUsageSource?
     var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
+    @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
     @State var selectedID: String? = nil
     @ViewBuilder var voice: () -> Voice
@@ -55,7 +56,8 @@ struct PhoneSettingsSheet<Voice: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PhoneTheme.Home.sectionTop) {
                     profile
-                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil, source: limitsSource, settings: nil)
+                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil, source: limitsSource,
+                                   settings: nil, accountPicker: accountPicker)
                         .environment(\.phoneUsageMachine, $selectedID)
                     VStack(spacing: 0) {
                         row("Usage", symbol: "chart.bar", id: "usage") { showing = .usage }

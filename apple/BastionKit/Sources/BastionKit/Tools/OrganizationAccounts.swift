@@ -6,12 +6,8 @@ public enum OrganizationAccounts {
     public static func names(_ owner: BNOrganization, in work: WorkState) -> [String] {
         guard !owner.organizationID.isEmpty,
               work.organizations.filter({ $0.organizationID == owner.organizationID }) == [owner] else { return [] }
-        let accounts = work.organizations.flatMap(\.accounts)
-        let ids = Dictionary(grouping: accounts, by: \.accountID)
-        let labels = Dictionary(grouping: accounts, by: label)
-        var result = owner.accounts.compactMap { account -> String? in
-            guard !account.accountID.isEmpty, ids[account.accountID]?.count == 1, labels[label(account)]?.count == 1,
-                  let agent = AgentKinds.of(id: account.agent), let name = display(account.name) else { return nil }
+        var result = uniqueAccounts(owner, in: work.organizations).compactMap { account -> String? in
+            guard let agent = AgentKinds.of(id: account.agent), let name = display(account.name) else { return nil }
             return "\(agent.name) · \(name)"
         }
         if !owner.gitLoginID.isEmpty {
@@ -24,11 +20,38 @@ public enum OrganizationAccounts {
         return result
     }
 
+    /// Limit samples carry a kind and a name, without their organization.
+    /// A preference can only be offered when that identifies a single owner.
+    public static func claudeOwner(of name: String, in organizations: [BNOrganization]) -> BNOrganization? {
+        let claude = AgentKinds.claude.id
+        guard let owner = organizations.first(where: { org in
+            org.accounts.contains { $0.agent == claude && $0.name.utf8.elementsEqual(name.utf8) }
+        }), BastionID.isValid(owner.organizationID), display(owner.name) == owner.name,
+              organizations.count(where: { $0.organizationID == owner.organizationID }) == 1,
+              organizations.count(where: { display($0.name)?.lowercased() == owner.name.lowercased() }) == 1,
+              uniqueAccounts(owner, in: organizations).count == owner.accounts.count,
+              owner.accounts.allSatisfy({ account in
+                  BastionID.isValid(account.accountID) && AgentKinds.ids.contains(account.agent)
+                      && (account.agent != claude || display(account.name) == account.name)
+              })
+        else { return nil }
+        return owner
+    }
+
+    private static func uniqueAccounts(_ owner: BNOrganization, in organizations: [BNOrganization]) -> [BNAgentAccount] {
+        let accounts = organizations.flatMap(\.accounts)
+        let ids = Dictionary(grouping: accounts, by: \.accountID)
+        let labels = Dictionary(grouping: accounts, by: label)
+        return owner.accounts.filter {
+            !$0.accountID.isEmpty && ids[$0.accountID]?.count == 1 && labels[label($0)]?.count == 1
+        }
+    }
+
     private static func label(_ account: BNAgentAccount) -> String {
         account.agent + "\0" + account.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func display(_ raw: String) -> String? {
+    public static func display(_ raw: String) -> String? {
         let name = raw.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, name.unicodeScalars.count <= Limits.nameMaxChars, raw.rangeOfCharacter(from: .controlCharacters) == nil,
               name.wholeMatch(of: /[\p{L}\p{M}\p{N} ._@+()'’&-]+/) != nil,

@@ -41,6 +41,7 @@ struct PhoneHomeUsage: View {
     let source: @MainActor (String) -> PhoneUsageSource?
     /// Settings uses the same limits-only query and shows just the Claude accounts.
     let settings: (@MainActor () -> Void)?
+    var accountPicker: PhoneAccountPicker?
 
     @Environment(\.phoneUsageMachine) private var sharedMachine
     @State private var localID: String?
@@ -104,7 +105,7 @@ struct PhoneHomeUsage: View {
                 }
                 if let request, let host {
                     if loader.request == request, let report = loader.report {
-                        content(report, host: host)
+                        content(report, host: host, recordID: request.recordID)
                         if settings != nil {
                             PhoneWorkspaceSpend(source: host, recordID: request.recordID, refresh: request.refresh)
                         }
@@ -135,7 +136,7 @@ struct PhoneHomeUsage: View {
         .accessibilityIdentifier(scope)
     }
 
-    @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource) -> some View {
+    @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource, recordID: String) -> some View {
         let accounts = settings == nil
             ? PhoneHomeUsageAccount.claudeRows(report, organizations: host.organizations)
             : PhoneHomeUsageAccount.rows(report, organizations: host.organizations)
@@ -149,7 +150,8 @@ struct PhoneHomeUsage: View {
         if !accounts.isEmpty {
             PhoneAccountWindows(
                 accounts: accounts, host: host, scope: scope, choice: $choice,
-                settings: report.limitsCut || report.limitsError != nil ? nil : settings)
+                settings: report.limitsCut || report.limitsError != nil ? nil : settings,
+                priority: accountPicker.map { ($0, recordID) })
         }
     }
 

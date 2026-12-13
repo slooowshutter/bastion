@@ -438,6 +438,13 @@ actor FixtureWorld {
 
     func events(chat id: String) -> [BNAgentEvent]? { stored[id] }
 
+    func prefer(_ request: BNPreferClaudeAccount) -> (BNOrganization, ChiefEvent)? {
+        guard let index = base.organizations.firstIndex(where: { $0.organizationID == request.organizationID }),
+              let changed = PhoneAccountOrder.preferred(request, in: base.organizations[index]) else { return nil }
+        base.organizations[index] = changed
+        return (changed, told(.organizationUpserted(changed)))
+    }
+
     func record(chat id: String) -> BNChat? { chats.first { $0.chatID == id } }
 
     /// The approvals that wait: the `approval_requested` events that no
@@ -1215,6 +1222,15 @@ enum FixtureContent {
         account.agent = "claude"
         account.name = "Claude account b"
         organization.accounts = [account]
+        if ProcessInfo.processInfo.arguments.contains("--fixture-account-priority") {
+            organization.organizationID = BastionID.make()
+            organization.accounts[0].accountID = BastionID.make()
+            var reserve = BNAgentAccount()
+            reserve.accountID = BastionID.make()
+            reserve.agent = AgentKinds.claude.id
+            reserve.name = "Claude account c"
+            organization.accounts.append(reserve)
+        }
         // The Ship sheet: a GitHub login, and a GitHub origin for the project (CONTRACTS-6.md 5.1).
         organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
@@ -1679,6 +1695,12 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .preferClaudeAccount(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
+            guard let (organization, event) = await world.prefer(request) else {
+                return failed(command, .failedPrecondition, "The account order changed.")
+            }
+            reply.commandResult.organization = organization
+            return [.message(reply)] + hostEvents([event])
         case .diffWorkspace(let request):
             do {
                 reply.commandResult.diff = try await world.changes(request.workspaceID)
