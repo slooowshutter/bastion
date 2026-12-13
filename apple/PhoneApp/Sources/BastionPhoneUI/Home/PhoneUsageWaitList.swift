@@ -17,9 +17,11 @@ struct PhoneUsageWaitList: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("usage.wait.summary")
+                let order = targets.map(\.policy.id)
                 ForEach(targets, id: \.policy.id) { target in
-                    row(target)
+                    row(target, order: order)
                 }
+                .id(order)
             }
         } else {
             Text("Waiting chats are unavailable on this Mac.")
@@ -29,7 +31,7 @@ struct PhoneUsageWaitList: View {
         }
     }
 
-    private func row(_ target: UsageWaitAction.Target) -> some View {
+    private func row(_ target: UsageWaitAction.Target, order: [String]) -> some View {
         let wait = target.policy
         return VStack(alignment: .leading, spacing: H.gap) {
             Text(verbatim: wait.title)
@@ -44,10 +46,14 @@ struct PhoneUsageWaitList: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("usage.wait.detail")
             PhoneUsageToggle<UsageWait>(
-                target: target, current: { current()?.first { $0.policy.id == wait.id && $0.policy.canChange } },
+                target: target, current: {
+                    guard let live = current(), live.map(\.policy.id) == order else { return nil }
+                    return live.first { $0.policy.id == wait.id && $0.policy.canChange }
+                },
                 scope: "usage.wait", label: "Restart automatically",
                 spoken: "Restart \(wait.title) automatically in \(wait.workspace) on \(target.machine)",
-                question: "Change restart for this chat?")
+                question: "Change restart for this chat?",
+                notice: { wait.restartNotice(now: now, timeZone: .current, locale: .current) })
                 .disabled(!wait.canChange)
         }
         .padding(M.cardInside)

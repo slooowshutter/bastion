@@ -112,7 +112,10 @@ struct PhoneUsageSource: Sendable {
               model.hosts.count(where: { OrganizationAccounts.display($0.record.name)?.lowercased() == machine.lowercased() }) == 1,
               let connection = model.connection(ofRecord: identity.recordID), ObjectIdentifier(connection) == identity.connection
         else { return nil }
-        return policies(host.work)?.map { .init(hostID: identity.hostID, machine: machine, connection: connection, policy: $0) }
+        return policies(host.work)?.map {
+            .init(hostID: identity.hostID, machine: machine, connection: connection, policy: $0,
+                  revision: identity.generation, epoch: verified.id.epoch)
+        }
     }
 }
 

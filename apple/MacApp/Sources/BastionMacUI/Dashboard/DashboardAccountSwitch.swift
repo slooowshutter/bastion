@@ -50,8 +50,9 @@ struct DashboardUsageSwitch<Policy: UsageLimitPolicy, Detail: View>: View {
     let identifier: String
     let enabled: Bool
     let resolve: @MainActor () -> UsageChange<Policy>.Target?
+    var notice: (@MainActor () -> String?)? = nil
+    @State var action = UsageChange<Policy>()
     @ViewBuilder var detail: () -> Detail
-    @State private var action = UsageChange<Policy>()
     @State private var asking = false
     @State private var visible = false
 
@@ -80,6 +81,12 @@ struct DashboardUsageSwitch<Policy: UsageLimitPolicy, Detail: View>: View {
             if let message = action.message {
                 Text(verbatim: message).foregroundStyle(look.strong)
             }
+            if action.confirmed == target, current() == target, let text = notice?() {
+                Text(verbatim: text)
+                    .foregroundStyle(look.strong)
+                    .accessibilityIdentifier(identifier + ".confirmed")
+                    .onAppear { AccessibilityNotification.Announcement(text).post() }
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
@@ -89,8 +96,8 @@ struct DashboardUsageSwitch<Policy: UsageLimitPolicy, Detail: View>: View {
             asking = false
             action.updated(nil)
         }
-        .onChange(of: target) { _, next in
-            action.updated(next)
+        .onChange(of: target) {
+            action.updated(current())
             asking = false
         }
         .alert("\(policy.action)?", isPresented: $asking) {

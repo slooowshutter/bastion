@@ -22,7 +22,9 @@ struct DashboardUsageWait: View {
                         target: target, look: look, title: chat.title,
                         switchLabel: "Automatically restart \(chat.title) in \(chat.workspace) on \(target.machine) after a limit",
                         identifier: "usage-wait-switch-\(chat.id)", enabled: chat.canChange,
-                        resolve: { usage.currentWait(target, order: order) }
+                        resolve: { usage.wait(id: chat.id, order: order) },
+                        notice: { chat.restartNotice(now: usage.usage()?.now() ?? usage.data.now,
+                                                     timeZone: usage.data.timeZone, locale: locale) }
                     ) {
                         Text(verbatim: [chat.workspace, chat.agent, chat.account].filter { !$0.isEmpty }.joined(separator: " · "))
                         Text(verbatim: chat.detail(now: usage.data.now, timeZone: usage.data.timeZone, locale: locale))

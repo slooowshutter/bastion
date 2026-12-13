@@ -230,8 +230,13 @@ final class DashboardUsage: ObservableObject {
     }
 
     func currentWait(_ target: UsageWaitAction.Target, order: [String]) -> UsageWaitAction.Target? {
+        let current = wait(id: target.policy.id, order: order)
+        return current == target ? current : nil
+    }
+
+    func wait(id: String, order: [String]) -> UsageWaitAction.Target? {
         guard let rows = verifiedHost()?.waiting.rows, rows.map(\.policy.id) == order else { return nil }
-        return rows.first { $0 == target }
+        return rows.first { $0.policy.id == id }
     }
 
     private func verifiedHost() -> Source? {

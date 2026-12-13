@@ -79,20 +79,47 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         return waiting + (armed == 1 ? " 1 automatic restart is scheduled." : " \(armed) automatic restarts are scheduled.")
     }
 
-    public func detail(now: Date, timeZone: TimeZone, locale: Locale) -> String {
+    public func confirmsChange(from previous: Self) -> Bool {
+        guard previous.canChange, canChange, automatic != previous.automatic,
+              chat.continueAtReset == (automatic ? "on" : "off"),
+              chat.continuesAtMs == 0 || (automatic && Date(timeIntervalSince1970: Double(chat.continuesAtMs) / 1000) < .distantFuture),
+              workspace == previous.workspace, createdMs == previous.createdMs, projectID == previous.projectID,
+              organizationID == previous.organizationID, agent == previous.agent else { return false }
+        var expected = previous.chat
+        expected.continueAtReset = chat.continueAtReset
+        expected.continuesAtMs = chat.continuesAtMs
+        return expected == chat
+    }
+
+    public func restartNotice(now: Date, timeZone: TimeZone, locale: Locale) -> String? {
+        guard canChange else { return nil }
+        if chat.continueAtReset == "off", chat.continuesAtMs == 0 { return "“\(title)” waits for you." }
+        guard chat.continueAtReset == "on" else { return nil }
+        if chat.continuesAtMs == 0 { return "Automatic restart is on for “\(title)”. No restart is scheduled." }
+        guard Date(timeIntervalSince1970: Double(chat.continuesAtMs) / 1000) > now,
+              let time = date(chat.continuesAtMs, now: now, timeZone: timeZone, locale: locale) else { return nil }
+        return "“\(title)” has a restart scheduled for \(time)."
+    }
+
+    private func date(_ ms: UInt64, now: Date, timeZone: TimeZone, locale: Locale) -> String? {
+        guard ms > 0 else { return nil }
+        let value = Date(timeIntervalSince1970: Double(ms) / 1000)
+        guard value < .distantFuture else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
+        if calendar.isDate(now, inSameDayAs: value) { return ChatRows.time(ms, timeZone: timeZone, locale: locale) }
+        return value.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale,
+                                                 calendar: calendar, timeZone: timeZone))
+    }
+
+    public func detail(now: Date, timeZone: TimeZone, locale: Locale) -> String {
         func date(_ ms: UInt64) -> String? {
-            guard ms > 0 else { return nil }
-            let value = Date(timeIntervalSince1970: Double(ms) / 1000)
-            guard value < .distantFuture else { return nil }
-            if calendar.isDate(now, inSameDayAs: value) { return ChatRows.time(ms, timeZone: timeZone, locale: locale) }
-            return value.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale,
-                                                     calendar: calendar, timeZone: timeZone))
+            self.date(ms, now: now, timeZone: timeZone, locale: locale)
         }
         let activity = date(chat.activeMs).map { "Last active \($0)" }
         let reset = date(chat.resetsAtMs).map { "Reset \($0)" } ?? "Reset time unknown"
-        let next = date(chat.continuesAtMs).map { "Restart scheduled for \($0)" } ?? "Waits for you"
+        let next = date(chat.continuesAtMs).map { "Restart scheduled for \($0)" }
+            ?? (chat.continueAtReset == "on" ? "No restart is scheduled" : "Waits for you")
         return [activity, reset, next].compactMap { $0 }.joined(separator: " · ")
     }
 

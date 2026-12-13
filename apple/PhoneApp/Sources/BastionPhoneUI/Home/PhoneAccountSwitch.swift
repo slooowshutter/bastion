@@ -39,6 +39,7 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
     let label: String
     let spoken: String
     let question: String
+    var notice: (@MainActor () -> String?)? = nil
 
     @State private var action = UsageChange<Policy>()
     @State private var confirming = false
@@ -64,6 +65,13 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier(scope + ".message")
             }
+            if action.confirmed == target, current() == target, let text = notice?() {
+                Text(verbatim: text)
+                    .phoneFont(H.detailSize, .semibold).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(scope + ".confirmed")
+                    .onAppear { AccessibilityNotification.Announcement(text).post() }
+            }
         }
         .alert(question, isPresented: $confirming) {
             Button(policy.action) {
@@ -78,9 +86,10 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
             Text(verbatim: policy.confirmation(on: target.machine))
         }
         .onChange(of: target) {
-            task?.cancel()
             confirming = false
             action.updated(current())
+            // A confirmed change can reach the host stream before the reply.
+            if !action.busy { task?.cancel() }
         }
         .onDisappear {
             task?.cancel()
