@@ -11,13 +11,13 @@ struct DataBrowserView: View {
             if model.browsing {
                 browser(width: box.size.width)
             } else {
-                DataHomeView(model: model)
+                DataHomeView(model: model).id(ObjectIdentifier(model))
             }
         }
         .font(DataLook.ui()).foregroundStyle(DataLook.text)
         .buttonStyle(.plain)
         .background(DataLook.work)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, AgentsMetrics.isLight(Theme.style) ? .light : .dark)
         .overlay {
             if model.browsing && model.selected?.tag == .production {
                 RoundedRectangle(cornerRadius: CGFloat(Theme.style.panelRadius))

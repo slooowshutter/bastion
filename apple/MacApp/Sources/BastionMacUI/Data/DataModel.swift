@@ -26,7 +26,8 @@ final class DataModel: ObservableObject {
     @Published var error: String?
     @Published private(set) var busy = false
     @Published var selectedID = ""
-    @Published var search = "" { didSet { matchSelection() } }
+    // Typing narrows the grid. Selecting another connection can stop a run.
+    @Published var search = ""
     @Published var tag: BNDataTag = .unspecified { didSet { matchSelection() } }
     @Published var kind = "" { didSet { matchSelection() } }
     @Published var browsing = false
@@ -68,9 +69,14 @@ final class DataModel: ObservableObject {
     var schema: BNDataSchema? { schemas[selectedID] }
     var visibleConnections: [BNDataConnection] { connections.filter { matches($0, tag: tag) } }
 
+    private func databaseHost(_ c: BNDataConnection) -> String {
+        guard c.kind == .postgres else { return "" }
+        return URLComponents(string: c.address)?.host?.lowercased() ?? ""
+    }
+
     func kindName(_ c: BNDataConnection) -> String {
         if c.kind == .sqlite { return "SQLite" }
-        let host = URLComponents(string: c.address)?.host?.lowercased() ?? ""
+        let host = databaseHost(c)
         func inDomain(_ domain: String) -> Bool { host == domain || host.hasSuffix("." + domain) }
         if inDomain("supabase.co") || inDomain("pooler.supabase.com")
             || c.sources.contains(where: { $0.path == "supabase/config.toml" || $0.path.hasSuffix("/supabase/config.toml") }) {
@@ -81,9 +87,25 @@ final class DataModel: ObservableObject {
 
     func matches(_ c: BNDataConnection, tag: BNDataTag) -> Bool {
         guard tag == .unspecified || tag == c.tag, kind.isEmpty || kindName(c) == kind else { return false }
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fields = [c.name, kindName(c), c.address] + c.sources.flatMap { [$0.path, $0.key] }
-        return query.isEmpty || fields.contains { $0.localizedCaseInsensitiveContains(query) }
+        let words = search.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return true }
+        // A provider may have its own label (Neon). Keep the underlying kind
+        // searchable too, without indexing a login or the full address.
+        var fields = [c.name, kindName(c), DataTagMark.name(c.tag), hostName, databaseHost(c)]
+        if c.kind == .postgres { fields.append("Postgres") }
+        if let server = schemas[c.connectionID]?.server { fields.append(server) }
+        for source in c.sources {
+            fields.append(source.path)
+            if source.key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_.-]*/) != nil { fields.append(source.key) }
+        }
+        let metadata = fields.joined(separator: " ")
+        return words.allSatisfy { metadata.localizedStandardContains(String($0)) }
+    }
+
+    var emptyConnectionsMessage: String {
+        if connections.isEmpty { return "No connections found." }
+        if search.contains(where: { !$0.isWhitespace }) { return "No connection matches your search." }
+        return "No connection matches these filters."
     }
 
     private func matchSelection() {

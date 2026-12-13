@@ -91,16 +91,43 @@ struct DataSourceLabel: View {
 struct DataSearchField: View {
     let prompt: String
     @Binding var text: String
+    var connectionLayout: PageLayout?
+    @State private var expanded = false
     @FocusState private var focused: Bool
 
     var body: some View {
+        if connectionLayout == .notion, !expanded, text.isEmpty {
+            Button { expanded = true } label: {
+                Image(systemName: "magnifyingglass").foregroundStyle(DataLook.soft)
+                    .frame(width: 32, height: 32).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Search the connections").help("Search the connections")
+            .accessibilityIdentifier("data.connections.search")
+        } else if connectionLayout != nil {
+            field.frame(width: 200)
+                .onAppear { if expanded { focused = true } }
+                .onChange(of: focused) { _, value in expanded = value }
+                .onExitCommand {
+                    text = ""
+                    if connectionLayout == .notion { expanded = false }
+                }
+        } else {
+            field
+        }
+    }
+
+    private var field: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(DataLook.mute)
-            TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(DataLook.mute))
+            Image(systemName: "magnifyingglass").foregroundStyle(DataLook.mute).accessibilityHidden(true)
+            TextField(connectionLayout == nil ? prompt : "Filter connections", text: $text,
+                      prompt: Text(connectionLayout == .notion ? "Search" : prompt).foregroundStyle(DataLook.mute))
                 .textFieldStyle(.plain).focused($focused)
             if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .foregroundStyle(DataLook.mute).accessibilityLabel("Clear filter")
+                Button {
+                    if connectionLayout != nil { focused = true }
+                    text = ""
+                } label: { Image(systemName: "xmark.circle.fill") }
+                    .foregroundStyle(DataLook.mute).accessibilityLabel("Clear filter").help("Clear filter")
             }
         }
         .font(DataLook.ui(13)).padding(.horizontal, 10).frame(height: 32)

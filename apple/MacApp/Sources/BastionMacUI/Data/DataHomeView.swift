@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DataHomeView: View {
     @ObservedObject var model: DataModel
+    @ObservedObject var appearance = AppearanceSettings.current
     @State private var hovered: String?
     @State private var sort: Int?
     @State private var descending = false
@@ -16,10 +17,12 @@ struct DataHomeView: View {
         let rows = connections
         let current = rows.first(where: { $0.connectionID == model.selectedID }) ?? rows.first
         GeometryReader { box in
-            let compact = box.size.width < 660
+            let compactWidth: CGFloat = 660
+            let compact = box.size.width < compactWidth
+            let inspectorWidth: CGFloat = box.size.width >= 1280 ? 348 : 312
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    toolbar(compact: compact, current: current)
+                    toolbar(compact: compact, stacked: box.size.width - inspectorWidth < compactWidth, current: current)
                     if let error = model.error, error != current.flatMap({ model.failures[$0.connectionID] }) {
                         Text(verbatim: error).foregroundStyle(DataLook.mute).textSelection(.enabled).padding()
                     }
@@ -28,7 +31,7 @@ struct DataHomeView: View {
                     }
                 }
                 if !compact, let current {
-                    inspector(current).frame(width: box.size.width >= 1280 ? 348 : 312)
+                    inspector(current).frame(width: inspectorWidth)
                         .padding([.vertical, .trailing], 8)
                 }
             }
@@ -36,52 +39,64 @@ struct DataHomeView: View {
         .accessibilityIdentifier("data.home")
     }
 
-    private func toolbar(compact: Bool, current: BNDataConnection?) -> some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    DataSearchField(prompt: "Filter", text: $model.search).frame(width: 200)
-                        .accessibilityLabel("Filter connections")
-                        .onSubmit { if let current { model.open(current.connectionID) } }
-                    HStack(spacing: 0) {
-                        ForEach(tags, id: \.rawValue) { tag in
-                            let count = model.connections.filter { model.matches($0, tag: tag) }.count
-                            DataSegment(title: "\(DataTagMark.name(tag)) \(count)", selected: tag == model.tag, height: 28) {
-                                model.tag = tag
-                            }
+    private func toolbar(compact: Bool, stacked: Bool, current: BNDataConnection?) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                DataSearchField(prompt: "Filter", text: $model.search, connectionLayout: appearance.layout)
+                    .onSubmit { if let current { open(current) } }
+                if stacked { Spacer(minLength: 0) } else { connectionFilters }
+                if compact, let current {
+                    Button { inspecting.toggle() } label: { Image(systemName: "sidebar.right") }
+                        .accessibilityLabel("Show connection")
+                        .popover(isPresented: $inspecting) { inspector(current).frame(width: 312, height: 460) }
+                }
+                if model.busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button { model.refresh() } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .help("Refresh").accessibilityLabel("Refresh")
+                }
+            }.frame(height: 32)
+            if stacked { connectionFilters.frame(height: 32) }
+        }
+        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+    }
+
+    private var connectionFilters: some View {
+        let matches = model.connections.filter { model.matches($0, tag: .unspecified) }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    ForEach(tags, id: \.rawValue) { tag in
+                        let count = tag == .unspecified ? matches.count : matches.count { $0.tag == tag }
+                        DataSegment(title: "\(DataTagMark.name(tag)) \(count)", selected: tag == model.tag, height: 28) {
+                            model.tag = tag
                         }
                     }
-                    .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
-                    Menu {
-                        Button("Every kind") { model.kind = "" }
-                        ForEach(Set(model.connections.map { model.kindName($0) }).sorted(), id: \.self) { kind in
-                            Button(kind) { model.kind = kind }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(model.kind.isEmpty ? "Every kind" : model.kind)
-                            Image(systemName: "chevron.down").font(.system(size: 9))
-                        }
-                        .foregroundStyle(DataLook.soft).padding(.horizontal, 10)
+                }
+                .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+                Menu {
+                    Button("Every kind") { model.kind = "" }
+                    ForEach(Set(model.connections.map { model.kindName($0) }).sorted(), id: \.self) { kind in
+                        Button(kind) { model.kind = kind }
                     }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("Kind")
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(model.kind.isEmpty ? "Every kind" : model.kind)
+                        Image(systemName: "chevron.down").font(.system(size: 9))
+                    }
+                    .foregroundStyle(DataLook.soft).padding(.horizontal, 10)
                 }
-            }
-            if compact, let current {
-                Button { inspecting.toggle() } label: { Image(systemName: "sidebar.right") }
-                    .accessibilityLabel("Show connection")
-                    .popover(isPresented: $inspecting) { inspector(current).frame(width: 312, height: 460) }
-            }
-            if model.busy {
-                ProgressView().controlSize(.small)
-            } else {
-                Button { model.refresh() } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
-                }
-                .help("Refresh").accessibilityLabel("Refresh")
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("Kind")
             }
         }
-        .frame(height: 32).padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+    }
+
+    private func open(_ connection: BNDataConnection) {
+        guard !model.busy, !model.browsing, model.visibleConnections.contains(connection) else { return }
+        model.open(connection.connectionID)
     }
 
     private func grid(_ rows: [BNDataConnection], current: BNDataConnection?, size: CGSize) -> some View {
@@ -96,14 +111,14 @@ struct DataHomeView: View {
                                 .background(selected ? DataLook.selected : hovered == id ? DataLook.wash : .clear)
                                 .contentShape(Rectangle())
                                 .onHover { hovered = $0 ? id : nil }
-                                .gesture(TapGesture(count: 2).onEnded { model.open(id) }
+                                .gesture(TapGesture(count: 2).onEnded { open(connection) }
                                     .simultaneously(with: TapGesture().onEnded {
                                         gridFocus = true
                                         model.select(id)
                                     }))
                                 .accessibilityElement(children: .combine)
                                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                                .accessibilityAction { model.open(id) }
+                                .accessibilityAction { open(connection) }
                         }
                         footer(empty: rows.isEmpty)
                     } header: {
@@ -141,7 +156,7 @@ struct DataHomeView: View {
             }
             .onKeyPress(.return) {
                 guard let current else { return .ignored }
-                model.open(current.connectionID)
+                open(current)
                 return .handled
             }
         }
@@ -174,7 +189,7 @@ struct DataHomeView: View {
         let files = Set(model.connections.flatMap { $0.sources.map(\.path) }).count
         return HStack(spacing: 5) {
             if empty {
-                Text(model.connections.isEmpty ? "No connections found." : "No connection matches these filters.")
+                Text(model.emptyConnectionsMessage)
             } else {
                 Text("Found in \(files) \(files == 1 ? "file" : "files") of this workspace on")
                 Label(model.hostName, systemImage: "desktopcomputer").font(DataLook.ui(12))
@@ -200,7 +215,7 @@ struct DataHomeView: View {
                 if let failure {
                     Text(verbatim: failure).foregroundStyle(DataLook.mute).textSelection(.enabled)
                 }
-                Button { model.open(c.connectionID) } label: {
+                Button { open(c) } label: {
                     Text(failure == nil ? "Open its tables" : "Try again")
                         .font(DataLook.ui(13, .medium)).foregroundStyle(DataLook.work)
                         .frame(maxWidth: .infinity, minHeight: 32)
