@@ -47,6 +47,7 @@ struct PhoneUsageSource: Sendable {
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
     var tools: PhoneToolActivity.Source?
     var models: PhoneModelSpendSource?
+    var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
 
     @MainActor
     static func live(recordID: String, model: PhoneModel, home: Bool = false) -> Self? {
@@ -69,6 +70,9 @@ struct PhoneUsageSource: Sendable {
             })
         if !home {
             source.models = PhoneModelSpendSource.live(model, recordID: recordID)
+            if let verified = source.models {
+                source.accountSwitch = { PhoneAccountSwitch.target($0, on: model, verified: verified) }
+            }
         } else if let paired = host.record.firstHostID, !paired.isEmpty {
             let identity = PhoneToolActivity.Identity(
                 recordID: recordID, hostID: paired, connection: ObjectIdentifier(connection),

@@ -445,6 +445,16 @@ actor FixtureWorld {
         return (changed, told(.organizationUpserted(changed)))
     }
 
+    func setAccountChange(_ request: BNSetAccountChange) -> (BNOrganization, ChiefEvent)? {
+        guard let index = base.organizations.firstIndex(where: { $0.organizationID == request.organizationID }),
+              let policy = AccountSwitch(base.organizations[index], in: base.organizations),
+              request == policy.request else { return nil }
+        var changed = policy.owner
+        changed.accountChange = request.accountChange
+        base.organizations[index] = changed
+        return (changed, told(.organizationUpserted(changed)))
+    }
+
     func record(chat id: String) -> BNChat? { chats.first { $0.chatID == id } }
 
     /// The approvals that wait: the `approval_requested` events that no
@@ -1695,6 +1705,12 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .setAccountChange(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
+            guard let (organization, event) = await world.setAccountChange(request) else {
+                return failed(command, .failedPrecondition, "The account settings changed.")
+            }
+            reply.commandResult.organization = organization
+            return [.message(reply)] + hostEvents([event])
         case .preferClaudeAccount(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
             guard let (organization, event) = await world.prefer(request) else {
                 return failed(command, .failedPrecondition, "The account order changed.")

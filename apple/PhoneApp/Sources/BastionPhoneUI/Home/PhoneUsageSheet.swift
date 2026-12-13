@@ -142,6 +142,22 @@ struct PhoneUsageSheet: View {
                 .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
         }
 
+        if let verified = host.models?.id, verified == report.limitSource, verified.machine.recordID == selected?.id,
+           let resolve = host.accountSwitch {
+            let targets = host.organizations.compactMap { resolve($0.organizationID) }
+            if !targets.isEmpty {
+                title("Switch accounts at the limit")
+                message("When enabled, eligible chats can continue on another account at a limit. When an agent restarts it may return to an earlier account.")
+                ForEach(targets, id: \.policy.id) { target in
+                    PhoneAccountSwitch(target: target) {
+                        guard selected?.id == verified.machine.recordID else { return nil }
+                        return resolve(target.policy.id)
+                    }
+                }
+                .id(verified.machine.recordID)
+            }
+        }
+
         HStack(spacing: 0) {
             ForEach(PhoneUsagePeriod.allCases, id: \.self) { choice in
                 let active = period == choice
