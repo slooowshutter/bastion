@@ -201,7 +201,7 @@ private struct DashboardToolsBody: View {
                             case .agents:
                                 DashboardToolsAgents(agents: agents, host: host, width: wide ? inner - DashboardToolsMetrics.side - DashboardMetrics.gap : inner, look: look, source: source)
                             case .servers:
-                                DashboardToolsServers(servers: servers, host: host, lists: lists, look: look, source: source)
+                                DashboardToolsServers(servers: servers, host: host, lists: lists, look: look, source: source, width: inner)
                             }
                         }
                         let used = DashboardToolsUsed(uses: DashboardToolsUse.make(calls.filter { call in host.work.chats.contains { $0.chatID == call.chatID } }), look: look)
@@ -452,29 +452,42 @@ private struct DashboardToolsChip: View {
 
 // MARK: - The MCP servers
 
-private struct DashboardToolsServers: View {
+struct DashboardToolsServers: View {
     let servers: [DashboardToolsServer]
     let host: WorkHost
     let lists: [DashboardToolsList]
     let look: DashboardLook
     let source: DashboardToolsSource
 
+    let width: CGFloat
+
+    static func fitsColumns(width: CGFloat, organizations: Int, acts: Bool) -> Bool {
+        typealias M = DashboardToolsMetrics
+        let serverAndStatus = M.serverColumn + M.stateColumn + M.toolsColumn + 2 * M.pad
+        let access = CGFloat(organizations) * (M.organizationColumn + M.gap)
+        let actions = acts ? M.actionColumn + M.gap : 0
+        return width >= serverAndStatus + access + actions + 3 * M.gap
+    }
+
     var body: some View {
         // The organizations whose lists were read: a column each, with the state of each server there.
         let organizations = host.work.organizations.filter { organization in lists.contains { $0.organizationID == organization.organizationID } }
+        let compact = !Self.fitsColumns(width: width, organizations: organizations.count, acts: acts)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                header("Server").frame(maxWidth: DashboardToolsMetrics.serverColumn, alignment: .leading)
-                header("State").frame(width: DashboardToolsMetrics.stateColumn, alignment: .leading)
-                header("Tools").frame(width: DashboardToolsMetrics.toolsColumn, alignment: .trailing)
-                ForEach(organizations, id: \.organizationID) { organization in
-                    header(PairSheetModel.shown(organization.name)).lineLimit(1).frame(width: DashboardToolsMetrics.organizationColumn)
+            if !compact {
+                HStack(spacing: 12) {
+                    header("Server").frame(maxWidth: DashboardToolsMetrics.serverColumn, alignment: .leading)
+                    header("State").frame(width: DashboardToolsMetrics.stateColumn, alignment: .leading)
+                    header("Tools").frame(width: DashboardToolsMetrics.toolsColumn, alignment: .trailing)
+                    ForEach(organizations, id: \.organizationID) { organization in
+                        header(PairSheetModel.shown(organization.name)).lineLimit(1).frame(width: DashboardToolsMetrics.organizationColumn)
+                    }
+                    Spacer(minLength: 0)
+                    if acts { Color.clear.frame(width: DashboardToolsMetrics.actionColumn, height: 1) }
                 }
-                Spacer(minLength: 0)
-                if acts { Color.clear.frame(width: DashboardToolsMetrics.actionColumn, height: 1) }
+                .padding(.horizontal, DashboardToolsMetrics.pad)
+                .frame(height: 44)
             }
-            .padding(.horizontal, DashboardToolsMetrics.pad)
-            .frame(height: 44)
             if servers.isEmpty {
                 Text("No MCP server on \(host.chip.name) yet. Add one in Settings, on the Agents page.")
                     .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft)
@@ -484,7 +497,7 @@ private struct DashboardToolsServers: View {
             }
             let hostID = host.chip.id
             ForEach(servers) { server in
-                DashboardToolsServerRow(server: server, organizations: organizations, lists: lists, acts: acts, look: look) {
+                DashboardToolsServerRow(server: server, organizations: organizations, lists: lists, acts: acts, compact: compact, look: look) {
                     source.openServers(hostID)
                 }
                 .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
@@ -496,7 +509,7 @@ private struct DashboardToolsServers: View {
                     note
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 14) { legends }
+                    VStack(alignment: .leading, spacing: 8) { legends }
                     note
                 }
             }
@@ -504,13 +517,15 @@ private struct DashboardToolsServers: View {
             .padding(.horizontal, DashboardToolsMetrics.pad)
             .padding(.vertical, 12)
             .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
-            HStack(spacing: 5) {
-                Text("Add, log in to or remove a server:").font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted)
+            let footer = compact
+                ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 5))
+            footer {
+                Text("Manage servers in Settings").font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted)
                 DashboardToolsLink(title: DashboardToolsWords.serversLink(host.chip.name), id: DashboardToolsWords.servers(hostID), look: look) {
                     source.openServers(hostID)
                 }
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, DashboardToolsMetrics.pad)
             .padding(.bottom, 14)
         }
@@ -531,7 +546,8 @@ private struct DashboardToolsServers: View {
     }
 
     private var note: some View {
-        Text(DashboardToolsWords.noSecret).font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.muted).fixedSize()
+        Text(DashboardToolsWords.noSecret).font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.muted)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func header(_ text: String) -> some View {
@@ -546,34 +562,99 @@ private struct DashboardToolsServers: View {
     }
 }
 
-private struct DashboardToolsServerRow: View {
+extension DashboardToolsServer {
+    /// An agent can list a name that this host has never reported as a hub server.
+    var inHub: Bool { state != nil }
+}
+
+struct DashboardToolsServerRow: View {
     let server: DashboardToolsServer
     let organizations: [BNOrganization]
     let lists: [DashboardToolsList]
     let acts: Bool
+    let compact: Bool
     let look: DashboardLook
     let openServers: () -> Void
 
     var body: some View {
+        Group {
+            if compact {
+                VStack(alignment: .leading, spacing: DashboardToolsMetrics.gap) {
+                    identity
+                    status
+                    if let tools = server.tools {
+                        Text(DashboardToolsWords.count(tools, "tool"))
+                            .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.ink)
+                    }
+                    ForEach(organizations, id: \.organizationID) { organization in
+                        HStack(spacing: DashboardToolsMetrics.gap) {
+                            cell(organization)
+                            Text(verbatim: PairSheetModel.shown(organization.name))
+                                .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    action
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                columns
+            }
+        }
+        .padding(.horizontal, DashboardToolsMetrics.pad)
+        .padding(.vertical, 8)
+        .frame(minHeight: DashboardToolsMetrics.rowHeight)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack {
+                Text(verbatim: server.name).font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
+                    .fixedSize(horizontal: false, vertical: true)
+                if server.inHub {
+                    Text("Hub").font(look.ui(DashboardMetrics.badgeFont, .medium)).foregroundStyle(look.soft)
+                        .padding(.horizontal, 7).frame(height: DashboardToolsMetrics.chipHeight)
+                        .background(look.wash, in: Capsule())
+                        .fixedSize()
+                }
+            }
+            Text(verbatim: server.origin ?? "Its origin is not known here")
+                .font(server.origin == nil ? look.ui(DashboardMetrics.smallFont) : look.mono(DashboardMetrics.badgeFont))
+                .foregroundStyle(server.origin == nil ? look.faint : look.soft)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var status: some View {
         let state = DashboardToolsWords.state(server.state)
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(server.name).font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
-                Text(server.origin ?? "Its origin is not known here").font(server.origin == nil ? look.ui(DashboardMetrics.smallFont) : look.mono(DashboardMetrics.badgeFont))
-                    .foregroundStyle(server.origin == nil ? look.faint : look.soft).lineLimit(2).truncationMode(.middle)
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Circle().fill(state.tone.color(look)).frame(width: 6, height: 6)
+                Text(state.word).font(look.ui(DashboardMetrics.bodyFont))
+                    .foregroundStyle([.ok, .busy, .quiet].contains(state.tone) ? look.ink : state.tone.color(look))
+            }
+            if !server.error.isEmpty {
+                Text(verbatim: server.error).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: DashboardToolsMetrics.serverColumn, alignment: .leading)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Circle().fill(state.tone.color(look)).frame(width: 6, height: 6)
-                    Text(state.word).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle([.ok, .busy, .quiet].contains(state.tone) ? look.ink : state.tone.color(look))
-                }
-                if !server.error.isEmpty {
-                    Text(server.error).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(width: DashboardToolsMetrics.stateColumn, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var action: some View {
+        switch server.state {
+        case .needsLogin?: DashboardSmallButton(title: "Log in…", look: look, action: openServers).fixedSize()
+        case .failed?: DashboardSmallButton(title: "Reconnect…", look: look, action: openServers).fixedSize()
+        default: EmptyView()
+        }
+    }
+
+    private var columns: some View {
+        HStack(spacing: DashboardToolsMetrics.gap) {
+            identity.frame(maxWidth: DashboardToolsMetrics.serverColumn, alignment: .leading)
+            status.frame(width: DashboardToolsMetrics.stateColumn, alignment: .leading)
             Text(server.tools.map(String.init) ?? "").font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.ink)
                 .frame(width: DashboardToolsMetrics.toolsColumn, alignment: .trailing)
             if organizations.count > 1,
@@ -590,20 +671,10 @@ private struct DashboardToolsServerRow: View {
             }
             Spacer(minLength: 0)
             if acts {
-                Group {
-                    switch server.state {
-                    case .needsLogin?: DashboardSmallButton(title: "Log in…", look: look, action: openServers).fixedSize()
-                    case .failed?: DashboardSmallButton(title: "Reconnect…", look: look, action: openServers).fixedSize()
-                    default: Color.clear.frame(height: 1)
-                    }
-                }
-                .frame(width: DashboardToolsMetrics.actionColumn, alignment: .trailing)
+                ZStack { action }
+                    .frame(width: DashboardToolsMetrics.actionColumn, alignment: .trailing)
             }
         }
-        .padding(.horizontal, DashboardToolsMetrics.pad)
-        .padding(.vertical, 8)
-        .frame(minHeight: DashboardToolsMetrics.rowHeight)
-        .accessibilityElement(children: .combine)
     }
 
     /// The server in an organization: on, off, or always for some of its tools, as that organization's list says.
