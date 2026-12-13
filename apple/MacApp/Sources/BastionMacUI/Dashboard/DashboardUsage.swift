@@ -105,6 +105,17 @@ final class DashboardUsage: ObservableObject {
     private weak var connection: Connection?
     private weak var switchingApp: AppModel?
     @Published private(set) var switching: [AccountSwitchAction.Target] = []
+    @Published private(set) var waiting: Waiting?
+
+    struct Waiting: Equatable {
+        let machine: String
+        let rows: [UsageWaitAction.Target]?
+
+        var summary: String {
+            guard let rows else { return "Waiting chats couldn’t be verified on \(machine)." }
+            return UsageWait.summary(rows.map(\.policy))
+        }
+    }
 
     /// A reconnect can replace the connection without changing the machine's ID.
     var hostChanged: Bool {
@@ -128,29 +139,56 @@ final class DashboardUsage: ObservableObject {
     }
 
     private func updateSwitching() {
-        let next = currentSwitches()
+        let source = verifiedHost()
+        let next = source?.switches ?? []
         if switching != next { switching = next }
+        let waits = source?.waiting
+        if waiting != waits { waiting = waits }
+    }
+
+    private struct Source {
+        let id: String
+        let machine: String
+        let connection: Connection
+        let work: WorkState
+
+        var switches: [AccountSwitchAction.Target] {
+            work.organizations.compactMap { organization in
+                guard let policy = AccountSwitch(organization, in: work.organizations) else { return nil }
+                return .init(hostID: id, machine: machine, connection: connection, policy: policy)
+            }
+        }
+
+        var waiting: Waiting {
+            let rows = UsageWait.list(in: work)?.map {
+                UsageWaitAction.Target(hostID: id, machine: machine, connection: connection, policy: $0)
+            }
+            return Waiting(machine: machine, rows: rows)
+        }
     }
 
     /// Check the current selection even if a streamed update has not redrawn the row yet.
-    func currentSwitches() -> [AccountSwitchAction.Target] {
-        guard let dashboard, dashboard.page == .usage, !dashboard.isFixture,
+    func currentSwitches() -> [AccountSwitchAction.Target] { verifiedHost()?.switches ?? [] }
+
+    func currentWait(_ target: UsageWaitAction.Target, order: [String]) -> UsageWaitAction.Target? {
+        guard let rows = verifiedHost()?.waiting.rows, rows.map(\.policy.id) == order else { return nil }
+        return rows.first { $0 == target }
+    }
+
+    private func verifiedHost() -> Source? {
+        guard let dashboard, dashboard.page == .usage, !dashboard.isFixture, !dashboard.needsYou.windowHidden,
               let app = dashboard.registeredApp(), switchingApp === app, usage() === app.usage,
               let selected = app.usage.host(), !selected.id.isEmpty, selected.id == data.hostID,
               selected.connection === connection, app.work.currentHostID == selected.id,
               app.work.isConnected(selected.id), app.work.connection(selected.id) === selected.connection,
               let owner = dashboard.owner, owner.work === app.work, !owner.chief.isOn,
-              let controller = owner.dashboard, controller.isInHome || controller.isInFront else { return [] }
+              let controller = owner.dashboard, controller.isInHome || controller.isInFront else { return nil }
         let hosts = app.work.hosts()
         let matching = hosts.filter { $0.chip.id == selected.id }
         guard matching.count == 1, let host = matching.first,
-              let name = OrganizationAccounts.display(host.chip.name) else { return [] }
+              let name = OrganizationAccounts.display(host.chip.name) else { return nil }
         let machine = HomeOrganization.label(name, id: selected.id, duplicate: hosts.count(where: { $0.chip.name == name }) > 1)
-        let organizations = host.work.organizations
-        return organizations.compactMap { organization in
-            guard let policy = AccountSwitch(organization, in: organizations) else { return nil }
-            return AccountSwitchAction.Target(hostID: selected.id, machine: machine, connection: selected.connection, policy: policy)
-        }
+        return Source(id: selected.id, machine: machine, connection: selected.connection, work: host.work)
     }
 
     private static let kept = NSMapTable<DashboardModel, DashboardUsage>.weakToStrongObjects()

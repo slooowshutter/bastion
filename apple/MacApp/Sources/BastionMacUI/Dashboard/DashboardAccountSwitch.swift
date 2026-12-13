@@ -15,7 +15,20 @@ struct DashboardAccountSwitch: View {
             }
             ForEach(usage.switching, id: \.policy.id) { target in
                 Rectangle().fill(look.line).frame(height: 0.5)
-                DashboardAccountSwitchRow(usage: usage, target: target, look: look)
+                DashboardUsageSwitch(
+                    target: target, look: look, title: target.policy.owner.name,
+                    switchLabel: "Switch accounts at the limit for \(target.policy.owner.name) on \(target.machine)",
+                    identifier: "usage-order-switch-\(target.policy.id)", enabled: true,
+                    resolve: { usage.currentSwitches().first { $0 == target } }
+                ) {
+                    ForEach(target.policy.orders, id: \.self) { order in
+                        Text(verbatim: order)
+                            .foregroundStyle(target.policy.automatic ? look.strong : look.soft)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(target.policy.automatic ? look.tint : look.wash, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
             }
         }
         .font(look.ui(DashboardMetrics.bodyFont))
@@ -29,21 +42,25 @@ struct DashboardAccountSwitch: View {
     }
 }
 
-private struct DashboardAccountSwitchRow: View {
-    let usage: DashboardUsage
-    let target: AccountSwitchAction.Target
+struct DashboardUsageSwitch<Policy: UsageLimitPolicy, Detail: View>: View {
+    let target: UsageChange<Policy>.Target
     let look: DashboardLook
-    @State private var action = AccountSwitchAction()
+    let title: String
+    let switchLabel: String
+    let identifier: String
+    let enabled: Bool
+    let resolve: @MainActor () -> UsageChange<Policy>.Target?
+    @ViewBuilder var detail: () -> Detail
+    @State private var action = UsageChange<Policy>()
     @State private var asking = false
     @State private var visible = false
 
-    private var policy: AccountSwitch { target.policy }
-    private var switchLabel: String { "Switch accounts at the limit for \(policy.owner.name) on \(target.machine)" }
+    private var policy: Policy { target.policy }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(verbatim: policy.owner.name)
+                Text(verbatim: title)
                     .font(look.ui(DashboardMetrics.bodyFont, .medium))
                     .foregroundStyle(look.strong)
                 Spacer(minLength: 0)
@@ -56,16 +73,10 @@ private struct DashboardAccountSwitchRow: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .accessibilityLabel(Text(verbatim: switchLabel))
-                .disabled(action.busy || action.prepared)
-                .accessibilityIdentifier("usage-order-switch-\(policy.id)")
+                .disabled(!enabled || action.busy || action.prepared)
+                .accessibilityIdentifier(identifier)
             }
-            ForEach(policy.orders, id: \.self) { order in
-                Text(verbatim: order)
-                    .foregroundStyle(policy.automatic ? look.strong : look.soft)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(policy.automatic ? look.tint : look.wash, in: RoundedRectangle(cornerRadius: 6))
-            }
+            detail()
             if let message = action.message {
                 Text(verbatim: message).foregroundStyle(look.strong)
             }
@@ -92,9 +103,9 @@ private struct DashboardAccountSwitchRow: View {
         }
     }
 
-    private func current() -> AccountSwitchAction.Target? {
-        guard visible else { return nil }
-        return usage.currentSwitches().first { $0 == target }
+    private func current() -> UsageChange<Policy>.Target? {
+        guard visible, enabled else { return nil }
+        return resolve()
     }
 
     private func change(_ value: Bool) {

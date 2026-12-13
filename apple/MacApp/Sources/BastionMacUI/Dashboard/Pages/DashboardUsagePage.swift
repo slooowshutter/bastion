@@ -62,7 +62,7 @@ private struct DashboardUsageBody: View {
 
     /// What the page leaves out, and why.
     static let leftOut =
-        "Bastion can’t attribute an account limit to a workspace. Chats waiting for a reset are on Needs you. Choose the account for new chats in Settings."
+        "Bastion can’t attribute an account limit to a workspace. Review waiting chats here or in Needs you. Choose the account for new chats in Settings."
 
     var body: some View {
         if usage.data.notConnected {
@@ -75,6 +75,7 @@ private struct DashboardUsageBody: View {
             page
                 .onChange(of: usage.hostChanged) { _, changed in if changed { usage.show() } }
                 .onChange(of: model.forward) { usage.refreshSwitching() }
+                .onChange(of: model.needsYou.windowHidden) { usage.refreshSwitching() }
         }
     }
 
@@ -110,7 +111,10 @@ private struct DashboardUsageBody: View {
 
     /// The line of the week, as Settings says it: on track, ahead of its week, or at its limit.
     private var summary: some View {
-        Text(usage.data.asked && !usage.data.loadingLimits || !usage.data.summary.points.isEmpty ? usage.data.weekLine : "Asking for the usage of each account…")
+        let week = usage.data.asked && !usage.data.loadingLimits || !usage.data.summary.points.isEmpty
+            ? usage.data.weekLine : "Asking for the usage of each account…"
+        let waiting = usage.waiting.map { " " + $0.summary } ?? ""
+        return Text(verbatim: week + waiting)
             .font(look.ui(DashboardUsageMetrics.lineFont))
             .foregroundStyle(look.strong)
             .lineSpacing(4)
@@ -134,6 +138,11 @@ private struct DashboardUsageBody: View {
                 if besideThird && start == columns { switching }
             }
             .fixedSize(horizontal: false, vertical: true)
+        }
+        if let waiting = usage.waiting {
+            DashboardUsageWait(usage: usage, waiting: waiting, look: look)
+                .id(usage.data.hostID)
+                .id(model.forward)
         }
         ViewThatFits(in: .horizontal) {
             HStack { breakdownTitle; Spacer(); periods }
