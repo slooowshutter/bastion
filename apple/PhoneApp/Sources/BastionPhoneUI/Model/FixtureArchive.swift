@@ -1,5 +1,6 @@
 import BastionKit
 
+#if DEBUG || targetEnvironment(simulator)
 /// The review stays with the connection that requested it. Rechecking just the
 /// wire preview would miss a different branch or a new chat that's still idle.
 struct FixtureArchive: Equatable, Sendable {
@@ -63,3 +64,4 @@ struct FixtureArchive: Equatable, Sendable {
         }
     }
 }
+#endif
