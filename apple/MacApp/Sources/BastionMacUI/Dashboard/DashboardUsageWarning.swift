@@ -14,6 +14,7 @@ struct DashboardUsageWarning {
         private(set) var latest: [LimitPoint] = []
         private(set) var incomplete = false
         let cut: Bool
+        var generation: Int?
 
         init(owners: [BNOrganization], samples: [BNLimitSample], range: Range<UInt64>, cut: Bool) {
             self.owners = owners

@@ -74,9 +74,9 @@ private struct DashboardUsageBody: View {
             page
                 .onChange(of: usage.hostChanged) { _, changed in if changed { usage.show() } }
                 .onChange(of: usage.data.hostID) { measure = nil }
-                .onChange(of: model.forward) { usage.clearPreference(); usage.refreshSwitching() }
+                .onChange(of: model.forward) { usage.clearPreference(); usage.closeSplit(); usage.refreshSwitching() }
                 .onChange(of: model.needsYou.windowHidden) { usage.refreshSwitching() }
-                .onDisappear { usage.clearPreference() }
+                .onDisappear { usage.clearPreference(); usage.closeSplit() }
         }
     }
 
@@ -263,6 +263,10 @@ private struct DashboardUsageAccountCard: View {
             }
             big.padding(.top, 14)
             DashboardUsageBar(level: level, look: look, height: DashboardUsageMetrics.bar).padding(.top, 10)
+            if level != nil, let request = usage.splitRequest(for: section.account.name) {
+                DashboardUsageSplit(usage: usage, request: request, look: look)
+                    .padding(.top, 10)
+            }
             if !others.isEmpty {
                 Rectangle().fill(look.line).frame(height: 0.5).padding(.top, 16).padding(.bottom, 4)
                 ForEach(others, id: \.label) { meter in

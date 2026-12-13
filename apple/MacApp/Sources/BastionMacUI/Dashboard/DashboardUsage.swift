@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import BastionKit
+import os
 
 // Card A968. What the Dashboard's Usage page shows (testing-ui/app/dashboard/pages/usage.tsx), from the app's own
 // data only, and how it asks for it. It reuses card A928's pieces, read as they are: the app's `UsageController`
@@ -77,7 +78,9 @@ final class DashboardUsage: ObservableObject {
     /// The ledger under the accounts: the limit history first; its tabs and pickers ask for another view.
     @Published private(set) var ledger = DashboardUsage.history(of: DashboardUsageData())
     /// "5 hours" or "Week": the window each account's card shows in large, as the web's.
-    @Published var window = Window.session
+    @Published var window = Window.session {
+        didSet { if window != oldValue { closeSplit() } }
+    }
 
     enum Window: String, CaseIterable {
         case session, week
@@ -109,6 +112,8 @@ final class DashboardUsage: ObservableObject {
     @Published private(set) var waiting: Waiting?
     @Published private var limitOwners: [BNOrganization]?
     private var limitReport: DashboardUsageWarning.Report?
+    @Published private(set) var split: WindowSplit?
+    private var splitTask: Task<Void, Never>?
     let orderChange = UsageChange<ClaudePreference>()
     @Published private(set) var chosen: UsageChange<ClaudePreference>.Target?
 
@@ -174,6 +179,7 @@ final class DashboardUsage: ObservableObject {
         if let limitReport, let owners, !limitReport.matches(owners) { self.limitReport = nil }
         if source == nil, switchingApp?.work.isConnected(data.hostID) != true { limitReport = nil }
         if limitOwners != owners { limitOwners = owners }
+        if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
     }
 
     private struct Source {
@@ -294,6 +300,7 @@ final class DashboardUsage: ObservableObject {
         let host = controller?.host()
         let changed = host?.id != data.hostID || connection !== host?.connection
         guard changed || !data.isLoading else { return }
+        closeSplit()
         asks += 1
         reportAsks += 1
         let mine = asks
@@ -333,11 +340,15 @@ final class DashboardUsage: ObservableObject {
             let owners = self.verifiedHost()?.work.organizations
             var report: DashboardUsageWarning.Report?
             do {
+                let generation = await host.connection.chatActionGeneration
                 let samples = try await host.connection.limitHistory(fromMs: fromMs, toMs: toMs)
                 let visible = samples.samples.filter { shows($0.agent, $0.account) }
                 summary.points = visible.map(LimitPoint.init)
                 if let owners {
                     report = DashboardUsageWarning.Report(owners: owners, samples: visible, range: fromMs..<toMs, cut: samples.cut)
+                    if let generation, await host.connection.chatActionGeneration == generation {
+                        report?.generation = generation
+                    }
                 }
             } catch {
                 summary.points = []
@@ -520,6 +531,90 @@ final class DashboardUsage: ObservableObject {
             dashboard.openChat(agent)
         } else {
             usage()?.openChat(chatID)
+        }
+    }
+
+    struct SplitRequest: Equatable {
+        let account: String
+        let host: String
+        let machine: String
+        let connection: ObjectIdentifier
+        let generation: Int
+        let revision: Int
+        let zone: TimeZone
+        let reading: Date
+        let query: UsageSplitCosts.Request
+    }
+
+    struct WindowSplit: Equatable {
+        enum Result: Equatable {
+            case costs(UsageSplitCosts)
+            case unavailable(String)
+        }
+
+        let request: SplitRequest
+        var result: Result?
+    }
+
+    func splitRequest(for account: String) -> SplitRequest? {
+        guard !data.loadingLimits, data.summary.error.isEmpty,
+              let report = limitReport, let generation = report.generation,
+              let host = verifiedHost(), host.unambiguous, report.matches(host.work.organizations),
+              let point = report.latest.first(where: { $0.account.utf8.elementsEqual(account.utf8) && $0.window == window.key }),
+              let now = usage()?.now(),
+              let query = UsageSplitCosts.Request(point: point, cut: report.cut, in: host.work, now: now)
+        else { return nil }
+        return SplitRequest(account: account, host: host.id, machine: host.machine,
+                            connection: ObjectIdentifier(host.connection), generation: generation, revision: asks,
+                            zone: data.timeZone, reading: Date(timeIntervalSince1970: Double(point.tsMs) / 1000), query: query)
+    }
+
+    func closeSplit() {
+        splitTask?.cancel()
+        splitTask = nil
+        if split != nil { split = nil }
+    }
+
+    /// Only a disclosure press starts the scan. A new reading or selection closes it.
+    func openSplit(_ request: SplitRequest) {
+        guard split?.request != request, splitRequest(for: request.account) == request, let connection else { return }
+        closeSplit()
+        split = WindowSplit(request: request)
+        splitTask = Task { [weak self] in
+            guard await connection.chatActionGeneration == request.generation, !Task.isCancelled,
+                  self?.splitRequest(for: request.account) == request else {
+                if !Task.isCancelled { self?.closeSplit() }
+                return
+            }
+            let query = request.query
+            let answer: WindowSplit.Result
+            do {
+                let report = try await connection.usageQuery(
+                    fromMs: query.fromMs, toMs: query.toMs, groupBy: query.groupBy,
+                    utcOffsetMinutes: request.zone.secondsFromGMT(for: request.reading) / 60)
+                if report.cut {
+                    answer = .unavailable("This report was cut short. Shares are unavailable.")
+                } else if report.rows.isEmpty {
+                    answer = .unavailable("No reported costs in this window.")
+                } else if let costs = UsageSplitCosts(report, request: query) {
+                    answer = .costs(costs)
+                } else {
+                    answer = .unavailable("No complete workspace prices are available for this account and window.")
+                }
+            } catch {
+                let cause = (error as? CommandError).map { String(describing: $0.code) } ?? String(describing: error)
+                Logger(subsystem: "com.marclamy.bastion", category: "usage")
+                    .error("Workspace costs unavailable: \(cause, privacy: .private)")
+                answer = .unavailable("Couldn’t read workspace costs. Check the Mac’s connection and try again.")
+            }
+            let generation = await connection.chatActionGeneration
+            guard !Task.isCancelled, let self else { return }
+            guard generation == request.generation, splitRequest(for: request.account) == request else {
+                closeSplit()
+                return
+            }
+            split?.result = answer
+            splitTask = nil
         }
     }
 
