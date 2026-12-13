@@ -282,6 +282,9 @@ pub(crate) fn key_refused(status: u16) -> bool {
 pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> Result<Vec<Secret>, EngineError> {
     let _guard = lock();
     let vault = read(paths)?;
+    if !voice::is_token(primary) {
+        return Err(EngineError::invalid("Use region:key for the original Azure Speech key."));
+    }
     let owner = vault
         .keys
         .iter()
@@ -306,6 +309,18 @@ pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> 
 pub(crate) fn ordered_keys(paths: &Paths, provider: &str, endpoint: &str, primary: &str) -> Result<Vec<Secret>, EngineError> {
     let _guard = lock();
     let vault = read(paths)?;
+    // A provider probe can outlive a settings edit. Never combine an obsolete
+    // original (or a removed resource) with another snapshot's alternatives.
+    let still_current = match provider {
+        ELEVENLABS => voice::vault_view(paths)?.is_some_and(|(key, _)| key.expose() == primary),
+        AZURE | OPENROUTER_ID => voice_providers::vault_primaries(paths)
+            .iter()
+            .any(|(id, target, key, _)| *id == provider && target == endpoint && key.expose() == primary),
+        _ => false,
+    };
+    if !still_current {
+        return Err(EngineError::invalid("The provider key changed. Start again."));
+    }
     let original = stored(PRIMARY, "", primary);
     let Some(pool) = selected(&vault, provider, endpoint) else {
         return Ok(vec![original.value]);
@@ -339,6 +354,29 @@ pub(crate) async fn keys_for_voice_file(file: &Path, primary: &str) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e3120_a_slow_probe_cannot_use_a_removed_or_replaced_original() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let marker = new_id();
+        let other = new_id();
+        let endpoint = "https://resource.example.com";
+        let initial = serde_json::json!({
+            "azure": {"endpoint": endpoint, "key": marker, "region": "test", "set_ms": 1},
+            "openrouter": {"key": other, "set_ms": 1}
+        });
+        let file = paths.voice_providers_file();
+        voice::write_state_file(&paths, &file, &serde_json::to_vec(&initial)?)?;
+        assert_eq!(ordered_keys(&paths, AZURE, endpoint, &marker)?.len(), 1);
+        assert!(ordered_keys(&paths, AZURE, "https://other.example.com", &marker).is_err());
+        assert!(ordered_keys(&paths, OPENROUTER_ID, "", &marker).is_err());
+        assert_eq!(ordered_keys(&paths, OPENROUTER_ID, "", &other)?.len(), 1);
+        voice::write_state_file(&paths, &file, b"{}")?;
+        assert!(ordered_keys(&paths, AZURE, endpoint, &marker).is_err());
+        assert!(ordered_keys(&paths, OPENROUTER_ID, "", &other).is_err());
+        Ok(())
+    }
 
     #[test]
     fn e3120_legacy_speech_uses_only_the_original_region() -> Result<(), Box<dyn std::error::Error>> {
@@ -378,6 +416,11 @@ mod tests {
         let keys = legacy_speech_keys(&paths, "region2", &marker)?;
         assert_eq!(keys.len(), 1);
         assert!(keys[0].expose() == marker);
+        for malformed in ["", "has spaces"] {
+            vault.keys[0] = stored(&id, name, &format!("region1:{malformed}"));
+            write(&paths, &vault)?;
+            assert!(legacy_speech_keys(&paths, "region1", malformed).is_err());
+        }
         Ok(())
     }
 }

@@ -130,7 +130,7 @@ async fn blocking<T: Send + 'static>(what: &str, work: impl FnOnce() -> Result<T
         .map_err(|error| EngineError::internal(what, error))?
 }
 
-fn lock() -> MutexGuard<'static, ()> {
+pub(crate) fn lock() -> MutexGuard<'static, ()> {
     // A panic of another call holds no state to fear: each call reads the file again.
     ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

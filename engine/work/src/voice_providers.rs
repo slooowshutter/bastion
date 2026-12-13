@@ -408,12 +408,14 @@ impl Engine {
             }
             let value = self.vault_value_named(LEGACY_AZURE_KEY)?;
             let (region, key) = value.expose().trim().split_once(':')?;
-            (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric())).then(|| AzureProvider {
-                endpoint: String::new(),
-                key: key.to_string(),
-                region: region.to_string(),
-                deployments: Vec::new(),
-                set_ms: 0,
+            (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric()) && crate::voice::is_token(key)).then(|| {
+                AzureProvider {
+                    endpoint: String::new(),
+                    key: key.to_string(),
+                    region: region.to_string(),
+                    deployments: Vec::new(),
+                    set_ms: 0,
+                }
             })
         });
         Providers {
@@ -771,16 +773,23 @@ impl Engine {
 
     /// `remove_voice_provider` (1.2).
     pub(crate) async fn remove_voice_provider(&self, provider_id: &str) -> Result<pb::VoiceProviders, EngineError> {
-        let mut file = self.read_providers_file();
-        match provider_id {
-            AZURE => {
-                file.azure = None;
-                file.legacy_off = true;
+        let engine = self.clone();
+        let provider_id = provider_id.to_owned();
+        crate::helpers::blocking(move || {
+            // This file holds both providers. Serialize its read-modify-write with saves.
+            let _guard = crate::vault::lock();
+            let mut file = engine.read_providers_file();
+            match provider_id.as_str() {
+                AZURE => {
+                    file.azure = None;
+                    file.legacy_off = true;
+                }
+                OPENROUTER_ID => file.openrouter = None,
+                other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
             }
-            OPENROUTER_ID => file.openrouter = None,
-            other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
-        }
-        self.write_providers_file(&file)?;
+            engine.write_providers_file(&file)
+        })
+        .await?;
         self.list_voice_providers().await
     }
 
