@@ -676,6 +676,7 @@ struct PhoneLiveRoot: View {
     /// The drawer of the Drawer design, and the sheets it opens.
     @State private var drawerOpen = false
     @State private var showing: PhoneRootSheet?
+    @State private var usageMachineID: String?
     @State private var pins = PhonePins()
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
     @AppStorage("phone.lastChat") private var lastChat = ""
@@ -891,6 +892,7 @@ struct PhoneLiveRoot: View {
                                     openSettings: { showing = .settings }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil)
+                            .environment(\.phoneUsageMachine, $usageMachineID)
                         }
                     }
                     // Card A1713: the stage chip of each row.
@@ -972,10 +974,11 @@ struct PhoneLiveRoot: View {
             case .archive(let target):
                 PhoneArchiveSheet(target: target, actions: .live(model))
             case .settings:
-                let account = PhoneRoot.drawerAccount(hosts: model.hosts)
                 PhoneSettingsSheet(
-                    accountName: account.name, accountDetail: account.detail, usage: nil, machines: values.machines, actions: actions,
-                    usageSource: { PhoneUsageSource.live(recordID: $0, model: model) }
+                    machines: values.machines, actions: actions,
+                    usageSource: { PhoneUsageSource.live(recordID: $0, model: model) },
+                    limitsSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
+                    shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
                 ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
                 }

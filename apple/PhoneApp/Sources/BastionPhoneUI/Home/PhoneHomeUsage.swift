@@ -39,14 +39,20 @@ struct PhoneHomeUsage: View {
     let machines: [PhoneMachineRow]
     let shown: Bool
     let source: @MainActor (String) -> PhoneUsageSource?
-    let settings: @MainActor () -> Void
+    /// Settings uses the same limits-only query and shows just the Claude accounts.
+    let settings: (@MainActor () -> Void)?
 
-    @State private var selectedID: String?
+    @Environment(\.phoneUsageMachine) private var sharedMachine
+    @State private var localID: String?
+    @State private var choice = PhoneAccountWindow.five
     @State private var refresh: UUID?
     @State private var loader = PhoneUsageLoader()
 
+    private var machineID: Binding<String?> { sharedMachine ?? $localID }
+    private var scope: String { settings == nil ? "settings.accounts" : "home.usage" }
+
     private var selection: (PhoneMachineRow?, PhoneUsageSource?) {
-        if let selectedID {
+        if let selectedID = machineID.wrappedValue {
             let machine = machines.first { $0.id == selectedID }
             return (machine, shown && machine?.link == .connected ? source(selectedID) : nil)
         }
@@ -66,7 +72,8 @@ struct PhoneHomeUsage: View {
         }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: H.gap) {
-                Text("Usage").phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text).accessibilityAddTraits(.isHeader)
+                Text(settings == nil ? "Claude accounts" : "Usage")
+                    .phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if request != nil {
                     Button { refresh = UUID() } label: {
@@ -77,19 +84,21 @@ struct PhoneHomeUsage: View {
                     }
                     .disabled(loader.report == nil)
                     .accessibilityLabel("Refresh limits")
-                    .accessibilityIdentifier("home.usage.refresh")
+                    .accessibilityIdentifier(scope + ".refresh")
                 }
-                Button("Settings", action: settings)
-                    .phoneFont(H.rowSize, .medium)
-                    .frame(minHeight: M.tap)
-                    .accessibilityIdentifier("home.usage.settings")
+                if let settings {
+                    Button("Settings", action: settings)
+                        .phoneFont(H.rowSize, .medium)
+                        .frame(minHeight: M.tap)
+                        .accessibilityIdentifier("home.usage.settings")
+                }
             }
             .foregroundStyle(C.accent)
 
             VStack(alignment: .leading, spacing: H.gap) {
                 if machines.count > 1 || (machine == nil && !machines.isEmpty) {
-                    PhoneUsageSheet.machineMenu(machine, in: machines) { selectedID = $0 }
-                        .accessibilityIdentifier("home.usage.machine")
+                    PhoneUsageSheet.machineMenu(machine, in: machines) { machineID.wrappedValue = $0 }
+                        .accessibilityIdentifier(scope + ".machine")
                 } else if let machine {
                     Text(verbatim: machine.machine.name).phoneFont(H.detailSize, .medium).foregroundStyle(C.soft)
                 }
@@ -116,60 +125,39 @@ struct PhoneHomeUsage: View {
         }
         .buttonStyle(PhonePlainStyle())
         .onChange(of: request?.recordID, initial: true) { _, ready in
-            if selectedID == nil, let ready { selectedID = ready }
+            if machineID.wrappedValue == nil, let ready { machineID.wrappedValue = ready }
         }
         .task(id: request) { await loader.load(request, source: host) }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home.usage")
+        .accessibilityIdentifier(scope)
     }
 
     @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource) -> some View {
+        let accounts = settings == nil
+            ? PhoneHomeUsageAccount.claudeRows(report, organizations: host.organizations)
+            : PhoneHomeUsageAccount.rows(report, organizations: host.organizations)
         if let error = report.limitsError {
             message("Couldn’t load limits. " + error)
         } else if report.limitsCut {
             message("Limit history is incomplete. More recent readings may be missing.")
-        } else if report.limits.isEmpty {
-            message("No account limits reported in the past week.")
+        } else if accounts.isEmpty {
+            message(settings == nil ? "No Claude accounts reported on this Mac." : "No account limits reported in the past week.")
         }
-        let accounts = PhoneHomeUsageAccount.rows(report, organizations: host.organizations)
-        // Expire only the displayed readings at the reported reset times, without another host request.
-        let local = Date()
-        let offset = host.now.timeIntervalSince(local)
-        let resets = report.limits.compactMap(\.reset).filter { $0 > host.now }.map { $0.addingTimeInterval(-offset) }.sorted()
-        TimelineView(.explicit([local] + resets)) { time in
-            VStack(alignment: .leading, spacing: H.gap) {
-                ForEach(accounts) { account in
-                    PhoneHairline()
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: H.gap) { accountTitle(account) }
-                        VStack(alignment: .leading) { accountTitle(account) }
-                    }
-                    .accessibilityElement(children: .combine)
-                    ForEach(account.windows) { limit in
-                        PhoneHomeUsageMeter(limit: limit, now: time.date.addingTimeInterval(offset))
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func accountTitle(_ account: PhoneHomeUsageAccount) -> some View {
-        Text(verbatim: account.title).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
-        if let organization = account.organization, !organization.isEmpty {
-            Text(verbatim: organization).phoneFont(H.detailSize).foregroundStyle(C.soft)
-        }
+        if !accounts.isEmpty { PhoneAccountWindows(accounts: accounts, host: host, scope: scope, choice: $choice) }
     }
 
     private func message(_ text: String) -> some View {
         Text(verbatim: text).phoneFont(H.rowSize).foregroundStyle(C.soft)
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("home.usage.note")
+            .accessibilityIdentifier(scope + ".note")
     }
 }
 
 struct PhoneHomeUsageMeter: View {
     let limit: PhoneUsageReport.Limit
     let now: Date
+    var prominent = false
+    var scope = "home.usage"
 
     var title: String {
         switch limit.id.name {
@@ -216,11 +204,12 @@ struct PhoneHomeUsageMeter: View {
             }
             Text(reset).phoneFont(H.detailSize).foregroundStyle(C.soft).fixedSize(horizontal: false, vertical: true)
         }
-        .phoneFont(H.detailSize)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("home.usage.window")
+        .phoneFont(prominent ? H.rowSize : H.detailSize, prominent ? .semibold : .regular)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: [title, reading, reset].joined(separator: ", ")))
+        .accessibilityIdentifier(scope + ".window")
     }
 
     private var label: some View { Text(verbatim: title).foregroundStyle(C.body) }
-    private var value: some View { Text(reading).monospacedDigit().foregroundStyle(C.soft) }
+    private var value: some View { Text(reading).monospacedDigit().foregroundStyle(prominent ? C.text : C.soft) }
 }

@@ -34,6 +34,7 @@ struct PhoneUsageSource: Sendable {
     var now: Date
     var workspaces: [BNWorkspace] = []
     var organizations: [BNOrganization] = []
+    var activeClaude: String?
     let limits: @Sendable (PhoneUsageRange) async throws -> BNLimitSamples
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
 
@@ -43,9 +44,11 @@ struct PhoneUsageSource: Sendable {
             !home || !host.catchingUp,
             let connection = model.connection(ofRecord: recordID)
         else { return nil }
+        let current = model.chatRecordID == recordID && !host.catchingUp && !model.chatCatchingUp ? model.chat?.chatID : nil
         return Self(
             connectionID: ObjectIdentifier(connection), now: model.hostNow(of: recordID), workspaces: host.work.workspaces,
             organizations: host.work.organizations,
+            activeClaude: current.flatMap { activeClaude(in: host.work, chatID: $0) },
             limits: { range in
                 // One bucket gives Home just the last reading per account and window.
                 try await connection.limitHistory(fromMs: range.limitsFromMs, toMs: range.toMs, bucketMs: home ? .max : 0)
