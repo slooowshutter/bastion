@@ -75,6 +75,7 @@ struct ChatScreen: View {
     @State private var height: CGFloat = 0
 
     var body: some View {
+        let dock = live.flatMap(PhoneApprovalDock.init)
         VStack(spacing: 0) {
             head
             if let row = live?.values.hostRow {
@@ -84,7 +85,7 @@ struct ChatScreen: View {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             if live.map({ PhoneChatStarter.shows($0.values) }) != true {
-                ChatList(blocks: blocks, live: live, openSteps: openSteps)
+                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                     .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
@@ -93,7 +94,14 @@ struct ChatScreen: View {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
-            if let values = live?.values, let bar = ship?.bar, let info = bar(values), let shipRoute {
+            if let dock {
+                dock
+                    .id(dock.key)
+                    .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, PhoneTheme.Composer.side)
+                    .padding(.bottom, PhoneTheme.Composer.bottom)
+            } else if let values = live?.values, let bar = ship?.bar, let info = bar(values), let shipRoute {
                 PhoneShipBar(info: info) { sheet in
                     guard let current = bar(values), current.target == info.target,
                         current.stage == info.stage, current.number == info.number else { return }
@@ -672,6 +680,7 @@ extension ChatScreen {
 private struct ChatList: View {
     var blocks: [PhoneChatEntry]
     var live: ChatLive?
+    var dockedID: String?
     var openSteps: Set<String> = []
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
@@ -744,15 +753,20 @@ private struct ChatList: View {
             OlderRow(values: live.values, actions: live.actions)
         }
         let activity = working
+        let waiting = live.map { PhoneApprovalDock.locked($0.values) } ?? false
         if blocks.isEmpty, let activity { PhoneWorkingLine(label: activity) }
         ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
             VStack(alignment: .leading, spacing: K.blockGap) {
-                BlockRow(
-                    id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
-                    answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
-                    attachmentNames: live?.values.attachmentNames[entry.id] ?? []
-                )
-                .equatable()
+                if entry.id == dockedID {
+                    PhoneApprovalDock.marker
+                } else {
+                    BlockRow(
+                        id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: waiting,
+                        answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
+                        attachmentNames: live?.values.attachmentNames[entry.id] ?? []
+                    )
+                    .equatable()
+                }
                 if index == blocks.indices.last, let activity { PhoneWorkingLine(label: activity) }
             }
             .padding(.top, gap(before: index))

@@ -170,6 +170,7 @@ struct PhoneDrawerActions {
 struct PhoneDrawer: View {
     var values: PhoneDrawerValues
     var actions: PhoneDrawerActions
+    var usage: PhoneDrawerUsage?
 
     @State private var query = ""
     @FocusState private var searching: Bool
@@ -550,31 +551,8 @@ struct PhoneDrawer: View {
 
     private var foot: some View {
         HStack(spacing: 4) {
-            Button(action: actions.openSettings) {
-                HStack(spacing: D.placeGap) {
-                    Text(String(values.accountName.first.map(String.init) ?? "B").uppercased())
-                        .phoneFont(D.avatarSize, .semibold)
-                        .foregroundStyle(.white)
-                        .frame(width: D.avatar, height: D.avatar)
-                        .background(Circle().fill(C.accent))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(values.accountName.isEmpty ? "Bastion" : values.accountName)
-                            .phoneFont(D.accountSize, .medium)
-                            .foregroundStyle(C.text)
-                            .lineLimit(1)
-                        if !values.accountDetail.isEmpty {
-                            Text(values.accountDetail).phoneFont(D.planSize).foregroundStyle(C.soft).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if let usage = values.usage { PhoneUsageRing(used: usage) }
-                }
-                .padding(.horizontal, D.rowInset)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PhonePlainStyle())
-            .accessibilityIdentifier("drawer.settings")
+            PhoneDrawerAccount(values: values, usage: usage, open: actions.openSettings)
+                .id(usage?.id)
             Button(action: actions.openMachines) {
                 Image(systemName: "desktopcomputer")
                     .phoneFont(D.machinesIcon)
@@ -604,24 +582,82 @@ struct PhoneDrawer: View {
     }
 }
 
+/// The request lives only as long as this visible drawer account. A new
+/// identity gets a new loader, even if an old connection is slow to cancel.
+private struct PhoneDrawerAccount: View {
+    let values: PhoneDrawerValues
+    let usage: PhoneDrawerUsage?
+    let open: @MainActor () -> Void
+    @State private var loader = PhoneUsageLoader()
+
+    var body: some View {
+        let now = Date()
+        let reading = usage?.reading(loader.report, now: now)
+        // A reset removes the ring locally, without another host request.
+        TimelineView(.explicit(reading.map { [now, $0.reset] } ?? [now])) { time in
+            if let reading, time.date < reading.reset { button(reading.used) }
+            else { button(usage == nil ? values.usage : nil) }
+        }
+        .task {
+            guard let usage else { return }
+            await loader.load(usage.request, source: usage.source)
+        }
+    }
+
+    private func button(_ used: Double?) -> some View {
+        let label = ["Settings", values.accountName, values.accountDetail, used.map(PhoneUsageRing.spoken) ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+        return Button(action: open) {
+            HStack(spacing: D.placeGap) {
+                Text(String(values.accountName.first.map(String.init) ?? "B").uppercased())
+                    .phoneFont(D.avatarSize, .semibold)
+                    .foregroundStyle(.white)
+                    .frame(width: D.avatar, height: D.avatar)
+                    .background(Circle().fill(C.accent))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: values.accountName.isEmpty ? "Bastion" : values.accountName)
+                        .phoneFont(D.accountSize, .medium)
+                        .foregroundStyle(C.text)
+                        .lineLimit(1)
+                    if !values.accountDetail.isEmpty {
+                        Text(verbatim: values.accountDetail).phoneFont(D.planSize).foregroundStyle(C.soft).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if let used { PhoneUsageRing(used: used) }
+            }
+            .padding(.horizontal, D.rowInset)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier("drawer.settings")
+    }
+}
+
 /// The share of the 5-hour window used, as a ring with its number.
 struct PhoneUsageRing: View {
     var used: Double
+
+    nonisolated static func spoken(_ used: Double) -> String {
+        "\((used * 100).formatted()) percent of the 5-hour window used"
+    }
 
     var body: some View {
         ZStack {
             Circle().stroke(C.line, lineWidth: D.ringLine)
             Circle()
                 .trim(from: 0, to: max(0, min(1, used)))
-                .stroke(C.accent, style: StrokeStyle(lineWidth: D.ringLine, lineCap: .round))
+                .stroke(PhoneHomeUsageMeter.tint(used * 100), style: StrokeStyle(lineWidth: D.ringLine, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text("\(Int((used * 100).rounded()))%")
+            Text("\((used * 100).rounded().formatted())%")
                 .phoneFont(D.ringSize, .semibold)
                 .monospacedDigit()
                 .foregroundStyle(C.soft)
         }
         .frame(width: D.ring, height: D.ring)
-        .accessibilityLabel("\(Int((used * 100).rounded())) percent of the 5-hour window used")
+        .accessibilityLabel(Self.spoken(used))
     }
 }
 

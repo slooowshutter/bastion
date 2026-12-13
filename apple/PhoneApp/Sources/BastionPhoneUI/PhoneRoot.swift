@@ -951,7 +951,11 @@ struct PhoneLiveRoot: View {
             // Any screen of any place asks for Chief, a thread or a plan through this.
             .environment(\.phoneChief, chiefActions)
         } drawer: {
-            PhoneDrawer(values: drawerValues(rows: rows, needs: needs.count, chiefWorking: working), actions: drawerActions)
+            PhoneDrawer(
+                values: drawerValues(rows: rows, needs: needs.count, chiefWorking: working), actions: drawerActions,
+                usage: PhoneDrawerUsage(
+                    shown: drawerOpen && scenePhase == .active && showing == nil, hosts: model.hosts,
+                    source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) }))
         }
         .sheet(item: $showing) { shown in
             switch shown {
@@ -1148,6 +1152,10 @@ struct PhoneLiveRoot: View {
             openWorkspace: { [model, $needsPath] recordID, workspaceID in
                 guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }
                 $needsPath.wrappedValue = [.chat(recordID: recordID, workspaceID: workspaceID)]
+            },
+            showShip: { [model, $showing] row in
+                guard row.current(on: model.hosts), $showing.wrappedValue == nil else { return }
+                $showing.wrappedValue = .ship(row.id)
             })
     }
 
