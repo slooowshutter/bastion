@@ -56,7 +56,7 @@ func a3171_inactiveActiveAndLastTabUseTheOrdinaryCloseWithoutStealingFocus() thr
     }
     #expect(scene.dock.model.panels.isEmpty)
     let settings = SettingsModel(style: scene.style)
-    #expect(settings.shortcuts.filter { $0.keys == ["Middle click"] }.map(\.title) == ["Close a dock tab"])
+    #expect(settings.shortcuts.filter { $0.keys == ["Middle click"] }.map(\.title) == ["Close a panel tab"])
 }
 
 @MainActor @Test

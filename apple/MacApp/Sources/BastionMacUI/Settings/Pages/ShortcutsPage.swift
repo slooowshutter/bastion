@@ -28,7 +28,7 @@ extension SettingsModel {
             Shortcut(title: "Show or hide the Sidebar group", keys: ["⌘", "B"]),
             Shortcut(title: "Show or hide the tools group", keys: ["⌥", "⌘", "B"]),
             Shortcut(title: "Open a definition", keys: ["⌘", "Click"]),
-            Shortcut(title: "Close a dock tab", keys: ["Middle click"]),
+            Shortcut(title: "Close a panel tab", keys: ["Middle click"]),
         ]
     }
 
