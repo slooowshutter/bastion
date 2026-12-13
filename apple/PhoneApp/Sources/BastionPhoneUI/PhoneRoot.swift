@@ -773,6 +773,10 @@ struct PhoneLiveRoot: View {
             // The composer of a dictation went out of sight: done, the words go to its chat.
             dictation.finish()
         }
+        .onChange(of: ideas.x.hostVersion) { _, _ in
+            // Detail IDs are local to the Mac selected when the row was opened.
+            ideaPath = []
+        }
         .onChange(of: PhoneRoot.pruned(path, hosts: model.hosts)) { _, kept in
             if kept != path { path = kept }
         }
@@ -1026,7 +1030,7 @@ struct PhoneLiveRoot: View {
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },
-            groupHosts: PhoneDrawerGroups.live(model))
+            groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion)
     }
 
     private var drawerActions: PhoneDrawerActions {
@@ -1079,7 +1083,19 @@ struct PhoneLiveRoot: View {
                 drawerOpen = false
                 showing = .archive(nil)
             },
-            moveGroup: { [model] move in try await move.perform(on: model) })
+            moveGroup: { [model] move in try await move.perform(on: model) },
+            searchIdeas: { [ideas] term in PhoneDrawerSearch.find(term, in: ideas) },
+            openResult: { result in
+                guard let route = result.route(in: ideas) else { return }
+                if case .post = route {
+                    ideasFilter = ideasFilter.next(.x)
+                } else {
+                    ideasFilter = ideasFilter.next(.all)
+                }
+                ideaPath = [route]
+                tab = .ideas
+                drawerOpen = false
+            })
     }
 
     /// Talk of the drawer and of the Dashboard: the Ideas place, where the talk shows and stops, and a new talk

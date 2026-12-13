@@ -140,6 +140,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var machines: [PhoneMachineRow] = []
     var archivedCount: Int?
     var groupHosts: [PhoneDrawerGroups] = []
+    var ideasHostVersion = 0
 }
 
 struct PhoneDrawerActions {
@@ -160,6 +161,8 @@ struct PhoneDrawerActions {
     var archive: @MainActor (PhoneArchiveTarget) -> Void = { _ in }
     var openArchived: @MainActor () -> Void = {}
     var moveGroup: (@MainActor (PhoneDrawerGroupMove) async throws -> Void)?
+    var searchIdeas: @MainActor (String) -> PhoneDrawerSearch = { _ in PhoneDrawerSearch() }
+    var openResult: @MainActor (PhoneDrawerResult) -> Void = { _ in }
 }
 
 // MARK: The drawer
@@ -169,6 +172,7 @@ struct PhoneDrawer: View {
     var actions: PhoneDrawerActions
 
     @State private var query = ""
+    @FocusState private var searching: Bool
     /// The rows whose chats show, by `PhoneDrawerRow.id`. The row of the chat on screen opens by itself.
     @State private var open: Set<String> = []
     @State private var closed: Set<String> = []
@@ -176,13 +180,14 @@ struct PhoneDrawer: View {
     @State private var mover = PhoneDrawerGroupMover()
 
     var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(spacing: 0) {
             search
                 .padding(.horizontal, D.side)
                 .padding(.bottom, D.rowInset)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    places
+                    if term.isEmpty { places }
                     if values.hasGroups {
                         Picker("Group workspaces by", selection: $myGroups) {
                             Text("Status").tag(false)
@@ -193,7 +198,7 @@ struct PhoneDrawer: View {
                         .padding(.top, D.sectionTop)
                         .accessibilityIdentifier("drawer.grouping")
                     }
-                    let shown = values.rows.filter(matches)
+                    let shown = values.rows.filter { matches($0, term: term) }
                     let pinned = shown.filter { values.pinned.contains($0.id) }
                     if !pinned.isEmpty {
                         section("Pinned")
@@ -213,12 +218,34 @@ struct PhoneDrawer: View {
                             }
                         }
                     }
-                    if shown.isEmpty && !query.isEmpty {
-                        Text("Nothing matches “\(query)”.")
-                            .phoneFont(D.detailSize)
-                            .foregroundStyle(C.soft)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, D.sectionTop * 2)
+                    if !term.isEmpty {
+                        let found = actions.searchIdeas(term)
+                        if let note = found.note {
+                            Text(verbatim: note)
+                                .phoneFont(D.detailSize)
+                                .foregroundStyle(C.soft)
+                                .padding(.horizontal, D.sectionSide)
+                                .padding(.vertical, D.rowInset)
+                                .accessibilityIdentifier("drawer.searchNote")
+                        }
+                        if !found.rows.isEmpty {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(found.rows) { result in
+                                    PhoneDrawerSearchRow(result: result) {
+                                        guard query.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
+                                        searching = false
+                                        actions.openResult(result)
+                                    }
+                                }
+                            }
+                        } else if shown.isEmpty {
+                            Text(verbatim: "Nothing matches “\(query)”.")
+                                .phoneFont(D.detailSize)
+                                .foregroundStyle(C.soft)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, D.sectionTop * 2)
+                        }
+                        places
                     }
                     if let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
@@ -235,6 +262,7 @@ struct PhoneDrawer: View {
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("drawer")
+        .onChange(of: values.ideasHostVersion) { _, _ in query = "" }
         .onChange(of: values.groupHosts) { _, hosts in mover.follow(hosts) }
         .alert("Couldn’t move workspace", isPresented: Binding(
             get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } }
@@ -245,11 +273,10 @@ struct PhoneDrawer: View {
         }
     }
 
-    private func matches(_ row: PhoneDrawerRow) -> Bool {
-        let words = query.trimmingCharacters(in: .whitespaces)
-        guard !words.isEmpty else { return true }
+    private func matches(_ row: PhoneDrawerRow, term: String) -> Bool {
+        guard !term.isEmpty else { return true }
         let haystack = [row.workspace.name, row.workspace.branch, row.workspace.detail] + row.chats.map(\.title)
-        return haystack.contains { $0.localizedCaseInsensitiveContains(words) }
+        return haystack.contains { $0.localizedCaseInsensitiveContains(term) }
     }
 
     private var search: some View {
@@ -258,10 +285,12 @@ struct PhoneDrawer: View {
                 .phoneFont(D.searchIcon, .medium)
                 .foregroundStyle(C.soft)
                 .accessibilityHidden(true)
-            TextField("", text: $query, prompt: Text("Search workspaces and chats").foregroundStyle(C.placeholder))
+            TextField("", text: $query, prompt: Text("Search").foregroundStyle(C.placeholder))
+                .focused($searching)
                 .phoneFont(D.searchSize)
                 .foregroundStyle(C.text)
                 .autocorrectionDisabled()
+                .accessibilityLabel("Search workspaces, chats, ideas and bookmarks")
                 .accessibilityIdentifier("drawer.search")
             if !query.isEmpty {
                 Button { query = "" } label: {
@@ -269,6 +298,7 @@ struct PhoneDrawer: View {
                 }
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityLabel("Clear")
+                .accessibilityIdentifier("drawer.clear")
             }
         }
         .padding(.horizontal, D.searchRadius)
