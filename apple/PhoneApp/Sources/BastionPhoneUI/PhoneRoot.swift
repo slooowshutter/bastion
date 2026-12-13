@@ -676,7 +676,7 @@ struct PhoneLiveRoot: View {
     /// The answers of the test items sent from this phone.
     @State private var answers = NeedsYouAnswers()
     /// The drawer of the Drawer design, and the sheets it opens.
-    private enum DrawerMode { case menu, commands }
+    private enum DrawerMode: Equatable { case menu, commands, rail, project(PhoneRailProject.ID) }
     @State private var drawer: DrawerMode?
     private var drawerOpen: Bool {
         get { drawer != nil }
@@ -903,16 +903,20 @@ struct PhoneLiveRoot: View {
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
         let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
-        let menu = Binding(get: { drawer == .menu }, set: { if drawer != .commands { drawerOpen = $0 } })
+        let rail = rail(for: contents)
+        let project = selectedProject(in: rail)
+        let railOpen = drawer == .rail || project != nil
+        let menu = Binding(get: { drawer == .menu || project != nil }, set: { if drawer != .commands { drawerOpen = $0 } })
         let overlay = drawer == .commands
             ? PhoneCommandOverlay(values: contents, actions: drawerActions(for: contents)) { drawer = nil }
             : nil
-        return PhoneDrawerShell(open: menu, dragOpens: atRoot, commands: overlay) {
+        return PhoneDrawerShell(open: menu, dragOpens: atRoot, commands: overlay, rail: rail) {
             ZStack {
                 NavigationStack(path: Binding(get: { Array(path.dropFirst()) }, set: { path = Array(path.prefix(1)) + $0 })) {
                     Group {
                         if let first = path.first {
                             destination(first, in: $path).id(first)
+                                .environment(\.phoneRailCovered, railOpen)
                         } else {
                             PhoneHomeScreen(
                                 values: PhoneHomeValues.of(
@@ -951,7 +955,10 @@ struct PhoneLiveRoot: View {
                             .phoneHidesNavigationBar()
                     }
                 }
-                .phoneTab(shown: tab == .workspaces)
+                // As in phoneTab, but the rail also covers the active workspace without hiding it visually.
+                .opacity(tab == .workspaces ? 1 : 0)
+                .allowsHitTesting(tab == .workspaces && !railOpen)
+                .accessibilityHidden(tab != .workspaces || railOpen)
                 // Card A3000 (CONTRACTS-30.md 11.1): Chief's place, the row of the drawer between the Dashboard and
                 // Needs you. Cards A3011 and A3012 build what it shows.
                 NavigationStack(path: $chiefPath) {
@@ -1007,10 +1014,17 @@ struct PhoneLiveRoot: View {
             })
         } drawer: {
             PhoneDrawer(
-                values: contents, actions: drawerActions(for: contents),
+                values: project?.scoped(contents) ?? contents, actions: drawerActions(for: contents, project: project),
                 usage: PhoneDrawerUsage(
                     shown: drawer == .menu && scenePhase == .active && showing == nil, hosts: model.hosts,
-                    source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) }))
+                    source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) }),
+                rail: rail, project: project)
+        }
+        .onChange(of: rail?.place) {
+            if drawer == .rail || project != nil { drawer = nil }
+        }
+        .onChange(of: project?.id) {
+            if case .project = drawer, project == nil { drawer = nil }
         }
         .onChange(of: scenePhase) {
             if scenePhase != .active && drawer == .commands { drawer = nil }
@@ -1173,7 +1187,44 @@ struct PhoneLiveRoot: View {
             groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion)
     }
 
-    private func drawerActions(for contents: PhoneDrawerValues) -> PhoneDrawerActions {
+    private func selectedProject(in rail: PhoneRail?) -> PhoneRailProject? {
+        guard case .project(let id) = drawer else { return nil }
+        return rail?.projects.first { $0.id == id }
+    }
+
+    private func rail(for contents: PhoneDrawerValues) -> PhoneRail? {
+        guard atRoot, showing == nil, scenePhase == .active, drawer != .commands else { return nil }
+        let projects = PhoneRailProject.list(contents, hosts: model.hosts)
+        guard let current = projects.first(where: \.selected) else { return nil }
+        return PhoneRail(shown: drawer == .rail, place: contents.place, projects: projects, needs: contents.needsYou, pick: { destination in
+            guard atRoot, showing == nil, scenePhase == .active, drawer != .commands,
+                  contents.place == drawerPlace, current.current(model) else { return }
+            switch destination {
+            case .reveal: drawer = .rail
+            case .all:
+                if case .project = drawer { drawer = .menu }
+            case .home, .needs, .ideas, .settings, .project:
+                guard drawer == .rail else { return }
+                let actions = drawerActions(for: contents)
+                switch destination {
+                case .home: actions.openDashboard()
+                case .needs:
+                    needsPath = []
+                    actions.openNeedsYou()
+                case .ideas:
+                    ideaPath = []
+                    actions.openIdeas()
+                case .settings: actions.openSettings()
+                case .project(let project):
+                    guard project.current(model) else { return }
+                    drawer = .project(project.id)
+                case .all, .reveal: break
+                }
+            }
+        }, close: { if drawer == .rail { drawer = nil } })
+    }
+
+    private func drawerActions(for contents: PhoneDrawerValues, project: PhoneRailProject? = nil) -> PhoneDrawerActions {
         PhoneDrawerActions(
             openDashboard: {
                 tab = .workspaces
@@ -1205,7 +1256,13 @@ struct PhoneLiveRoot: View {
                 drawerOpen = false
                 showing = .newWorkspace
             },
-            openWorkspace: { row, chatID in openRow(row, chatID: chatID) },
+            openWorkspace: { row, chatID in
+                if let project {
+                    guard drawer == .project(project.id), project.current(model),
+                          row.projectID == project.id.project, row.currentHost(project.source, in: model) != nil else { return }
+                }
+                openRow(row, chatID: chatID)
+            },
             workspaceAction: { action, row, source in
                 guard let host = row.currentHost(source, in: model) else { return }
                 switch action {
@@ -1260,6 +1317,7 @@ struct PhoneLiveRoot: View {
             },
             canOpenPlaces: {
                 drawerOpen && showing == nil && scenePhase == .active
+                    && (project.map { drawer == .project($0.id) && $0.current(model) } ?? true)
                     && (drawer != .commands || (atRoot && contents.place == drawerPlace))
                     && PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen) == .workspaces
                     && contents.samePlaces(hosts: model.hosts, ideasVersion: ideas.x.hostVersion)

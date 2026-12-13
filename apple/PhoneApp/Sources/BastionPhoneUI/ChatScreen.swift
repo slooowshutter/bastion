@@ -78,6 +78,7 @@ struct ChatScreen: View {
     @State private var pull = ChatPullProgress()
     @State private var pullBlocked = false
     @Environment(\.phoneDrawerMenu) private var drawerMenu
+    @Environment(\.phoneRailCovered) private var railCovered
     @Environment(\.phoneCommandOpen) private var openCommands
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var enabled
@@ -96,7 +97,12 @@ struct ChatScreen: View {
         let info = dock == nil && !thread ? live.flatMap { ship?.bar?($0.values) } : nil
         let track = shipRoute != nil && PhoneCompactProgress.fits(height: height) ? info?.progress : nil
         VStack(spacing: 0) {
-            head(hasTrack: track != nil)
+            if railCovered {
+                head(hasTrack: track != nil)
+                    .accessibilityRepresentation { EmptyView() }
+            } else {
+                head(hasTrack: track != nil)
+            }
             if let track, let info {
                 PhoneTrackButton(progress: track) { openShip(.ship(info.target.id), from: info) }
             }
@@ -135,6 +141,16 @@ struct ChatScreen: View {
                 strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing, changes: changes,
                 creating: making, openChats: { showingChats = true })
                 .id(PhoneGitKey(recordID: live?.values.recordID ?? "", workspaceID: workspace.id))
+                .background {
+                    if !thread, live != nil {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: PhoneRailComposerFrames.self,
+                                value: [proxy.frame(in: .named(PhoneDrawerSwipeFrames.space))])
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.chatPullTarget, pullTarget)
@@ -160,7 +176,9 @@ struct ChatScreen: View {
                 values: LevelSheetValues(workspace: workspace.name, level: level ?? .youSteer),
                 pick: { [actions = live?.actions] level in try await actions?.setLevel(level) })
         }
-        .accessibilityElement(children: .contain)
+        // Keep the live draft and transcript mounted while the rail owns accessibility.
+        .accessibilityElement(children: railCovered ? .ignore : .contain)
+        .accessibilityHidden(railCovered)
         .accessibilityIdentifier(thread ? ChiefPhoneID.thread : "screen.chat")
         .onAppear { if focusOnOpen && madeChats == 0 { madeChats = 1 } }
         .sheet(isPresented: $showingChats, onDismiss: {

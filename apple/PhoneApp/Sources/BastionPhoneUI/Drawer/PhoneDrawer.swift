@@ -184,6 +184,8 @@ struct PhoneDrawer: View {
     var actions: PhoneDrawerActions
     var usage: PhoneDrawerUsage?
     var cancelCommand: (@MainActor () -> Void)?
+    var rail: PhoneRail?
+    var project: PhoneRailProject?
 
     @State private var query = ""
     @State private var selection: PhoneDrawerSelection?
@@ -199,15 +201,58 @@ struct PhoneDrawer: View {
     @State private var mover = PhoneDrawerGroupMover()
     @State private var swiped: PhoneDrawerSwipeTarget?
     @Environment(\.phoneDrawerVisible) private var visible
+    @Environment(\.phoneRailCovered) private var railCovered
     @Environment(\.dynamicTypeSize) private var textSize
 
+    private var matches: PhoneDrawerSearchResults {
+        guard project != nil else {
+            return PhoneDrawerSearchResults(query: query, values: values, actions: actions, grouping: grouping)
+        }
+        var matches = PhoneDrawerSearchResults(query: query, values: values, actions: PhoneDrawerActions(), grouping: .stages)
+        matches.places = []
+        return matches
+    }
+
     var body: some View {
-        let results = PhoneDrawerSearchResults(query: query, values: values, actions: actions, grouping: grouping)
+        let results = matches
         let current = results.first(mergedExpanded: searchMergedExpanded)
         let mark = visible && selection?.matches(current) == true && actions.canOpenPlaces() ? current?.mark : nil
-        VStack(spacing: 0) {
+        let controls = VStack(spacing: 0) {
+            if let project, let rail {
+                Button { rail.pick(.all) } label: {
+                    Label("All workspaces", systemImage: "chevron.left")
+                        .phoneFont(D.nameSize, .medium)
+                        .foregroundStyle(C.accent)
+                        .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .keyboardShortcut(.cancelAction)
+                .padding(.horizontal, D.side)
+                .accessibilityIdentifier("rail.all")
+                Text(verbatim: "\(project.id.name) · \(project.source.machine)")
+                    .phoneFont(D.nameSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, D.side)
+                    .padding(.bottom, D.rowInset)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("rail.title")
+            }
             HStack(spacing: D.rowInset) {
                 search(current: current, term: results.term)
+                if let rail, project == nil, results.term.isEmpty {
+                    Button { rail.pick(.reveal) } label: {
+                        Image(systemName: "sidebar.left")
+                            .phoneFont(D.placeIcon, .medium)
+                            .foregroundStyle(C.soft)
+                            .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityLabel("Show project rail")
+                    .accessibilityIdentifier("drawer.rail")
+                }
                 if let cancelCommand {
                     Button("Cancel", action: cancelCommand)
                         .buttonStyle(PhonePlainStyle())
@@ -227,14 +272,14 @@ struct PhoneDrawer: View {
                     if cancelCommand != nil && results.term.isEmpty {
                         commandSuggestions
                     } else {
-                        if results.term.isEmpty { places }
-                        if !values.groupHosts.isEmpty {
+                        if results.term.isEmpty && project == nil { places }
+                        if project == nil, !values.groupHosts.isEmpty {
                             PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
                         }
                         searchResults(results, mark: mark)
                             .environment(\.phoneDrawerTerms, results.terms)
                     }
-                    if cancelCommand == nil, let count = values.archivedCount {
+                    if cancelCommand == nil, project == nil, let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
                             .padding(.horizontal, D.rowInset)
                             .padding(.top, D.sectionTop)
@@ -246,7 +291,11 @@ struct PhoneDrawer: View {
             // been scrolled down to its overflow button.
             .id(results.term)
             .scrollIndicators(.hidden)
-            if cancelCommand == nil { foot }
+            if cancelCommand == nil && project == nil { foot }
+        }
+        // Keep grouping and search state alive while the rail covers the drawer.
+        VStack(spacing: 0) {
+            if !railCovered { controls }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.drawer.ignoresSafeArea())
@@ -270,6 +319,10 @@ struct PhoneDrawer: View {
             keepIdeaSearch = false
             swiped = nil
             searchMergedExpanded = true
+        }
+        .onChange(of: project?.id) {
+            clearSearch()
+            swiped = nil
         }
         .onChange(of: grouping) {
             selection = current
@@ -444,7 +497,7 @@ struct PhoneDrawer: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, D.sectionTop * 2)
         }
-        if let source = actions.searchIdea, PhoneDrawerSearchIdea.offered(term) {
+        if project == nil, let source = actions.searchIdea, PhoneDrawerSearchIdea.offered(term) {
             PhoneDrawerSearchIdeaRow(source: source, term: term, query: $query, searching: $searching) {
                 visible && actions.canOpenPlaces()
             }
@@ -460,28 +513,39 @@ struct PhoneDrawer: View {
     }
 
     private func search(current: PhoneDrawerSelection?, term: String) -> some View {
-        HStack(spacing: D.rowInset) {
+        let prompt = project.map { "Search \($0.id.name)" } ?? "Search or run a command"
+        return HStack(spacing: D.rowInset) {
             Image(systemName: "magnifyingglass")
                 .phoneFont(D.searchIcon, .medium)
                 .foregroundStyle(C.soft)
                 .accessibilityHidden(true)
-            TextField("", text: $query, prompt: Text("Search or run a command").foregroundStyle(C.placeholder))
-                .focused($searching)
-                .phoneFont(D.searchSize)
-                .foregroundStyle(C.text)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .onKeyPress(.escape) {
-                    guard visible, let cancelCommand else { return .ignored }
-                    cancelCommand()
-                    return .handled
-                }
-                .onSubmit {
-                    guard visible else { return }
-                    selection?.submit(current: current, query: query, term: term, actions: actions, dismiss: clearSearch)
-                }
-                .accessibilityLabel("Search workspaces, chats, ideas, bookmarks and places or run a command")
-                .accessibilityIdentifier(cancelCommand == nil ? "drawer.search" : "commands.search")
+            if visible {
+                TextField("", text: $query, prompt: Text(verbatim: prompt).foregroundStyle(C.placeholder))
+                    .focused($searching)
+                    .phoneFont(D.searchSize)
+                    .foregroundStyle(C.text)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onKeyPress(.escape) {
+                        guard visible, let cancelCommand else { return .ignored }
+                        cancelCommand()
+                        return .handled
+                    }
+                    .onSubmit {
+                        guard visible else { return }
+                        selection?.submit(current: current, query: query, term: term, actions: actions, dismiss: clearSearch)
+                    }
+                    .accessibilityLabel(project == nil ? "Search workspaces, chats, ideas, bookmarks and places or run a command" : "Search this project's workspaces and chats")
+                    .accessibilityIdentifier(cancelCommand == nil ? "drawer.search" : "commands.search")
+            } else {
+                // A native text field stays in the accessibility tree even behind the closed drawer.
+                Text(verbatim: query.isEmpty ? prompt : query)
+                    .phoneFont(D.searchSize)
+                    .foregroundStyle(query.isEmpty ? C.placeholder : C.text)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(C.faint)
@@ -608,7 +672,7 @@ struct PhoneDrawer: View {
         let expanded = isOpen(row)
         let pinned = values.pinned.contains(row.id)
         let source = values.groupHosts.first { $0.recordID == row.recordID }
-        let next = grouping == .stages && source?.connectionID != nil ? row.stageAction : nil
+        let next = (grouping == .stages || project != nil) && source?.connectionID != nil ? row.stageAction : nil
         let detail = next.flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? row.workspace.detail
         let below = next != nil && (textSize >= .xLarge || row.chats.count > 1)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
@@ -1068,45 +1132,71 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     /// A drag opens the drawer only from the first screen of a place: on a pushed screen it goes back.
     var dragOpens = true
     var commands: PhoneCommandOverlay?
+    var rail: PhoneRail?
     @ViewBuilder var screen: Screen
     @ViewBuilder var drawer: Drawer
 
     @Environment(\.colorScheme) private var scheme
+    private typealias R = PhoneTheme.Rail
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragging: CGFloat?
+    @State private var screenWidth: CGFloat = R.full
+    @State private var composerFrames: [CGRect] = []
     @State private var swipeFrames: [CGRect] = []
     /// A screen the place's stack does not count is pushed (`phoneDrawerHold`).
     @State private var held = false
 
     private func drags(from start: CGPoint) -> Bool {
-        commands == nil && (open ? !swipeFrames.contains(where: { $0.contains(start) }) : dragOpens && !held)
+        guard commands == nil else { return false }
+        if open { return !swipeFrames.contains(where: { $0.contains(start) }) }
+        if rail != nil, !peek, composerFrames.contains(where: { $0.contains(start) }) { return false }
+        return dragOpens && !held
     }
 
+    private var peek: Bool { rail?.shown == true }
+    private var width: CGFloat { rail == nil ? D.width : max(R.width, min(R.full, screenWidth - PhoneTheme.Metric.tap)) }
+    private var rest: CGFloat { open ? width : peek ? R.width : 0 }
+
     private var shift: CGFloat {
-        let base = open ? D.width : 0
-        return max(0, min(D.width, base + (dragging ?? 0)))
+        max(0, min(width, rest + (dragging ?? 0)))
     }
 
     var body: some View {
-        let progress = shift / D.width
+        let progress = shift / width
+        let reveal = min(1, shift / R.width)
+        let panel = rail == nil ? 1 : min(1, max(0, (shift - R.width) / R.fade))
+        let dim = (scheme == .dark ? D.dimDark : D.dimLight) * progress
+        let amount = R.dim * reveal * (1 - panel) + dim * panel
         ZStack(alignment: .leading) {
             drawer
-                .frame(width: D.width)
+                .frame(width: width)
                 .environment(\.phoneDrawerVisible, open)
+                .environment(\.phoneRailCovered, peek && panel == 0)
                 .offset(x: -D.lag * (1 - progress))
+                .opacity(panel)
+                .allowsHitTesting(open)
                 .accessibilityHidden(!open)
+            if let rail {
+                rail
+                    .offset(x: -R.lag * (1 - reveal))
+                    .opacity(1 - panel)
+                    .allowsHitTesting(peek)
+                    .accessibilityHidden(!peek)
+            }
             screen
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
                 .environment(\.phoneDrawerMenu, { open = true })
                 .environment(\.phoneDrawerHold, { held = $0 })
-                .allowsHitTesting(!open && commands == nil)
+                .allowsHitTesting(!open && !peek && commands == nil)
                 .overlay {
                     Color.black
-                        .opacity((scheme == .dark ? D.dimDark : D.dimLight) * progress)
+                        .opacity(amount)
                         .ignoresSafeArea()
-                        .allowsHitTesting(open)
+                        .allowsHitTesting(open || peek)
                         .onTapGesture { open = false }
                         .accessibilityHidden(true)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: D.screenRadius * progress, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: R.radius * reveal * (1 - panel) + D.screenRadius * progress * panel, style: .continuous))
                 .shadow(color: .black.opacity(0.18 * progress), radius: 20, x: -6)
                 .offset(x: shift)
                 .ignoresSafeArea()
@@ -1115,9 +1205,10 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(C.drawer.ignoresSafeArea())
-        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: open)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: rest)
         .coordinateSpace(name: PhoneDrawerSwipeFrames.space)
         .onPreferenceChange(PhoneDrawerSwipeFrames.self) { swipeFrames = $0 }
+        .onPreferenceChange(PhoneRailComposerFrames.self) { composerFrames = $0 }
         .simultaneousGesture(drag)
     }
 
@@ -1131,6 +1222,15 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
             }
             .onEnded { value in
                 guard drags(from: value.startLocation), abs(value.translation.width) > abs(value.translation.height) else { return }
+                if let rail {
+                    switch PhoneRailPosition.landing(from: rest, delta: value.translation, velocity: value.velocity.width, full: width) {
+                    case .closed: open = false
+                    case .rail: rail.pick(.reveal)
+                    case .drawer: if !open { open = true }
+                    case nil: break
+                    }
+                    return
+                }
                 let landing = (open ? D.width : 0) + value.translation.width + (value.predictedEndTranslation.width - value.translation.width) * D.flick
                 open = landing > D.width / 2
             }
