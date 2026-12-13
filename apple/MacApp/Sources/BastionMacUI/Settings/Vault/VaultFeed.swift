@@ -292,7 +292,7 @@ final class VaultFeed: ObservableObject {
     private var focusing: Set<String> = []
     private var busy: [String: String] = [:]
     private var rowErrors: [String: String] = [:]
-    private var confirming: (row: String, pool: BNVaultPool?)?
+    private var confirming: (row: String, key: BNVaultKey, pool: BNVaultPool?)?
     private var adding = false
     private var addBusy: String?
     private var addError: String?
@@ -424,6 +424,7 @@ final class VaultFeed: ObservableObject {
             refreshAfterPool = true
             return
         }
+        confirming = nil
         reading = asked + 1
         sendForVault(.listVault(BNListVault()), to: hostID) { [weak self] failure in
             self?.listError = failure
@@ -575,11 +576,19 @@ final class VaultFeed: ObservableObject {
         publish()
     }
 
+    /// Only a complete, current list can tell us that a host uses single keys.
+    func canRemove(_ row: String, hostID: String) -> Bool {
+        guard hostID == self.hostID, facts.poolEnabled, facts.row(row)?.isSet == true, let vault else { return false }
+        if row == VaultX.keyID || (vault.pools.isEmpty && vault.inactivePools.isEmpty) { return true }
+        let matches = vault.pools.filter { $0.providerID == row }
+        return matches.count == 1 && facts.pools.contains(where: { $0.providerID == row })
+    }
+
     /// "Remove": the question, in the row.
     func askRemove(_ row: String, hostID: String) {
-        guard hostID == self.hostID, facts.row(row)?.isSet == true, busy[row] == nil else { return }
+        guard canRemove(row, hostID: hostID), let key = vault?.keys.first(where: { $0.keyID == row }) else { return }
         let pool = facts.pools.first { $0.providerID == row }
-        confirming = (row, pool)
+        confirming = (row, key, pool)
         publish()
     }
 
@@ -593,7 +602,8 @@ final class VaultFeed: ObservableObject {
     func confirmRemove(_ row: String, hostID: String) {
         guard poolBusy == nil, let shown = confirming, shown.row == row else { return }
         confirming = nil
-        guard hostID == self.hostID, let key = facts.row(row), key.isSet, busy[row] == nil,
+        guard canRemove(row, hostID: hostID), let key = facts.row(row),
+              shown.key == vault?.keys.first(where: { $0.keyID == row }),
               shown.pool == facts.pools.first(where: { $0.providerID == row }) else {
             publish()
             return
@@ -1154,7 +1164,8 @@ final class VaultFeed: ObservableObject {
             let current = poolEdit.mode == .removeInactive ? facts.inactivePools : facts.pools
             if !host.isReady || !current.contains(poolEdit.pool) { clearPoolEdit() }
         }
-        if let shown = confirming, !host.isReady || shown.pool != facts.pools.first(where: { $0.providerID == shown.row }) {
+        if let shown = confirming, !host.isReady || shown.key != vault.keys.first(where: { $0.keyID == shown.row })
+            || shown.pool != facts.pools.first(where: { $0.providerID == shown.row }) {
             confirming = nil
         }
         facts.refreshError = listError

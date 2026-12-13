@@ -273,7 +273,9 @@ private struct VaultControls: View {
                     .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
                     .accessibilityLabel(row.masked.count > 4 ? "Saved, ends in \(String(row.masked.suffix(4)))" : "Saved")
                 AgentsButton(title: "Replace", tokens: tokens) { feed.replace(row.id, hostID: row.hostID) }
-                AgentsButton(title: "Remove", tokens: tokens) { feed.askRemove(row.id, hostID: row.hostID) }
+                AgentsButton(title: "Remove", isEnabled: feed.canRemove(row.id, hostID: row.hostID), tokens: tokens) {
+                    feed.askRemove(row.id, hostID: row.hostID)
+                }
             }
         }
         .fixedSize()
