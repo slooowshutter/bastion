@@ -21,13 +21,18 @@ final class A3169ApprovalDockTests: XCTestCase {
             keyboard.exists && allow.isHittable && deny.isHittable && allow.frame.maxY <= keyboard.frame.minY
         }
         Sim.shot("approval-keyboard")
+        Sim.wait(app, "chat.title").tap()
         let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.tab.'"))
         Sim.until(15, "chat tabs") { tabs.count >= 2 }
-        let first = tabs.element(boundBy: 0).identifier
-        let second = tabs.element(boundBy: 1).identifier
-        Sim.element(app, second).tap()
+        let rows = tabs.allElementsBoundByIndex
+        guard let current = rows.first(where: { $0.isSelected }),
+            let other = rows.first(where: { !$0.isSelected })
+        else { return XCTFail("Expected a selected chat and another chat") }
+        let first = current.identifier
+        other.tap()
         Sim.until(15, "approval hidden on the other chat") { !Sim.element(app, "approval.dock").exists }
-        Sim.element(app, first).tap()
+        Sim.wait(app, "chat.title").tap()
+        Sim.wait(app, first).tap()
         Sim.until(15, "approval comes back") { allow.isHittable }
         allow.tap()
         Sim.until(15, "host resolution removes approval") {
