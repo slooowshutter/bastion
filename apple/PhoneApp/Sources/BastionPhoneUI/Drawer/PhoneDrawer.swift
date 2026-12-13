@@ -180,7 +180,9 @@ struct PhoneDrawer: View {
     /// The rows whose chats show, by `PhoneDrawerRow.id`. The row of the chat on screen opens by itself.
     @State private var open: Set<String> = []
     @State private var closed: Set<String> = []
-    @State private var myGroups = false
+    @State private var grouping = PhoneDrawerGrouping.status
+    @State private var mergedExpanded = false
+    @State private var searchMergedExpanded = true
     @State private var mover = PhoneDrawerGroupMover()
     @State private var swiped: PhoneDrawerSwipeTarget?
     @Environment(\.phoneDrawerVisible) private var visible
@@ -194,33 +196,36 @@ struct PhoneDrawer: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if term.isEmpty { places }
-                    if values.hasGroups {
-                        Picker("Group workspaces by", selection: $myGroups) {
-                            Text("Status").tag(false)
-                            Text("My groups").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, D.side)
-                        .padding(.top, D.sectionTop)
-                        .accessibilityIdentifier("drawer.grouping")
+                    if !values.groupHosts.isEmpty {
+                        PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
                     }
                     let shown = values.rows.filter { matches($0, term: term) }
-                    let pinned = shown.filter { values.pinned.contains($0.id) }
-                    if !pinned.isEmpty {
-                        section("Pinned")
-                        ForEach(pinned) { row($0) }
-                    }
-                    if myGroups && values.hasGroups {
-                        ForEach(values.grouped(shown)) { group in
-                            section(group.title)
-                            ForEach(group.rows) { row($0) }
+                    if grouping == .stages {
+                        let expanded = term.isEmpty ? $mergedExpanded : $searchMergedExpanded
+                        ForEach(values.stages(shown)) { section in
+                            PhoneDrawerStageHeader(section: section, expanded: expanded)
+                            if section.id != .stage(.merged) || expanded.wrappedValue {
+                                ForEach(section.rows) { row($0) }
+                            }
                         }
                     } else {
-                        ForEach(PhoneGroup.allCases, id: \.self) { group in
-                            let rows = shown.filter { !values.pinned.contains($0.id) && $0.group == group }
-                            if !rows.isEmpty {
+                        let pinned = shown.filter { values.pinned.contains($0.id) }
+                        if !pinned.isEmpty {
+                            section("Pinned")
+                            ForEach(pinned) { row($0) }
+                        }
+                        if grouping == .groups && values.hasGroups {
+                            ForEach(values.grouped(shown)) { group in
                                 section(group.title)
-                                ForEach(rows) { row($0) }
+                                ForEach(group.rows) { row($0) }
+                            }
+                        } else {
+                            ForEach(PhoneGroup.allCases, id: \.self) { group in
+                                let rows = shown.filter { !values.pinned.contains($0.id) && $0.group == group }
+                                if !rows.isEmpty {
+                                    section(group.title)
+                                    ForEach(rows) { row($0) }
+                                }
                             }
                         }
                     }
@@ -282,8 +287,16 @@ struct PhoneDrawer: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("drawer")
         .onChange(of: visible) { if !visible { swiped = nil } }
-        .onChange(of: query) { swiped = nil }
-        .onChange(of: myGroups) { swiped = nil }
+        .onChange(of: query) {
+            swiped = nil
+            searchMergedExpanded = true
+        }
+        .onChange(of: grouping) { swiped = nil }
+        .onChange(of: values.hasGroups) {
+            if !values.hasGroups && grouping == .groups { grouping = .status }
+        }
+        .onChange(of: mergedExpanded) { swiped = nil }
+        .onChange(of: searchMergedExpanded) { swiped = nil }
         .onChange(of: values.ideasHostVersion) { _, _ in query = "" }
         .onChange(of: values.groupHosts) { _, hosts in mover.follow(hosts) }
         .alert("Couldn’t move workspace", isPresented: Binding(

@@ -10,6 +10,7 @@ struct PhoneDrawerGroups: Equatable, Sendable {
     let epoch: UInt32?
     let machine: String
     let groups: [BNWorkspaceGroup]
+    let current: Bool
     let connectionID: ObjectIdentifier?
 
     init(_ host: PhoneHost, machine: String, connection: Connection?) {
@@ -19,7 +20,8 @@ struct PhoneDrawerGroups: Equatable, Sendable {
         self.machine = machine
         var known = Set<String>()
         groups = host.work.workspaceGroups.filter { !$0.groupID.isEmpty && known.insert($0.groupID).inserted }
-        connectionID = PhoneMachineRow.link(of: host) == .connected && !host.catchingUp ? connection.map(ObjectIdentifier.init) : nil
+        current = PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
+        connectionID = current ? connection.map(ObjectIdentifier.init) : nil
     }
 
     @MainActor static func live(_ model: PhoneModel) -> [Self] {
