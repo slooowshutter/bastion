@@ -50,6 +50,7 @@ final class DockRootView: NSView {
     /// Part 22, card A2206. The house at the right of the title bar, left of
     /// the host chip and the review's state, in a window that has Home.
     let homeButton: HomeButtonView
+    let commandCenter: DockCommandCenter
     /// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 4). While Home is on, the
     /// title bar says "Home" with the house in place of the workspace's name
     /// and branch; what belongs to the workspace (the review's state, the
@@ -111,12 +112,14 @@ final class DockRootView: NSView {
         self.style = style
         hostChip = DockHostChipView(style: style)
         homeButton = HomeButtonView(style: style)
+        commandCenter = DockCommandCenter(style: style)
         super.init(frame: .zero)
         addSubview(dock)
         hostChip.isHidden = true
         addSubview(hostChip, positioned: .above, relativeTo: dock)
         homeButton.isHidden = true
         addSubview(homeButton, positioned: .above, relativeTo: dock)
+        addSubview(commandCenter, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
 
@@ -126,6 +129,8 @@ final class DockRootView: NSView {
     override var isFlipped: Bool { true }
 
     @objc private func styleChanged(_ note: Notification) {
+        commandCenter.needsDisplay = true
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -289,6 +294,12 @@ final class DockRootView: NSView {
             let width = button.fittingSize.width + DockMetrics.hostPaddingX
             button.frame = CGRect(x: right - width, y: homeButton.frame.minY, width: width, height: side)
         }
+        let mark = isHome ? HomeMetrics.glyph : ChiefMetrics.titleMark
+        let titleRoom = isPlace ? mark + HomeMetrics.titleGap + ceil(nameText(style.tokens, windowTitle).size().width) : DockMetrics.windowTitle
+        let left = DockMetrics.titleLead + titleRoom + DockMetrics.titleSpacing
+        let previous = commandCenter.frame
+        commandCenter.place(center: bounds.midX, after: left, before: controlsStart - DockMetrics.titleSpacing)
+        if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
     }
 
@@ -381,19 +392,24 @@ final class DockRootView: NSView {
         guard !host.isEmpty else { return }
         let text = NSAttributedString(string: host, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
         let x = mark.maxX + HomeMetrics.titleGap + ceil(nameSize.width) + DockMetrics.titleSpacing
-        text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+        drawTitlePart(text, x: x, end: titleTextEnd)
     }
 
     private func branchText(_ tokens: StyleTokens) -> NSAttributedString {
         NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
     }
 
-    /// The leftmost visible control takes priority over all workspace labels.
-    var titleTextEnd: CGFloat {
+    private var controlsStart: CGFloat {
         var right = bounds.width - DockMetrics.titleTrail
         for view in [data?.button, homeButton, hostChip, headerRight].compactMap({ $0 }) where !view.isHidden && view.frame.width > 0 {
             right = min(right, view.frame.minX)
         }
+        return right
+    }
+
+    /// The leftmost visible control takes priority over all workspace labels.
+    var titleTextEnd: CGFloat {
+        let right = commandCenter.isHidden ? controlsStart : commandCenter.frame.minX
         return max(DockMetrics.titleLead, right - DockMetrics.titleSpacing)
     }
 
@@ -626,6 +642,8 @@ public final class DockWindowController: NSWindowController {
         window.contentView = root
         window.center()
         super.init(window: window)
+        root.commandCenter.target = self
+        root.commandCenter.action = #selector(openFiles)
         root.onLayout = { [weak self] in self?.placeButtons() }
         root.keyEquivalent = { [weak self] event in
             guard let self else { return false }
@@ -692,6 +710,8 @@ public final class DockWindowController: NSWindowController {
         }
         root.layoutSubtreeIfNeeded()
     }
+
+    @objc private func openFiles() { openPalette() }
 
     /// Card A922. Opens the command bar with `text` in its field: "" finds a
     /// file, ">" lists the commands (⌘P and ⇧⌘P, "Go to File…" and
