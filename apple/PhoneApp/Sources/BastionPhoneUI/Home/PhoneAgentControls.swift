@@ -6,6 +6,7 @@ struct PhoneAgentTurn: Equatable {
     let source: PhoneDrawerGroups
     let generation: Int
     let expected: BNChat
+    let retry: PhoneAgentRetry?
     let workspace: String
     private let project: String
     private let branch: String
@@ -16,18 +17,22 @@ struct PhoneAgentTurn: Equatable {
     var request: BNCheckedChatAction {
         var request = BNCheckedChatAction()
         request.expected = expected
-        request.interrupt.chatID = expected.chatID
-        request.interrupt.cancelQueued = false
+        if retry != nil {
+            request.retry.chatID = expected.chatID
+        } else {
+            request.interrupt.chatID = expected.chatID
+            request.interrupt.cancelQueued = false
+        }
         return request
     }
 
     @MainActor
-    init?(_ row: PhoneDrawerRow, chat: PhoneDrawerChat, host: PhoneHost, source: PhoneDrawerGroups, generation: Int) {
+    init?(_ row: PhoneDrawerRow, chat: PhoneDrawerChat, host: PhoneHost, source: PhoneDrawerGroups, generation: Int, retry: PhoneAgentRetry? = nil) {
         guard row.fromSyncedHost, !row.recordID.isEmpty, !row.workspace.id.isEmpty, !row.projectID.isEmpty,
               host.id == row.recordID, host.state == .ready, host.row == nil, !host.catchingUp,
               source.current, source.connectionID != nil, source.recordID == host.id,
               source.hostID?.isEmpty == false, source.hostID == host.record.firstHostID, source.epoch == host.host.epoch,
-              chat.state == .working, chat.parentID.isEmpty, !chat.id.isEmpty else { return nil }
+              chat.parentID.isEmpty, !chat.id.isEmpty else { return nil }
         let spaces = host.work.workspaces.filter { $0.workspaceID == row.workspace.id }
         let projects = host.work.projects.filter { $0.projectID == row.projectID }
         let chats = host.work.chats.filter { $0.chatID == chat.id }
@@ -38,10 +43,19 @@ struct PhoneAgentTurn: Equatable {
               chats.count == 1, let record = chats.first, record.workspaceID == space.workspaceID, record.parentChatID.isEmpty,
               record.createdMs == chat.createdMs, record.activeMs == chat.activeMs,
               (record.title.isEmpty ? "New chat" : record.title) == chat.title,
-              record.state == .running, record.lastSeq > 0, record.pendingApprovals == 0 else { return nil }
+              record.lastSeq > 0, record.pendingApprovals == 0 else { return nil }
+        var expected = record
+        if let retry {
+            guard chat.state != .working, chat.state != .needsYou, retry.published == record,
+                  retry.source == source, retry.generation == generation else { return nil }
+            expected.lastSeq = retry.sequence
+        } else {
+            guard chat.state == .working, record.state == .running else { return nil }
+        }
+        self.retry = retry
         self.source = source
         self.generation = generation
-        self.expected = record
+        self.expected = expected
         self.workspace = space.label
         self.project = space.projectID
         self.branch = space.branch
@@ -70,13 +84,17 @@ final class PhoneAgentControls {
 
     func target(_ item: PhoneAgentsTreeRow) -> PhoneAgentTurn? {
         let row = item.workspace
-        guard item.parent == nil, item.chat.state == .working, item.chat.parentID.isEmpty,
+        guard item.parent == nil, item.chat.parentID.isEmpty,
               let connection = model.connection(ofRecord: row.recordID) else { return nil }
         let hosts = model.hosts.filter { $0.id == row.recordID }
         guard hosts.count == 1, let host = hosts.first else { return nil }
         let source = PhoneDrawerGroups(host, machine: PhoneRoot.machine(of: host.record).name, connection: connection)
+        let ref = PhoneChatRef(recordID: host.id, chatID: item.chat.id)
+        let retry = model.chatRecordID == host.id && model.chat?.chatID == item.chat.id
+            ? model.watchedRetry() : model.previousStarts[ref]
+        guard item.chat.state == .working || retry != nil else { return nil }
         return PhoneAgentTurn(row, chat: item.chat, host: host, source: source,
-                              generation: model.modelListsConnection[host.id, default: 0])
+                              generation: model.modelListsConnection[host.id, default: 0], retry: retry)
     }
 
     func status(_ turn: PhoneAgentTurn) -> String? {
@@ -93,35 +111,43 @@ final class PhoneAgentControls {
 
     @discardableResult
     func stop(_ confirmation: Confirmation, item: PhoneAgentsTreeRow) async -> Bool {
+        guard confirmation.turn.retry == nil else { return false }
+        return await perform(confirmation, item: item)
+    }
+
+    @discardableResult
+    func perform(_ confirmation: Confirmation, item: PhoneAgentsTreeRow) async -> Bool {
         let turn = confirmation.turn
         guard status(turn) == nil, target(item) == turn, !Task.isCancelled,
               let connection = model.connection(ofRecord: turn.ref.recordID) else { return false }
         calls = calls.filter { ref, call in
             call.waiting || model.hosts.first(where: { $0.id == ref.recordID })?.work.chats.contains(call.expected) == true
         }
-        calls[turn.ref] = Call(expected: turn.expected, waiting: true, message: "Requesting stop…")
+        calls[turn.ref] = Call(expected: turn.expected, waiting: true, message: turn.retry == nil ? "Requesting stop…" : "Requesting retry…")
         let message: String
         do {
             try await connection.checkedChatAction(turn.request, generation: confirmation.generation)
-            message = "Stop requested. Waiting for the Mac."
+            message = turn.retry == nil ? "Stop requested. Waiting for the Mac." : "Retry requested. Waiting for the Mac."
         } catch {
             // Host messages can contain command text. A lost reply must never cause a replay.
-            message = Self.failure(error)
+            message = Self.failure(error, retry: turn.retry != nil)
         }
         calls[turn.ref] = Call(expected: turn.expected, waiting: false, message: message)
         return true
     }
 
-    static func failure(_ error: any Error) -> String {
+    static func failure(_ error: any Error, retry: Bool = false) -> String {
         switch (error as? CommandError)?.code {
-        case .invalidArgument, .unspecified, .badFrame: "Update Bastion on the Mac to stop agents here."
+        case .invalidArgument, .unspecified, .badFrame:
+            retry ? "Update Bastion on the Mac to retry here." : "Update Bastion on the Mac to stop agents here."
         case .failedPrecondition, .notFound, .staleEpoch: "This turn changed. Open the chat to check it."
-        default: "Stop unconfirmed. Open the chat to check whether the agent is still running."
+        default:
+            retry ? "Retry unconfirmed. Open the chat to check it." : "Stop unconfirmed. Open the chat to check whether the agent is still running."
         }
     }
 }
 
-struct PhoneAgentStop: View {
+struct PhoneAgentControl: View {
     let controls: PhoneAgentControls
     let item: PhoneAgentsTreeRow
     let turn: PhoneAgentTurn
@@ -130,18 +156,25 @@ struct PhoneAgentStop: View {
     @State private var preparing = false
     @State private var stale = false
 
+    private var retry: Bool { turn.retry != nil }
+    private var name: String { retry ? "Try again" : "Stop current turn" }
+    private var identifier: String { retry ? "agent.retry." : "agent.stop." }
+
     var body: some View {
         Group {
+            if retry {
+                Label("The agent couldn’t start. The first message is still queued.", systemImage: "exclamationmark.circle")
+            }
             if let message = controls.status(turn) {
                 Text(verbatim: message)
             } else {
-                Button("Stop current turn", role: .destructive) {
+                Button(name, role: retry ? nil : .destructive) {
                     preparing = true
                 }
                 .disabled(preparing || phase != .active)
                 .frame(minHeight: PhoneTheme.Metric.tap)
-                .accessibilityLabel(Text(verbatim: "Stop current turn in \(item.chat.title) on \(turn.source.machine)"))
-                .accessibilityIdentifier("agent.stop." + item.workspace.id + "." + item.chat.id)
+                .accessibilityLabel(Text(verbatim: "\(name) in \(item.chat.title) on \(turn.source.machine)"))
+                .accessibilityIdentifier(identifier + item.workspace.id + "." + item.chat.id)
                 .task(id: preparing) {
                     guard preparing else { return }
                     let ready = await controls.prepare(turn, item: item)
@@ -150,18 +183,19 @@ struct PhoneAgentStop: View {
                     confirmation = ready
                     stale = ready == nil
                 }
-                .alert("Stop the current turn?", isPresented: Binding(
+                .alert(retry ? "Try the first queued message again?" : "Stop the current turn?", isPresented: Binding(
                     get: { confirmation != nil },
                     set: { if !$0 { confirmation = nil } }
                 ), presenting: confirmation) { action in
-                    Button("Stop", role: .destructive) {
+                    Button(retry ? "Try again" : "Stop", role: retry ? nil : .destructive) {
                         guard phase == .active, action.turn == turn else { stale = true; return }
-                        Task { stale = !(await controls.stop(action, item: item)) }
+                        Task { stale = !(await controls.perform(action, item: item)) }
                     }
-                    .accessibilityIdentifier("agent.stop.confirm")
+                    .accessibilityIdentifier(identifier + "confirm")
                     Button("Cancel", role: .cancel) {}
                 } message: { action in
-                    Text(verbatim: "\(item.chat.title) · \(action.turn.workspace) on \(action.turn.source.machine). Queued messages will stay in the chat.")
+                    let detail = retry ? "The Mac will try to start the agent with that message." : "Queued messages will stay in the chat."
+                    Text(verbatim: "\(item.chat.title) · \(action.turn.workspace) on \(action.turn.source.machine). \(detail)")
                 }
                 if stale { Text("The turn or connection changed. Open the chat to check it.").foregroundStyle(.secondary) }
             }

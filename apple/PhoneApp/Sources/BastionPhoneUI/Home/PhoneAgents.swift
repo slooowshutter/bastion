@@ -276,7 +276,7 @@ struct PhoneAgentsTree: View {
                 .accessibilityHint("Opens this agent’s chat")
                 .accessibilityIdentifier("agent." + key)
                 if let controls, let turn = controls.target(item) {
-                    PhoneAgentStop(controls: controls, item: item, turn: turn)
+                    PhoneAgentControl(controls: controls, item: item, turn: turn)
                 }
                 if let parent = item.parent {
                     Button { open(row, parent.id) } label: {
