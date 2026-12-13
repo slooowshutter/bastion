@@ -703,7 +703,7 @@ message Command {
     ReadPullRequest read_pull_request = 281;
     RefreshPullRequest refresh_pull_request = 282;
     // Mac approvers only. Returns the Vault after the change.
-    ChangeVaultPool change_vault_pool = 310;
+    ChangeVaultPool change_vault_pool = 320;
   }
 }
 

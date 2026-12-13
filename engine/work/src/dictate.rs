@@ -339,26 +339,21 @@ async fn transcribe(setup: &BatchSetup, keys: &Keys, pcm: &[u8]) -> Result<Strin
     let original = setup.auth.1.strip_prefix("Bearer ").unwrap_or(&setup.auth.1);
     let mut body = Some(body);
     let kind = kind.as_str();
-    let answer = keys
-        .attempt(original, |key| {
-            let payload = if keys.is_single() { body.take() } else { body.clone() };
-            async move {
-                let auth = format!("Bearer {key}");
-                let headers = [(setup.auth.0.as_str(), auth.as_str()), ("content-type", kind)];
-                let answer = mcp_http::request("POST", &setup.url, &headers, payload, 1_000_000, waits, setup.loopback)
-                    .await
-                    .map_err(|error| {
-                        tracing::warn!(provider, ?error, "the speech to text of a dictation could not be reached");
-                        (None, format!("{provider} could not be reached."))
-                    })?;
-                if crate::vault::key_refused(answer.status) {
-                    return Err((Some(answer.status), format!("{provider} refused the key (HTTP {}).", answer.status)));
-                }
-                Ok(answer)
-            }
-        })
-        .await?;
-    words(provider, answer.status, &answer.body)
+    keys.attempt(original, |key| {
+        let payload = if keys.is_single() { body.take() } else { body.clone() };
+        async move {
+            let auth = format!("Bearer {key}");
+            let headers = [(setup.auth.0.as_str(), auth.as_str()), ("content-type", kind)];
+            let answer = mcp_http::request("POST", &setup.url, &headers, payload, 1_000_000, waits, setup.loopback)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(provider, %error, "the speech to text of a dictation could not be reached");
+                    (None, format!("{provider} could not be reached."))
+                })?;
+            words(provider, answer.status, &answer.body).map_err(|why| (Some(answer.status), why))
+        }
+    })
+    .await
 }
 
 /// The words of an answer of `/audio/transcriptions`, or the line for the owner.
