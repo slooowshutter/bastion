@@ -116,6 +116,7 @@ struct LoginState {
 
 pub(crate) struct Inner {
     pub(crate) options: EngineOptions,
+    pub(crate) owner_memories: Mutex<()>,
     tokens: Mutex<FolderTokens>,
     /// The commands that run now, by their ID: a second command with the
     /// same ID waits for the result of the first.
@@ -519,6 +520,7 @@ impl Engine {
                 role,
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
+                owner_memories: Mutex::new(()),
                 lines: Mutex::new(HashMap::new()),
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
@@ -1369,6 +1371,11 @@ impl Engine {
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
             Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
+            Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
+            Body::ChangeOwnerMemory(change) => self
+                .store_blocking(move |engine| engine.change_owner_memory(change))
+                .await
+                .map(done),
             Body::ReadIdea(read) => self.read_idea(&read.idea_id).map(Outcome::Idea),
             Body::PutIdeaPhoto(put) => self.put_idea_photo(put, caller).map(Outcome::IdeaPhoto),
             Body::ReadIdeaPhoto(read) => self.read_idea_photo(&read.photo_id).map(Outcome::IdeaPhotoData),

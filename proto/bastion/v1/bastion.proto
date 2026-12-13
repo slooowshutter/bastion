@@ -717,6 +717,10 @@ message Command {
     PreferClaudeAccount prefer_claude_account = 352;
     // Change the switch at a limit, preserving account order and login settings.
     SetAccountChange set_account_change = 353;
+    // Protocol 2, app only. A complete owner_memories read and a checked
+    // change returning done. CONTRACTS-memory.md.
+    ListOwnerMemories list_owner_memories = 354;
+    ChangeOwnerMemory change_owner_memory = 355;
   }
 }
 
@@ -893,6 +897,8 @@ message CommandResult {
     // held by parts of other workspaces).
     ProjectIconList project_icons = 210;
     ProjectIconFile project_icon_file = 211;
+    // The complete collection on this Mac, never a partial list.
+    OwnerMemories owner_memories = 220;
   }
 }
 
@@ -5989,4 +5995,42 @@ message StartPlan {
 message StopPlan {
   string plan_id = 1;
   string lane_id = 2;
+}
+
+// ---------------------------------------------------------------- owner memories
+// Only the app reads and changes the owner's notes. CONTRACTS-memory.md.
+message ListOwnerMemories {}
+
+enum OwnerMemoryKind {
+  OWNER_MEMORY_KIND_UNSPECIFIED = 0;
+  OWNER_MEMORY_KIND_RULE = 1;
+  OWNER_MEMORY_KIND_FACT = 2;
+  OWNER_MEMORY_KIND_DECISION = 3;
+  OWNER_MEMORY_KIND_BRIEF = 4;
+  OWNER_MEMORY_KIND_IDEA = 5;
+}
+
+message OwnerMemory {
+  string memory_id = 1;
+  OwnerMemoryKind kind = 2;
+  string words = 3;
+  // Host time. Zero on a request to create or revise a note.
+  uint64 learned_ms = 4;
+}
+
+message OwnerMemories {
+  // A fresh UUID for each committed change. Empty only before the first change.
+  string revision = 1;
+  repeated OwnerMemory entries = 2;
+}
+
+message ChangeOwnerMemory {
+  string expected_revision = 1;
+  // Only for remember. Empty puts a new memory first.
+  string after_id = 2;
+  oneof action {
+    OwnerMemory remember = 3;
+    OwnerMemory revise = 4;
+    string forget_id = 5;
+  }
 }
