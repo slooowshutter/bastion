@@ -280,6 +280,10 @@ final class DashboardIdeas: ObservableObject {
         didSet { readsAll() }
     }
     @Published private(set) var query = ""
+    /// The list oldest first; false: newest first. Oldest first reads every older post, so the oldest is on top.
+    @Published var oldestFirst = false {
+        didSet { readsAll() }
+    }
 
     private weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
@@ -412,9 +416,9 @@ final class DashboardIdeas: ObservableObject {
         readsAll()
     }
 
-    /// Every older post is read while words are searched in a list that shows posts.
+    /// Every older post is read while words are searched, or the list is oldest first, in a list that shows posts.
     private func readsAll() {
-        x?.readsAll = kind != .ideas && !Self.folded(query).isEmpty
+        x?.readsAll = kind != .ideas && (oldestFirst || !Self.folded(query).isEmpty)
     }
 
     /// True when the list shows posts: the older ones are read as its end comes in sight.
@@ -425,16 +429,16 @@ final class DashboardIdeas: ObservableObject {
         text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
     }
 
-    /// The list: the ideas and the posts that the filters keep, newest first. While posts show, what is older than a
+    /// The list: the ideas and the posts that the filters keep, newest first (or oldest first). While posts show, what is older than a
     /// post not read yet waits for it (`DashboardX.cutMs`); the ideas alone never wait.
     var items: [DashboardIdeasItem] {
         let words = Self.folded(query)
         let filtered = x?.filter.isOn ?? false
         let ideas = kind == .x || filtered ? [] : rows.filter { $0.matches(words) }.map(DashboardIdeasItem.idea)
         let posts = kind == .ideas ? [] : (x?.rows ?? []).filter { $0.matches(words) }.map(DashboardIdeasItem.post)
-        let all = (ideas + posts).sorted(by: DashboardIdeasItem.newer)
-        guard showsPosts, let cut = x?.cutMs else { return all }
-        return all.filter { $0.ms >= cut }
+        var all = (ideas + posts).sorted(by: DashboardIdeasItem.newer)
+        if showsPosts, let cut = x?.cutMs { all = all.filter { $0.ms >= cut } }
+        return oldestFirst ? all.reversed() : all
     }
 
     /// The item in front: the one picked while the list holds it, else the newest.

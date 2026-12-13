@@ -39,6 +39,8 @@ enum DashboardIdeasID {
     static let front = "ideas-item"
     static let empty = "ideas-empty"
     static let refresh = "ideas.refresh"
+    /// Newest first, or oldest first.
+    static let order = "ideas.order"
     static let transcript = "ideas.transcript"
     /// Card A1102. "From the talk of <date>".
     static let talk = "ideas.talk"
@@ -70,6 +72,7 @@ enum DashboardIdeasWords {
     static let noMatchText = "The search looks in the title and text of each idea, and in the text, name and @username of each post."
     static let searchPrompt = "Search ideas and posts"
     static let allFolders = "All folders"
+    static func order(oldestFirst: Bool) -> String { oldestFirst ? "Oldest first" : "Newest first" }
 
     /// Card A1802. A post's text in a row: its lines, with no empty one between them.
     static func plain(_ text: String) -> String {
@@ -300,12 +303,28 @@ private struct IdeasTop: View {
     }
 
     /// The filters of the posts, while the list shows posts: the folder menu, and since card A1804 Unread and the
-    /// Category menu.
+    /// Category menu. Then the order of the list, always.
     @ViewBuilder
     private func postFilters(_ look: DashboardLook) -> some View {
         folders(look)
         if ideas.kind != .ideas && x.hasPosts { DashboardXUnreadFilter(ideas: ideas, x: x, look: look) }
         if ideas.kind != .ideas && (!x.categories.isEmpty || !x.filter.category.isEmpty) { DashboardXCategoryFilter(ideas: ideas, x: x, look: look) }
+        order(look)
+    }
+
+    /// Newest first, or oldest first: a click turns the list around.
+    private func order(_ look: DashboardLook) -> some View {
+        let oldest = ideas.oldestFirst
+        return Button {
+            ideas.oldestFirst.toggle()
+        } label: {
+            DashboardXFilterChip(
+                look: look, glyph: "arrow.up.arrow.down", title: DashboardIdeasWords.order(oldestFirst: oldest), count: nil, isOn: oldest, isMenu: false)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(oldest ? "Show the newest first" : "Show the oldest first")
+        .accessibilityIdentifier(DashboardIdeasID.order)
     }
 
     /// The folders of X, when a host has some, and the list shows posts.
@@ -396,6 +415,10 @@ private struct IdeasList: View {
                 if !notes.isEmpty {
                     DashboardHostNotes(notes: notes, look: look).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
                 }
+                // Oldest first: the older posts still being read go on top.
+                if x.hasMore && ideas.showsPosts && ideas.oldestFirst {
+                    IdeasOlderPosts(x: x, look: look).id(x.cutMs)
+                }
                 ForEach(Array(sections.enumerated()), id: \.element.title) { index, section in
                     // Card A1804. In line with the badges, past the gutter of a post's dot.
                     DashboardListHead(title: section.title, count: nil, look: look)
@@ -415,7 +438,7 @@ private struct IdeasList: View {
                     }
                 }
                 // Card A1802. Older posts are read when the end of the list comes in sight.
-                if x.hasMore && ideas.showsPosts {
+                if x.hasMore && ideas.showsPosts && !ideas.oldestFirst {
                     IdeasOlderPosts(x: x, look: look).id(x.cutMs)
                 }
             }

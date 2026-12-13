@@ -25,9 +25,15 @@ struct DashboardXRow: Equatable, Identifiable {
     let id: DashboardRowKey
     let post: BNXPost
     let content: XPostContent
+    /// When it came: as the host saved it, made no later than the post above it by `DashboardX.rows`.
+    var savedMs: Int64
 
-    /// When it was bookmarked, as the host saved it.
-    var savedMs: Int64 { post.savedMs }
+    init(id: DashboardRowKey, post: BNXPost, content: XPostContent) {
+        self.id = id
+        self.post = post
+        self.content = content
+        savedMs = post.savedMs
+    }
 
     /// Card A1804. Read by the owner (CONTRACTS-18.md 11.1): its row has no dot.
     var isRead: Bool { post.readMs > 0 }
@@ -395,7 +401,20 @@ final class DashboardX: ObservableObject {
 
     /// Every post read, each host's in its order, the hosts in theirs.
     var rows: [DashboardXRow] {
-        order.flatMap { hosts[$0]?.rows ?? [] }
+        order.flatMap { hosts[$0].map { Self.inXOrder($0.rows) } ?? [] }
+    }
+
+    /// A host walks X's bookmarks newest first and stamps each post as it writes it, so the newest bookmark of a sync
+    /// has the earliest time. Each post is made no later than the one above it (`rows` is highest `seq` first): sorted
+    /// by time, the list keeps X's order.
+    static func inXOrder(_ rows: [DashboardXRow]) -> [DashboardXRow] {
+        var floor = Int64.max
+        return rows.map { row in
+            var row = row
+            floor = min(floor, row.post.savedMs)
+            row.savedMs = floor
+            return row
+        }
     }
 
     /// True when the host downloaded the medium `key`, for any post it lists: a quoted post's photo is often one of
@@ -413,8 +432,8 @@ final class DashboardX: ObservableObject {
     /// never shows an idea before a post that comes before it. Nil: every post is read.
     var cutMs: Int64? {
         order.compactMap { hostID -> Int64? in
-            guard let host = hosts[hostID], host.more, let last = host.rows.last else { return nil }
-            return last.savedMs
+            guard let host = hosts[hostID], host.more else { return nil }
+            return host.rows.map(\.post.savedMs).min()
         }.max()
     }
 
