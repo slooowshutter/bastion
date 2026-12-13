@@ -431,6 +431,10 @@ public final class AppModel {
         guard let hostID = chat.hostID(ofWorkspace: workspaceID) else { return }
         chat.show(chatID, inWorkspace: workspaceID)
         work.show(workspaceID: workspaceID, onHost: hostID)
+        if work.selected?.hostID == hostID, work.selected?.workspace.workspaceID == workspaceID,
+            chat.shown?.chatID == chatID {
+            dock.controller.dock.setGroup(holding: DockChatHost.panelID(chatID), visible: true)
+        }
         chat.focusComposer()
     }
 

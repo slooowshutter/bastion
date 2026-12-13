@@ -470,6 +470,7 @@ public final class DockAppHost: AppHost {
         defer { applying = false }
         dock.register(panel)
         if dock.model.group(holding: panel.id) != nil {
+            dock.setGroup(holding: panel.id, visible: true)
             dock.change { $0.activate(panel.id) }
         } else if wasStandard {
             let layout = fronted(standardLayout())

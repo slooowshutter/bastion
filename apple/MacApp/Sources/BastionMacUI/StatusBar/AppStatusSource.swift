@@ -697,7 +697,10 @@ final class AppStatusReader {
             self?.app?.showChat(chatID, inWorkspace: workspaceID)
         }
         let showTerminal: @MainActor (String) -> Void = { [weak self] terminalID in
-            self?.dock?.controller.dock.change { $0.add(DockAppHost.terminalPanelID(terminalID)) }
+            guard let dock = self?.dock?.controller.dock else { return }
+            let panel = DockAppHost.terminalPanelID(terminalID)
+            dock.setGroup(holding: panel, visible: true)
+            dock.change { $0.add(panel) }
         }
         let openUsage: @MainActor () -> Void = { [weak self] in
             if SettingsPage.usage.isBuilt {
@@ -730,7 +733,9 @@ final class AppStatusReader {
     /// model opens it: its tab comes forward first.
     private func openModelMenu() {
         guard let app, let dock, let shown = app.chat.shown else { return }
-        dock.controller.dock.change { $0.activate(DockChatHost.panelID(shown.chatID)) }
+        let panel = DockChatHost.panelID(shown.chatID)
+        dock.controller.dock.setGroup(holding: panel, visible: true)
+        dock.controller.dock.change { $0.activate(panel) }
         dock.controller.root.layoutSubtreeIfNeeded()
         guard let composer = app.chat.frontSlot?.pane.composer, let pill = Self.view(in: composer, id: ComposerID.model), let window = pill.window,
             let event = NSEvent.mouseEvent(

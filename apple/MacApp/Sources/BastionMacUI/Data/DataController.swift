@@ -160,6 +160,7 @@ final class DataController {
         owner.chief.leave()
         let dock = owner.dock
         if let group = dock.model.group(holding: Self.panelID) {
+            dock.setGroup(holding: Self.panelID, visible: true)
             dock.change {
                 if let maximized = $0.maximized, maximized != group.id { $0.restore() }
                 $0.activate(Self.panelID)

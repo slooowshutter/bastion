@@ -168,6 +168,7 @@ final class DashboardController {
         owner.work?.show(workspaceID: agent.workspaceID, onHost: agent.hostID)
         // The chat's tab in front, also when it shares its group with the Dashboard.
         let tab = DockChatHost.panelID(agent.id)
+        owner.dock.setGroup(holding: tab, visible: true)
         if owner.dock.model.group(holding: tab) != nil { owner.dock.change { $0.activate(tab) } }
         chat.focusComposer()
     }
@@ -185,6 +186,7 @@ final class DashboardController {
         defaults.set(false, forKey: Self.closedKey)
         model.refresh()
         if dock.model.group(holding: Self.panelID) != nil {
+            dock.setGroup(holding: Self.panelID, visible: true)
             dock.change { $0.activate(Self.panelID) }
         } else {
             let chats = dock.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }?.id

@@ -50,6 +50,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         owner.chief.leave()
         let dock = owner.dock
         if let group = dock.model.group(holding: Self.id) {
+            dock.setGroup(holding: Self.id, visible: true)
             dock.change {
                 if let maximized = $0.maximized, maximized != group.id { $0.restore() }
                 $0.activate(Self.id)
