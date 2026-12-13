@@ -46,6 +46,7 @@ final class PhoneMachineHealth {
     /// Whether each record was connected at the last look.
     @ObservationIgnored private var connected: [String: Bool] = [:]
     @ObservationIgnored private var currentConnection: (@MainActor (String) -> ObjectIdentifier?)?
+    @ObservationIgnored private(set) var latency: (@MainActor (PhoneMachineRow) -> PhoneMachineLatency?)?
     // Connection.run resends pending commands on reconnect. A stale
     // Keep awake choice must leave that queue when the Mac goes away.
     @ObservationIgnored private var healthRequests: [String: Task<Void, Never>] = [:]
@@ -65,6 +66,11 @@ final class PhoneMachineHealth {
                 let connection = model?.connection(ofRecord: recordID)
             else { return nil }
             return ObjectIdentifier(connection)
+        }
+        store.latency = { [weak model] row in
+            guard let model, let connection = model.connection(ofRecord: row.recordID) else { return nil }
+            return PhoneMachineLatency(row, hosts: model.hosts, connection: connection,
+                                       generation: model.modelListsConnection[row.recordID, default: 0])
         }
         return store
     }
