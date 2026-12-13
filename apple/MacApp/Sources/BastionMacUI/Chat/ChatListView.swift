@@ -328,6 +328,7 @@ public final class ChatListView: NSView {
         set {
             guard newValue != currentChatID else { return }
             currentChatID = newValue
+            chatChanged = true
             hostDirty = true
             scheduleFrame()
         }
@@ -504,6 +505,8 @@ public final class ChatListView: NSView {
 
     private var currentHost: HostChip?
     private var currentChatID: String?
+    private var chatChanged = false
+    private let agentMark = ChatAgentMark()
     private var currentExpanded: Set<String> = []
     private var hostDirty = false
     private var currentOffReason: String?
@@ -754,6 +757,15 @@ public final class ChatListView: NSView {
             // Card A945d: the off state changes the buttons, not the heights:
             // those rows are drawn again with the heights they had.
             var drawIDs = Set<String>()
+            if chatChanged {
+                for row in newRows {
+                    switch row {
+                    case .turnEnd where look.showsTimes: drawIDs.insert(row.id)
+                    case .working(let work) where work.start == nil && work.retry == nil: drawIDs.insert(row.id)
+                    default: break
+                    }
+                }
+            }
             if offDirty {
                 for row in newRows {
                     switch row {
@@ -803,6 +815,7 @@ public final class ChatListView: NSView {
         lookDirty = false
         startDirty = false
         hostDirty = false
+        chatChanged = false
         offDirty = false
         noticeDirty = false
         keptDirty.removeAll()
@@ -2032,7 +2045,9 @@ public final class ChatListView: NSView {
         let label = oneLineLabel("", font: font, color: Theme.Color.mute, truncating: true)
         label.attributedStringValue = text
         let size = label.fittingSize
-        label.frame = NSRect(x: 0, y: (height - size.height) / 2, width: min(width, size.width), height: size.height)
+        let x = agentMark.place(in: container, chat: look.showsTimes ? currentChatID : nil,
+                                gap: Theme.Chat.turnEndGap, scale: window?.backingScaleFactor ?? 1)
+        label.frame = NSRect(x: x, y: (height - size.height) / 2, width: min(width - x, size.width), height: size.height)
         label.toolTip = text.string
         container.addSubview(label)
         return container
@@ -2143,7 +2158,9 @@ public final class ChatListView: NSView {
         // slowly, still when the person asked for less motion, then the
         // text in `soft`.
         let size = Theme.Chat.workingDot
-        let arc = ChatFlipView(frame: NSRect(x: 0, y: ((height - size) / 2).rounded(), width: size, height: size))
+        let x = agentMark.place(in: container, chat: currentChatID, gap: Theme.Chat.workingGap,
+                                scale: window?.backingScaleFactor ?? 1, working: true)
+        let arc = ChatFlipView(frame: NSRect(x: x, y: ((height - size) / 2).rounded(), width: size, height: size))
         arc.wantsLayer = true
         let ring = CAShapeLayer()
         let line: CGFloat = 1.5
@@ -2151,7 +2168,7 @@ public final class ChatListView: NSView {
         ring.path = CGPath(ellipseIn: arc.bounds.insetBy(dx: line / 2, dy: line / 2), transform: nil)
         ring.fillColor = nil
         ring.lineWidth = line
-        ring.strokeColor = Theme.Color.soft.withAlphaComponent(0.28).cgColor
+        ring.strokeColor = Theme.Color.soft.withAlphaComponent(ChatAgentMark.trackAlpha).cgColor
         let head = CAShapeLayer()
         head.frame = arc.bounds
         head.path = ring.path
@@ -2165,15 +2182,20 @@ public final class ChatListView: NSView {
             let turn = CABasicAnimation(keyPath: "transform.rotation.z")
             turn.fromValue = 0
             turn.toValue = -2 * CGFloat.pi
-            turn.duration = 1.6
+            turn.duration = ChatAgentMark.turnDuration
             turn.repeatCount = .infinity
             head.add(turn, forKey: "turn")
         }
         arc.layer?.addSublayer(ring)
         arc.layer?.addSublayer(head)
         container.addSubview(arc)
-        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.soft)
-        label.frame.origin = NSPoint(x: size + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
+        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.soft, truncating: true)
+        let start = arc.frame.maxX + Theme.Chat.workingGap
+        label.frame.origin = NSPoint(x: start, y: (height - label.frame.height) / 2)
+        if label.frame.width > contentWidth - start {
+            label.frame.size.width = max(0, contentWidth - start)
+            label.toolTip = working.text
+        }
         container.addSubview(label)
         return container
     }
