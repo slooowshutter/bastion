@@ -163,26 +163,25 @@ extension PaletteController {
         guard let review = owner?.review, let key = review.key else {
             return ([], "No workspace is open. Type > to run a command.")
         }
+        fileWorkspace = key
         guard let listing = review.listing else {
             // The Files tab's own reading of the list, which comes back to `refreshFiles`.
             waitingForFiles = true
             review.loadFiles()
             return ([], "The files of \(workspaceName) are not listed yet.")
         }
-        waitingForFiles = false
-        let files = fileIndex(listing)
+        guard let current = review.chatFiles(for: key), review.movedReason(key) == nil else {
+            waitingForFiles = true
+            return ([], "The files of \(workspaceName) are not available.")
+        }
+        let files = fileIndex(listing, verifiedBy: current)
         func row(_ file: PaletteFile, group: String?, nameHits: [Int] = [], dirHits: [Int] = []) -> PaletteItem {
             PaletteItem(
                 key: file.path, label: file.name, hits: nameHits, detail: file.folder.isEmpty ? nil : file.folder, detailHits: dirHits,
-                group: group, glyph: .file(file.path), run: { [weak self] in self?.openFile(file.path, line: nil) })
+                group: group, glyph: .file(file.path), run: fileAction(file.path, listing: current))
         }
         guard !query.isEmpty else {
-            let known = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-            let id = Self.recentKey(key)
-            // A file the listing does not have is not shown; it stays in the list (the listing may be stale or cut) and ages out.
-            let recent = (recentFiles[id] ?? []).compactMap { known[$0] }
-            let shown = Set(recent.map(\.path))
-            let rest = files.filter { !shown.contains($0.path) }.sorted { $0.path.localizedCompare($1.path) == .orderedAscending }
+            let (recent, rest) = orderedFiles(files, in: key)
             return (recent.map { row($0, group: "Recently opened") } + rest.map { row($0, group: "Files") }, nil)
         }
         let words = Self.words(query)
@@ -738,7 +737,7 @@ extension PaletteController {
         let target = min(max(line, 1), count)
         let item = PaletteItem(
             key: "line", label: "Go to line \(target)", detail: name, glyph: .hash,
-            run: { [weak self] in self?.openFile(file.path, line: target) })
+            run: fileAction(file.path, line: target))
         return ([item], nil)
     }
 
@@ -758,7 +757,7 @@ extension PaletteController {
             found.map { symbol, match, _ in
                 PaletteItem(
                     key: "\(symbol.name):\(symbol.line)", label: symbol.name, hits: match.hits, detail: symbol.kind, glyph: .at, aside: .line(symbol.line),
-                    run: { [weak self] in self?.openFile(file.path, line: symbol.line) })
+                    run: fileAction(file.path, line: symbol.line))
             }, nil
         )
     }

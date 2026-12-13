@@ -937,7 +937,7 @@ public final class ReviewController {
     private func openEditor(_ path: String, content: BNFileContent?, goingBack: Bool) {
         guard let key else { return }
         if let open = editors[key] {
-            if open.path == path {
+            if open.path.utf8.elementsEqual(path.utf8) {
                 changed()
                 return
             }
@@ -946,7 +946,7 @@ public final class ReviewController {
             guard key == self.key, editors[key] === open else { return }
             if !goingBack { history[key, default: []].append(open.path) }
         }
-        if history[key]?.last == path { history[key]?.removeLast() }
+        if history[key]?.last?.utf8.elementsEqual(path.utf8) == true { history[key]?.removeLast() }
         let session = EditorSession(path: path)
         session.view.onBack = { [weak self, weak session] in
             guard let self, let session, self.key == key, self.editors[key] === session else { return }
