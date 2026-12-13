@@ -6,6 +6,18 @@ struct WorkspaceFeed: Equatable {
     enum Layout: String, CaseIterable {
         case timeline = "Timeline", log = "Log", cards = "Cards", byChat = "By chat"
         case report = "Report", lanes = "Lanes"
+
+        /// The Feed's saved identifiers stay independent of the picker labels.
+        var preferenceID: String {
+            switch self {
+            case .timeline: "timeline"
+            case .log: "log"
+            case .cards: "cards"
+            case .byChat: "by-chat"
+            case .report: "report"
+            case .lanes: "lanes"
+            }
+        }
     }
 
     enum Filter: String, CaseIterable {
