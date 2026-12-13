@@ -74,6 +74,7 @@ private struct DashboardUsageBody: View {
         } else {
             page
                 .onChange(of: usage.hostChanged) { _, changed in if changed { usage.show() } }
+                .onChange(of: model.forward) { usage.refreshSwitching() }
         }
     }
 
@@ -123,12 +124,14 @@ private struct DashboardUsageBody: View {
     @ViewBuilder private func cards(width: CGFloat) -> some View {
         let sections = usage.data.sections
         let columns = width >= DashboardUsageMetrics.threeFrom ? 3 : width >= DashboardUsageMetrics.twoFrom ? 2 : 1
+        let besideThird = columns == 2 && sections.count == 3
         let starts = Array(stride(from: 0, to: sections.count, by: columns))
         ForEach(starts, id: \.self) { start in
             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                 ForEach(sections.dropFirst(start).prefix(columns), id: \.account.name) { section in
                     DashboardUsageAccountCard(section: section, window: $usage.window, look: look)
                 }
+                if besideThird && start == columns { switching }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -138,6 +141,7 @@ private struct DashboardUsageBody: View {
         }
         DashboardModelSpend(usage: usage, look: look)
             .id(usage.data.hostID)
+        if !besideThird { switching }
         let layout = columns > 1 ? AnyLayout(HStackLayout(alignment: .top, spacing: DashboardMetrics.gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: DashboardMetrics.gap))
         layout {
@@ -152,6 +156,14 @@ private struct DashboardUsageBody: View {
         }
         .id(usage.data.period)
         .id(usage.data.hostID)
+    }
+
+    @ViewBuilder private var switching: some View {
+        if !usage.switching.isEmpty {
+            DashboardAccountSwitch(usage: usage, look: look)
+                .id(usage.data.hostID)
+                .id(model.forward)
+        }
     }
 
     private var breakdownTitle: some View {

@@ -103,12 +103,54 @@ final class DashboardUsage: ObservableObject {
     private var ledgerAsks = 0
     private var reportAsks = 0
     private weak var connection: Connection?
+    private weak var switchingApp: AppModel?
+    @Published private(set) var switching: [AccountSwitchAction.Target] = []
 
     /// A reconnect can replace the connection without changing the machine's ID.
     var hostChanged: Bool {
         guard let usage = usage() else { return connection != nil }
         guard let host = usage.host() else { return !data.hostID.isEmpty }
         return data.hostID != host.id || connection !== host.connection
+    }
+
+    /// Organization changes need not change a chat or a usage report.
+    /// Follow the existing host stream once, without re-requesting usage.
+    func refreshSwitching() {
+        let app = dashboard?.registeredApp()
+        if switchingApp !== app {
+            switchingApp = app
+            app?.followChanges { [weak app, weak self] in
+                guard let self, let app, self.switchingApp === app else { return }
+                self.updateSwitching()
+            }
+        }
+        updateSwitching()
+    }
+
+    private func updateSwitching() {
+        let next = currentSwitches()
+        if switching != next { switching = next }
+    }
+
+    /// Check the current selection even if a streamed update has not redrawn the row yet.
+    func currentSwitches() -> [AccountSwitchAction.Target] {
+        guard let dashboard, dashboard.page == .usage, !dashboard.isFixture,
+              let app = dashboard.registeredApp(), switchingApp === app, usage() === app.usage,
+              let selected = app.usage.host(), !selected.id.isEmpty, selected.id == data.hostID,
+              selected.connection === connection, app.work.currentHostID == selected.id,
+              app.work.isConnected(selected.id), app.work.connection(selected.id) === selected.connection,
+              let owner = dashboard.owner, owner.work === app.work, !owner.chief.isOn,
+              let controller = owner.dashboard, controller.isInHome || controller.isInFront else { return [] }
+        let hosts = app.work.hosts()
+        let matching = hosts.filter { $0.chip.id == selected.id }
+        guard matching.count == 1, let host = matching.first,
+              let name = OrganizationAccounts.display(host.chip.name) else { return [] }
+        let machine = HomeOrganization.label(name, id: selected.id, duplicate: hosts.count(where: { $0.chip.name == name }) > 1)
+        let organizations = host.work.organizations
+        return organizations.compactMap { organization in
+            guard let policy = AccountSwitch(organization, in: organizations) else { return nil }
+            return AccountSwitchAction.Target(hostID: selected.id, machine: machine, connection: selected.connection, policy: policy)
+        }
     }
 
     private static let kept = NSMapTable<DashboardModel, DashboardUsage>.weakToStrongObjects()
@@ -144,6 +186,7 @@ final class DashboardUsage: ObservableObject {
 
     /// The limits and the breakdown have independent lifetimes. Switching period never asks for limits.
     func show() {
+        defer { if dashboard?.page == .usage { refreshSwitching() } }
         let controller = usage()
         let host = controller?.host()
         let changed = host?.id != data.hostID || connection !== host?.connection
