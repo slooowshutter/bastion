@@ -82,6 +82,7 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var activeMs: UInt64 = 0
     var unread: PhoneWorkspaceRead?
     var createdMs: UInt64 = 0
+    var agentID = ""
 }
 
 /// One workspace of the drawer, with its project and its chats.

@@ -1283,6 +1283,13 @@ enum FixtureContent {
         other.projectID = waits || split ? BastionID.make() : "proj-fitfight"
         other.name = "fitfight"
         other.organizationID = organization.organizationID
+        if ProcessInfo.processInfo.arguments.contains("--fixture-agent-scope") {
+            var empty = BNOrganization()
+            empty.organizationID = "org-studio"
+            empty.name = "Studio"
+            snapshot.organizations.append(empty)
+            other.organizationID = empty.organizationID
+        }
         other.kind = .git
         snapshot.projects = [project, other]
         if split {
