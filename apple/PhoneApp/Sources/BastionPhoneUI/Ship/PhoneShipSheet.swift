@@ -54,6 +54,12 @@ struct PhoneShipSheet: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
+    var reviewSource: PhoneReviewSource?
+    @Environment(\.phoneReviewRoute) private var reviewRoute
+    @State private var reviewSend = PhoneReviewSend()
+    @State private var reviewChoice: PhoneReviewChoice?
+    @State private var reviewTask: Task<Void, Never>?
+
     @State private var read: BNPullRequestDetails?
     @State private var reading = false
     @State private var readFailure: String?
@@ -76,13 +82,15 @@ struct PhoneShipSheet: View {
     /// `formOpen`: the pictures, with the form of a new PR open.
     init(
         values: PhoneShipValues, actions: PhoneShipActions = PhoneShipActions(), details: BNPullRequestDetails? = nil,
-        now: Date? = nil, formOpen: Bool = false, archive: (@MainActor (BNPullRequest) -> PhoneArchiveTarget?)? = nil
+        now: Date? = nil, formOpen: Bool = false, archive: (@MainActor (BNPullRequest) -> PhoneArchiveTarget?)? = nil,
+        reviewSource: PhoneReviewSource? = nil
     ) {
         self.values = values
         self.actions = actions
         self.details = details
         self.now = now
         self.archive = archive
+        self.reviewSource = reviewSource
         _formOpen = State(initialValue: formOpen)
         _draft = State(initialValue: PhoneShipSheet.draft(values))
     }
@@ -95,7 +103,7 @@ struct PhoneShipSheet: View {
     private var pullRequest: BNPullRequest? { PhoneShip.pullRequest(git: values.git, details: shown) }
     private var step: PhoneShip.Step { PhoneShip.step(pullRequest, git: values.git, base: values.base) }
     private var git: BNGitState? { values.git }
-    private var busy: Bool { merging || pushing }
+    private var busy: Bool { merging || pushing || reviewSend.busy }
 
     /// Passing checks start collapsed; failed or running checks start expanded inline (GitHub iOS).
     private func isChecksOpen(_ pullRequest: BNPullRequest) -> Bool {
@@ -134,8 +142,13 @@ struct PhoneShipSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.ship")
         .task(id: values.workspace.id) { if details == nil { await reload() } }
+        .onDisappear { reviewTask?.cancel() }
         // 5.7.3: the app comes to the front, GitHub is asked now.
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                reviewChoice = nil
+                reviewTask?.cancel()
+            }
             if phase == .active, details == nil { Task { await reload() } }
         }
         // A sheet opened while the host was away reads once it is back.
@@ -580,6 +593,15 @@ struct PhoneShipSheet: View {
                     .foregroundStyle(C.faint)
                     .padding(.bottom, 10)
             }
+            if let message = reviewSend.message {
+                failureLine(message, id: "ship.review.error")
+            } else if reviewSend.busy {
+                ProgressView("Asking the agent…")
+            } else if let source = reviewSource, let route = reviewRoute,
+                      !reading, !busy, !reviewSend.attempted, route.showing(source.key),
+                      let offer = source.offer(shown) {
+                askForReply(PhoneReviewChoice(offer: offer, details: shown), source: source, route: route)
+            }
             if thread.isEmpty {
                 Text("No comments or reviews yet.").phoneFont(S.detailSize).foregroundStyle(C.faint)
             } else {
@@ -590,6 +612,32 @@ struct PhoneShipSheet: View {
                 }
             }
         }
+    }
+
+    private func askForReply(_ choice: PhoneReviewChoice, source: PhoneReviewSource, route: PhoneReviewRoute) -> some View {
+        Button("Ask the agent to answer the review") { reviewChoice = choice }
+            .buttonStyle(.bordered)
+            .foregroundStyle(C.accent)
+            .accessibilityIdentifier("ship.review.ask")
+            .confirmationDialog("Send this prompt to a chat?", isPresented: Binding(
+                get: { reviewChoice != nil }, set: { if !$0 { reviewChoice = nil } }),
+                titleVisibility: .visible, presenting: reviewChoice
+            ) { selected in
+                ForEach(selected.offer.chats, id: \.chatID) { chat in
+                    Button {
+                        guard !reviewSend.busy, !reviewSend.attempted, scenePhase == .active else { return }
+                        reviewTask = Task {
+                            await reviewSend.send(chat, offer: selected.offer, details: selected.details, source: source,
+                                active: { scenePhase == .active && !merging && !pushing && !reading && route.showing(source.key) },
+                                open: route.open)
+                        }
+                    } label: { Text(verbatim: "Send to " + PhoneReviewOffer.chatName(chat)) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { selected in
+                let target = selected.offer.workspace
+                Text(verbatim: target.machine + " · " + target.name + "\n\n" + selected.offer.prompt)
+            }
     }
 
     private func heading(_ title: String) -> some View {

@@ -1057,6 +1057,15 @@ struct PhoneLiveRoot: View {
                 MachinesSheet(machines: values.machines, actions: actions)
             case .ship(let key):
                 PhoneShipLive(model: model, key: key)
+                    .environment(\.phoneReviewRoute, PhoneReviewRoute(
+                        showing: { showing == .ship($0) },
+                        open: { workspace, chat in
+                            guard showing == .ship(workspace) else { return }
+                            showing = nil
+                            drawerOpen = false
+                            tab = .workspaces
+                            openFirstChat(workspace, chat)
+                        }))
             case .archive(let target):
                 archiveSheet(target)
             case .settings:

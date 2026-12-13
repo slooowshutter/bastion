@@ -602,7 +602,17 @@ public actor Connection {
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
 
-    /// Only the first-message flow opts out of replay for these commands.
+    /// A Ship review prompt belongs to the branch and chat that were confirmed on this connection.
+    public func sendReviewPrompt(_ prompt: BNSendPrompt, generation: Int) async throws -> BNPromptStatus {
+        let reply = try await enqueue(.sendPrompt(prompt), id: BastionID.make(), boundTo: generation)
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .prompt(let status) = reply.result, status.promptID == prompt.promptID else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested prompt.")
+        }
+        return status
+    }
+
+    /// The first-message flow opts out of replay for these commands.
     /// Each step depends on the state confirmed by the preceding one.
     public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
         switch command {

@@ -150,6 +150,15 @@ struct ChatScreen: View {
                 pendingArchive = target
                 showingChats = false
             })
+            .environment(\.phoneReviewRoute, PhoneReviewRoute(
+                showing: { key in
+                    showingChats && live?.values.recordID == key.recordID && workspace.id == key.workspaceID
+                },
+                open: { key, chat in
+                    guard showingChats, let live, live.values.recordID == key.recordID, workspace.id == key.workspaceID else { return }
+                    showingChats = false
+                    if live.values.chatID != chat { live.actions.selectChat(chat) }
+                }))
         }
         .environment(\.phoneOpenStep, { step = $0 })
         .navigationDestination(item: $step) { PhoneStepDetailScreen(detail: $0).phoneHidesNavigationBar() }
