@@ -222,6 +222,7 @@ struct PhoneArchiveSheet: View {
         }
         ForEach(hosts) { host in
             let rows = PhoneArchiveTarget.archived(on: host)
+            let now = actions.hostNow(host.id)
             let connected = PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
             title(actions.machine(host.id, named: host.record.name))
             if !connected { line("Waiting for this Mac to connect and finish syncing.", color: C.amber) }
@@ -230,7 +231,14 @@ struct PhoneArchiveSheet: View {
                 let space = host.work.workspaces.first { $0.workspaceID == item.id.workspaceID }
                 let failure = space?.error.message ?? ""
                 VStack(alignment: .leading, spacing: H.gap) {
-                    workspace(item)
+                    HStack(spacing: H.gap) {
+                        PhoneProjectBadge(projectID: item.projectID, size: PhoneTheme.Drawer.project)
+                            .saturation(0)
+                        VStack(alignment: .leading, spacing: H.gap) {
+                            workspace(item)
+                            if let detail = item.subtitle(on: host, now: now) { line(detail) }
+                        }
+                    }
                     if !failure.isEmpty { line(failure, color: C.del) }
                     if flow.step == .restoring(item) || (space?.state == .restoring && failure.isEmpty) {
                         ProgressView("Restoring…")

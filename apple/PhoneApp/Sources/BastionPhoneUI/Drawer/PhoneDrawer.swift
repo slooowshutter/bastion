@@ -89,6 +89,7 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     var stage: BNWorkspaceStage?
     var chats: [PhoneDrawerChat]
     var archive: PhoneArchiveTarget?
+    var groupID = ""
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -138,6 +139,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var usage: Double?
     var machines: [PhoneMachineRow] = []
     var archivedCount: Int?
+    var groupHosts: [PhoneDrawerGroups] = []
 }
 
 struct PhoneDrawerActions {
@@ -157,6 +159,7 @@ struct PhoneDrawerActions {
     var openMachines: @MainActor () -> Void = {}
     var archive: @MainActor (PhoneArchiveTarget) -> Void = { _ in }
     var openArchived: @MainActor () -> Void = {}
+    var moveGroup: (@MainActor (PhoneDrawerGroupMove) async throws -> Void)?
 }
 
 // MARK: The drawer
@@ -169,6 +172,8 @@ struct PhoneDrawer: View {
     /// The rows whose chats show, by `PhoneDrawerRow.id`. The row of the chat on screen opens by itself.
     @State private var open: Set<String> = []
     @State private var closed: Set<String> = []
+    @State private var myGroups = false
+    @State private var mover = PhoneDrawerGroupMover()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -178,17 +183,34 @@ struct PhoneDrawer: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     places
+                    if values.hasGroups {
+                        Picker("Group workspaces by", selection: $myGroups) {
+                            Text("Status").tag(false)
+                            Text("My groups").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, D.side)
+                        .padding(.top, D.sectionTop)
+                        .accessibilityIdentifier("drawer.grouping")
+                    }
                     let shown = values.rows.filter(matches)
                     let pinned = shown.filter { values.pinned.contains($0.id) }
                     if !pinned.isEmpty {
                         section("Pinned")
                         ForEach(pinned) { row($0) }
                     }
-                    ForEach(PhoneGroup.allCases, id: \.self) { group in
-                        let rows = shown.filter { !values.pinned.contains($0.id) && $0.group == group }
-                        if !rows.isEmpty {
+                    if myGroups && values.hasGroups {
+                        ForEach(values.grouped(shown)) { group in
                             section(group.title)
-                            ForEach(rows) { row($0) }
+                            ForEach(group.rows) { row($0) }
+                        }
+                    } else {
+                        ForEach(PhoneGroup.allCases, id: \.self) { group in
+                            let rows = shown.filter { !values.pinned.contains($0.id) && $0.group == group }
+                            if !rows.isEmpty {
+                                section(group.title)
+                                ForEach(rows) { row($0) }
+                            }
                         }
                     }
                     if shown.isEmpty && !query.isEmpty {
@@ -213,6 +235,14 @@ struct PhoneDrawer: View {
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("drawer")
+        .onChange(of: values.groupHosts) { _, hosts in mover.follow(hosts) }
+        .alert("Couldn’t move workspace", isPresented: Binding(
+            get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: mover.failure ?? "")
+        }
     }
 
     private func matches(_ row: PhoneDrawerRow) -> Bool {
@@ -407,6 +437,24 @@ struct PhoneDrawer: View {
             .contextMenu {
                 Button { actions.togglePin(row) } label: {
                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                }
+                if let source = values.groupHosts.first(where: { $0.recordID == row.recordID }),
+                   !source.groups.isEmpty, let send = actions.moveGroup {
+                    Menu("Move to group", systemImage: "folder") {
+                        let selection = Binding(get: { source.selection(row) }, set: { id in
+                            if let move = PhoneDrawerGroupMove(row, on: source, to: id) {
+                                mover.start(move, using: send)
+                            }
+                        })
+                        Picker("Group", selection: selection) {
+                            ForEach(source.groups, id: \.groupID) { group in
+                                Text(verbatim: group.name).tag(group.groupID)
+                            }
+                            Text("No group").tag("")
+                        }
+                        .pickerStyle(.inline)
+                    }
+                    .disabled(mover.pending != nil)
                 }
                 if let target = row.archive {
                     Button { actions.archive(target) } label: {

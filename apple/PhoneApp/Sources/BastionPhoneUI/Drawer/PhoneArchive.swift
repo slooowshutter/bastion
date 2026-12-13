@@ -37,6 +37,23 @@ struct PhoneArchiveTarget: Hashable, Identifiable, Sendable {
             .sorted { ($0.archivedMs, $0.id.workspaceID) > ($1.archivedMs, $1.id.workspaceID) }
     }
 
+    /// Archived workspaces stop receiving Git updates. Keep only the reference
+    /// in this Mac's last reported progress, when it still has one.
+    func subtitle(on host: PhoneHost, now: Date) -> String? {
+        guard host.id == id.recordID, host.record.firstHostID == hostID else { return nil }
+        var parts: [String] = []
+        if let progress = host.work.progress[id.workspaceID], progress.workspaceID == id.workspaceID,
+            let number = PhoneShip.reference(in: progress) {
+            parts.append("PR #\(number)")
+        }
+        let seconds = now.timeIntervalSince1970 - Double(archivedMs) / 1000
+        if archivedMs > 0, seconds >= 0, seconds < Double(Int.max) {
+            let age = PhoneFormat.age(seconds: Int(seconds))
+            parts.append(age == "now" ? "Just archived" : "\(age) ago")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     func confirmed(_ reply: BNWorkspace, state: BNWorkspaceState) throws -> Self {
         guard reply.workspaceID == id.workspaceID, reply.projectID == projectID, reply.createdMs == createdMs,
             reply.branch == branch, reply.label == name, reply.state == state
@@ -56,11 +73,12 @@ struct PhoneArchiveConnection {
 
 @MainActor
 struct PhoneArchiveActions {
+    var hostNow: (String) -> Date = { _ in Date() }
     let hosts: () -> [PhoneHost]
     let connection: (PhoneArchiveTarget) -> PhoneArchiveConnection?
 
     static func live(_ model: PhoneModel) -> Self {
-        Self(hosts: { model.hosts }) { target in
+        Self(hostNow: { model.hostNow(of: $0) }, hosts: { model.hosts }) { target in
             guard let connection = model.connection(ofRecord: target.id.recordID) else { return nil }
             let id = target.id.workspaceID
             return PhoneArchiveConnection(

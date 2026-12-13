@@ -48,7 +48,15 @@ extension PhoneRoot {
         let summary = PhoneShip.summary(git: model.gits[key]?.state, stage: host.work.progress[key.workspaceID]?.stage)
         return PhoneShipEntry(
             summary: summary, sheet: { AnyView(PhoneShipLive(model: model, key: key)) },
-            watch: { $0 ? model.watchGit(key) : model.unwatchGit(key) })
+            watch: { $0 ? model.watchGit(key) : model.unwatchGit(key) },
+            bar: { values in
+                guard model.chatRecordID == key.recordID, model.chat?.chatID == values.chatID,
+                    !model.chatCatchingUp, model.connection(ofRecord: key.recordID) != nil
+                else { return nil }
+                // Closing Ship leaves a cached Git snapshot. Only an active watch can add facts to live progress.
+                let git = model.gitWatchers[key] == nil ? nil : model.gits[key]?.state
+                return PhoneShipBar.Info.current(on: model.hosts, key, values: values, git: git)
+            })
     }
 }
 
@@ -58,6 +66,7 @@ struct PhoneShipEntry {
     var sheet: @MainActor () -> AnyView
     /// The Chats sheet shows (true) or leaves (false): the row follows the `git:` stream meanwhile.
     var watch: @MainActor (Bool) -> Void = { _ in }
+    var bar: (@MainActor (ChatValues) -> PhoneShipBar.Info?)?
 }
 
 /// The Ship sheet of a workspace of a host: it watches the workspace's `git:` stream while it shows.
@@ -68,7 +77,10 @@ struct PhoneShipLive: View {
     var body: some View {
         Group {
             if let values = PhoneRoot.shipValues(of: model, key) {
-                PhoneShipSheet(values: values, actions: PhoneRoot.shipActions(of: model, key))
+                PhoneShipSheet(values: values, actions: PhoneRoot.shipActions(of: model, key), archive: { pull in
+                    guard model.connection(ofRecord: key.recordID) != nil, model.gitWatchers[key] != nil else { return nil }
+                    return PhoneShip.mergedTarget(on: model.hosts, key, git: model.gits[key], pull: pull)
+                })
             } else {
                 Text("This workspace is not on \(PhoneRoot.hostName(of: model, recordID: key.recordID)) any more.")
                     .phoneFont(15)

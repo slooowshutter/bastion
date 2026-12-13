@@ -33,14 +33,23 @@ struct PhoneHomeValues: Equatable, Sendable {
     /// The drawer badge counts only urgent items.
     var needsYou: Int
     var waiting: PhoneHomeNeeds?
-    /// Ready for a pull request, or to merge.
-    var ship: [PhoneDrawerRow]
+    /// The Dashboard also shows work in review, without counting it as ready.
+    var shipping: [PhoneDrawerRow]
+    var ship: [PhoneDrawerRow] { shipping.filter(canShip) }
     var working: [PhoneDrawerRow]
     var machines: [PhoneMachineRow]
     /// A talk with the voice agent runs.
     var talking = false
     var rows: [PhoneDrawerRow] = []
     var projects: [PhoneProject] = []
+    /// The Needs you badge can be stale because of another Mac.
+    var syncedRecordIDs: Set<String>?
+
+    func canShip(_ row: PhoneDrawerRow) -> Bool {
+        guard row.stage == .readyForPr || row.stage == .readyToMerge,
+            machines.first(where: { $0.recordID == row.recordID })?.link == .connected else { return false }
+        return syncedRecordIDs?.contains(row.recordID) ?? (waiting?.stale != true)
+    }
 
     /// "2 agents are working, and 1 needs you."
     var summary: String {
@@ -50,22 +59,31 @@ struct PhoneHomeValues: Equatable, Sendable {
         var parts: [String] = []
         parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
         if pending > 0 { parts.append(pending == 1 ? "1 item needs you" : "\(pending) items need you") }
-        if !ship.isEmpty { parts.append(ship.count == 1 ? "1 is ready to ship" : "\(ship.count) are ready to ship") }
+        let ready = ship.count
+        if ready > 0 { parts.append(ready == 1 ? "1 is ready to ship" : "\(ready) are ready to ship") }
         return parts.count == 1 ? parts[0] + "." : parts.dropLast().joined(separator: ", ") + ", and " + (parts.last ?? "") + "."
     }
 
     static func of(rows: [PhoneDrawerRow], needsYou: Int, machines: [PhoneMachineRow], talking: Bool = false) -> PhoneHomeValues {
-        PhoneHomeValues(
+        var seen = Set<String>()
+        let shipping = rows.filter {
+            !$0.recordID.isEmpty && !$0.workspace.id.isEmpty && seen.insert($0.id).inserted
+                && ($0.stage == .readyForPr || $0.stage == .inReview || $0.stage == .readyToMerge)
+        }
+        return PhoneHomeValues(
             needsYou: needsYou,
-            ship: rows.filter { $0.stage == .readyForPr || $0.stage == .readyToMerge },
+            shipping: shipping,
             working: rows.filter { $0.workspace.state == .working }, machines: machines, talking: talking, rows: rows)
     }
 
     static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false,
-                   projects: [PhoneProject] = []) -> PhoneHomeValues {
+                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil) -> PhoneHomeValues {
         var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
         values.projects = projects
         values.waiting = PhoneHomeNeeds(needsYou, machines: machines)
+        values.syncedRecordIDs = hosts.map { hosts in
+            Set(hosts.filter { PhoneMachineRow.link(of: $0) == .connected && !$0.catchingUp }.map(\.id))
+        }
         return values
     }
 }
@@ -88,6 +106,7 @@ struct PhoneHomeScreen: View {
     @State private var showingActivity = false
 
     @Environment(\.phoneDrawerMenu) private var menu
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -130,8 +149,10 @@ struct PhoneHomeScreen: View {
                     if let waiting = values.waiting {
                         if !waiting.items.isEmpty { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
                     } else if values.needsYou > 0 { needs }
-                    if !values.ship.isEmpty { section("Ready to ship", rows: values.ship) }
-                    if !values.working.isEmpty { section("Working now", rows: values.working) }
+                    if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
+                    let listed = Set(values.shipping.map(\.id))
+                    let working = values.working.filter { !listed.contains($0.id) }
+                    if !working.isEmpty { section("Working now", rows: working) }
                     if !values.machines.isEmpty { machines }
                     heading("Recent activity")
                     TimelineView(.everyMinute) { _ in
@@ -236,36 +257,46 @@ struct PhoneHomeScreen: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func section(_ title: String, rows: [PhoneDrawerRow]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func section(_ title: String, rows: [PhoneDrawerRow], shipping: Bool = false) -> some View {
+        let stack = shipping && textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 0))
+        return VStack(alignment: .leading, spacing: 0) {
             heading(title)
             VStack(spacing: 0) {
                 ForEach(rows) { row in
-                    HStack(spacing: 0) {
+                    stack {
                         Button { actions.open(row) } label: {
                             HStack(spacing: H.gap) {
                                 PhoneProjectBadge(projectID: row.projectID, size: H.project, state: row.workspace.state)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
-                                    Text(row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
+                                    Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+                                        .lineLimit(shipping ? 2 : 1)
+                                    Text(verbatim: row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail)
                                         .phoneFont(H.detailSize)
                                         .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
-                                        .lineLimit(1)
+                                        .lineLimit(shipping ? nil : 1)
+                                    if shipping && values.machines.count > 1 {
+                                        Text(verbatim: row.workspace.machine.name)
+                                            .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                                    }
                                 }
+                                .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
-                                if PhoneHomeScreen.shipWord(row.stage) == nil {
+                                if !shipping {
                                     Text(row.workspace.age).phoneFont(12.5).monospacedDigit().foregroundStyle(C.faint)
                                 }
                             }
                             .padding(.leading, H.gap + 2)
-                            .padding(.trailing, PhoneHomeScreen.shipWord(row.stage) == nil ? H.gap + 2 : 8)
+                            .padding(.trailing, shipping ? 8 : H.gap + 2)
+                            .padding(.vertical, shipping ? H.gap : 0)
                             .frame(minHeight: H.rowHeight)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PhonePlainStyle())
                         .accessibilityIdentifier("home.row.\(row.id)")
                         // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
-                        shipButton(row)
+                        if shipping && values.canShip(row) { shipButton(row) }
                     }
                     .overlay(alignment: .bottom) {
                         if row.id != rows.last?.id { Rectangle().fill(C.line).frame(height: 1).padding(.leading, H.gap * 2 + H.project) }
@@ -290,6 +321,7 @@ struct PhoneHomeScreen: View {
     @ViewBuilder private func shipButton(_ row: PhoneDrawerRow) -> some View {
         if let word = PhoneHomeScreen.shipWord(row.stage) {
             let merge = row.stage == .readyToMerge
+            let machine = values.machines.count > 1 ? ", " + row.workspace.machine.name : ""
             Button { actions.ship(row) } label: {
                 Text(word)
                     .phoneFont(13.5, .semibold)
@@ -300,8 +332,11 @@ struct PhoneHomeScreen: View {
                     .tapTarget(height: 32)
             }
             .buttonStyle(PhonePlainStyle())
+            .fixedSize()
+            .frame(minHeight: textSize.isAccessibilitySize ? PhoneTheme.Metric.tap : nil)
+            .padding(.bottom, textSize.isAccessibilitySize ? H.gap : 0)
             .padding(.trailing, H.gap)
-            .accessibilityLabel("\(word), \(row.workspace.name)")
+            .accessibilityLabel("\(word), \(row.workspace.name)\(machine)")
             .accessibilityIdentifier("home.ship.\(row.id)")
         }
     }
