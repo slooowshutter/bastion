@@ -42,12 +42,17 @@ enum WorkspaceDiffNote: Equatable {
     }
 
     static func binary(_ file: ChangedFile, listing: FileListing?) -> String {
-        let plain = "A binary file. There are no lines to show."
+        let plain = binary(bytes: nil)
         guard file.status != .deleted, let listing, !listing.cut, listing.skippedNames == 0 else { return plain }
         let matches = listing.items.filter { $0.path.utf8.elementsEqual(file.path.utf8) }
-        guard matches.count == 1, let item = matches.first, item.kind == .file, item.state != .deleted,
-              item.bytes > 0, Int64(exactly: item.bytes) != nil else { return plain }
-        return "A binary file, \(ArchivePlan.bytesText(item.bytes)). There are no lines to show."
+        guard matches.count == 1, let item = matches.first, item.kind == .file, item.state != .deleted else { return plain }
+        return binary(bytes: item.bytes)
+    }
+
+    static func binary(bytes: UInt64?, notion: Bool = false) -> String {
+        var title = "A binary file"
+        if let bytes, bytes > 0, Int64(exactly: bytes) != nil { title += ", \(ArchivePlan.bytesText(bytes))" }
+        return title + (notion ? ".\n" : ". ") + "There are no lines to show."
     }
 }
 

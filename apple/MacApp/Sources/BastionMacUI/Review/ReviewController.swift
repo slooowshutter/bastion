@@ -121,6 +121,17 @@ public final class ReviewController {
     final class EditorSession {
         var path: String
         var model = EditorModel()
+        var fileSource: EditorFileSource?
+        var binaryBytes: UInt64?
+
+        func recordBinary(_ content: BNFileContent, from source: EditorFileSource?) {
+            guard content.binary, content.offset == 0, content.path.utf8.elementsEqual(path.utf8) else {
+                fileSource = nil
+                return
+            }
+            fileSource = source
+            binaryBytes = content.bytes >= UInt64(content.data.count) ? content.bytes : nil
+        }
         /// Card A945c. The reason the editor is held (its workspace moves or moved) as it was last drawn: `nil`
         /// when it is not.
         var heldBy: String?
@@ -194,6 +205,9 @@ public final class ReviewController {
     private var diffPass = UUID()
     private var filesPass: UUID?
     private var fileDiffRequest: UUID?
+    private var editorVisit = UUID()
+    private var diffSource: EditorFileSource?
+    private var removedLinesPass: UUID?
 
     private var forwards: [Key: [UInt16: Forward]] = [:]
     /// The workspaces whose "Rebase" prompt is on its way: one at a time.
@@ -257,6 +271,7 @@ public final class ReviewController {
             if let key { drawerPlaces[key] = (expanded, sawFiles, selectedChange) }
             key = next
             generation += 1
+            editorVisit = UUID()
             watched = false
             git = nil
             gitEnded = ""
@@ -351,6 +366,8 @@ public final class ReviewController {
     /// went out while the host was away).
     public func reconnected(_ hostID: String) {
         guard key?.hostID == hostID else { return }
+        editorVisit = UUID()
+        if let shownEditor, shownEditor.fileSource != nil { show(shownEditor) }
         if gitEnded.isEmpty == false {
             gitEnded = ""
             watched = false
@@ -1035,7 +1052,8 @@ public final class ReviewController {
         editors[key] = session
         if let content {
             session.model.document = Self.document(path, content)
-            session.view.model = session.model
+            session.recordBinary(content, from: fileSource(key))
+            show(session)
         } else {
             session.view.model = session.model
             readForEditor(session, of: key, asked: true)
@@ -1047,6 +1065,38 @@ public final class ReviewController {
         EditorDocument.open(path: path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary, isText: content.text)
     }
 
+    private func fileSource(_ key: Key) -> EditorFileSource? {
+        guard key == self.key, let selected = ready, selected.hostID == key.hostID,
+              selected.workspace.workspaceID == key.workspaceID, isReady(key.hostID),
+              movedReason(key) == nil, let host = connection(key.hostID) else { return nil }
+        return EditorFileSource(visit: editorVisit, connection: ObjectIdentifier(host), branch: Data(selected.workspace.branch.utf8))
+    }
+
+    private func fileState(_ session: EditorSession, of key: Key) -> EditorFileState? {
+        guard let source = session.fileSource, source == fileSource(key), !session.model.deleted,
+              !session.model.diskChanged, session.model.conflict == nil, !session.model.isSaving else { return nil }
+        if let document = session.model.document {
+            guard document.readOnly == .binary, session.model.error.isEmpty else { return nil }
+            return .binary(session.binaryBytes)
+        }
+        // Only a first NOT_FOUND records a source without a document.
+        guard !session.model.error.isEmpty, let selection = ready, isGit(selection), gitEnded.isEmpty,
+              git?.branch.utf8.elementsEqual(source.branch) != false, source == diffSource,
+              !diffLoading, diffError.isEmpty, let diff, !diff.cut,
+              !diff.skipped.contains(where: { $0.path.utf8.elementsEqual(session.path.utf8) }) else { return nil }
+        let matches = diff.files.filter { $0.path.utf8.elementsEqual(session.path.utf8) }
+        guard matches.count == 1, matches.first?.status == .deleted else { return nil }
+        let lines = removedLinesPass == diffPass && fileDiffRequest == nil && fileDiffError.isEmpty
+            && selectedChange?.utf8.elementsEqual(session.path.utf8) == true
+            && fileDiff?.path.utf8.elementsEqual(session.path.utf8) == true
+        return .deleted(path: session.path, removedLines: lines)
+    }
+
+    private func updateMissingFile() {
+        guard let session = shownEditor, session.fileSource != nil, session.model.document == nil else { return }
+        show(session)
+    }
+
     /// Draws the model of `session` in its view. Card A945c: while its workspace moves or moved, the reason is
     /// worked out here and drawn in the notice line (never kept in the model, so it goes with the move), the
     /// text cannot change but can be selected and copied, and each button that would send is off.
@@ -1054,6 +1104,7 @@ public final class ReviewController {
         let key = editors.first { $0.value === session }?.key
         let reason = key.flatMap(movedReason)
         var shown = session.model
+        shown.fileState = key.flatMap { fileState(session, of: $0) }
         if let reason { shown.error = "\(reason). This copy is read-only: nothing is saved here, and your text stays to copy." }
         let released = session.heldBy != nil && reason == nil
         session.heldBy = reason
@@ -1090,6 +1141,11 @@ public final class ReviewController {
     /// or a save overtook changes nothing: it may be older than the file.
     @discardableResult
     private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) -> Task<Void, Never>? {
+        if session.fileSource != nil {
+            session.fileSource = nil
+            show(session)
+        }
+        let source = fileSource(key)
         guard let connection = connection(key.hostID) else {
             session.model.error = "The file was not read: no connection to this host"
             show(session)
@@ -1109,6 +1165,7 @@ public final class ReviewController {
                     if content.revision != session.model.document?.revision { session.model.diskChanged = true }
                 } else {
                     session.model.document = Self.document(path, content)
+                    session.recordBinary(content, from: source)
                     session.model.diskChanged = false
                     session.model.deleted = false
                     session.model.conflict = nil
@@ -1120,6 +1177,7 @@ public final class ReviewController {
                     session.model.deleted = true
                     session.model.conflict = nil
                 } else if asked || session.model.document == nil {
+                    if failure.code == .notFound { session.fileSource = source }
                     session.model.error = "The file was not read: \(failure.message)"
                 }
             }
@@ -1301,6 +1359,7 @@ public final class ReviewController {
             session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
             let path = session.path
+            let source = fileSource(key)
             session.isPolling = true
             Task {
                 defer { session.isPolling = false }
@@ -1308,6 +1367,10 @@ public final class ReviewController {
                 guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
                 switch result {
                 case .success(let now):
+                    if document.readOnly == .binary, let source, source == self.fileSource(key), now.revision == document.revision {
+                        session.recordBinary(now, from: source)
+                        self.show(session)
+                    }
                     guard now.revision != document.revision else { return }
                     if session.isDirty {
                         session.model.diskChanged = true
@@ -1317,6 +1380,10 @@ public final class ReviewController {
                     }
                 case .failure(let failure):
                     // Deleted on disk: said, with "Save as new file" and "Close".
+                    if document.readOnly == .binary, session.fileSource == source {
+                        session.fileSource = nil
+                        self.show(session)
+                    }
                     guard failure.code == .notFound else { return }
                     session.model.deleted = true
                     self.show(session)
@@ -1382,18 +1449,23 @@ public final class ReviewController {
         guard let key, sample == nil, !diffLoading, let selection = ready, isGit(selection) else { return }
         guard let connection = connection(key.hostID) else {
             diffError = "no connection to this host"
+            updateMissingFile()
             return
         }
+        let source = fileSource(key)
         diffLoading = true
         diffPass = UUID()
+        updateMissingFile()
         if diff == nil { diffAsked = now() }
         let mine = generation
         Task {
             let result = await Self.attempt { try await connection.diffWorkspace(workspaceID: key.workspaceID) }
             guard mine == self.generation else { return }
             self.diffLoading = false
+            self.diffSource = nil
             switch result {
             case .success(let diff):
+                self.diffSource = source
                 let previous = self.diff?.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 let selected = diff.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 self.diff = diff
@@ -1413,6 +1485,9 @@ public final class ReviewController {
     }
 
     private func loadFileDiff() {
+        removedLinesPass = nil
+        updateMissingFile()
+        let pass = diffLoading ? nil : diffPass
         guard let key, sample == nil, let path = selectedChange,
               let file = diff?.files.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) else { return }
         guard let connection = connection(key.hostID) else {
@@ -1429,6 +1504,7 @@ public final class ReviewController {
             switch result {
             case .success(let answer) where answer.path.utf8.elementsEqual(path.utf8):
                 self.fileDiff = (path, answer.text, answer.cut)
+                if pass == self.diffPass, EditorFileState.completeDeletion(file, answer) { self.removedLinesPass = pass }
                 self.fileDiffError = ""
             case .success:
                 self.fileDiff = nil
@@ -1437,6 +1513,7 @@ public final class ReviewController {
                 self.fileDiffError = failure.message
             }
             self.renderDrawer()
+            self.updateMissingFile()
         }
     }
 
