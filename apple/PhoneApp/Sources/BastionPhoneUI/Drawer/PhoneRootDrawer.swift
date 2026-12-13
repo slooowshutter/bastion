@@ -24,7 +24,8 @@ extension PhoneRoot {
                                 id: chat.chatID, title: chat.title.isEmpty ? "New chat" : chat.title,
                                 state: PhoneAgentState(dot(of: chat, facts: facts)),
                                 age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)),
-                                agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID)
+                                agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID,
+                                activeMs: chat.activeMs)
                         }, archive: space.state == .ready ? PhoneArchiveTarget(space, on: host) : nil))
             }
         }

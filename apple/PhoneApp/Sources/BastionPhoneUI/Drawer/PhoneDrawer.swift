@@ -77,6 +77,7 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var age: String
     var agent: String = ""
     var parentID: String = ""
+    var activeMs: UInt64 = 0
 }
 
 /// One workspace of the drawer, with its project and its chats.

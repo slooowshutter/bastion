@@ -46,6 +46,9 @@ final class PhoneMachineHealth {
     /// Whether each record was connected at the last look.
     @ObservationIgnored private var connected: [String: Bool] = [:]
     @ObservationIgnored private var currentConnection: (@MainActor (String) -> ObjectIdentifier?)?
+    // Connection.run resends pending commands on reconnect. A stale
+    // Keep awake choice must leave that queue when the Mac goes away.
+    @ObservationIgnored private var healthRequests: [String: Task<Void, Never>] = [:]
 
     init(run: @escaping @MainActor (_ recordID: String, _ body: BNCommand.OneOf_Body) async throws -> BNCommandResult) {
         self.run = run
@@ -82,13 +85,17 @@ final class PhoneMachineHealth {
     func follow(_ machines: [PhoneMachineRow]) {
         let now = clock()
         let ids = Set(machines.map(\.recordID))
-        for recordID in entries.keys where !ids.contains(recordID) { entries[recordID] = nil }
+        for recordID in entries.keys where !ids.contains(recordID) {
+            healthRequests.removeValue(forKey: recordID)?.cancel()
+            entries[recordID] = nil
+        }
         connected = connected.filter { ids.contains($0.key) }
         for mac in machines {
             let isConnected = mac.link == .connected
             let was = connected[mac.recordID]
             connected[mac.recordID] = isConnected
             guard was != isConnected else { continue }
+            if !isConnected { healthRequests.removeValue(forKey: mac.recordID)?.cancel() }
             change(mac.recordID) {
                 $0.track.connection(ready: isConnected, at: now)
                 if !isConnected {
@@ -131,7 +138,9 @@ final class PhoneMachineHealth {
         let source = setting == nil ? currentConnection?(recordID) : entry(recordID).connectionID
         let command: BNCommand.OneOf_Body
         if let setting {
-            command = .setKeepAwake(.with { $0.keepAwake = setting })
+            var request = BNSetKeepAwake()
+            request.keepAwake = setting
+            command = .setKeepAwake(request)
         } else {
             command = .readMachineHealth(BNReadMachineHealth())
         }
@@ -146,8 +155,8 @@ final class PhoneMachineHealth {
                 $0.reading = true
             }
         }
-        Task { @MainActor in
-            guard entries[recordID]?.healthID == id else { return }
+        healthRequests[recordID] = Task { @MainActor in
+            guard !Task.isCancelled, entries[recordID]?.healthID == id else { return }
             do {
                 try checkConnection(recordID, source)
                 let result = try await run(recordID, command)
@@ -163,6 +172,7 @@ final class PhoneMachineHealth {
                 guard entries[recordID]?.healthID == id else { return }
                 failed(recordID, read: true, String(describing: error))
             }
+            healthRequests[recordID] = nil
             change(recordID) {
                 $0.reading = false
                 if setting != nil {

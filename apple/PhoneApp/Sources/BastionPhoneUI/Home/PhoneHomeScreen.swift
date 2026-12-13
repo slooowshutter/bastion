@@ -85,6 +85,7 @@ struct PhoneHomeScreen: View {
     var values: PhoneHomeValues
     var actions = PhoneHomeActions()
     @State private var browser: PhoneAgentsPage?
+    @State private var showingActivity = false
 
     @Environment(\.phoneDrawerMenu) private var menu
 
@@ -132,6 +133,10 @@ struct PhoneHomeScreen: View {
                     if !values.ship.isEmpty { section("Ready to ship", rows: values.ship) }
                     if !values.working.isEmpty { section("Working now", rows: values.working) }
                     if !values.machines.isEmpty { machines }
+                    heading("Recent activity")
+                    TimelineView(.everyMinute) { _ in
+                        PhoneActivityCard(activity: PhoneActivity(home: values, now: Date())) { showingActivity = true }
+                    }
                 }
                 .padding(.horizontal, PhoneTheme.Metric.side + 4)
                 .padding(.bottom, H.sectionTop)
@@ -144,6 +149,11 @@ struct PhoneHomeScreen: View {
         .accessibilityIdentifier("screen.home")
         .sheet(item: $browser) { page in
             PhoneAgentsScreen(home: values, page: page, open: actions.openAgent)
+        }
+        .sheet(isPresented: $showingActivity) {
+            TimelineView(.everyMinute) { _ in
+                PhoneActivityList(activity: PhoneActivity(home: values, now: Date()), open: actions.openAgent)
+            }
         }
     }
 
