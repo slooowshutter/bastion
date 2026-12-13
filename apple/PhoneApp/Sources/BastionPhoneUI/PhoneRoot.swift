@@ -2681,11 +2681,19 @@ extension PhoneRoot {
             }
             markdown = []
         }
+        var approvals: [String: ChatCommandApproval] = [:]
+        if !chatID.isEmpty, state.chat.chatID == chatID {
+            for entry in state.entries where entry.commandApproval != nil { approvals[entry.id] = entry.commandApproval }
+        }
         var steps = PhoneStepGroup()
+        var outcomes: [String: ChatCommandApproval] = [:]
         func flushSteps() {
             guard !steps.isEmpty else { return }
-            blocks.append(steps.entry)
+            var group = steps.entry
+            group.commandApprovals = outcomes
+            blocks.append(group)
             steps = PhoneStepGroup()
+            outcomes = [:]
         }
         for row in rows {
             switch row {
@@ -2695,6 +2703,11 @@ extension PhoneRoot {
                 continue
             case .tools(let tools):
                 flushText()
+                // A step without a parsed command falls back to JSON for its
+                // expanded details. Never carry that fallback into the line.
+                for line in tools.lines where !line.command.isEmpty {
+                    if let outcome = approvals[line.id] { outcomes[line.id] = outcome }
+                }
                 steps.add(tools)
                 continue
             case .working:

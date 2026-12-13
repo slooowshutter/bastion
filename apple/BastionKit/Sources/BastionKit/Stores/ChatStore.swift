@@ -18,6 +18,13 @@ public struct ChatTurn: Equatable, Sendable {
     public var status: BNTurnStatus { completed?.status ?? .unspecified }
 }
 
+/// Only the decision travels with the tool row. Its command still has
+/// exactly one source, the input of that stored tool call.
+public struct ChatCommandApproval: Equatable, Sendable {
+    public let outcome: BNApprovalOutcome
+    public let by: BNApprovalBy
+}
+
 /// One row of a chat.
 public struct ChatEntry: Equatable, Sendable, Identifiable {
     public enum Body: Equatable, Sendable {
@@ -46,6 +53,7 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
     /// True for an item that is known only from transient events: its text
     /// still streams, and it is dropped when the turn ends without it.
     public var isStreaming = false
+    public fileprivate(set) var commandApproval: ChatCommandApproval?
     /// Part 30 (CONTRACTS-30.md 2.1): who wrote the prompt, for the row of a
     /// message (`prompt-<prompt_id>`), from the stored `prompt` events of
     /// that prompt. `owner` for every other row, and for a message whose
@@ -103,6 +111,10 @@ public struct ChatApproval: Equatable, Sendable, Identifiable {
     public var itemID: String
     /// The tool, the title, the description, the input and the options.
     public var request: BNApprovalRequested
+    /// Only a unique stored shell request can leave a decision on its row.
+    fileprivate var commandTurn: String?
+    /// A reset can already list a request from the replay that follows.
+    fileprivate var announcedSeq: UInt64?
 
     public init(itemID: String, request: BNApprovalRequested) {
         self.id = request.requestID
@@ -371,14 +383,44 @@ public enum ChatStore {
             if prompt.state == .cancelled { state.promptAuthors[prompt.promptID] = nil }
         // Also for a waiting approval of a reset, which is such an event.
         case .approvalRequested(let request)?:
-            let approval = ChatApproval(itemID: event.itemID, request: request)
+            var approval = ChatApproval(itemID: event.itemID, request: request)
+            let conflicts = state.approvals.indices.filter { index in
+                let old = state.approvals[index]
+                if old.announcedSeq == event.seq, old.itemID == approval.itemID, old.request == request { return false }
+                return old.id == approval.id || old.itemID == event.itemID
+            }
+            for index in conflicts {
+                state.approvals[index].commandTurn = nil
+                state.approvals[index].announcedSeq = nil
+            }
+            if stored, conflicts.isEmpty, !event.turnID.isEmpty, !event.itemID.isEmpty, !request.requestID.isEmpty,
+                request.server.isEmpty, !request.inputCut, request.toolName == "Bash" || request.toolName == "shell"
+            {
+                if event.seq > state.lastSeq {
+                    approval.announcedSeq = event.seq
+                } else {
+                    approval.commandTurn = event.turnID
+                }
+            }
+            if let row = index(state, event.itemID) { state.entries[row].commandApproval = nil }
             if let index = state.approvals.firstIndex(where: { $0.id == approval.id }) {
                 state.approvals[index] = approval
             } else {
                 state.approvals.append(approval)
             }
         case .approvalResolved(let resolved)? where stored:
+            if let approval = state.approvals.first(where: { $0.id == resolved.requestID }),
+                approval.commandTurn == event.turnID, event.itemID.isEmpty || event.itemID == approval.itemID,
+                let row = index(state, approval.itemID), state.entries[row].turnID == event.turnID,
+                !state.entries[row].isStreaming, case .item(let item) = state.entries[row].body,
+                item.kind == .toolCall, item.toolKind == .execute, item.name == approval.request.toolName,
+                !item.inputCut, !item.inputJson.isEmpty, item.inputJson.utf8.elementsEqual(approval.request.inputJson.utf8)
+            {
+                state.entries[row].commandApproval = ChatCommandApproval(outcome: resolved.outcome, by: resolved.by)
+            }
             state.approvals.removeAll { $0.id == resolved.requestID }
+        case .turnStarted? where stored:
+            for index in state.approvals.indices { state.approvals[index].commandTurn = nil }
         case .sessionExited? where stored:
             state.approvals.removeAll()
             state.startSteps = nil
@@ -416,6 +458,7 @@ public enum ChatStore {
         case .checkpoint(let checkpoint)? where stored:
             state.entries.append(ChatEntry(id: "checkpoint-\(event.seq)", turnID: event.turnID, tsMs: event.tsMs, body: .checkpoint(checkpoint)))
         case .turnCompleted(let completed)? where stored:
+            for index in state.approvals.indices { state.approvals[index].commandTurn = nil }
             // The agent can leave a block that it started (CONTRACTS-3.md 5.5).
             state.entries.removeAll { $0.isStreaming }
             turn(&state, event) { $0.completed = completed }
@@ -481,6 +524,7 @@ public enum ChatStore {
                 kept.inputCut = held.inputCut
                 entry.body = .item(kept)
             }
+            if sameCommand(old, entry) { entry.commandApproval = old.commandApproval }
             entry.turnID = old.turnID
             entry.tsMs = old.tsMs
             state.entries[index] = entry
@@ -602,6 +646,13 @@ public enum ChatStore {
         }
     }
 
+    private static func sameCommand(_ old: ChatEntry, _ new: ChatEntry) -> Bool {
+        guard old.commandApproval != nil, old.turnID == new.turnID, case .item(let before) = old.body, case .item(let after) = new.body,
+            after.kind == .toolCall, after.toolKind == .execute, before.name == after.name, !after.inputCut
+        else { return false }
+        return after.inputJson.isEmpty || after.inputJson.utf8.elementsEqual(before.inputJson.utf8)
+    }
+
     /// One row from its older part and its newer part: the place, `turnID`
     /// and `tsMs` of the older part, the body of the newer part.
     ///
@@ -612,6 +663,7 @@ public enum ChatStore {
     /// is kept, not dropped as a gap.
     private static func joined(_ older: ChatEntry, _ newer: ChatEntry) -> ChatEntry {
         var entry = older
+        entry.commandApproval = newer.commandApproval ?? (sameCommand(older, newer) ? older.commandApproval : nil)
         entry.held = newer.held
         switch (older.body, newer.body) {
         case (.item(let held), .item(var item)):

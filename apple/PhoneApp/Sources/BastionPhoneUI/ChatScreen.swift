@@ -787,6 +787,14 @@ private struct ChatList: View {
                     )
                     .equatable()
                 }
+                if !waiting, !entry.commandApprovals.isEmpty, case .tool(_, _, let steps) = entry.block {
+                    ForEach(steps) { step in
+                        if let result = entry.commandApprovals[step.id] {
+                            PhoneApprovalOutcome(result: result, command: step.input)
+                                .accessibilityIdentifier("approval.outcome." + step.id)
+                        }
+                    }
+                }
                 if index == blocks.indices.last, let preview, let changes, preview.id == changes.id {
                     PhoneChangesCard(summary: changes.summary) {
                         if preview.entry.source() != nil { sheet = preview.entry }

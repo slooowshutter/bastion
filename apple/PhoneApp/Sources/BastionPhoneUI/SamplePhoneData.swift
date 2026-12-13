@@ -246,6 +246,7 @@ struct PhoneAuthored: Sendable, Equatable {
 struct PhoneChatEntry: Identifiable, Sendable, Equatable {
     var id: String
     var block: PhoneBlock
+    var commandApprovals: [String: ChatCommandApproval] = [:]
 }
 
 struct PhoneApproval: Sendable, Equatable {

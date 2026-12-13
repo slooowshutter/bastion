@@ -455,16 +455,43 @@ actor FixtureWorld {
         return (terminals[index], .success(extra))
     }
 
-    func answerApproval(chat id: String, request: String, now: Date) -> FixtureChange? {
-        guard let approval = pendingApprovals(chat: id).first(where: { $0.approvalRequested.requestID == request }) else { return nil }
+    func answerApproval(_ answer: BNAnswerApproval, now: Date) throws(FixtureRefusal) -> FixtureChange {
+        let pending = pendingApprovals(chat: answer.chatID)
+        let missing = FixtureRefusal(code: .notFound, message: "The fixture host holds no such request.")
+        guard let approval = pending.first(where: { $0.approvalRequested.requestID == answer.requestID }) else { throw missing }
         var resolved = BNApprovalResolved()
-        resolved.requestID = request
-        resolved.outcome = .allowOnce
+        resolved.requestID = answer.requestID
+        resolved.outcome = try Self.outcome(answer, for: approval.approvalRequested)
         resolved.by = .user
         var state = BNSessionStateChanged()
-        state.state = .idle
-        return append(
-            chat: id, [(.approvalResolved(resolved), approval.itemID), (.sessionState(state), "")], turn: approval.turnID, now: now, state: .idle)
+        state.state = pending.count == 1 ? .idle : .requiresAction
+        guard let change = append(
+            chat: answer.chatID, [(.approvalResolved(resolved), approval.itemID), (.sessionState(state), "")],
+            turn: approval.turnID, now: now, state: state.state)
+        else { throw missing }
+        return change
+    }
+
+    static func outcome(_ answer: BNAnswerApproval, for request: BNApprovalRequested) throws(FixtureRefusal) -> BNApprovalOutcome {
+        let invalid = FixtureRefusal(code: .invalidArgument, message: "That answer was not offered for this request.")
+        let decision: BNApprovalOption
+        if !answer.choiceID.isEmpty {
+            let selected = request.choices.filter { $0.id == answer.choiceID }
+            guard selected.count == 1, let choice = selected.first else { throw invalid }
+            decision = choice.kind
+        } else {
+            decision = answer.decision
+            guard request.choices.isEmpty ? request.options.contains(decision) : request.choices.contains(where: { $0.kind == decision })
+            else { throw invalid }
+        }
+        switch decision {
+        case .allowOnce: return .allowOnce
+        case .allowSession: return .allowSession
+        case .allowAlways where !request.server.isEmpty: return .allowAlways
+        case .deny: return .deny
+        case .denyAndStop: return .denyAndStop
+        default: throw invalid
+        }
     }
 
     func prompt(chat id: String, promptID: String, blocks: [BNPromptBlock], now: Date) -> FixtureChange? {
@@ -1705,11 +1732,13 @@ actor FixtureTransport: Transport {
             reply.commandResult.prompt.state = .accepted
             return [.message(reply)] + told(change)
         case .answerApproval(let answer):
-            guard let change = await world.answerApproval(chat: answer.chatID, request: answer.requestID, now: Date()) else {
-                return failed(command, .notFound, "The fixture host holds no such request.")
+            do {
+                let change = try await world.answerApproval(answer, now: Date())
+                reply.commandResult.done = BNDone()
+                return [.message(reply)] + told(change)
+            } catch {
+                return failed(command, error.code, error.message)
             }
-            reply.commandResult.done = BNDone()
-            return [.message(reply)] + told(change)
         case .resizeTerminal(let resize):
             guard let change = await world.resize(terminal: resize.terminalID, cols: resize.cols, rows: resize.rows) else {
                 return failed(command, .notFound, "The fixture host holds no such terminal.")
