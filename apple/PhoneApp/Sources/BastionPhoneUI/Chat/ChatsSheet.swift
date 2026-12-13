@@ -211,12 +211,15 @@ struct ChatsSheet: View {
     var changes: PhoneChangesEntry? = nil
     var projectID: String? = nil
     var counts: PhoneShipTrack.Changes? = nil
+    var agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
 
     @State private var showingShip = false
     @State private var showingChanges: PhoneChangesEntry?
+    @State private var showingCalls: PhoneAgentCalls.ID?
 
     var body: some View {
-        ScrollView { content }
+        let history = agentCalls?()
+        ScrollView { content(history?.id) }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(C.bg.ignoresSafeArea())
@@ -230,11 +233,17 @@ struct ChatsSheet: View {
             .sheet(item: $showingChanges) { entry in
                 PhoneChangesSheet(entry: entry.id == changes?.id ? entry : nil)
             }
+            .sheet(item: $showingCalls) { id in
+                if let current = agentCalls?(), current.id == id {
+                    PhoneAgentCallsSheet(calls: current.calls)
+                }
+            }
+            .onChange(of: history?.id) { showingCalls = nil }
             .onAppear { ship?.watch(true) }
             .onDisappear { ship?.watch(false) }
     }
 
-    private var content: some View {
+    private func content(_ history: PhoneAgentCalls.ID?) -> some View {
         VStack(alignment: .leading, spacing: S.gap) {
             HStack(spacing: S.gap) {
                 if let projectID, !projectID.isEmpty {
@@ -289,6 +298,19 @@ struct ChatsSheet: View {
                     .buttonStyle(PhonePlainStyle())
                     .accessibilityHint("Shows this workspace’s file changes")
                     .accessibilityIdentifier("chats.changes")
+                }
+                if let history {
+                    Button {
+                        if agentCalls?()?.id == history { showingCalls = history }
+                    } label: {
+                        chip {
+                            Image(systemName: "wrench.and.screwdriver").foregroundStyle(C.accent).accessibilityHidden(true)
+                            Text("Tool calls")
+                        }
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityHint("Shows this chat’s loaded tool history")
+                    .accessibilityIdentifier("chats.calls")
                 }
             }
             TimelineView(.everyMinute) { clock in
