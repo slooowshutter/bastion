@@ -26,16 +26,19 @@ public enum OrganizationAccounts {
         let claude = AgentKinds.claude.id
         guard let owner = organizations.first(where: { org in
             org.accounts.contains { $0.agent == claude && $0.name.utf8.elementsEqual(name.utf8) }
-        }), BastionID.isValid(owner.organizationID), display(owner.name) == owner.name,
-              organizations.count(where: { $0.organizationID == owner.organizationID }) == 1,
-              organizations.count(where: { display($0.name)?.lowercased() == owner.name.lowercased() }) == 1,
-              uniqueAccounts(owner, in: organizations).count == owner.accounts.count,
-              owner.accounts.allSatisfy({ account in
-                  BastionID.isValid(account.accountID) && AgentKinds.ids.contains(account.agent)
-                      && (account.agent != claude || display(account.name) == account.name)
-              })
-        else { return nil }
+        }), verified(owner, in: organizations) else { return nil }
         return owner
+    }
+
+    static func verified(_ owner: BNOrganization, in organizations: [BNOrganization]) -> Bool {
+        guard BastionID.isValid(owner.organizationID), display(owner.name) == owner.name,
+              organizations.filter({ $0.organizationID == owner.organizationID }) == [owner],
+              organizations.count(where: { display($0.name)?.lowercased() == owner.name.lowercased() }) == 1,
+              uniqueAccounts(owner, in: organizations).count == owner.accounts.count else { return false }
+        return owner.accounts.allSatisfy { account in
+            BastionID.isValid(account.accountID) && AgentKinds.ids.contains(account.agent)
+                && (account.agent != AgentKinds.claude.id || display(account.name) == account.name)
+        }
     }
 
     private static func uniqueAccounts(_ owner: BNOrganization, in organizations: [BNOrganization]) -> [BNAgentAccount] {

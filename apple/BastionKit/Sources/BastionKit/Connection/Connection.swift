@@ -650,6 +650,22 @@ public actor Connection {
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
 
+    public func setAccountChange(_ policy: AccountSwitch, generation: Int) async throws -> BNOrganization {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "Update Bastion on the Mac to change account switching.")
+        }
+        let reply = try await enqueue(.setAccountChange(policy.request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the change. Review the current account order.")
+        }
+        guard case .organization(let updated) = reply.result, policy.matches(updated) else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested switching policy.")
+        }
+        return updated
+    }
+
     public func preferClaudeAccount(_ request: BNPreferClaudeAccount, generation: Int) async throws -> BNOrganization {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         guard connectionVersion == Limits.protocolVersion else {
