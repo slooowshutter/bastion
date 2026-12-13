@@ -36,6 +36,7 @@ struct DashboardUsageData: Equatable {
     var accounts: [UsageAccount] = []
     var period = DashboardUsagePeriod.today
     var workspaces = DashboardUsageBreakdown()
+    var breakdown: WorkspaceBreakdown?
     var chats = DashboardUsageBreakdown()
     var byWorkspace: [UsageRowValue] { workspaces.rows }
     var byChat: [UsageRowValue] { chats.rows }
@@ -149,6 +150,18 @@ final class DashboardUsage: ObservableObject {
     }
 
     private func updateSwitching() {
+        if let app = switchingApp, usage() === app.usage, data.reportInterval != nil || data.loadingRows,
+           hostChanged || !app.work.isConnected(data.hostID) {
+            reportAsks += 1
+            var stale = data
+            stale.loadingRows = false
+            stale.reportInterval = nil
+            stale.workspaces = DashboardUsageBreakdown()
+            stale.breakdown = nil
+            stale.chats = DashboardUsageBreakdown()
+            stale.dayError = "Reconnect to this Mac and refresh usage."
+            data = stale
+        }
         let source = verifiedHost()
         let next = source?.switches ?? []
         if switching != next { switching = next }
@@ -325,6 +338,7 @@ final class DashboardUsage: ObservableObject {
         loading.dayError = ""
         loading.reportInterval = nil
         loading.workspaces = DashboardUsageBreakdown()
+        loading.breakdown = nil
         loading.chats = DashboardUsageBreakdown()
         data = loading
         let toMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
@@ -333,10 +347,15 @@ final class DashboardUsage: ObservableObject {
         Task {
             let reports: (BNUsageReport, BNUsageReport)
             do {
+                guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
+                guard mine == self.reportAsks else { return }
+                guard !self.hostChanged else { self.show(); return }
                 let workspaces = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
+                guard await connection.chatActionGeneration == generation else { throw ConnectionError.stopped }
                 guard mine == self.reportAsks else { return }
                 guard !self.hostChanged else { self.show(); return }
                 let chats = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.chat], utcOffsetMinutes: offset)
+                guard await connection.chatActionGeneration == generation else { throw ConnectionError.stopped }
                 reports = (workspaces, chats)
             } catch {
                 guard mine == self.reportAsks else { return }
@@ -352,6 +371,8 @@ final class DashboardUsage: ObservableObject {
             result.now = now
             result.timeZone = timeZone
             result.workspaces = DashboardUsageBreakdown(reports.0)
+            result.breakdown = WorkspaceBreakdown(rows: result.workspaces.rows, cut: result.workspaces.cut,
+                                                  partial: result.workspaces.partial)
             result.chats = DashboardUsageBreakdown(reports.1)
             result.loadingRows = false
             self.data = result
@@ -448,6 +469,9 @@ final class DashboardUsage: ObservableObject {
         if isChat {
             openChat(row.id)
         } else {
+            if dashboard?.registeredApp() != nil {
+                guard workspaceRequest != nil, allWorkspaceRows.contains(row) else { return }
+            }
             openWorkspace(data.hostID, row.id)
         }
     }
@@ -476,6 +500,12 @@ final class DashboardUsage: ObservableObject {
               data.dayError.isEmpty, !data.hostID.isEmpty else { return nil }
         return SpendRequest(host: data.hostID, connection: ObjectIdentifier(connection), period: data.period,
                             interval: interval, timeZone: data.timeZone, revision: reportAsks)
+    }
+
+    var workspaceRequest: SpendRequest? {
+        guard let request = spendRequest, data.breakdown != nil else { return nil }
+        if dashboard?.registeredApp() != nil, verifiedHost() == nil { return nil }
+        return request
     }
 
     enum ModelReport: Equatable {
@@ -535,7 +565,14 @@ final class DashboardUsage: ObservableObject {
     /// knows, "Deleted workspace" for one that is gone (A928's words).
     var workspaceRows: [DashboardUsageShare] { DashboardUsageData.preview(allWorkspaceRows) }
     var allWorkspaceRows: [DashboardUsageShare] {
-        let names = data.summary.names
+        // The ledger's names also include organizations and chats. Only a
+        // current, unambiguous workspace can stand in for a live destination.
+        let names = verifiedHost().map { source in
+            Dictionary(grouping: source.work.workspaces, by: \.workspaceID).compactMapValues { matches -> String? in
+                guard matches.count == 1, let workspace = matches.first else { return nil }
+                return WorkspaceHeader.title(workspace)
+            }
+        } ?? data.summary.names
         return data.workspaces.ranked(hostID: data.hostID) { id in
             if id.isEmpty || id == "unknown" { return ("Unknown workspace", "", false) }
             guard let name = names[id] else { return ("Deleted workspace", "", false) }

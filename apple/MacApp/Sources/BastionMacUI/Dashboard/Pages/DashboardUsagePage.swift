@@ -59,6 +59,7 @@ struct DashboardUsagePage: View {
 private struct DashboardUsageBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var usage: DashboardUsage
+    @State private var measure: WorkspaceBreakdown.Measure?
 
     /// What the page leaves out, and why.
     static let leftOut =
@@ -74,19 +75,25 @@ private struct DashboardUsageBody: View {
         } else {
             page
                 .onChange(of: usage.hostChanged) { _, changed in if changed { usage.show() } }
+                .onChange(of: usage.data.hostID) { measure = nil }
                 .onChange(of: model.forward) { usage.refreshSwitching() }
                 .onChange(of: model.needsYou.windowHidden) { usage.refreshSwitching() }
         }
     }
 
     private var page: some View {
-        let warnings = usage.warnings
-        return GeometryReader { proxy in
+        ScrollViewReader { reader in
+            contents(reader, warnings: usage.warnings)
+        }
+    }
+
+    private func contents(_ reader: ScrollViewProxy, warnings: DashboardUsageWarning?) -> some View {
+        GeometryReader { proxy in
             let inner = max(0, min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     summary(warnings)
-                    cards(width: inner, warnings: warnings)
+                    cards(width: inner, warnings: warnings, reader: reader)
                     DashboardUsageHistory(model: model, usage: usage)
                     Text(Self.leftOut)
                         .font(look.ui(DashboardMetrics.smallFont))
@@ -126,7 +133,7 @@ private struct DashboardUsageBody: View {
             .accessibilityIdentifier(DashboardUsageID.summary)
     }
 
-    @ViewBuilder private func cards(width: CGFloat, warnings: DashboardUsageWarning?) -> some View {
+    @ViewBuilder private func cards(width: CGFloat, warnings: DashboardUsageWarning?, reader: ScrollViewProxy) -> some View {
         let sections = warnings?.sections ?? usage.data.sections
         let columns = width >= DashboardUsageMetrics.threeFrom ? 3 : width >= DashboardUsageMetrics.twoFrom ? 2 : 1
         let besideThird = columns == 2 && sections.count == 3
@@ -156,10 +163,7 @@ private struct DashboardUsageBody: View {
         let layout = columns > 1 ? AnyLayout(HStackLayout(alignment: .top, spacing: DashboardMetrics.gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: DashboardMetrics.gap))
         layout {
-            DashboardUsageDayCard(
-                title: "By workspace", rows: usage.allWorkspaceRows, data: usage.data,
-                marks: false, look: look, id: DashboardUsageID.workspaces
-            ) { row in usage.open(row, isChat: false) }
+            workspaces(reader)
             DashboardUsageDayCard(
                 title: "By chat", rows: usage.allChatRows, data: usage.data, marks: true,
                 look: look, id: DashboardUsageID.chats
@@ -167,6 +171,19 @@ private struct DashboardUsageBody: View {
         }
         .id(usage.data.period)
         .id(usage.data.hostID)
+    }
+
+    private func workspaces(_ reader: ScrollViewProxy) -> some View {
+        let rows = usage.allWorkspaceRows
+        let request = usage.workspaceRequest
+        let explorer = DashboardWorkspaceBreakdown(usage: usage, rows: rows, look: look, measure: $measure, reader: reader)
+        return DashboardUsageDayCard(
+            title: "By workspace", rows: rows, data: usage.data,
+            marks: false, look: look, id: DashboardUsageID.workspaces, explorer: explorer
+        ) { row in
+            guard (model.isFixture && usage.usage() == nil) || (request != nil && request == usage.workspaceRequest) else { return }
+            usage.open(row, isChat: false)
+        }
     }
 
     @ViewBuilder private var switching: some View {
@@ -434,6 +451,7 @@ private struct DashboardUsageDayCard: View {
     let marks: Bool
     let look: DashboardLook
     let id: String
+    var explorer: DashboardWorkspaceBreakdown? = nil
     let open: (DashboardUsageShare) -> Void
 
     @State private var showAll = false
@@ -441,30 +459,38 @@ private struct DashboardUsageDayCard: View {
 
     var body: some View {
         let report = marks ? data.chats : data.workspaces
+        let invalid = !marks && data.reportInterval != nil && explorer == nil
         let preview = DashboardUsageData.preview(rows)
         let visible = showAll || preview.isEmpty ? rows : preview
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(title).font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong)
                 Spacer(minLength: 0)
-                if let total = report.total {
+                if !invalid, explorer?.isOpen != true, let total = report.total {
                     Text("\(UsageBoard.tokensText(total)) tokens")
                         .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit().foregroundStyle(look.muted)
                         .help(total.formatted())
                 }
             }
-            if !report.note.isEmpty {
+            if !invalid, explorer?.isOpen != true, !report.note.isEmpty {
                 Text(report.note)
                     .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             }
-            if rows.isEmpty {
+            if let explorer, !rows.isEmpty {
+                explorer.id(explorer.revision).padding(.top, 10)
+            }
+            if invalid {
+                Text("This workspace report couldn’t be verified. Refresh usage on this Mac.")
+                    .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
+            } else if rows.isEmpty {
                 Text(empty)
                     .font(look.ui(DashboardMetrics.bodyFont))
                     .foregroundStyle(look.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 14)
-            } else {
+            } else if explorer?.isOpen != true {
                 LazyVStack(spacing: 2) {
                     ForEach(visible) { row in
                         HStack(spacing: 0) {
@@ -567,7 +593,7 @@ private struct DashboardUsageDayRow: View {
     }
 }
 
-private struct DashboardUsageDetails: View {
+struct DashboardUsageDetails: View {
     let row: UsageRowValue
     let look: DashboardLook
 
