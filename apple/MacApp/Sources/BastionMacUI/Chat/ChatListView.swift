@@ -293,6 +293,50 @@ public final class ChatListView: NSView {
         didSet {
             guard oldValue !== fileListing else { return }
             for view in fileViews.allObjects { _ = view.updateFileLinks(fileListing) }
+            guard look.notion else { return }
+            let changed = IndexSet(tableRows.indices.filter { index in
+                let row = tableRows[index]
+                return heightCache[cacheKey(row.id)] != nil && row.fileGlyphsChanged(from: oldValue, to: fileListing)
+            })
+            guard !changed.isEmpty else { return }
+            preservingFileSelection {
+                let bottom = isAtBottom
+                let anchor = currentAnchor()
+                for index in changed { heightCache.removeValue(forKey: cacheKey(tableRows[index].id)) }
+                table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+                noteHeights(changed)
+                layoutSubtreeIfNeeded()
+                if bottom { scrollToBottomStable() } else if let anchor { restoreAnchor(anchor) }
+            }
+        }
+    }
+
+    /// Remember the selected passage within its row, including when a
+    /// message contains two identical paragraphs. No range survives a text change.
+    private func preservingFileSelection(_ update: () -> Void) {
+        func texts(_ root: NSView) -> [ChatTextView] {
+            if let text = root as? ChatTextView { return [text] }
+            return root.subviews.flatMap { texts($0) }
+        }
+        func rowTexts(_ index: Int) -> [ChatTextView] {
+            guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) else { return [] }
+            return texts(cell)
+        }
+        let selection = fileViews.allObjects.compactMap { view -> (Int, String, Int, ChatTextView, [NSValue], Bool)? in
+            let focused = window?.firstResponder === view
+            guard focused || view.selectedRange().length > 0, view.isDescendant(of: table) else { return nil }
+            let index = table.row(for: view)
+            guard tableRows.indices.contains(index), let block = rowTexts(index).firstIndex(of: view) else { return nil }
+            return (index, tableRows[index].id, block, view, view.selectedRanges, focused)
+        }
+        update()
+        for (index, id, block, old, ranges, focused) in selection where tableRows.indices.contains(index) && tableRows[index].id == id {
+            let views = rowTexts(index)
+            guard views.indices.contains(block) else { continue }
+            let view = views[block]
+            guard view !== old, view.string.utf8.elementsEqual(old.string.utf8) else { continue }
+            if focused { window?.makeFirstResponder(view) }
+            view.selectedRanges = ranges
         }
     }
 
@@ -612,6 +656,7 @@ public final class ChatListView: NSView {
     }
 
     @objc private func emptyLayoutChanged() {
+        applySettings()
         applyEmptyTitle()
         needsLayout = true
     }
@@ -701,7 +746,11 @@ public final class ChatListView: NSView {
         heightCache.removeAll()
         lookDirty = true
         guard didReload else { return }
-        applyPending()
+        if before.notion || now.notion {
+            preservingFileSelection { applyPending() }
+        } else {
+            applyPending()
+        }
     }
 
     /// Puts the rows of the last `setRows` in the table now, and reloads
@@ -1432,7 +1481,9 @@ public final class ChatListView: NSView {
     private func textBlockHeight(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat) -> CGFloat {
         switch block {
         case .paragraph, .heading, .listItem, .quote:
-            return measuredTextHeight(attributed(for: block, spec: spec), width: width)
+            let indent: CGFloat
+            if case .quote = block, look.notion { indent = Theme.Chat.quoteIndent } else { indent = 0 }
+            return measuredTextHeight(attributed(for: block, spec: spec), width: width - indent)
         case .code(_, let code):
             return codeBlockHeight(code)
         case .table(let header, let rows):
@@ -2278,7 +2329,7 @@ public final class ChatListView: NSView {
             var attrs: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: color, .paragraphStyle: paragraph]
             if run.style.contains(.code) {
                 attrs[.font] = Theme.Font.mono(spec.codeSize)
-                attrs[.foregroundColor] = Theme.Color.text
+                attrs[.foregroundColor] = look.notion ? Theme.Color.del : Theme.Color.text
                 attrs[inlineCodeKey] = true
             }
             if run.style.contains(.strike) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
@@ -2287,7 +2338,7 @@ public final class ChatListView: NSView {
                 attrs[.toolTip] = link
                 attrs[.foregroundColor] = Theme.Color.text
                 if Theme.Chat.linkWeight != .regular, !run.style.contains(.code) { attrs[.font] = Theme.Font.ui(size, Theme.Chat.linkWeight) }
-            } else if run.link == nil, let source = run.fileReference ?? (run.style.contains(.code) ? run.text : nil) {
+            } else if let source = run.chatFileSource {
                 attrs[.chatFileSource] = source
             }
             let start = result.length
@@ -2303,6 +2354,7 @@ public final class ChatListView: NSView {
                 result.addAttribute(.kern, value: side, range: text.rangeOfComposedCharacterSequence(at: result.length - 1))
             }
         }
+        if look.notion, let fileListing { result.reserveFileGlyphs(fileListing) }
         return result
     }
 
@@ -2335,7 +2387,17 @@ public final class ChatListView: NSView {
     private func stepFileView(_ source: String, name: NSTextField) -> NSView {
         let attr = NSMutableAttributedString(attributedString: name.attributedStringValue)
         attr.addAttribute(.chatFileSource, value: source, range: NSRange(location: 0, length: attr.length))
-        let view = makeTextView(attr, width: min(name.frame.width, name.fittingSize.width), height: name.frame.height, wrap: true)
+        var space: CGFloat = 0
+        if look.notion, fileListing?.reference(source) != nil, attr.length > 0 {
+            let side = min(Theme.Bar.fileGlyph, name.frame.height)
+            if name.frame.width >= side + Theme.Chat.codeSideSpace {
+                space = side + Theme.Chat.codeSideSpace
+                let style = NSMutableParagraphStyle()
+                style.firstLineHeadIndent = space
+                attr.addAttributes([.chatFileGlyph: side, .paragraphStyle: style], range: NSRange(location: 0, length: attr.length))
+            }
+        }
+        let view = makeTextView(attr, width: min(name.frame.width, name.fittingSize.width + space), height: name.frame.height, wrap: true)
         view.textContainer?.maximumNumberOfLines = 1
         view.textContainer?.lineBreakMode = .byTruncatingTail
         view.toolTip = source
@@ -2368,7 +2430,10 @@ public final class ChatListView: NSView {
             .foregroundColor: Theme.Color.text,
         ]
         view.textStorage?.setAttributedString(attr)
-        if view.updateFileLinks(fileListing) { fileViews.add(view) }
+        if view.updateFileLinks(fileListing) {
+            view.drawsFileGlyphs = look.notion
+            fileViews.add(view)
+        }
         if !wrap {
             view.isHorizontallyResizable = true
             view.isVerticallyResizable = false
@@ -2552,6 +2617,7 @@ extension ChatListView: NSTextViewDelegate {
 
 /// What the Chat page changes in the rows, as `ChatSettings` said at its last change.
 private struct RowLook: Equatable {
+    var notion: Bool
     var showsThinking: Bool
     var opensTools: Bool
     var showsTimes: Bool
@@ -2562,6 +2628,7 @@ private struct RowLook: Equatable {
 
     @MainActor
     init(_ settings: ChatSettings, _ appearance: AppearanceSettings) {
+        notion = appearance.layout == .notion
         showsThinking = settings.showsThinking
         opensTools = settings.opensTools
         showsTimes = settings.showsTimes
@@ -2721,6 +2788,7 @@ private final class ListButton: NSButton {
 /// the taller line fragment, and pads it with `codePaddingX` and
 /// `codePaddingY`.
 final class ChatTextView: NSTextView {
+    var drawsFileGlyphs = false
     var isStepName = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -2734,6 +2802,19 @@ final class ChatTextView: NSTextView {
         Theme.Chat.codeBackground.setFill()
         for box in inlineCodeBoxes() {
             NSBezierPath(roundedRect: box, xRadius: Theme.Chat.codeRadius, yRadius: Theme.Chat.codeRadius).fill()
+        }
+        for mark in fileGlyphs() where rect.intersects(mark.rect) {
+            PaletteGlyph.file(mark.file.path).draw(in: mark.rect, size: mark.rect.width, color: Theme.Color.soft, stroke: Theme.Bar.fileStroke)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if event.clickCount == 1, event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
+           let mark = fileGlyphs().first(where: { $0.rect.contains(point) }) {
+            clicked(onLink: mark.file, at: mark.index)
+        } else {
+            super.mouseDown(with: event)
         }
     }
 
@@ -2758,7 +2839,9 @@ final class ChatTextView: NSTextView {
                 // The room after the code (card A912) is a kern on its last
                 // character, and the bounding rect holds it: it is the padding.
                 let lastCharacter = layout.characterIndexForGlyph(at: NSMaxRange(part) - 1)
-                if lastCharacter == NSMaxRange(range) - 1, let kern = storage.attribute(.kern, at: lastCharacter, effectiveRange: nil) as? CGFloat {
+                if storage.attribute(.chatFileGlyph, at: lastCharacter, effectiveRange: nil) != nil {
+                    span.size.width -= Theme.Chat.codeSideSpace
+                } else if lastCharacter == NSMaxRange(range) - 1, let kern = storage.attribute(.kern, at: lastCharacter, effectiveRange: nil) as? CGFloat {
                     span.size.width -= kern
                 }
                 let top = baseline - font.ascender
