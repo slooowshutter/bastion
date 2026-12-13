@@ -577,6 +577,37 @@ private struct IdeaRowView: View {
 
 // MARK: - The idea in front
 
+extension DashboardIdeas {
+    /// Share only the revision on screen, even during a new selection or a refresh.
+    func shareText(of row: DashboardIdeaRow) -> String? {
+        let host = row.id.hostID
+        guard newIdea == nil, case .idea(let current) = frontItem, current == row,
+              !host.isEmpty, !row.id.id.isEmpty, !lists.waiting.contains(host),
+              let commands, commands.isReady(host), commands.connectionID(host) == loadedConnections[host],
+              commands.hosts().filter({ $0.chip.id == host }).count == 1,
+              lists.lists[host]?.filter({ $0.ideaID == row.id.id }).count == 1 else { return nil }
+        let idea = shown(row)
+        guard idea.ideaID == row.id.id, idea.createdMs == row.idea.createdMs else { return nil }
+        let text = IdeaShare.text(
+            title: PairSheetModel.shown(idea.title),
+            body: ChatRows.mark(idea.body.trimmingCharacters(in: .whitespacesAndNewlines)),
+            summary: ChatRows.mark(idea.summary.trimmingCharacters(in: .whitespacesAndNewlines)),
+            url: DashboardIdeaLink(idea.url)?.shareURL ?? "")
+        return text.isEmpty ? nil : text
+    }
+}
+
+private extension DashboardIdeaLink {
+    /// The idea's link row shows the site, path and query, never credentials or a fragment.
+    var shareURL: String? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.user == nil, parts.password == nil, parts.fragment == nil,
+              let decoded = url.absoluteString.removingPercentEncoding,
+              PairSheetModel.shown(decoded) == decoded else { return nil }
+        return url.absoluteString
+    }
+}
+
 private struct IdeaFront: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
@@ -617,6 +648,17 @@ private struct IdeaFront: View {
                             .accessibilityIdentifier(DashboardIdeasID.edited)
                     }
                 } actions: {
+                    if let text = ideas.shareText(of: row) {
+                        ShareLink(item: text) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                                .font(look.ui(12.5)).foregroundStyle(look.body)
+                        }
+                        .id(idea.editedMs)
+                        .buttonStyle(.plain)
+                        .help("Share the idea’s text and link")
+                        .accessibilityLabel("Share idea")
+                        .accessibilityIdentifier("ideas.share")
+                    }
                     DashboardBuildItButton(look: look) { building = asks.draft(for: .idea(row)) }
                 }
                 if let state = asks.builds[.idea(row.id)] {
