@@ -143,6 +143,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         stopWatching()
         let window = card.window
         self.card = nil
+        card.field.setAccessibilityExpanded(false)
         card.removeFromSuperview()
         step = .root
         text = ""
@@ -349,6 +350,20 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         NSAccessibility.post(
             element: element, notification: .announcementRequested,
             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// Only feedback from a palette choice is a live status message. Generic
+    /// toasts stay quiet and app problems keep their own immediate alert.
+    var announceConfirmation: @MainActor (String, NSObject) -> Void = { text, element in
+        NSAccessibility.post(
+            element: element, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.low.rawValue])
+    }
+
+    func confirm(_ text: String, announcement: String? = nil) {
+        guard let root = owner?.root else { return }
+        say(text)
+        announceConfirmation(announcement ?? text, root.window ?? root)
     }
 
     /// The web's `say`: a line at the foot of the window for a moment. A

@@ -539,14 +539,15 @@ extension PaletteController {
         settings.set(row.field, to: value)
         remember("set:\(row.id)")
         close()
-        say(said(row))
+        confirm(said(row))
     }
 
     /// Return in the step of a color: `#rgb`, `#rrggbb`, or nothing for the theme's own.
     func commitInput(_ row: ThemeRow) {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard typed.isEmpty || SettingsModel.color(typed) != nil else {
-            say("“\(typed)” is not a color. Try #7AA2F7 or #7AF.")
+            let hint = "Try #7AA2F7 or #7AF."
+            confirm("“\(typed)” is not a color. \(hint)", announcement: "Invalid color. \(hint)")
             return
         }
         commit(row, typed)
