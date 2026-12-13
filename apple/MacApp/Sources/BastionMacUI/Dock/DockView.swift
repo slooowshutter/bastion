@@ -65,6 +65,8 @@ public final class DockView: NSView {
     /// Card A979b. The scroll of each group's strip, kept while this dock lives.
     let strips = DockStripMemory()
     private let overlay = DockDropOverlay()
+    private var emptyLayout: DialogButton?
+    private var emptyNote: NSTextField?
     private var drag: TabDrag?
     private var sashDrag: (sash: DockSash, start: DockLayout, from: CGPoint)?
     /// A3181. A window-only override. True lets the Sidebar show beside a
@@ -382,6 +384,46 @@ public final class DockView: NSView {
         place()
     }
 
+    /// An empty dock has no tab bar, so it has lost its last plus menu too.
+    private func placeEmptyLayout() {
+        guard model.root == nil, !Self.known(standard, in: byID).groups.isEmpty else {
+            emptyNote?.removeFromSuperview()
+            emptyLayout?.removeFromSuperview()
+            emptyNote = nil
+            emptyLayout = nil
+            return
+        }
+        let title = "Open the usual layout"
+        let button = emptyLayout ?? DialogButton()
+        let text = emptyNote ?? shellLabel("Every tab is closed.", font: .systemFont(ofSize: DockMetrics.windowTitle), color: tokens.soft.color())
+        if emptyLayout == nil {
+            text.identifier = NSUserInterfaceItemIdentifier("dock.empty")
+            button.identifier = NSUserInterfaceItemIdentifier("dock.empty.restore")
+            button.setAccessibilityLabel(title)
+            button.onPress = { [weak self, weak button] in
+                guard let self, let button, emptyLayout === button, model.root == nil,
+                    window?.attachedSheet == nil, (window?.contentView as? DockRootView)?.hasSheet != true else { return }
+                let layout = Self.known(standard, in: byID)
+                guard !layout.groups.isEmpty else { return }
+                if layout == standard { reset() }
+                else { change { $0 = layout } }
+            }
+            emptyNote = text
+            emptyLayout = button
+            addSubview(text, positioned: .below, relativeTo: overlay)
+            addSubview(button, positioned: .below, relativeTo: overlay)
+        }
+        text.textColor = tokens.soft.color()
+        button.show(title: title, style: .normal, enabled: true)
+        let note = fittedSize(text)
+        let width = min(rootRect.width, DialogButton.width(of: title))
+        let top = (rootRect.midY - (note.height + DockMetrics.titleSpacing + SettingsMetrics.buttonHeight) / 2).rounded()
+        text.frame = CGRect(x: (rootRect.midX - note.width / 2).rounded(), y: top, width: note.width, height: note.height)
+        button.frame = CGRect(
+            x: (rootRect.midX - width / 2).rounded(), y: text.frame.maxY + DockMetrics.titleSpacing,
+            width: width, height: SettingsMetrics.buttonHeight)
+    }
+
     private func place() {
         placement = visiblePlacement()
         let shown = Set(placement.groups.map(\.id))
@@ -406,6 +448,7 @@ public final class DockView: NSView {
             view.frame = placed.rect
             view.update(group, tokens: tokens, front: byID[group.active]?.view)
         }
+        placeEmptyLayout()
         overlay.frame = bounds
         overlay.tokens = tokens
         overlay.needsDisplay = true
