@@ -59,6 +59,7 @@ final class SidebarView: FlippedView {
             projectID = nil
             foldedGroups.removeAll()
             createdWorkspaceID = nil
+            revealingCreation = nil
             createdGroupID = nil
             creatingGroupID = nil
             progress = [:]
@@ -78,6 +79,9 @@ final class SidebarView: FlippedView {
             creatingGroupID = nil
             invalidate()
             onProjectChange?()
+            if let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.page == .overview {
+                model.objectWillChange.send()
+            }
         }
     }
 
@@ -179,9 +183,20 @@ final class SidebarView: FlippedView {
     var createdWorkspaceID: String? {
         didSet { needsLayout = true }
     }
+    private var revealingCreation: String?
+
+    /// Show the new row without changing a saved fold. The host can publish it after the command returns.
+    func showCreated(_ id: String) {
+        createdWorkspaceID = id
+        revealingCreation = id
+        foldedGroups.remove("")
+        invalidate()
+    }
+
     var selectedWorkspaceID: String? {
         didSet {
             guard selectedWorkspaceID != oldValue else { return }
+            if revealingCreation != selectedWorkspaceID { revealingCreation = nil }
             if selectedWorkspaceID != createdWorkspaceID {
                 createdWorkspaceID = nil
                 if let selectedWorkspaceID { reveal(selectedWorkspaceID) }
@@ -585,7 +600,7 @@ final class SidebarView: FlippedView {
         for group in SidebarGroup.allCases {
             let count = group == .archived ? visibleArchive.count : groups[group]?.count ?? 0
             guard count > 0 else { continue }
-            let open = !folds.isFolded(group)
+            let open = !folds.isFolded(group) || groups[group]?.contains(where: { $0.row.id == revealingCreation }) == true
             let heading = SidebarHeading(group: group, count: count, open: open)
             heading.onClick = { [weak self] in self?.fold(group) }
             add(heading, key: "g:" + group.rawValue, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
@@ -651,6 +666,10 @@ final class SidebarView: FlippedView {
     }
 
     private func fold(_ group: SidebarGroup) {
+        if let id = revealingCreation, SidebarGroup.of(progress[id]?.stage) == group {
+            revealingCreation = nil
+            if SidebarFolds.current.isFolded(group) { invalidate(); return }
+        }
         SidebarFolds.current.toggle(group)
         invalidate()
     }

@@ -5,6 +5,7 @@ struct HomeProjectSummary: Identifiable {
     let project: AgentsProject
     let organization: String
     let kind: String
+    let projectKind: BNProjectKind
     let unavailable: Bool
     let rows: [HomeWorkspace]
 
@@ -29,7 +30,8 @@ struct HomeProjectSummary: Identifiable {
                 default: "Project"
                 }
                 let workspaces = (grouped[key] ?? []).filter { !$0.workspaceID.isEmpty && listed.insert($0.id).inserted }
-                result.append(Self(project: project, organization: organization, kind: kind, unavailable: away, rows: workspaces))
+                result.append(Self(project: project, organization: organization, kind: kind, projectKind: record.kind,
+                                   unavailable: away, rows: workspaces))
             }
         }
         return result
@@ -43,6 +45,7 @@ struct HomeProjectSummary: Identifiable {
 private typealias M = HomeOverviewMetrics
 
 struct HomeProjects<Row: View>: View {
+    @ObservedObject var model: DashboardModel
     let projects: [HomeProjectSummary]
     let width: CGFloat
     @Binding var opened: AgentsProject.ID?
@@ -126,6 +129,12 @@ struct HomeProjects<Row: View>: View {
             Text(verbatim: summary).foregroundStyle(Color(tokens.soft))
             if item.unavailable {
                 NotionStatus("Not connected · Last known workspaces", tone: .orange)
+            }
+            if let controller = model.owner?.work {
+                HomeProjectActions(controller: controller, model: model, item: item) {
+                    (opened ?? selected ?? projects.first?.id) == item.id
+                }
+                .id(item.id)
             }
             Divider()
             if item.rows.isEmpty {

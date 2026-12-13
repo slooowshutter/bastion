@@ -158,6 +158,7 @@ public final class WorkController: ObservableObject {
     private var panel: WorkPanelView?
     private var groupByOwner = false
     private var savingGroups: Set<String> = []
+    @Published private(set) var creatingFromHome: AgentsProject.ID?
     private var overlay: SheetOverlay?
 
     /// Card A927. Opens the Settings window at a page. A test gives its own, so that no window comes on the screen.
@@ -623,17 +624,101 @@ public final class WorkController: ObservableObject {
                       panel?.sidebar.projectID == filter else { return .success(workspace.workspaceID) }
                 panel?.sidebar.createdWorkspaceID = workspace.workspaceID
             }
-            replaceChief()
-            selectedWorkspaceID = workspace.workspaceID
-            pickedHostID = hostID
-            selectedHostID = hostID
-            changed()
+            selectCreatedWorkspace(workspace.workspaceID, onHost: hostID)
             return .success(workspace.workspaceID)
         case .success:
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: an answer with no workspace"))
         case .failure(let failure):
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: \(failure.message)"))
         }
+    }
+
+    private func selectCreatedWorkspace(_ id: String, onHost hostID: String) {
+        replaceChief()
+        selectedWorkspaceID = id
+        pickedHostID = hostID
+        selectedHostID = hostID
+        changed()
+    }
+
+    /// Capture the repository and the user's current place before showing the confirmation.
+    func homeProject(_ project: AgentsProject, in model: DashboardModel) -> HomeProjectChoice? {
+        let id = project.id
+        guard let owner = model.owner, owner.work === self, model.page == .overview,
+              owner.home.isOn || owner.dashboard?.isInFront == true, !owner.chief.isOn,
+              model.titleProject == nil || model.titleProject == id,
+              !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, sheet == nil, !chatSheetIsOpen(),
+              !savingGroups.contains(id.hostID), panel?.sidebar.ownerBusy != true,
+              panel?.sidebar.ownerForm == nil, panel?.sidebar.workspacePress == nil,
+              panel?.sidebar.renamer.field == nil, panel?.list.renamer.field == nil,
+              isConnected(id.hostID), let link = connection(id.hostID),
+              let source = NeedsYouWork.of(model)?.source,
+              !HomeProjectSummary.unavailable(host: id.hostID, machines: source.machines()) else { return nil }
+        let all = hosts()
+        let matching = all.filter { $0.chip.id == id.hostID }
+        guard matching.count == 1, let host = matching.first, AgentsProject.byID(all)[id] == project else { return nil }
+        let records = Self.withoutChief(host.work).projects.filter { $0.projectID == id.projectID }
+        guard records.count == 1, let record = records.first else { return nil }
+        return HomeProjectChoice(project: project, repository: record, connection: ObjectIdentifier(link),
+                                 host: currentHostID, filter: panel?.sidebar.projectID, selectedHost: selectedHostID,
+                                 selectedWorkspace: selectedWorkspaceID, inHome: owner.home.isOn, visit: model.forward)
+    }
+
+    func addHomeRepository(_ choice: HomeProjectChoice, in model: DashboardModel) {
+        guard creatingFromHome == nil, homeProject(choice.project, in: model) == choice else { return }
+        openAddProject(onHost: choice.project.id.hostID)
+    }
+
+    /// The confirmation belongs to one connection. A lost reply must never submit a new creation.
+    @discardableResult
+    func createHomeWorkspace(_ choice: HomeProjectChoice, generation: Int, in model: DashboardModel,
+                             stillSelected: @escaping @MainActor () -> Bool) -> Bool {
+        let id = choice.project.id
+        guard creatingFromHome == nil, choice.canCreate, stillSelected(), homeProject(choice.project, in: model) == choice,
+              let link = connection(id.hostID), ObjectIdentifier(link) == choice.connection else { return false }
+        let known = Set(hosts().flatMap { $0.work.workspaces.map(\.workspaceID) })
+        creatingFromHome = id
+        Task { [weak self, weak model] in
+            guard let self else { return }
+            defer { self.creatingFromHome = nil }
+            @MainActor func current() -> Bool {
+                guard let model else { return false }
+                return stillSelected() && self.homeProject(choice.project, in: model) == choice
+            }
+            guard await link.chatActionGeneration == generation, current() else {
+                self.notice("The Mac or project changed. No workspace was requested.")
+                return
+            }
+            let result: BNCommandResult
+            let unknown = "Creation in \(choice.project.title) was not confirmed. Check the workspace list before trying again."
+            do {
+                let command = BNCreateWorkspace.with { $0.projectID = id.projectID }
+                result = try await link.runWorkspaceStart(.createWorkspace(command), generation: generation)
+            } catch {
+                self.notice("\(unknown) \(error)")
+                return
+            }
+            if case .error(let error) = result.result {
+                self.notice("\(choice.project.machine) did not make a workspace: \(error.message)")
+                return
+            }
+            guard case .workspace(let made) = result.result,
+                  !made.workspaceID.isEmpty, !known.contains(made.workspaceID), made.projectID == id.projectID,
+                  made.groupID.isEmpty, made.state == .creating || made.state == .ready else {
+                self.notice(unknown)
+                return
+            }
+            guard await link.chatActionGeneration == generation, current() else {
+                self.notice("Workspace created in \(choice.project.title). Open it from the workspace list.")
+                return
+            }
+            model?.leaveHome()
+            if choice.host == id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
+            self.selectCreatedWorkspace(made.workspaceID, onHost: id.hostID)
+            if choice.host != id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
+        }
+        return true
     }
 
     /// A workspace row's menu: "Rename…" (CONTRACTS-2.md 6.7), then the app's items for it (part 8's moves).
