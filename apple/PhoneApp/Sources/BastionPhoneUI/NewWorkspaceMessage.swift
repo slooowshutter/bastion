@@ -1,0 +1,219 @@
+import BastionKit
+import SwiftUI
+
+private typealias C = PhoneTheme.Color
+private typealias M = PhoneTheme.Metric
+private typealias N = PhoneTheme.NewWorkspace
+private typealias S = PhoneTheme.Start
+
+struct NewWorkspaceMessage: View {
+    @Bindable var start: PhoneWorkspaceStart
+    let open: @MainActor (PhoneGitKey, String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
+    @FocusState private var writing: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: N.gap) {
+                Button(start.busy ? "Stop waiting" : "Close") {
+                    if start.busy { start.stop() } else { dismiss() }
+                }
+                .foregroundStyle(C.soft)
+                .accessibilityIdentifier("newWorkspace.close")
+                Spacer(minLength: 0)
+                if start.phase == .editing {
+                    Button("Create") {
+                        writing = false
+                        guard scene == .active else { return }
+                        start.create()
+                    }
+                    .foregroundStyle(start.canCreate ? C.accent : C.faint)
+                    .disabled(scene != .active || !start.canCreate)
+                    .accessibilityIdentifier("newWorkspace.create")
+                }
+            }
+            .phoneFont(N.cancelSize, .medium)
+            .buttonStyle(PhonePlainStyle())
+            .frame(minHeight: N.headHeight)
+            .padding(.horizontal, M.side)
+            .padding(.top, N.headTop)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: N.gap) {
+                    Text("What are you building?")
+                        .phoneFont(N.titleSize, .semibold)
+                        .accessibilityAddTraits(.isHeader)
+                    if start.phase == .editing {
+                        projectMenu
+                        if start.target != nil {
+                            modelMenu
+                            if let notice = start.modelNotice { detail(notice) }
+                            if let problem = start.validation { detail(problem, color: C.del) }
+                        }
+                        detail("Create makes a new branch on the selected Mac. Keep this sheet open. When setup finishes, the first chat starts and your message is sent once.")
+                    } else {
+                        progress
+                    }
+                    Text("First message").phoneFont(S.lineSize, .medium)
+                    if start.phase == .editing {
+                        TextField("Tell the agent what to do", text: $start.draft, axis: .vertical)
+                            .focused($writing)
+                            .textFieldStyle(.plain)
+                            .phoneFont(N.cancelSize)
+                            .frame(minHeight: M.tap, alignment: .topLeading)
+                            .padding(N.gap)
+                            .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.sunk))
+                            .disabled(start.target == nil)
+                            .accessibilityLabel("First message")
+                            .accessibilityIdentifier("newWorkspace.prompt")
+                    } else {
+                        Text(verbatim: start.draft)
+                            .phoneFont(S.lineSize)
+                            .textSelection(.enabled)
+                    }
+                }
+                .foregroundStyle(C.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, M.side)
+                .padding(.bottom, M.side)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .onAppear {
+            let projects = start.projects
+            if projects.count == 1, let project = projects.first { start.select(project) }
+        }
+        .task(id: start.target) {
+            if start.loading { await start.loadModels() }
+        }
+        .onChange(of: start.phase) {
+            if start.phase == .sent { showWorkspace() }
+        }
+        .onChange(of: scene) {
+            if scene != .active { start.stop() }
+        }
+        .onDisappear { start.stop() }
+    }
+
+    private func showWorkspace() {
+        guard scene == .active, let destination = start.destination else { return }
+        open(destination, start.chat?.chatID)
+        dismiss()
+    }
+
+    private func projectLabel(_ target: PhoneWorkspaceProject, in projects: [PhoneWorkspaceProject]) -> String {
+        let project = target.choice
+        let machine = PhoneArchiveActions.live(start.model).machine(project.recordID, named: project.machine.name)
+        let peers = projects.filter { $0.choice.recordID == project.recordID && $0.choice.name == project.name }
+            .sorted { $0.id.projectID < $1.id.projectID }
+        if peers.count > 1, let index = peers.firstIndex(of: target) {
+            return "\(project.name) (\(index + 1)) · \(machine)"
+        }
+        return "\(project.name) · \(machine)"
+    }
+
+    private var projectMenu: some View {
+        let projects = start.projects
+        return Menu {
+            ForEach(projects) { project in
+                Button {
+                    writing = false
+                    start.select(project)
+                } label: {
+                    Text(verbatim: projectLabel(project, in: projects))
+                }
+            }
+        } label: {
+            HStack(spacing: N.footGap) {
+                if let target = start.target {
+                    PhoneProjectBadge(projectID: target.id.projectID, size: N.iconWidth)
+                    PhoneDot(color: target.choice.machine.color, size: M.hostDot)
+                    Text(verbatim: projectLabel(target, in: projects))
+                } else {
+                    Text(projects.isEmpty ? "No connected projects" : "Choose a project and Mac")
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+            }
+            .phoneFont(S.buttonSize, .medium)
+            .frame(minHeight: M.tap)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(PhonePlainStyle())
+        .disabled(projects.isEmpty)
+        .accessibilityIdentifier("newWorkspace.target")
+    }
+
+    private var modelMenu: some View {
+        Menu {
+            ForEach(start.models) { model in
+                Button {
+                    start.choice = model
+                } label: {
+                    Text(verbatim: "\(model.agentName) · \(model.name)")
+                }
+            }
+        } label: {
+            HStack(spacing: N.footGap) {
+                if start.loading {
+                    ProgressView().controlSize(.small)
+                    Text("Loading models…")
+                } else if let model = start.choice {
+                    Text(verbatim: "\(model.agentName) · \(model.name)")
+                } else {
+                    Text("Mac default")
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+            }
+            .phoneFont(S.buttonSize, .medium)
+            .frame(minHeight: M.tap)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(PhonePlainStyle())
+        .disabled(start.loading || start.models.isEmpty)
+        .accessibilityIdentifier("newWorkspace.model")
+    }
+
+    @ViewBuilder private var progress: some View {
+        if let target = start.target { detail(projectLabel(target, in: start.projects)) }
+        if let space = start.workspace, !space.name.isEmpty {
+            Text(verbatim: space.label).phoneFont(N.titleSize, .medium)
+            if !space.branch.isEmpty { detail(space.branch) }
+        }
+        if let problem = start.failure {
+            detail(problem, color: C.del).accessibilityIdentifier("newWorkspace.failure")
+            detail("You can select and copy your message below before leaving.")
+        } else {
+            HStack(spacing: N.footGap) {
+                if start.busy { ProgressView().controlSize(.small) }
+                switch start.phase {
+                case .creating: detail("Creating workspace…")
+                case .settingUp: detail(start.workspace.map { WorkspaceList.stepText($0.step) } ?? "Setting up")
+                case .creatingChat, .waitingForChat: detail("Starting the first chat…")
+                case .sending: detail("Sending your message…")
+                case .sent: detail("Message sent.")
+                case .stopped, .editing: EmptyView()
+                }
+            }
+            .accessibilityIdentifier("newWorkspace.progress")
+        }
+        if !start.busy && start.destination != nil {
+            Button("Open workspace", action: showWorkspace)
+                .foregroundStyle(C.accent)
+                .frame(minHeight: M.tap)
+                .accessibilityIdentifier("newWorkspace.open")
+        }
+    }
+
+    private func detail(_ text: String, color: Color = C.soft) -> some View {
+        Text(verbatim: text)
+            .phoneFont(S.lineSize, lineHeight: S.lineHeight)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}

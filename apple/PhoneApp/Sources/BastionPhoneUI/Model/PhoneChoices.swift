@@ -86,7 +86,7 @@ extension PhoneModel {
     /// `list_models { agent_id }`, kept as the agent's last list: asked once
     /// on each connection of the record. Claude Code on an older engine has
     /// none: "Default" alone.
-    private func agentList(_ agent: BNAgent, on recordID: String, connection: Connection) async throws -> BNModelList {
+    func agentList(_ agent: BNAgent, on recordID: String, connection: Connection) async throws -> BNModelList {
         let key = "\(recordID)/\(agent.agentID)"
         if let known = modelLists.list(host: recordID, agent: agent.agentID), modelListsAsked.contains(key) { return known }
         let asking = modelListsAsking[key] ?? Task {

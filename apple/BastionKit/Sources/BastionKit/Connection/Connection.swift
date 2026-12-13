@@ -345,11 +345,11 @@ public actor Connection {
         /// Its place among all commands of this connection object. Commands
         /// that wait are sent again in this order (CONTRACTS.md section 8.1).
         var number: UInt64
-        /// A delayed chat action could affect another turn. Like Vault writes, it leaves no frame to replay.
+        /// A delayed action could affect a different chat or turn. Like Vault writes, it leaves no frame to replay.
         enum Delivery {
             case replay(Data)
             case vaultWrite
-            case checkedChatAction
+            case connectionBound
         }
         var delivery: Delivery
         var waiter: CheckedContinuation<BNCommandResult, any Error>
@@ -598,8 +598,19 @@ public actor Connection {
         }
     }
 
-    /// A Dashboard action is valid only on the connection that showed it.
+    /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
+
+    /// Only the first-message flow opts out of replay for these commands.
+    /// Each step depends on the state confirmed by the preceding one.
+    public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
+        switch command {
+        case .createWorkspace, .createChat, .sendPrompt:
+            return try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        default:
+            throw CommandError(code: .invalidArgument, message: "This command cannot start a workspace.")
+        }
+    }
 
     /// Sends a command and waits for its result. Replayable commands keep
     /// their ID over a reconnect. Vault writes and checked chat actions require a ready connection
@@ -613,6 +624,10 @@ public actor Connection {
     /// `command_id`: a caller that follows the command's live steps (part 17,
     /// `HostState.commandSteps`) makes it first.
     public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
+        try await enqueue(command, id: id, boundTo: nil)
+    }
+
+    private func enqueue(_ command: BNCommand.OneOf_Body, id: String, boundTo expected: Int?) async throws -> BNCommandResult {
         var message = BNClientMessage()
         message.command.commandID = id
         message.command.body = command
@@ -638,7 +653,10 @@ public actor Connection {
                     guard connectionVersion == Limits.protocolVersion else {
                         return waiter.resume(throwing: CommandError(code: .invalidArgument, message: "Update Bastion on the host to control agents here."))
                     }
-                    delivery = .checkedChatAction
+                    delivery = .connectionBound
+                case _ where expected != nil:
+                    guard chatActionGeneration == expected else { return waiter.resume(throwing: ConnectionError.stopped) }
+                    delivery = .connectionBound
                 default: delivery = .replay(frame)
                 }
                 commands[id] = PendingCommand(number: number, delivery: delivery, waiter: waiter)
@@ -841,7 +859,7 @@ public actor Connection {
                 switch command.delivery {
                 case .replay: continue
                 case .vaultWrite: commands.removeValue(forKey: id)?.waiter.resume(throwing: VaultWriteError.unconfirmed)
-                case .checkedChatAction: commands.removeValue(forKey: id)?.waiter.resume(throwing: ConnectionError.stopped)
+                case .connectionBound: commands.removeValue(forKey: id)?.waiter.resume(throwing: ConnectionError.stopped)
                 }
             }
             if let stop = refusal.map(ConnectionState.rejected) ?? stopIn {

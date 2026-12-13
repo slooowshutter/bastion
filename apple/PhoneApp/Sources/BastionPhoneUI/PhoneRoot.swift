@@ -986,7 +986,14 @@ struct PhoneLiveRoot: View {
             case .newWorkspace:
                 NewWorkspaceSheet(
                     projects: values.projects, hostsAway: values.hostRows.map(\.name), hosts: values.machines.map(\.machine.name),
-                    make: { [actions] in try await actions.makeWorkspace($0) })
+                    make: { [actions] in try await actions.makeWorkspace($0) }, model: model,
+                    open: { key, chatID in
+                        let route = PhoneLiveRoute.chat(recordID: key.recordID, workspaceID: key.workspaceID)
+                        // The first-message flow manages its own chat, even if a command failed.
+                        madeHere.remove(route)
+                        if let chatID { model.watchChat(chatID, on: key.recordID) }
+                        path = [route]
+                    })
             case .machines:
                 MachinesSheet(machines: values.machines, actions: actions)
             case .ship(let key):
