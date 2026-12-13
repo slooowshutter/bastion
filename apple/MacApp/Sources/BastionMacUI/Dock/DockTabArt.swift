@@ -110,7 +110,11 @@ struct DockTabArt {
         if let glyph = panel.glyph {
             // The web's `p.mute` for the glyph, as for the count.
             let box = CGRect(x: x, y: (rect.midY - DockMetrics.fileGlyph / 2).rounded(), width: DockMetrics.fileGlyph, height: DockMetrics.fileGlyph)
-            glyph.draw(in: box, size: DockMetrics.fileGlyph, color: tokens.soft.color())
+            if let path = panel.filePath {
+                ReviewGlyph.file(path).draw(in: box, size: DockMetrics.fileGlyph, stroke: DockMetrics.fileGlyphStroke, color: tokens.soft.color())
+            } else {
+                glyph.draw(in: box, size: DockMetrics.fileGlyph, color: tokens.soft.color())
+            }
             x += DockMetrics.fileGlyph + DockMetrics.tabSpacing
         }
         text.draw(at: CGPoint(x: x, y: (rect.midY - textSize.height / 2).rounded()))

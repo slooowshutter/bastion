@@ -230,9 +230,45 @@ final class DockGroupView: NSView {
         }
     }
 
+    struct TabHint: Equatable {
+        let rect: CGRect
+        let text: String
+    }
+
+    private(set) var tabHints: [TabHint] = []
+
+    /// Stop at the visible strip. The X sits over the end of a background tab on hover.
+    private func hints() -> [TabHint] {
+        guard let dock, dock.draggedPanel == nil, dock.renameField?.superview !== self else { return [] }
+        var result: [TabHint] = []
+        func add(_ rect: CGRect, _ text: String) {
+            let clipped = rect.intersection(bounds)
+            if !clipped.isEmpty { result.append(TabHint(rect: clipped, text: text)) }
+        }
+        let art = DockTabArt(tokens: tokens)
+        for (index, rect) in tabRects.enumerated() where !rect.isEmpty {
+            guard let panel = dock.panel(group.tabs[index]) else { continue }
+            let close = art.closeRect(in: tabFrames[index])
+            add(rect.intersection(close), "Close")
+            if let label = panel.filePath ?? panel.mark?.label {
+                var title = rect
+                title.size.width = max(0, min(rect.maxX, close.minX) - rect.minX)
+                add(title, label)
+            }
+        }
+        add(plusRect, "New chat, or open a tool or a closed tab")
+        return result
+    }
+
     /// The arcs follow the pointer and a drag, which draw the bar again.
     override func viewWillDraw() {
         showSpinners()
+        let next = hints()
+        if next != tabHints {
+            removeAllToolTips()
+            tabHints = next
+            for hint in tabHints { addToolTip(hint.rect, owner: hint.text as NSString, userData: nil) }
+        }
         super.viewWillDraw()
     }
 

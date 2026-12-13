@@ -18,6 +18,8 @@ public struct DockPanel {
     public let view: NSView
     /// Card A908. A line icon before the title: the file glyph of a file's tab.
     var glyph: DockGlyph?
+    /// The editor's workspace-relative path. Only its last component fits on the tab.
+    var filePath: String?
     /// Card A925. The state of a chat's agent, after the title (the web's
     /// `StateMark` on its `DockTab`). `nil` and `.idle`: no mark.
     var mark: AgentDot?

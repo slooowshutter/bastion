@@ -225,6 +225,7 @@ final class DockReviewHost: ReviewHost {
         cover = (view, path)
         var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: tabView(view, path: path))
         panel.glyph = .file
+        panel.filePath = path
         dock.open(panel, in: group ?? home())
         onShowFile?(path)
     }
