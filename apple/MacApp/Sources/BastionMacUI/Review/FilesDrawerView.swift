@@ -250,6 +250,8 @@ public final class FilesDrawerView: NSView {
         emptyLabel.alignment = .center
         addSubview(emptyLabel)
 
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(fileLayoutChanged), name: AppearanceSettings.layoutDidChange, object: nil)
         wearTheWebsLook()
         apply(storedModel)
     }
@@ -367,6 +369,11 @@ public final class FilesDrawerView: NSView {
         table.reloadData()
     }
 
+    @objc private func fileLayoutChanged() {
+        table.reloadData()
+        fillVisibleRows()
+    }
+
     /// Puts the keyboard in the filter field (the owner calls it when the
     /// drawer opens).
     public func focusFilter() {
@@ -464,6 +471,8 @@ private final class FileRowView: FlippedView {
     /// glyphs, and the mark of a changed file as a dot.
     private let glyphView = ReviewGlyphView()
     private let markDot = ReviewGlyphView()
+    private let notion = AppearanceSettings.current.layout == .notion
+    private var caret: NSImageView?
     private var kind = FileTreeRow.Kind.file
 
     override init(frame frameRect: NSRect) {
@@ -496,7 +505,7 @@ private final class FileRowView: FlippedView {
         // The web's: the open file on `press`, another row under the
         // pointer on `tint`, a folder's name in `text` then.
         layer?.backgroundColor = (isSelected ? Theme.Color.hover : (hovered ? Theme.Color.hoverWash : nil))?.cgColor
-        if kind == .folder { nameField.textColor = hovered ? Theme.Color.text : Theme.Color.soft }
+        if kind == .folder { nameField.textColor = hovered || notion ? Theme.Color.text : Theme.Color.soft }
     }
 
     /// Card A915. A folder: its chevron (down when open) in `mute`, its
@@ -523,9 +532,27 @@ private final class FileRowView: FlippedView {
             nameField.textColor = isSelected ? Theme.Color.text : FilesDrawerView.color(for: row.state)
         }
         glyphView.color = look.mute
-        glyphView.isHidden = row.kind == .link || row.kind == .submodule
+        let folder = notion && row.kind == .folder
+        if notion {
+            toolTip = row.id
+            if row.state != .deleted && row.state != .conflict && row.state != .ignored {
+                nameField.textColor = Theme.Color.text
+            }
+        }
+        glyphView.isHidden = folder || row.kind == .link || row.kind == .submodule
         iconView.isHidden = !glyphView.isHidden
-        if !iconView.isHidden {
+        if folder {
+            let disclosure = NSImageView()
+            disclosure.image = image(row.isOpen ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill", size: NotionMetrics.caret)
+            disclosure.contentTintColor = Theme.Color.soft
+            disclosure.setAccessibilityElement(false)
+            addSubview(disclosure)
+            caret = disclosure
+            iconView.image = image(row.isOpen ? "folder.fill" : "folder", size: look.glyph)
+            iconView.contentTintColor = Theme.Color.soft
+            iconView.setAccessibilityElement(false)
+            nameField.setAccessibilityValue(row.name + (row.isOpen ? ", expanded" : ", collapsed"))
+        } else if !iconView.isHidden {
             iconView.image = image(row.kind == .link ? "arrow.up.right.square" : "shippingbox", size: look.filterIcon)
             iconView.contentTintColor = look.mute
         }
@@ -536,7 +563,8 @@ private final class FileRowView: FlippedView {
 
         markDot.glyph = .dot
         markDot.size = look.markDot
-        markDot.color = FilesDrawerView.color(for: row.state)
+        let quiet = notion && (row.state == .modified || row.state == .renamed)
+        markDot.color = quiet ? Theme.Color.soft : FilesDrawerView.color(for: row.state)
         markDot.isHidden = row.state.mark.isEmpty
         markDot.identifier = row.state.mark.isEmpty ? nil : NSUserInterfaceItemIdentifier(FilesID.mark(row.id))
         markDot.toolTip = row.state.mark.isEmpty ? nil : row.state.rawValue.capitalized
@@ -556,9 +584,15 @@ private final class FileRowView: FlippedView {
         let height = bounds.height
         let width = bounds.width
         var x = look.treeIndentBase + CGFloat(depth) * look.treeIndentStep
-        let side = kind == .folder ? look.chevron : look.glyph
+        if notion {
+            let slot = NotionMetrics.caretBox
+            caret?.frame = NSRect(x: x, y: ((height - slot) / 2).rounded(), width: slot, height: slot)
+            x += slot
+        }
+        let side = kind == .folder && !notion ? look.chevron : look.glyph
         glyphView.frame = NSRect(x: x, y: ((height - side) / 2).rounded(), width: side, height: side)
-        iconView.frame = NSRect(x: x, y: ((height - look.filterIcon) / 2).rounded(), width: look.glyph, height: look.filterIcon)
+        let iconHeight = notion && kind == .folder ? look.glyph : look.filterIcon
+        iconView.frame = NSRect(x: x, y: ((height - iconHeight) / 2).rounded(), width: look.glyph, height: iconHeight)
         x += side + look.rowGap
 
         let right = width - look.rowPaddingX
