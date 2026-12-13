@@ -48,7 +48,7 @@ struct PhoneNewChat: View {
         ScrollView {
             VStack(spacing: S.gap) {
                 if !values.projectID.isEmpty {
-                    PhoneProjectBadge(projectID: values.projectID, size: PhoneTheme.Metric.tap)
+                    PhoneProjectBadge(face: values.workspace.projectFace, size: PhoneTheme.Metric.tap)
                 }
                 Text(verbatim: "What next for \(values.workspace.name)?")
                     .phoneFont(S.sheetTitleSize, .semibold)

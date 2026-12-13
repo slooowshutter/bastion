@@ -236,7 +236,7 @@ struct ChatsSheet: View {
         VStack(alignment: .leading, spacing: S.gap) {
             HStack(spacing: S.gap) {
                 if let projectID, !projectID.isEmpty {
-                    PhoneProjectBadge(projectID: projectID, size: S.project)
+                    PhoneProjectBadge(face: workspace.projectFace, size: S.project)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: workspace.name)

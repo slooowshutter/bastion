@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 /// A project ID belongs to one machine. Names can change while the menu is open.
@@ -10,6 +11,7 @@ struct AgentsProject: Equatable, Identifiable, Sendable {
     let id: ID
     let name: String
     let machine: String
+    var face: ProjectFace? = nil
     var title: String { "\(name) · \(machine)" }
 
     @MainActor static func byID(_ hosts: [WorkHost]) -> [ID: AgentsProject] {
@@ -23,7 +25,7 @@ struct AgentsProject: Equatable, Identifiable, Sendable {
             for project in visible where !project.projectID.isEmpty {
                 let id = ID(hostID: chip.id, projectID: project.projectID)
                 let name = label(project.name, id: project.projectID, count: names[project.name]?.count)
-                projects[id] = AgentsProject(id: id, name: name, machine: machine)
+                projects[id] = AgentsProject(id: id, name: name, machine: machine, face: ProjectFace.of(project))
             }
         }
         return projects
@@ -43,9 +45,9 @@ struct AgentsProject: Equatable, Identifiable, Sendable {
         }
     }
 
-    var mark: some View {
-        let icon = ProjectIcon.of(projectID: id.projectID)
-        return Image(systemName: icon.symbol).foregroundStyle(Color(nsColor: icon.color)).accessibilityHidden(true)
+    @MainActor var mark: some View {
+        Image(nsImage: ProjectIconRender.image(of: face ?? ProjectFace.letter(of: name), side: SidebarMetrics.glyph))
+            .accessibilityHidden(true)
     }
 }
 

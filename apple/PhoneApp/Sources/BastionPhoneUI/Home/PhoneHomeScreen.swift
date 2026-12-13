@@ -38,7 +38,16 @@ struct PhoneHomeValues: Equatable, Sendable {
     var attention: [PhoneHomeNeedsChat] = []
     /// The Dashboard also shows work in review, without counting it as ready.
     var shipping: [PhoneDrawerRow]
-    var ship: [PhoneDrawerRow] { shipping.filter(canShip) }
+    var ship: [PhoneDrawerRow] {
+        shipping.filter { row in
+            if canShip(row) { return true }
+            // A standalone snapshot can report a ready stage without a machine list.
+            // Only a matching live machine may enable the button.
+            guard waiting == nil, syncedRecordIDs == nil, row.fromSyncedHost,
+                  !machines.contains(where: { $0.recordID == row.recordID }) else { return false }
+            return row.stage == .readyForPr || row.stage == .readyToMerge
+        }
+    }
     var working: [PhoneDrawerRow]
     var machines: [PhoneMachineRow]
     /// A talk with the voice agent runs.
@@ -315,7 +324,7 @@ struct PhoneHomeScreen: View {
                     stack {
                         Button { actions.open(row) } label: {
                             HStack(spacing: H.gap) {
-                                PhoneProjectBadge(projectID: row.projectID, size: H.project, state: row.workspace.state)
+                                PhoneProjectBadge(face: row.face, size: H.project, state: row.workspace.state)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                                         .lineLimit(shipping ? 2 : 1)

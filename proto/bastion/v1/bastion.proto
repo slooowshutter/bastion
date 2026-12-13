@@ -702,10 +702,17 @@ message Command {
     MergePullRequest merge_pull_request = 280;
     ReadPullRequest read_pull_request = 281;
     RefreshPullRequest refresh_pull_request = 282;
+    // Part 32 (CONTRACTS-32.md): project icons. Protocol 2 only. 340 to 349
+    // are part 32's (272 to 339 are held by parts of other workspaces).
+    // `list_project_icons` answers `project_icons`; `read_project_icon_file`
+    // answers `project_icon_file`; `set_project_icon` answers `project`.
+    ListProjectIcons list_project_icons = 340;
+    ReadProjectIconFile read_project_icon_file = 341;
+    SetProjectIcon set_project_icon = 342;
     // Mac approvers only. Returns the Vault after the change.
-    ChangeVaultPool change_vault_pool = 320;
+    ChangeVaultPool change_vault_pool = 350;
     // Dashboard actions must never fall back to an unchecked command on an older host.
-    CheckedChatAction checked_chat_action = 321;
+    CheckedChatAction checked_chat_action = 351;
   }
 }
 
@@ -878,6 +885,10 @@ message CommandResult {
     // held by parts of other workspaces.
     // For read_pull_request.
     PullRequestDetails pull_request_details = 190;
+    // Part 32 (CONTRACTS-32.md): 210 to 219 are part 32's (171 to 209 are
+    // held by parts of other workspaces).
+    ProjectIconList project_icons = 210;
+    ProjectIconFile project_icon_file = 211;
   }
 }
 
@@ -1136,6 +1147,94 @@ message Project {
   bool setup_approved = 12;
   // Part 30: the project of Chief's threads (CONTRACTS-30.md section 1).
   bool chief = 13;
+  // Part 32 (CONTRACTS-32.md): the project's icon. Empty on a connection of
+  // protocol 1. 14 to 19 are held by parts of other workspaces.
+  ProjectIcon icon = 20;
+}
+
+// ------------------------------------------------------------ project icons
+// Part 32 (CONTRACTS-32.md). Protocol 2 only.
+
+// The icon of a project, as the host keeps it (CONTRACTS-32.md section 5).
+message ProjectIcon {
+  // The owner's pick: empty (by itself), "letter", "upload", or the path of
+  // a file of the project, relative to its main folder, with "/".
+  string pick = 1;
+  // What `image` was made from: a path, "upload", or empty for no image.
+  string source = 2;
+  // A square PNG drawn by a Mac app, PROJECT_ICON_MIN_SIDE to
+  // PROJECT_ICON_SIDE pixels, at most PROJECT_ICON_MAX_BYTES. Empty: the
+  // project shows its letter tile.
+  bytes image = 3;
+  // When a Mac app last looked by itself (section 5.1). 0: never, so a Mac
+  // app looks.
+  uint64 looked_ms = 4;
+  // The path that the key "icon" of `bastion.json` names. Empty: none.
+  string file_pick = 5;
+}
+
+enum FoundIconKind {
+  FOUND_ICON_KIND_UNSPECIFIED = 0;
+  FOUND_ICON_KIND_FAVICON = 1;
+  FOUND_ICON_KIND_APP_ICON = 2;
+  FOUND_ICON_KIND_LOGO = 3;
+}
+
+// An image file of the project (CONTRACTS-32.md section 3).
+message FoundIcon {
+  // Relative to the main folder, with "/".
+  string path = 1;
+  FoundIconKind kind = 2;
+  // "svg", "png", "ico", "icns", "jpeg" or "webp".
+  string format = 3;
+  // In pixels, from the header. 0 by 0: not known.
+  uint32 width = 4;
+  uint32 height = 5;
+  // The size of the file, in bytes.
+  uint64 bytes = 6;
+  // A file that a template puts in every new project: listed, never picked
+  // by itself.
+  bool stock = 7;
+  // May be picked by itself: not stock, and not a logo that is far from
+  // square.
+  bool by_itself = 8;
+}
+
+// Looks for the found icons of a project now. Answers `project_icons`.
+message ListProjectIcons {
+  string project_id = 1;
+}
+
+message ProjectIconList {
+  string project_id = 1;
+  // In the engine's order (section 3), at most PROJECT_ICONS_MAX.
+  repeated FoundIcon icons = 2;
+  // More were found than listed.
+  bool cut = 3;
+}
+
+// The bytes of one image file of a project. Answers `project_icon_file`.
+message ReadProjectIconFile {
+  string project_id = 1;
+  string path = 2;
+}
+
+message ProjectIconFile {
+  string project_id = 1;
+  string path = 2;
+  // As on disk, at most PROJECT_ICON_FILE_MAX_BYTES.
+  bytes data = 3;
+}
+
+// Sets the pick of a project and its image (CONTRACTS-32.md section 5).
+// Answers `project`.
+message SetProjectIcon {
+  string project_id = 1;
+  string pick = 2;
+  string source = 3;
+  bytes image = 4;
+  // What a Mac app found by itself: only with an empty `pick`.
+  bool looked = 5;
 }
 
 // Registers a folder of the host as a project.

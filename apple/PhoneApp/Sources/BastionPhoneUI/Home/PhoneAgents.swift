@@ -6,7 +6,9 @@ extension PhoneRoot {
     static func dashboardProjects(_ hosts: [PhoneHost]) -> [PhoneProject] {
         hosts.flatMap { host in
             host.work.projects.filter { !$0.chief }.map {
-                PhoneProject(recordID: host.id, projectID: $0.projectID, name: $0.name, machine: machine(of: host.record))
+                PhoneProject(
+                    recordID: host.id, projectID: $0.projectID, name: $0.name, machine: machine(of: host.record),
+                    face: ProjectFace.of($0))
             }
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -166,7 +168,10 @@ struct PhoneAgentsScreen: View {
                             PhoneAgentsTree(items: group.agents, filter: $filter) { select($0, chatID: $1) }
                         }
                     } header: {
-                        Text(group.project.name + " · " + group.project.machine.name).textCase(nil)
+                        HStack(spacing: PhoneTheme.Home.gap) {
+                            PhoneProjectBadge(face: group.project.face, size: PhoneTheme.Home.project)
+                            Text(group.project.name + " · " + group.project.machine.name).textCase(nil)
+                        }
                     }
                 }
             }

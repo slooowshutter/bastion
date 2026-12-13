@@ -128,7 +128,7 @@ struct NewWorkspaceMessage: View {
         } label: {
             HStack(spacing: N.footGap) {
                 if let target = start.target {
-                    PhoneProjectBadge(projectID: target.id.projectID, size: N.iconWidth)
+                    PhoneProjectBadge(face: target.choice.face, size: N.iconWidth)
                     PhoneDot(color: target.choice.machine.color, size: M.hostDot)
                     Text(verbatim: projectLabel(target, in: projects))
                 } else {
