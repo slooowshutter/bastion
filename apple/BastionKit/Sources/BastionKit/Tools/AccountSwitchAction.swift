@@ -2,17 +2,39 @@ import Foundation
 import Observation
 import os
 
-/// State for one organization row. The switch itself always follows the
-/// live organization, even when a command reply arrives before its event.
+public protocol UsageLimitPolicy: Equatable, Sendable {
+    var automatic: Bool { get }
+    var action: String { get }
+    func confirmation(on machine: String) -> String
+    func apply(on connection: Connection, generation: Int) async throws
+}
+
+extension AccountSwitch: UsageLimitPolicy {
+    public func apply(on connection: Connection, generation: Int) async throws {
+        _ = try await connection.setAccountChange(self, generation: generation)
+    }
+}
+
+extension UsageWait: UsageLimitPolicy {
+    public func apply(on connection: Connection, generation: Int) async throws {
+        guard canChange else { throw CommandError(code: .failedPrecondition, message: "Check the latest wait.") }
+        try await connection.checkedChatAction(request, generation: generation)
+    }
+}
+
+public typealias UsageWaitAction = UsageChange<UsageWait>
+public typealias AccountSwitchAction = UsageChange<AccountSwitch>
+
+/// The switch follows the live host, even if a command reply arrives before its event.
 @MainActor @Observable
-public final class AccountSwitchAction {
+public final class UsageChange<Policy: UsageLimitPolicy> {
     public struct Target: Equatable {
         public let hostID: String
         public let machine: String
         public let connection: Connection
-        public let policy: AccountSwitch
+        public let policy: Policy
 
-        public init(hostID: String, machine: String, connection: Connection, policy: AccountSwitch) {
+        public init(hostID: String, machine: String, connection: Connection, policy: Policy) {
             self.hostID = hostID
             self.machine = machine
             self.connection = connection
@@ -49,7 +71,7 @@ public final class AccountSwitchAction {
         busy = false
         guard current() == choice, !Task.isCancelled else { cancel(); return false }
         guard version == Limits.protocolVersion, let live else {
-            message = "Connect to an up-to-date Mac to change account switching."
+            message = "Connect to an up-to-date Mac to change this setting."
             return false
         }
         generation = live
@@ -79,17 +101,17 @@ public final class AccountSwitchAction {
         guard !Task.isCancelled, current() == choice else { clear(); return }
         busy = true
         do {
-            _ = try await choice.connection.setAccountChange(choice.policy, generation: live)
+            try await choice.policy.apply(on: choice.connection, generation: live)
             guard attempt == id else { return }
             guard !Task.isCancelled, current() == choice else { clear(); return }
-            message = "Waiting for \(choice.machine) to confirm account switching."
+            message = "Waiting for \(choice.machine) to confirm this setting."
         } catch {
             Logger(subsystem: "com.marclamy.bastion", category: "account-switching")
-                .error("Account switching could not be confirmed: \(String(describing: error), privacy: .private)")
+                .error("Limit setting could not be confirmed: \(String(describing: error), privacy: .private)")
             guard attempt == id else { return }
             guard !Task.isCancelled, current() == choice else { clear(); return }
             busy = false
-            message = "Couldn’t confirm the change on \(choice.machine). Check the connection and the current order before trying again."
+            message = "Couldn’t confirm the change on \(choice.machine). Check the connection and the current setting before trying again."
         }
     }
 }

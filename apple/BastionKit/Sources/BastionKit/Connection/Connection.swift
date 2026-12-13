@@ -650,6 +650,15 @@ public actor Connection {
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
 
+    /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
+    public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        let reply = try await enqueue(.checkedChatAction(request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
     public func setAccountChange(_ policy: AccountSwitch, generation: Int) async throws -> BNOrganization {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         guard connectionVersion == Limits.protocolVersion else {
@@ -795,7 +804,9 @@ public actor Connection {
                     }
                     delivery = .connectionBound
                 case .checkedChatAction:
-                    guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
+                    guard state == .ready, expected == nil || generation == expected else {
+                        return waiter.resume(throwing: ConnectionError.stopped)
+                    }
                     guard connectionVersion == Limits.protocolVersion else {
                         return waiter.resume(throwing: CommandError(code: .invalidArgument, message: "Update Bastion on the host to control agents here."))
                     }
