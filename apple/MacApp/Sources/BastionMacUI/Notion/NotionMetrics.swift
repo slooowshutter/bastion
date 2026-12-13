@@ -68,6 +68,10 @@ enum NotionMetrics {
     /// Above this relative luminance the accent is light, and the words on it take the window's color.
     static let lightAccent: Double = 0.32
 
+    // The box at the foot of the chat in notion-layout/chat.tsx.
+    static let composerRadius: CGFloat = 12
+    static let composerFocusAlpha: Double = 0.24
+
     // A callout: 8 round, 14 inside (16 at the right), its icon in a square of 24, 12 from the words;
     // the actions 12 under them, 8 apart.
     static let calloutRadius: CGFloat = 8

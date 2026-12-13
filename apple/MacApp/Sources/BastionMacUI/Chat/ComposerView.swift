@@ -1,5 +1,6 @@
 import AppKit
 import BastionKit
+import struct SwiftUI.EmptyView
 
 // Card A21. The composer: the box under the chat where the owner writes,
 // with the prompts that wait above it. Every size, font and color is in
@@ -559,7 +560,10 @@ public final class ComposerView: NSView {
             NotificationCenter.default.removeObserver(self, name: AppearanceSettings.chatSizeDidChange, object: oldValue)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(chatSizeChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
+            NotificationCenter.default.removeObserver(self, name: AppearanceSettings.layoutDidChange, object: oldValue)
+            watchLayout()
             applyChatSize()
+            applyLayout()
         }
     }
 
@@ -661,9 +665,9 @@ public final class ComposerView: NSView {
         box.identifier = NSUserInterfaceItemIdentifier(ComposerID.box)
         box.wantsLayer = true
         box.layer?.backgroundColor = Self.boxColor.cgColor
-        box.layer?.cornerRadius = Look.composerRadius
         box.layer?.borderWidth = 1
-        box.layer?.borderColor = Look.composerBorder.cgColor
+        watchLayout()
+        applyLayout()
         addSubview(box)
 
         textView.identifier = NSUserInterfaceItemIdentifier(ComposerID.text)
@@ -895,6 +899,39 @@ public final class ComposerView: NSView {
     /// The box: the web's `raised` (A912, set by the lead).
     private static var boxColor: NSColor { Theme.Color.raised }
 
+    private var notion: Bool { appearanceSettings.layout == .notion }
+
+    private func watchLayout() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applyLayout), name: AppearanceSettings.layoutDidChange, object: appearanceSettings)
+    }
+
+    private func border(typing: Bool) -> NSColor {
+        if notion {
+            return typing ? Theme.style.text.color(NotionMetrics.composerFocusAlpha) : Theme.Color.line
+        }
+        return typing ? Look.composerFocusBorder : Look.composerBorder
+    }
+
+    private func sendColors(enabled: Bool) -> (arrow: NSColor, fill: NSColor) {
+        if notion {
+            if enabled { return (NotionButton<EmptyView>.onAccent(Theme.style).color(), Theme.style.accent.color()) }
+            return (Theme.Color.mute, Theme.style.text.color(Theme.style.pressAlpha))
+        }
+        return enabled ? (Theme.Color.bg, Theme.Color.text) : (Theme.Color.mute, Look.sendOff)
+    }
+
+    // Repaint in place so changing the layout cannot interrupt composition or focus.
+    @objc private func applyLayout() {
+        box.layer?.cornerRadius = notion ? NotionMetrics.composerRadius : Look.composerRadius
+        box.layer?.borderColor = border(typing: textView.window?.firstResponder === textView).cgColor
+        if case .send(let enabled) = builtSend {
+            let paint = sendColors(enabled: enabled)
+            sendOrStop?.contentTintColor = paint.arrow
+            sendOrStop?.baseBackground = paint.fill
+        }
+    }
+
     /// Card A907. The colors of `Theme.Color` again, after a change of the
     /// theme: the box, the text (what is typed stays, with its selection),
     /// and the chips, the controls and the queue, made again.
@@ -904,7 +941,7 @@ public final class ComposerView: NSView {
         box.layer?.backgroundColor = Self.boxColor.cgColor
         // The border of a box being typed into is the focus border.
         let typing = textView.window?.firstResponder === textView
-        box.layer?.borderColor = (typing ? Look.composerFocusBorder : Look.composerBorder).cgColor
+        box.layer?.borderColor = border(typing: typing).cgColor
         placeholderLabel.textColor = Look.composerPlaceholder
         textView.typingAttributes = textAttributes()
         if let storage = textView.textStorage {
@@ -1262,10 +1299,10 @@ public final class ComposerView: NSView {
                 color: Theme.Color.bg, background: Theme.Color.text, selector: #selector(stopPressed))
             button.isEnabled = enabled
         case .send(let on):
+            let paint = sendColors(enabled: on)
             button = makeRoundButton(
                 id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
-                color: on ? Theme.Color.bg : Theme.Color.mute,
-                background: on ? Theme.Color.text : Look.sendOff,
+                color: paint.arrow, background: paint.fill,
                 selector: #selector(sendPressed))
             button.isEnabled = on
         }
@@ -1973,11 +2010,11 @@ extension ComposerView: NSTextViewDelegate {
     }
 
     public func textDidBeginEditing(_ notification: Notification) {
-        box.layer?.borderColor = Look.composerFocusBorder.cgColor
+        box.layer?.borderColor = border(typing: true).cgColor
     }
 
     public func textDidEndEditing(_ notification: Notification) {
-        box.layer?.borderColor = Look.composerBorder.cgColor
+        box.layer?.borderColor = border(typing: false).cgColor
     }
 }
 
