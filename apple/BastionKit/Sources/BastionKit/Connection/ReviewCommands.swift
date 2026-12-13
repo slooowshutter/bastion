@@ -265,10 +265,30 @@ extension Connection {
             history.toMs = toMs
             history.bucketMs = bucketMs
             guard case .limitSamples(let page) = try await result(of: .limitHistory(history)) else { throw Self.otherKind }
+            // The host may only cut between timestamps. Validate each paginated
+            // reply before advancing the cursor, including the last page.
+            if page.cut || all.cut {
+                var previous = from
+                for sample in page.samples {
+                    guard sample.tsMs >= previous, sample.tsMs < toMs else {
+                        throw CommandError(code: .internal, message: "The Mac returned limit history outside the requested time range or out of order.")
+                    }
+                    previous = sample.tsMs
+                }
+                guard !page.samples.isEmpty else {
+                    throw CommandError(code: .internal, message: "The Mac returned an empty page of limit history.")
+                }
+                if page.cut {
+                    // previous is strictly below toMs, so the successor fits.
+                    from = previous + 1
+                    guard from < toMs else {
+                        throw CommandError(code: .internal, message: "The Mac reported more limit history beyond the requested time range.")
+                    }
+                }
+            }
             all.samples.append(contentsOf: page.samples)
             all.cut = page.cut
-            guard page.cut, let last = page.samples.last?.tsMs, last + 1 > from else { return all }
-            from = last + 1
+            if !page.cut { return all }
         }
         return all
     }
