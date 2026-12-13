@@ -501,6 +501,8 @@ extension PaletteController {
 
     /// What a setting does when it is chosen: a switch flips, a choice opens its list, a color asks for its value.
     func choose(_ row: ThemeRow) {
+        let previews = row.field == .preset || row.field == .codePreset
+        let preview = previews ? style.beginPreview() : nil
         let now = settings.value(of: row.field)
         switch row.control {
         case .toggle:
@@ -508,12 +510,11 @@ extension PaletteController {
         case .color:
             enter(.input(row), text: now)
         case .themes, .segmented, .slider, .menu:
-            let previews = row.field == .preset
             let items: @MainActor (String) -> [PaletteItem] = { [weak self] query in
-                self?.optionItems(row, query: query, now: now, previews: previews) ?? []
+                self?.optionItems(row, query: query, now: now, preview: preview) ?? []
             }
             var onLeave: (@MainActor () -> Void)?
-            if previews { onLeave = { [weak self] in self?.endPreview() } }
+            if let preview { onLeave = { [style] in style.endPreview(preview) } }
             let pick = PalettePick(
                 title: "\(Self.settingsCategory): \(row.label)",
                 placeholder: previews ? "\(row.label): the arrow keys show each one" : "Choose the \(row.label.lowercased())",
@@ -522,16 +523,22 @@ extension PaletteController {
         }
     }
 
-    /// The choices of a row that fit `query`, the one it has now checked. A theme shows itself live when selected.
-    private func optionItems(_ row: ThemeRow, query: String, now: String, previews: Bool) -> [PaletteItem] {
+    /// Keep the checkmark on the saved choice as the highlight moves.
+    private func optionItems(_ row: ThemeRow, query: String, now: String, preview: UUID?) -> [PaletteItem] {
         var found: [PaletteItem] = []
         for option in row.choices {
             guard let match = PaletteMatch.fuzzy(query, option.label) else { continue }
             let value = option.value
             var item = PaletteItem(
                 key: value, label: option.label, hits: match.hits, detail: option.note, checked: value == now,
-                run: { [weak self] in self?.commit(row, value) })
-            if previews { item.focus = { [weak self] in self?.preview(theme: value) } }
+                run: { [weak self] in
+                    guard let self, preview == nil || self.style.previewID == preview else { return }
+                    self.commit(row, value)
+                })
+            if let preview {
+                item.focus = { [style] in style.preview(row.field, value: value, id: preview) }
+                item.contentAvailable = { [style] in style.previewID == preview }
+            }
             found.append(item)
         }
         return found
@@ -539,7 +546,6 @@ extension PaletteController {
 
     /// Sets a row, closes the bar and says so. A theme shown while the arrows moved stays in front.
     func commit(_ row: ThemeRow, _ value: String) {
-        themeBefore = nil
         settings.set(row.field, to: value)
         remember("set:\(row.id)")
         close()
@@ -613,27 +619,6 @@ extension PaletteController {
         } else {
             SettingsWindowController.open(page: page, row: row, style: style)
         }
-    }
-
-    /// Shows a theme in front while the arrows move through the list; `endPreview` puts the first one back.
-    func preview(theme id: String) {
-        if themeBefore == nil { themeBefore = style.settings.themeID }
-        showTheme(id)
-    }
-
-    func endPreview() {
-        guard let before = themeBefore else { return }
-        themeBefore = nil
-        showTheme(before)
-    }
-
-    /// Part 22, card A2206 (follow-up 2 of A2202). A theme shown while the arrows move, not picked: the Notion theme's
-    /// preset (its layout, in `StyleModel.select`) runs only on the pick (Return or a click, `commit`), as on the web.
-    /// The layout is set back in the same turn, so nothing draws the other one in between.
-    private func showTheme(_ id: String) {
-        let layout = AppearanceSettings.current.layout
-        style.select(id)
-        AppearanceSettings.current.layout = layout
     }
 
     // MARK: Workspaces and machines

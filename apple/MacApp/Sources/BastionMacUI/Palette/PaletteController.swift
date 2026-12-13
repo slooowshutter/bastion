@@ -49,8 +49,6 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     static let commandsKey = "bastion.palette.recentCommands"
     static let filesKey = "bastion.palette.recentFiles"
     static let orderKey = "bastion.palette.recentWorkspaces"
-    /// The theme in front before a preview: it comes back unless a choice is made.
-    var themeBefore: String?
     /// The rows asked the review for the list of the files: they are made again when it comes.
     var waitingForFiles = false
     /// Each Files read has its own identity, even when Swift considers two Unicode paths equal.
@@ -63,7 +61,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     /// What had the keyboard before the bar opened.
     private weak var before: NSResponder?
     /// The watch on the clicks while the bar is open (an `NSEvent` monitor).
-    nonisolated(unsafe) private var watcher: Any?
+    private var watcher: Any?
     /// The bar on the screen; nil while it is closed.
     private(set) var card: PaletteCardView?
     private var toast: PaletteToastView?
@@ -89,8 +87,9 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         super.init()
     }
 
-    deinit {
-        if let watcher { NSEvent.removeMonitor(watcher) }
+    isolated deinit {
+        stopWatching()
+        endPreview()
     }
 
     /// True while the bar is on the screen.
@@ -166,6 +165,8 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// A click anywhere but on the bar closes it, and does what it does there too (the web's `useDismiss`).
     private func watchClicks() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowClosing(_:)), name: NSWindow.willCloseNotification, object: owner?.window)
         watcher = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             MainActor.assumeIsolated { self?.clicked(event) }
             return event
@@ -173,8 +174,13 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     }
 
     private func stopWatching() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
         if let watcher { NSEvent.removeMonitor(watcher) }
         watcher = nil
+    }
+
+    @objc private func windowClosing(_ note: Notification) {
+        close()
     }
 
     func clicked(_ event: NSEvent) {
@@ -258,6 +264,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// Goes to another step with this text in the field, at the row `start`.
     func enter(_ next: PaletteStep, text value: String, index start: Int = 0) {
+        endPreview()
         step = next
         stepNumber += 1
         text = value
@@ -270,8 +277,11 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// ⌫ in an empty field of a second step: back to the commands.
     func back() {
-        if case .pick(let pick) = step { pick.onLeave?() }
         enter(.root, text: ">")
+    }
+
+    private func endPreview() {
+        if case .pick(let pick) = step { pick.onLeave?() }
     }
 
     /// The arrows: the row below (1) or above (-1), round the ends.
