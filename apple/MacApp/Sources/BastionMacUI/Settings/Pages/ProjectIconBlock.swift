@@ -289,7 +289,8 @@ struct ProjectIconSlot: View {
     }
 }
 
-/// The block in the page, for the project the page shows.
+/// Unified, compact Icon section for the project shown: the live face, micro light/dark Sidebar swatches, actions,
+/// and the dense type-grouped found icons in a single card. Accepts drag-and-drop and ⌘V paste anywhere on the card.
 struct ProjectIconBlock: View {
     @ObservedObject var model: ProjectIconBlockModel
     /// The project now, as the host sent it last.
@@ -309,78 +310,78 @@ struct ProjectIconBlock: View {
         let icon = project.icon
         VStack(alignment: .leading, spacing: 0) {
             now(icon)
-                .padding(.vertical, SettingsMetrics.rowPadding)
-                .background {
-                    // Where the keyboard is, and where a drop goes: as wide as a row's wash.
-                    RoundedRectangle(cornerRadius: SettingsMetrics.flashRadius)
-                        .strokeBorder(focused || targeted ? Color(tokens.accent) : .clear, lineWidth: SettingsMetrics.cardOutlineOn)
-                        .padding(.horizontal, -SettingsMetrics.flashOutset)
-                }
+                .padding(.horizontal, M.cardPadX)
+                .padding(.vertical, M.cardPadY)
+            Rectangle()
+                .fill(tokens.lineShade)
+                .frame(height: SettingsMetrics.line)
             found(icon)
-            if let problem = model.problem {
-                Text(problem)
-                    .foregroundStyle(AgentsMetrics.red(tokens))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .text(tokens, SettingsMetrics.descriptionFont)
-                    .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                    .padding(.top, M.problemTop)
-            }
+                .padding(.horizontal, M.cardPadX)
+                .padding(.vertical, M.cardPadY)
         }
-        .padding(.bottom, SettingsMetrics.rowPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(tokens.tintShade))
+        .innerRing(
+            focused || targeted ? Color(tokens.accent) : tokens.lineShade,
+            width: focused || targeted ? SettingsMetrics.cardOutlineOn : SettingsMetrics.cardOutline,
+            radius: M.cardRadius
+        )
         .background {
             ProjectIconGround(focused: $focused, targeted: $targeted, isEnabled: isEnabled) { drop in
                 Task { await model.take(drop) }
             }
         }
+        .padding(.vertical, M.outerPadY)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Icon")
     }
 
-    // MARK: Now
+    // MARK: Top strip (live icon, status, light/dark swatches, compact actions)
 
-    /// "Icon", where the face comes from, the buttons; on the right, the face now, large and in a Sidebar's row.
     private func now(_ icon: BNProjectIcon) -> some View {
         let face = ProjectFace.of(project) ?? ProjectFace.letter(of: project.name)
-        return HStack(alignment: .center, spacing: SettingsMetrics.rowSpacing) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Icon")
-                    .foregroundStyle(Color(tokens.text))
-                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                line(icon)
-                    .foregroundStyle(Color(tokens.soft))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .text(tokens, SettingsMetrics.descriptionFont)
-                    .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                    .padding(.top, SettingsMetrics.descriptionGap)
-                HStack(spacing: AgentsMetrics.buttonSpacing) {
-                    AgentsButton(title: "Choose a file…", small: true, isEnabled: isEnabled, tokens: tokens, action: choose)
-                    AgentsButton(title: "Use the letter", small: true, isEnabled: isEnabled && icon.pick != "letter", tokens: tokens) {
-                        Task { await model.useLetter() }
-                    }
-                    AgentsButton(title: "Look again", small: true, isEnabled: isEnabled && !model.loading, tokens: tokens) {
-                        Task { await model.lookAgain(icon) }
-                    }
-                    if !icon.pick.isEmpty {
-                        AgentsButton(title: "Reset", small: true, isEnabled: isEnabled, tokens: tokens) {
-                            Task { await model.reset() }
-                        }
-                    }
-                }
-                .padding(.top, M.buttonsTop)
-                Text("Or drop or paste an image here.")
-                    .foregroundStyle(Color(tokens.soft))
-                    .text(tokens, M.hintFont)
-                    .padding(.top, M.hintTop)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: M.previewSpacing) {
+        return HStack(alignment: .center, spacing: M.headerSpacing) {
+            HStack(alignment: .center, spacing: M.faceGap) {
                 Image(nsImage: ProjectIconRender.image(of: face, side: M.face))
                     .frame(width: M.face, height: M.face)
                     .accessibilityLabel("The icon now")
-                VStack(spacing: M.chipSpacing) {
-                    ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
-                        chip(face, ground: window.ground, ink: window.ink)
-                            .accessibilityLabel(window.label)
+                VStack(alignment: .leading, spacing: M.statusGap) {
+                    HStack(spacing: M.titleRowGap) {
+                        Text("Icon")
+                            .font(tokens.ui(M.titleFont, .medium))
+                            .foregroundStyle(Color(tokens.text))
+                        HStack(spacing: M.swatchGap) {
+                            ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+                                swatch(face, ground: window.ground)
+                                    .accessibilityLabel(window.label)
+                            }
+                        }
+                        if model.loading { AgentLoadsSpinner(tokens: tokens, size: M.spinner) }
+                    }
+                    line(icon)
+                        .foregroundStyle(Color(tokens.soft))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .font(tokens.ui(M.statusFont))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: M.buttonGap) {
+                ProjectIconActionButton(title: "Upload…", symbol: "arrow.up.circle", isEnabled: isEnabled, tokens: tokens, action: choose)
+                ProjectIconActionButton(
+                    title: "Letter", symbol: "textformat", isEnabled: isEnabled && icon.pick != "letter", tokens: tokens
+                ) {
+                    Task { await model.useLetter() }
+                }
+                ProjectIconActionButton(
+                    title: "Rescan", symbol: "arrow.clockwise", isEnabled: isEnabled && !model.loading, tokens: tokens
+                ) {
+                    Task { await model.lookAgain(icon) }
+                }
+                if !icon.pick.isEmpty {
+                    ProjectIconActionButton(title: "Reset", symbol: nil, quiet: true, isEnabled: isEnabled, tokens: tokens) {
+                        Task { await model.reset() }
                     }
                 }
             }
@@ -392,35 +393,23 @@ struct ProjectIconBlock: View {
         let line = ProjectIconBlockModel.line(of: icon)
         let path = icon.pick.isEmpty ? icon.source : icon.pick
         guard !["", "upload", "letter"].contains(path), line.hasSuffix(path) else { return Text(line) }
-        return Text(line.dropLast(path.count)) + Text(path).font(tokens.mono(ProjectsMetrics.codeFont))
+        return Text(line.dropLast(path.count)) + Text(path).font(tokens.mono(M.statusFont))
     }
 
-    /// The Sidebar's ground on the light and on the dark window, and the name's color on each: the theme's panel
-    /// and its text, each the ground of one; the light one first.
-    private var windows: [(ground: RGB, ink: RGB, label: String)] {
-        let own = (ground: tokens.frame, ink: tokens.text)
-        let other = (ground: tokens.text, ink: tokens.frame)
-        let (light, dark) = AgentsMetrics.isLight(tokens) ? (own, other) : (other, own)
-        return [(light.ground, light.ink, "In the Sidebar of a light window"), (dark.ground, dark.ink, "In the Sidebar of a dark window")]
+    /// Light and dark Sidebar swatch backgrounds derived from the theme's own panel and text colors.
+    private var windows: [(ground: RGB, label: String)] {
+        let (light, dark) = AgentsMetrics.isLight(tokens) ? (tokens.frame, tokens.text) : (tokens.text, tokens.frame)
+        return [(light, "In the Sidebar of a light window"), (dark, "In the Sidebar of a dark window")]
     }
 
-    /// A row of the Sidebar: the face at its size, then the project's name, as the Sidebar draws them.
-    private func chip(_ face: ProjectFace, ground: RGB, ink: RGB) -> some View {
-        HStack(spacing: SidebarMetrics.rowInnerGap) {
-            Image(nsImage: ProjectIconRender.image(of: face, side: SidebarMetrics.iconBox))
-                .frame(width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox)
-            Text(project.name)
-                .font(tokens.ui(SidebarMetrics.nameSize, .medium))
-                .foregroundStyle(Color(ink))
-                .lineLimit(1)
-        }
-        .padding(.horizontal, SidebarMetrics.rowPaddingX)
-        .frame(width: M.chipWidth, height: SidebarMetrics.rowHeight, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: M.chipRadius).fill(Color(ground)))
-        .innerRing(tokens.lineShade, radius: M.chipRadius)
+    private func swatch(_ face: ProjectFace, ground: RGB) -> some View {
+        Image(nsImage: ProjectIconRender.image(of: face, side: M.swatchIcon))
+            .frame(width: M.swatchSide, height: M.swatchSide)
+            .background(RoundedRectangle(cornerRadius: M.swatchRadius).fill(Color(ground)))
+            .innerRing(tokens.lineShade, radius: M.swatchRadius)
     }
 
-    /// "Choose a file…": an image of the contract's types, as the upload.
+    /// "Upload…": an image of the contract's types, as the upload.
     private func choose() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = M.types
@@ -434,66 +423,65 @@ struct ProjectIconBlock: View {
         }
     }
 
-    // MARK: Found in the project
+    // MARK: Bottom half (compact type-grouped found icons inside the same card)
 
-    /// The grid of the found icons in its groups, in a box of a line; a quiet line while it has none.
     private func found(_ icon: BNProjectIcon) -> some View {
         let shown = Self.shown(icon)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: M.titleSpacing) {
-                Text("Found in the project")
-                    .foregroundStyle(Color(tokens.text))
-                    .text(tokens, M.titleFont, .medium)
-                if model.loading { AgentLoadsSpinner(tokens: tokens, size: M.spinner) }
-            }
+        let loadingFace = ProjectFace.letter(of: project.name)
+        return VStack(alignment: .leading, spacing: M.groupRowGap) {
             if let empty = emptyLine {
                 Text(empty)
+                    .font(tokens.ui(M.statusFont))
                     .foregroundStyle(Color(tokens.soft))
-                    .text(tokens, SettingsMetrics.descriptionFont)
-                    .padding(.top, M.emptyTop)
+            } else {
+                ForEach(Array(model.groups.enumerated()), id: \.offset) { _, entry in
+                    HStack(alignment: .top, spacing: M.groupLabelGap) {
+                        Text(entry.group.rawValue)
+                            .font(tokens.ui(M.groupFont, .medium))
+                            .foregroundStyle(Color(tokens.soft))
+                            .frame(width: M.groupLabelWidth, alignment: .leading)
+                            .padding(.top, M.groupLabelTop)
+                            .accessibilityAddTraits(.isHeader)
+                        ProjectIconFlow(spacingX: M.pillGap, spacingY: M.pillGap) {
+                            ForEach(entry.icons, id: \.path) { found in
+                                ProjectIconPill(
+                                    icon: found,
+                                    face: model.drawn[found.path].map(ProjectFace.image) ?? loadingFace,
+                                    undrawable: model.undrawable.contains(found.path),
+                                    shown: found.path == shown,
+                                    byItself: icon.pick.isEmpty && found.path == shown,
+                                    tokens: tokens
+                                ) {
+                                    Task { await model.pick(found) }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if !model.groups.isEmpty {
+                    Text("Click any icon to apply, or drop or paste (⌘V) here.")
+                        .font(tokens.ui(M.hintFont))
+                        .foregroundStyle(Color(tokens.faint))
+                        .padding(.top, M.hintTop)
+                }
             }
-            ForEach(Array(model.groups.enumerated()), id: \.offset) { _, entry in
-                Text(entry.group.rawValue)
-                    .foregroundStyle(Color(tokens.soft))
-                    .text(tokens, M.groupFont, .medium)
-                    .padding(.top, M.groupTop)
-                    .padding(.bottom, M.groupBottom)
-                    .accessibilityAddTraits(.isHeader)
-                grid(entry.icons, shown: shown, byItself: icon.pick.isEmpty)
+            if let problem = model.problem {
+                Text(problem)
+                    .foregroundStyle(AgentsMetrics.red(tokens))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(tokens.ui(M.statusFont))
+                    .padding(.top, M.problemTop)
             }
         }
-        .padding(M.boxPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .innerRing(tokens.lineShade, radius: M.boxRadius)
     }
 
-    /// What the box says while it has no image.
+    /// What the lower half says while it has no image.
     private var emptyLine: String? {
         guard model.groups.isEmpty else { return nil }
         if !isEnabled, !model.listed { return "Read when its machine is connected." }
         if model.loading { return "Reading its files…" }
-        return model.listed ? "No favicon, app icon or logo in its files." : nil
-    }
-
-    /// The cells of a group, `columns` across.
-    private func grid(_ icons: [BNFoundIcon], shown: String?, byItself: Bool) -> some View {
-        let rows = stride(from: 0, to: icons.count, by: M.columns).map { Array(icons[$0..<min($0 + M.columns, icons.count)]) }
-        let loading = ProjectFace.letter(of: project.name)
-        return VStack(alignment: .leading, spacing: M.rowSpacing) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: M.columnSpacing) {
-                    ForEach(row, id: \.path) { found in
-                        ProjectIconCell(
-                            icon: found, face: model.drawn[found.path].map(ProjectFace.image) ?? loading,
-                            undrawable: model.undrawable.contains(found.path), shown: found.path == shown,
-                            byItself: byItself && found.path == shown, tokens: tokens
-                        ) {
-                            Task { await model.pick(found) }
-                        }
-                    }
-                }
-            }
-        }
+        return model.listed ? "No favicon, app icon or logo found. Drop or paste (⌘V) an image to upload one." : nil
     }
 
     /// The path of the found icon whose image the project shows now; nil for an upload, the letter, or none.
@@ -503,10 +491,50 @@ struct ProjectIconBlock: View {
     }
 }
 
-/// A cell of the grid: the image at 40 points on a tile (the project's letter tile while its file is read, a mark
-/// when it does not draw), its path cut in the middle, and its caption in the soft text. The image shown now has the
-/// accent's ring, and "By itself" when the engine chose it.
-private struct ProjectIconCell: View {
+/// Compact inline action button inside the Icon card header.
+private struct ProjectIconActionButton: View {
+    let title: String
+    let symbol: String?
+    var quiet = false
+    let isEnabled: Bool
+    let tokens: StyleTokens
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    private typealias M = ProjectIconMetrics
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: M.buttonIconGap) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(tokens.ui(M.buttonIconFont, .medium))
+                }
+                Text(title)
+                    .font(tokens.ui(M.buttonFont, .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color(quiet ? tokens.soft : tokens.text))
+            .padding(.horizontal, M.buttonPadX)
+            .frame(height: M.buttonHeight)
+            .background(
+                RoundedRectangle(cornerRadius: M.buttonRadius)
+                    .fill(quiet ? (hovered ? tokens.pressShade : .clear) : (hovered ? tokens.pressShade : tokens.tintShade))
+            )
+            .innerRing(quiet ? .clear : tokens.lineShade, radius: M.buttonRadius)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AgentsAsDrawn())
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : SettingsMetrics.offAlpha)
+        .onHover { hovered = $0 }
+    }
+}
+
+/// One compact 28-point pill for a found icon: 18pt image (or dashed mark when undrawable), basename, compact size
+/// or "Template", and an "Auto" tag when picked by itself.
+private struct ProjectIconPill: View {
     let icon: BNFoundIcon
     let face: ProjectFace
     let undrawable: Bool
@@ -521,63 +549,113 @@ private struct ProjectIconCell: View {
 
     var body: some View {
         let caption = ProjectIconBlockModel.caption(of: icon)
+        let name = URL(fileURLWithPath: icon.path).lastPathComponent
+        let sizeText = icon.width > 0 && icon.height > 0
+            ? (icon.width == icon.height ? "\(icon.width)" : "\(icon.width)×\(icon.height)")
+            : ""
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                tile
-                Text(icon.path)
-                    .font(tokens.mono(M.pathFont))
+            HStack(spacing: M.pillInnerGap) {
+                if undrawable {
+                    Image(systemName: "questionmark.square.dashed")
+                        .font(tokens.ui(M.pillMark, .regular))
+                        .foregroundStyle(Color(tokens.soft))
+                        .frame(width: M.pillIcon, height: M.pillIcon)
+                } else {
+                    Image(nsImage: ProjectIconRender.image(of: face, side: M.pillIcon))
+                        .frame(width: M.pillIcon, height: M.pillIcon)
+                }
+                Text(name)
+                    .font(tokens.mono(M.pillNameFont))
                     .foregroundStyle(Color(tokens.text))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .padding(.top, M.pathTop)
-                    .padding(.horizontal, M.textInset)
-                Text(caption)
-                    .font(tokens.ui(M.captionFont))
-                    .foregroundStyle(Color(tokens.soft))
-                    .lineLimit(1)
-                    .padding(.top, M.captionTop)
-                    .padding(.horizontal, M.textInset)
+                    .frame(maxWidth: M.pillNameMaxWidth, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                if icon.stock {
+                    Text("Template")
+                        .font(tokens.ui(M.tagFont, .medium))
+                        .foregroundStyle(Color(tokens.soft))
+                        .padding(.horizontal, M.tagPadX)
+                        .frame(height: M.tagHeight)
+                        .background(RoundedRectangle(cornerRadius: M.tagRadius).fill(tokens.pressShade))
+                } else if !sizeText.isEmpty {
+                    Text(sizeText)
+                        .font(tokens.ui(M.pillSizeFont))
+                        .foregroundStyle(Color(tokens.faint))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                if byItself {
+                    Text("Auto")
+                        .font(tokens.ui(M.tagFont, .semibold))
+                        .foregroundStyle(Color(tokens.sheet))
+                        .padding(.horizontal, M.autoPadX)
+                        .frame(height: M.tagHeight)
+                        .background(Capsule().fill(Color(tokens.accent)))
+                }
             }
-            .frame(width: M.cellWidth, alignment: .leading)
+            .padding(.horizontal, M.pillPadX)
+            .frame(height: M.pillHeight)
+            .background(
+                RoundedRectangle(cornerRadius: M.pillRadius)
+                    .fill(shown ? Color(tokens.accent).opacity(M.activeTintAlpha) : hovered ? tokens.pressShade : Color(tokens.sheet))
+            )
+            .innerRing(
+                shown ? Color(tokens.accent) : tokens.lineShade,
+                width: shown ? SettingsMetrics.cardOutlineOn : SettingsMetrics.cardOutline,
+                radius: M.pillRadius
+            )
+            .opacity(undrawable ? M.undrawableAlpha : (icon.stock && !shown ? M.stockAlpha : 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(AgentsAsDrawn())
         .onHover { hovered = $0 }
-        .help(undrawable ? "\(icon.path): \(ProjectIconBlockModel.cannotDraw)" : icon.path)
+        .help(undrawable ? "\(icon.path) (\(caption)) — \(ProjectIconBlockModel.cannotDraw)" : "\(icon.path) (\(caption))")
         .accessibilityLabel(icon.path)
         .accessibilityValue(byItself ? "\(caption), by itself" : caption)
         .accessibilityAddTraits(shown ? .isSelected : [])
     }
+}
 
-    private var tile: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: SettingsMetrics.cardRadius).fill(hovered ? tokens.pressShade : tokens.tintShade)
-            if undrawable {
-                Image(systemName: "questionmark.square.dashed")
-                    .font(tokens.ui(M.mark, .light))
-                    .foregroundStyle(Color(tokens.soft))
-            } else {
-                Image(nsImage: ProjectIconRender.image(of: face, side: M.image))
-                    .frame(width: M.image, height: M.image)
+/// Simple wrapping row layout for the dense icon pills of each type group.
+private struct ProjectIconFlow: Layout {
+    let spacingX: CGFloat
+    let spacingY: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .greatestFiniteMagnitude
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacingY
+                rowHeight = 0
             }
+            usedWidth = max(usedWidth, x + size.width)
+            x += size.width + spacingX
+            rowHeight = max(rowHeight, size.height)
         }
-        .frame(width: M.cellWidth, height: M.tileHeight)
-        .innerRing(
-            shown ? Color(tokens.accent) : tokens.lineShade, width: shown ? SettingsMetrics.cardOutlineOn : SettingsMetrics.cardOutline,
-            radius: SettingsMetrics.cardRadius
-        )
-        .overlay(alignment: .top) {
-            if byItself {
-                Text("By itself")
-                    .font(tokens.ui(M.markFont, .semibold))
-                    .foregroundStyle(Color(tokens.sheet))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, M.markPadding)
-                    .frame(height: M.markHeight)
-                    .background(Capsule().fill(Color(tokens.accent)))
-                    .offset(y: -M.markHeight / 2)
+        return CGSize(width: min(maxWidth, usedWidth), height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacingY
+                rowHeight = 0
             }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacingX
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }
@@ -679,49 +757,60 @@ private final class ProjectIconGroundView: NSView {
     }
 }
 
-/// The numbers of the block.
+/// The numbers of the unified compact Icon card.
 private enum ProjectIconMetrics {
-    /// The face now, and the room between it and the Sidebar's rows beside it.
-    static let face: CGFloat = 48
-    static let previewSpacing: CGFloat = 16
-    /// A row of the Sidebar on the light and on the dark window: this wide, this far apart.
-    static let chipWidth: CGFloat = 160
-    static let chipSpacing: CGFloat = 6
-    static let chipRadius: CGFloat = 8
-    /// The buttons under the line, and the hint under them.
-    static let buttonsTop: CGFloat = 10
-    static let hintFont: CGFloat = 12
-    static let hintTop: CGFloat = 8
-    /// "Found in the project": its box, its title, the line it shows while it has no image, a group's heading.
-    static let boxPadding: CGFloat = 16
-    static let boxRadius: CGFloat = 12
-    static let titleFont: CGFloat = 12.5
-    static let titleSpacing: CGFloat = 8
+    static let outerPadY: CGFloat = 8
+    static let cardRadius: CGFloat = 10
+    static let cardPadX: CGFloat = 12
+    static let cardPadY: CGFloat = 10
+    static let headerSpacing: CGFloat = 12
+    static let face: CGFloat = 32
+    static let faceGap: CGFloat = 10
+    static let statusGap: CGFloat = 2
+    static let titleRowGap: CGFloat = 8
+    static let titleFont: CGFloat = 13
+    static let statusFont: CGFloat = 11.5
     static let spinner: CGFloat = 11
-    static let emptyTop: CGFloat = 6
-    static let groupFont: CGFloat = 12
-    static let groupTop: CGFloat = 16
-    /// Room for "By itself", which stands half above its tile.
-    static let groupBottom: CGFloat = 12
-    /// The grid: cells of one width, `columns` across.
-    static let columns = 5
-    static let cellWidth: CGFloat = 116
-    static let columnSpacing: CGFloat = 15
-    static let rowSpacing: CGFloat = 20
-    static let tileHeight: CGFloat = 68
-    static let image: CGFloat = 40
-    /// The mark of a file that does not draw.
-    static let mark: CGFloat = 22
-    static let pathFont: CGFloat = 11.5
-    static let pathTop: CGFloat = 8
-    static let captionFont: CGFloat = 11.5
-    static let captionTop: CGFloat = 2
-    static let textInset: CGFloat = 2
-    /// "By itself": a pill of the accent on the top edge of its tile.
-    static let markFont: CGFloat = 10
-    static let markHeight: CGFloat = 16
-    static let markPadding: CGFloat = 7
-    static let problemTop: CGFloat = 10
-    /// The files "Choose a file…" offers, and a drop or a paste takes: the contract's image types.
+    /// Micro light & dark sidebar swatches beside the title.
+    static let swatchSide: CGFloat = 20
+    static let swatchIcon: CGFloat = 14
+    static let swatchRadius: CGFloat = 5
+    static let swatchGap: CGFloat = 4
+    /// Compact inline header buttons.
+    static let buttonGap: CGFloat = 6
+    static let buttonHeight: CGFloat = 24
+    static let buttonRadius: CGFloat = 6
+    static let buttonPadX: CGFloat = 8
+    static let buttonIconGap: CGFloat = 4
+    static let buttonIconFont: CGFloat = 11
+    static let buttonFont: CGFloat = 11.5
+    /// Dense type-grouped found icons.
+    static let groupRowGap: CGFloat = 8
+    static let groupLabelGap: CGFloat = 10
+    static let groupLabelWidth: CGFloat = 56
+    static let groupLabelTop: CGFloat = 5
+    static let groupFont: CGFloat = 11
+    static let pillGap: CGFloat = 6
+    static let pillHeight: CGFloat = 28
+    static let pillRadius: CGFloat = 7
+    static let pillPadX: CGFloat = 6
+    static let pillInnerGap: CGFloat = 6
+    static let pillIcon: CGFloat = 18
+    static let pillMark: CGFloat = 15
+    static let pillNameFont: CGFloat = 11
+    static let pillNameMaxWidth: CGFloat = 130
+    static let pillSizeFont: CGFloat = 10.5
+    static let tagFont: CGFloat = 9.5
+    static let tagHeight: CGFloat = 14
+    static let tagPadX: CGFloat = 4
+    static let tagRadius: CGFloat = 4
+    static let autoPadX: CGFloat = 6
+    static let activeTintAlpha: Double = 0.14
+    static let undrawableAlpha: Double = 0.60
+    static let stockAlpha: Double = 0.72
+    static let hintFont: CGFloat = 10.5
+    static let hintTop: CGFloat = 2
+    static let problemTop: CGFloat = 6
+    /// The files "Upload…" offers, and a drop or a paste takes: the contract's image types.
     static let types: [UTType] = [.png, .svg, .jpeg, .ico, .icns, .webP]
 }

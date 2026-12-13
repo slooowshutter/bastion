@@ -176,8 +176,8 @@ private let voice = ProjectSettingsRef(hostID: "home", projectID: "p-voice")
     // Into the next field: the first one's edit ends and saves.
     try a927Typing(window, .branchPrefix, "two/")
     try await waitUntil("the host got the base branch", seconds: 30) { await host.updates.count == 1 }
-    // The picker: the second one's edit ends first, for fitfight too.
-    try a927Menu(root, ProjectSettingsID.picker).performActionForItem(at: 2)
+    // The project tab strip: the second one's edit ends first, for fitfight too.
+    try a927PickProject(root, voice)
     window.layout()
     try await waitUntil("the host got the prefix", seconds: 30) { await host.updates.count == 2 }
     #expect(rig.content.ref == voice && text(root, ProjectsRow.branchPrefix.id) == "amman-v2/")

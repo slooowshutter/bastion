@@ -221,12 +221,13 @@ enum ProjectsRow: String, CaseIterable, Identifiable, Sendable {
 /// what the page draws.
 @MainActor
 struct ProjectsPageContent {
-    /// A project of the picker: its name, and "This workspace" for the selected workspace's, or its machine's
-    /// name when projects of several machines are listed.
+    /// A project of the tab bar: its name, its live face, and "This workspace" for the selected workspace's, or
+    /// its machine's name when projects of several machines are listed.
     struct Choice: Equatable {
         let ref: ProjectSettingsRef
         let label: String
         let note: String?
+        let face: ProjectFace
     }
 
     static let thisWorkspace = "This workspace"
@@ -251,7 +252,8 @@ struct ProjectsPageContent {
         let several = Set(refs.map(\.hostID)).count > 1
         choices = refs.compactMap { ref in
             guard let found = work.settingsHost(of: ref) else { return nil }
-            return Choice(ref: ref, label: found.project.name, note: ref == own ? Self.thisWorkspace : several ? found.hostName : nil)
+            let face = ProjectFace.of(found.project) ?? ProjectFace.letter(of: found.project.name)
+            return Choice(ref: ref, label: found.project.name, note: ref == own ? Self.thisWorkspace : several ? found.hostName : nil, face: face)
         }
         let ref = work.settingsProject
         let found = ref.flatMap { work.settingsHost(of: $0) }
@@ -348,6 +350,18 @@ enum ProjectsMetrics {
     static let menuGap: CGFloat = 6
     /// The room between a project's name and its note in the picker's list.
     static let menuNoteGap: CGFloat = 32
+    /// The horizontal project tab bar (Part 32): single row, sliding horizontally.
+    static let tabHeight: CGFloat = 28
+    static let tabRadius: CGFloat = 7
+    static let tabPaddingX: CGFloat = 10
+    static let tabGap: CGFloat = 4
+    static let tabInnerGap: CGFloat = 6
+    static let tabIcon: CGFloat = 15
+    static let tabFont: CGFloat = 12.5
+    static let tabHostFont: CGFloat = 11
+    static let tabStripBottom: CGFloat = 10
+    static let tabNoteTop: CGFloat = 10
+    static let tabNoteBottom: CGFloat = 4
     /// The ring of a field whose value was refused: the error's red at this alpha.
     static let refusedRingAlpha = 0.55
     /// A refused value, an error of the host, a file that cannot be read: the web's red of a removed line.
@@ -460,48 +474,191 @@ private struct ProjectsProblem: View {
     }
 }
 
-/// The row "Project" (`flex items-center gap-6 py-3`): where the settings are kept, and the picker.
-private struct ProjectsPicker: View {
+/// The horizontal sliding project tab bar (Part 32): every project in alphabetical order with its live face,
+/// scrolling sideways in one row, followed by where `bastion.json` lives and any source note.
+struct ProjectsPicker: View {
     let content: ProjectsPageContent
     let source: ProjectsSource
     let tokens: StyleTokens
 
-    var body: some View {
-        HStack(spacing: SettingsMetrics.rowSpacing) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Project")
-                    .foregroundStyle(Color(tokens.text))
-                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                (Text("Saved in ") + Text("bastion.json").font(tokens.mono(ProjectsMetrics.codeFont))
-                    + Text(" in its main folder, so the settings travel with the repository."))
-                    .foregroundStyle(Color(tokens.soft))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .text(tokens, SettingsMetrics.descriptionFont)
-                    .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                    .padding(.top, SettingsMetrics.descriptionGap)
-                if let note = content.sourceNote {
-                    Text(note)
-                        .foregroundStyle(Color(content.sourceColor(tokens)))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .text(tokens, SettingsMetrics.descriptionFont)
-                        .frame(maxWidth: SettingsMetrics.descriptionWidth, alignment: .leading)
-                        .accessibilityIdentifier(ProjectSettingsID.source)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            ProjectMenuField(
-                id: ProjectSettingsID.picker, choices: content.choices.map { ProjectsMenuChoice(value: Self.value($0.ref), label: $0.label, note: $0.note) },
-                value: content.ref.map(Self.value), label: "Project", tokens: tokens
-            ) { value in
-                if let choice = content.choices.first(where: { Self.value($0.ref) == value }) { source.choose(choice.ref) }
-            }
-        }
-        .padding(.vertical, SettingsMetrics.rowPadding)
+    /// Accessibility ID for one project's tab button.
+    static func tabID(of ref: ProjectSettingsRef) -> String {
+        "\(ProjectSettingsID.picker).\(ref.hostID).\(ref.projectID)"
     }
 
-    /// A project as a choice of the picker's menu.
-    static func value(_ ref: ProjectSettingsRef) -> String { "\(ref.hostID)\n\(ref.projectID)" }
+    /// True when two listed projects share a name across hosts, so each tab shows its host quietly to tell them apart.
+    private var duplicateNames: Set<String> {
+        var seen: Set<String> = []
+        var dupes: Set<String> = []
+        for choice in content.choices {
+            let key = choice.label.lowercased()
+            if !seen.insert(key).inserted { dupes.insert(key) }
+        }
+        return dupes
+    }
+
+    var body: some View {
+        let dupes = duplicateNames
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: ProjectsMetrics.tabGap) {
+                        ForEach(content.choices, id: \.ref) { choice in
+                            ProjectsTabButton(
+                                choice: choice,
+                                active: choice.ref == content.ref,
+                                showHost: dupes.contains(choice.label.lowercased()),
+                                tokens: tokens
+                            ) {
+                                // End any in-progress field edit first so typed text commits to the project it was typed for.
+                                for window in NSApp.windows where window.firstResponder is NSTextView {
+                                    window.makeFirstResponder(nil)
+                                }
+                                source.choose(choice.ref)
+                            }
+                            .id(choice.ref)
+                        }
+                    }
+                    .fixedSize()
+                }
+                .onAppear {
+                    if let ref = content.ref { proxy.scrollTo(ref, anchor: .center) }
+                }
+                .onChange(of: content.ref) { _, next in
+                    if let next {
+                        if Motion.moves {
+                            withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(next, anchor: .center) }
+                        } else {
+                            proxy.scrollTo(next, anchor: .center)
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, ProjectsMetrics.tabStripBottom)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(tokens.lineShade).frame(height: SettingsMetrics.line)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(ProjectSettingsID.picker)
+
+            if let project = content.project {
+                VStack(alignment: .leading, spacing: SettingsMetrics.descriptionGap) {
+                    (Text("Saved in ") + Text("bastion.json").font(tokens.mono(ProjectsMetrics.codeFont))
+                        + Text(" in ") + Text(project.name).font(tokens.mono(ProjectsMetrics.codeFont))
+                        + Text(", so the settings travel with the repository."))
+                        .foregroundStyle(Color(tokens.soft))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .text(tokens, SettingsMetrics.descriptionFont)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let note = content.sourceNote {
+                        Text(note)
+                            .foregroundStyle(Color(content.sourceColor(tokens)))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .text(tokens, SettingsMetrics.descriptionFont)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier(ProjectSettingsID.source)
+                    }
+                }
+                .padding(.top, ProjectsMetrics.tabNoteTop)
+                .padding(.bottom, ProjectsMetrics.tabNoteBottom)
+            }
+        }
+    }
+}
+
+/// One project tab in the horizontal strip: its live face at 15 points and its name, backed by a transparent AppKit
+/// `NSButton` so clicks commit any active text field first and off-screen tests can press it directly.
+private struct ProjectsTabButton: View {
+    let choice: ProjectsPageContent.Choice
+    let active: Bool
+    let showHost: Bool
+    let tokens: StyleTokens
+    let action: @MainActor () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: ProjectsMetrics.tabInnerGap) {
+            Image(nsImage: ProjectIconRender.image(of: choice.face, side: ProjectsMetrics.tabIcon))
+                .frame(width: ProjectsMetrics.tabIcon, height: ProjectsMetrics.tabIcon)
+            Text(choice.label)
+                .font(tokens.ui(ProjectsMetrics.tabFont, .medium))
+                .foregroundStyle(Color(active ? tokens.text : tokens.soft))
+                .lineLimit(1)
+            if showHost, let note = choice.note, note != ProjectsPageContent.thisWorkspace {
+                Text(note)
+                    .font(tokens.ui(ProjectsMetrics.tabHostFont))
+                    .foregroundStyle(Color(tokens.faint))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, ProjectsMetrics.tabPaddingX)
+        .frame(height: ProjectsMetrics.tabHeight)
+        .background(
+            RoundedRectangle(cornerRadius: ProjectsMetrics.tabRadius)
+                .fill(active ? tokens.pressShade : hovered ? tokens.tintShade : .clear)
+        )
+        .innerRing(active ? tokens.lineShade : .clear, radius: ProjectsMetrics.tabRadius)
+        .overlay {
+            ProjectsTabAnchor(
+                id: ProjectsPicker.tabID(of: choice.ref),
+                label: choice.label,
+                tip: choice.note.map { "\(choice.label) · \($0)" } ?? choice.label,
+                selected: active,
+                action: action
+            )
+        }
+        .onHover { hovered = $0 }
+    }
+}
+
+/// Transparent AppKit button over a project tab: ends any active field edit on its window before switching projects.
+private struct ProjectsTabAnchor: NSViewRepresentable {
+    let id: String
+    let label: String
+    let tip: String
+    let selected: Bool
+    let action: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> ProjectsTabControl {
+        let button = ProjectsTabControl()
+        updateNSView(button, context: context)
+        return button
+    }
+
+    func updateNSView(_ button: ProjectsTabControl, context: Context) {
+        button.identifier = NSUserInterfaceItemIdentifier(id)
+        button.setAccessibilityIdentifier(id)
+        button.setAccessibilityLabel(label)
+        button.setAccessibilitySelected(selected)
+        button.toolTip = tip
+        button.onPress = action
+    }
+}
+
+private final class ProjectsTabControl: NSButton {
+    var onPress: (@MainActor () -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        isTransparent = true
+        title = ""
+        target = self
+        action = #selector(pressed)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ProjectsTabControl is made in code")
+    }
+
+    @objc private func pressed() {
+        if window?.firstResponder is NSTextView {
+            window?.makeFirstResponder(nil)
+        }
+        onPress?()
+    }
 }
 
 /// Rows, under the headings of their groups when `headings` (the web's `Rows`). Card A970: each row carries its id

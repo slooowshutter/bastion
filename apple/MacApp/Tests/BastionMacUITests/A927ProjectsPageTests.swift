@@ -17,31 +17,26 @@ import Testing
 
 @MainActor @Test func a927_thePickerListsTheProjectsTheWorkspacesFirstAndChoosingOneShowsItsValues() throws {
     let rig = A927Rig.web()
-    // The workspace's project first, then each machine's in its order; the machine's name tells two machines apart.
-    #expect(rig.content.choices.map(\.label) == ["fitfight", "bastion", "voice-agent", "pitlane"])
-    #expect(rig.content.choices.map(\.note) == ["This workspace", "Home Mac", "Home Mac", "MacBook Air"])
+    // Part 32: horizontal project tabs sorted alphabetically; the selected workspace's project starts active.
+    #expect(rig.content.choices.map(\.label) == ["bastion", "fitfight", "pitlane", "voice-agent"])
+    #expect(rig.content.choices.map(\.note) == ["Home Mac", "This workspace", "MacBook Air", "Home Mac"])
     #expect(rig.content.ref == ProjectSettingsRef(hostID: "home", projectID: "p-fitfight"))
     // The web's values of fitfight, each row's; a list one item for each line.
     let values = ProjectsRow.allCases.map { rig.content.value(of: $0) }
     #expect(values == ["develop", "bern/", ".env*", "FitFight/Pods", "pnpm install", "true", "node_modules\n.next", "fitfight", "o2"])
 
-    // The menu of the picker, as its click opens it: each project, its note at its right, the one shown ticked.
     let window = try A927Window(source: rig.source)
     defer { window.finish() }
-    let menu = try a927Menu(window.root, ProjectSettingsID.picker)
-    #expect(menu.items.map { $0.attributedTitle?.string } == ["fitfight\tThis workspace", "bastion\tHome Mac", "voice-agent\tHome Mac", "pitlane\tMacBook Air"])
-    #expect(menu.items.map(\.state) == [.on, .off, .off, .off])
     #expect(text(try window.root, ProjectsRow.baseBranch.id) == "develop")
 
-    // Chosen in the menu, another project shows its values in the rows.
-    menu.performActionForItem(at: 3)
+    // Clicking another project tab switches the page to its values.
+    try a927PickProject(try window.root, ProjectSettingsRef(hostID: "air", projectID: "p-pitlane"))
     #expect(rig.actions == [.choose(hostID: "air", projectID: "p-pitlane")])
     #expect(rig.content.ref == ProjectSettingsRef(hostID: "air", projectID: "p-pitlane"))
     window.layout()
-    try a927Menu(window.root, ProjectSettingsID.picker).performActionForItem(at: 2)
+    try a927PickProject(try window.root, ProjectSettingsRef(hostID: "home", projectID: "p-voice"))
     window.layout()
     #expect(rig.content.ref?.projectID == "p-voice" && rig.content.machine == "Home Mac")
-    #expect(try a927Menu(window.root, ProjectSettingsID.picker).items.map(\.state) == [.off, .off, .on, .off])
     #expect(text(try window.root, ProjectsRow.baseBranch.id) == "main")
     #expect(text(try window.root, ProjectsRow.branchPrefix.id) == "amman-v2/")
     #expect(text(try window.root, ProjectsRow.setupCommand.id) == "uv sync")

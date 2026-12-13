@@ -1116,25 +1116,33 @@ public final class WorkController: ObservableObject {
 
     // MARK: - The settings of a project (card A927: the Settings window's Projects page)
 
-    /// Every project of every host, the selected workspace's first, then each host's in the order it lists
-    /// them: what the page's picker lists.
+    /// Every project of every host, sorted alphabetically by name (then host name and ID): what the Projects
+    /// page's horizontal tab bar lists.
     public var settingsProjects: [ProjectSettingsRef] {
         // Card A3001: Chief's project is in no picker of a project (CONTRACTS-30.md 10.2 rule 3).
-        let all = hosts().flatMap { host in
-            Self.withoutChief(host.work).projects.map { ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID) }
+        let entries: [(ref: ProjectSettingsRef, name: String, host: String)] = hosts().flatMap { host in
+            Self.withoutChief(host.work).projects.map {
+                (ProjectSettingsRef(hostID: host.chip.id, projectID: $0.projectID), $0.name, host.chip.name)
+            }
         }
-        guard let selected, let own = all.first(where: { $0.hostID == selected.hostID && $0.projectID == selected.workspace.projectID }) else {
-            return all
-        }
-        return [own] + all.filter { $0 != own }
+        return entries.sorted { a, b in
+            let byName = a.name.localizedCaseInsensitiveCompare(b.name)
+            if byName != .orderedSame { return byName == .orderedAscending }
+            let byHost = a.host.localizedCaseInsensitiveCompare(b.host)
+            if byHost != .orderedSame { return byHost == .orderedAscending }
+            return a.ref.projectID < b.ref.projectID
+        }.map(\.ref)
     }
 
     /// The project that the page shows: the one chosen last while the workspace selected then is still the
     /// selected one (as the web's page starts again at the workspace's project), else the selected workspace's,
-    /// else the first. Nil when no host has a project.
+    /// else the first alphabetically. Nil when no host has a project.
     public var settingsProject: ProjectSettingsRef? {
         let all = settingsProjects
         if let choice = settingsChoice, choice.workspaceID == selectedWorkspaceID, all.contains(choice.project) { return choice.project }
+        if let selected, let own = all.first(where: { $0.hostID == selected.hostID && $0.projectID == selected.workspace.projectID }) {
+            return own
+        }
         return all.first
     }
 

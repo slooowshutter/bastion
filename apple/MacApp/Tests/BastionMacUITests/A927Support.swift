@@ -323,10 +323,18 @@ func a927Switch(_ root: NSView, _ row: ProjectsRow) throws -> ProjectsSwitchButt
     try #require(find(root, row.id) as? ProjectsSwitchButton, "\(row.label) has a switch")
 }
 
-/// The menu that a click on a menu of the page opens (the picker, the organization), ready before the click.
+/// The menu that a click on a menu of the page opens (the organization), ready before the click.
 @MainActor
 func a927Menu(_ root: NSView, _ id: String) throws -> NSMenu {
     try #require(find(root, id) as? ProjectsMenuAnchor, "\(id) has a menu").popUpMenu
+}
+
+/// Clicks one project's tab in the horizontal project tab strip (`ProjectsPicker`).
+@MainActor
+func a927PickProject(_ root: NSView, _ ref: ProjectSettingsRef) throws {
+    let target = ProjectsPicker.tabID(of: ref)
+    let button = try #require(find(root, target) as? NSButton, "project tab \(target)")
+    button.performClick(nil)
 }
 
 /// Types into a row's field as a person does, with the keyboard in it: its edit is under way, not ended.
