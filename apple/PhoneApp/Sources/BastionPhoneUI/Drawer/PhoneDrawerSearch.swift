@@ -5,13 +5,15 @@ import SwiftUI
 struct PhoneDrawerSearch {
     var rows: [PhoneDrawerResult] = []
     var note: String?
+    var loadedIdeas = 0
 
     @MainActor static func find(_ query: String, in ideas: IdeasStore) -> Self {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return Self() }
         let now = Date()
         let x = ideas.x
-        let sections = IdeasScreen.sections(ideas.all, pending: Set(ideas.pending.map(\.ideaID)), now: now)
+        let all = ideas.all
+        let sections = IdeasScreen.sections(all, pending: Set(ideas.pending.map(\.ideaID)), now: now)
         let posts = x.olderHost ? [] : x.posts.map { XPostRow.of($0, folders: [], now: now) }
         let feed = IdeasScreen.feed(sections: sections, posts: posts, filter: .all, folder: nil, morePosts: x.more, query: term)
         let rows = feed.flatMap(\.items).map { PhoneDrawerResult(item: $0, owner: x.hostVersion) }
@@ -21,7 +23,7 @@ struct PhoneDrawerSearch {
         if staleIdeas || stalePosts, let text = note {
             note = "\(text) \(IdeasValues.notUpToDate)."
         }
-        return Self(rows: rows, note: note)
+        return Self(rows: rows, note: note, loadedIdeas: all.count)
     }
 }
 
@@ -76,26 +78,46 @@ private typealias C = PhoneTheme.Color
 private typealias D = PhoneTheme.Drawer
 
 struct PhoneDrawerSearchRow: View {
-    let result: PhoneDrawerResult
+    let title: String
+    let detail: String
+    let symbol: String?
+    let spoken: String
+    let id: String
     let open: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var size
+
+    init(result: PhoneDrawerResult, open: @escaping @MainActor () -> Void) {
+        title = result.title
+        detail = result.detail
+        symbol = if case .idea = result.item { "lightbulb" } else { nil }
+        spoken = result.spoken
+        id = "drawer.\(result.id)"
+        self.open = open
+    }
+
+    init(place: PhoneDrawerSearchPlace, open: @escaping @MainActor () -> Void) {
+        title = place.title
+        detail = place.detail
+        symbol = place.symbol
+        spoken = "Place, \(title), \(detail)"
+        id = "drawer.place.\(place.id.rawValue)"
+        self.open = open
+    }
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: D.placeGap) {
                 Group {
-                    switch result.item {
-                    case .idea: Image(systemName: "lightbulb").phoneFont(D.placeIcon).foregroundStyle(C.text)
-                    case .post: XLogo().mark(C.text)
-                    }
+                    if let symbol { Image(systemName: symbol).phoneFont(D.placeIcon).foregroundStyle(C.text) }
+                    else { XLogo().mark(C.text) }
                 }
                 .frame(width: D.placeIcon, height: D.placeIcon)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: result.title)
+                    Text(verbatim: title)
                         .phoneFont(D.nameSize, .medium)
                         .foregroundStyle(C.text)
-                    Text(verbatim: result.detail)
+                    Text(verbatim: detail)
                         .phoneFont(D.detailSize)
                         .foregroundStyle(C.soft)
                 }
@@ -108,7 +130,7 @@ struct PhoneDrawerSearchRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(Text(verbatim: result.spoken))
-        .accessibilityIdentifier("drawer.\(result.id)")
+        .accessibilityLabel(Text(verbatim: spoken))
+        .accessibilityIdentifier(id)
     }
 }

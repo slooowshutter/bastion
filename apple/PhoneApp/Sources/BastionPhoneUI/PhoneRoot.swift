@@ -977,8 +977,9 @@ struct PhoneLiveRoot: View {
             // Any screen of any place asks for Chief, a thread or a plan through this.
             .environment(\.phoneChief, chiefActions)
         } drawer: {
+            let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
             PhoneDrawer(
-                values: drawerValues(rows: rows, needs: needs.count, chiefWorking: working), actions: drawerActions,
+                values: contents, actions: drawerActions(for: contents),
                 usage: PhoneDrawerUsage(
                     shown: drawerOpen && scenePhase == .active && showing == nil, hosts: model.hosts,
                     source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) }))
@@ -1067,7 +1068,7 @@ struct PhoneLiveRoot: View {
     }
 
     /// What the drawer shows, with the place in front.
-    private func drawerValues(rows: [PhoneDrawerRow], needs: Int, chiefWorking: Bool) -> PhoneDrawerValues {
+    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool) -> PhoneDrawerValues {
         let place: PhoneDrawerPlace
         switch tab {
         case .chief: place = .chief
@@ -1082,14 +1083,16 @@ struct PhoneLiveRoot: View {
         }
         let account = PhoneRoot.drawerAccount(hosts: model.hosts)
         return PhoneDrawerValues(
-            rows: rows, place: place, needsYou: needs, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
+            rows: rows, place: place, needsYou: needs.count,
+            needsDetail: needs.stale ? "\(NeedsYouValues.notUpToDate) · \(needs.summary)" : needs.summary,
+            chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },
             groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion)
     }
 
-    private var drawerActions: PhoneDrawerActions {
+    private func drawerActions(for contents: PhoneDrawerValues) -> PhoneDrawerActions {
         PhoneDrawerActions(
             openDashboard: {
                 tab = .workspaces
@@ -1172,6 +1175,11 @@ struct PhoneLiveRoot: View {
                 ideaPath = [route]
                 tab = .ideas
                 drawerOpen = false
+            },
+            canOpenPlaces: {
+                drawerOpen && showing == nil && scenePhase == .active
+                    && PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen) == .workspaces
+                    && contents.samePlaces(hosts: model.hosts, ideasVersion: ideas.x.hostVersion)
             })
     }
 

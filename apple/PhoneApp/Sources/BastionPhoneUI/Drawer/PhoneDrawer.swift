@@ -125,6 +125,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var place: PhoneDrawerPlace = .dashboard
     /// The items of Needs you that stop an agent.
     var needsYou = 0
+    var needsDetail: String?
     /// Card A3011: a thread of Chief works on a Mac: the mark of its row twinkles.
     var chiefWorking = false
     /// Ideas this phone keeps until a Mac takes them.
@@ -164,6 +165,7 @@ struct PhoneDrawerActions {
     var moveGroup: (@MainActor (PhoneDrawerGroupMove) async throws -> Void)?
     var searchIdeas: @MainActor (String) -> PhoneDrawerSearch = { _ in PhoneDrawerSearch() }
     var openResult: @MainActor (PhoneDrawerResult) -> Void = { _ in }
+    var canOpenPlaces: @MainActor () -> Bool = { false }
 }
 
 // MARK: The drawer
@@ -224,6 +226,7 @@ struct PhoneDrawer: View {
                     }
                     if !term.isEmpty {
                         let found = actions.searchIdeas(term)
+                        let matches = PhoneDrawerSearchPlace.find(term, in: values, loadedIdeas: found.loadedIdeas)
                         if let note = found.note {
                             Text(verbatim: note)
                                 .phoneFont(D.detailSize)
@@ -242,14 +245,26 @@ struct PhoneDrawer: View {
                                     }
                                 }
                             }
-                        } else if shown.isEmpty {
+                        } else if shown.isEmpty && matches.isEmpty {
                             Text(verbatim: "Nothing matches “\(query)”.")
                                 .phoneFont(D.detailSize)
                                 .foregroundStyle(C.soft)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, D.sectionTop * 2)
                         }
-                        places
+                        if !matches.isEmpty {
+                            section("Places")
+                            ForEach(matches) { place in
+                                PhoneDrawerSearchRow(place: place) {
+                                    guard visible else { return }
+                                    actions.openPlace(place.id, query: query, term: term) {
+                                        searching = false
+                                        query = ""
+                                    }
+                                }
+                                .disabled(!visible || !actions.canOpenPlaces())
+                            }
+                        }
                     }
                     if let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
@@ -297,7 +312,7 @@ struct PhoneDrawer: View {
                 .phoneFont(D.searchSize)
                 .foregroundStyle(C.text)
                 .autocorrectionDisabled()
-                .accessibilityLabel("Search workspaces, chats, ideas and bookmarks")
+                .accessibilityLabel("Search workspaces, chats, ideas, bookmarks and places")
                 .accessibilityIdentifier("drawer.search")
             if !query.isEmpty {
                 Button { query = "" } label: {
