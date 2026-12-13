@@ -1519,17 +1519,25 @@ public final class WorkController: ObservableObject {
     private func changeGroup(_ source: SidebarOwnerGroups, _ command: BNCommand.OneOf_Body) {
         guard let id = source.hostID, id == currentHostID, savingGroups.insert(id).inserted else { return }
         panel?.sidebar.ownerBusy = true
+        let target = connection(id)
+        if source.creation != nil, case .upsertWorkspaceGroup(let request) = command {
+            panel?.sidebar.creatingGroupID = request.group.groupID
+        }
         Task { [weak self] in
             guard let self else { return }
             defer {
                 self.savingGroups.remove(id)
-                if self.currentHostID == id { self.panel?.sidebar.ownerBusy = false }
+                if self.currentHostID == id {
+                    self.panel?.sidebar.creatingGroupID = nil
+                    self.panel?.sidebar.ownerBusy = false
+                }
             }
-            @MainActor func failed(_ message: String) {
-                if self.currentHostID == id { self.panel?.sidebar.ownerError = message }
-                self.notice("\(self.name(of: id)) did not save the group change: \(message)")
+            @MainActor func failed(_ message: String, created: Bool = false) {
+                let detail = created ? "Group created. Move failed. \(message)" : message
+                if self.currentHostID == id { self.panel?.sidebar.ownerError = detail }
+                self.notice(created ? "\(self.name(of: id)): \(detail)" : "\(self.name(of: id)) did not save the group change: \(detail)")
             }
-            guard let connection = self.connection(id), let version = await connection.connectionVersion else {
+            guard let connection = target, let version = await connection.connectionVersion else {
                 failed("No connection to this host.")
                 return
             }
@@ -1537,10 +1545,17 @@ public final class WorkController: ObservableObject {
                 failed("Update this host to use workspace groups.")
                 return
             }
-            guard self.currentHostID == id, let work = self.work(of: id),
-                  source.permits(command, now: SidebarOwnerGroups(hostID: id, work: work)) else {
+            guard self.currentHostID == id, self.connection(id) === connection, let work = self.work(of: id),
+                  source.permits(command, now: SidebarOwnerGroups(hostID: id, work: work), projectID: self.panel?.sidebar.projectID) else {
                 failed("Groups changed. Open the menu again.")
                 return
+            }
+            if source.creation != nil, case .upsertWorkspaceGroup(let request) = command {
+                guard let sidebar = self.panel?.sidebar, sidebar.creatingGroupID == request.group.groupID,
+                      source.permitsCreation(now: sidebar.owner, projectID: sidebar.projectID) else {
+                    failed("Groups or workspace changed. Open the menu again.")
+                    return
+                }
             }
             if case .createWorkspace(let create) = command {
                 guard self.groupByOwner, self.panel?.sidebar.newWorkspaceProjects.contains(where: { $0.id == create.projectID }) == true,
@@ -1557,7 +1572,37 @@ public final class WorkController: ObservableObject {
             }
             switch await self.run(command, onHost: id) {
             case .success(let result):
-                if !SidebarOwnerGroups.matches(command, result) { failed("Unexpected answer from the host.") }
+                guard SidebarOwnerGroups.matches(command, result) else { failed("Unexpected answer from the host."); return }
+                guard let creation = source.creation, case .upsertWorkspaceGroup(let request) = command,
+                      case .workspaceGroup(let group) = result else { return }
+                guard group.name == request.group.name, group.glyph == request.group.glyph, group.color == request.group.color else {
+                    failed("Unexpected group from the host.")
+                    return
+                }
+                let sidebar = self.panel?.sidebar
+                if sidebar?.creatingGroupID == group.groupID { sidebar?.createdGroupID = group.groupID }
+                guard let workspaceID = creation.workspaceID else { return }
+                guard await connection.connectionVersion == version,
+                      self.currentHostID == id, self.connection(id) === connection,
+                      let sidebar, sidebar.creatingGroupID == group.groupID, let latest = self.work(of: id),
+                      source.permitsCreation(now: sidebar.owner, projectID: sidebar.projectID, created: group),
+                      source.permitsCreation(now: SidebarOwnerGroups(hostID: id, work: latest), projectID: sidebar.projectID, created: group)
+                else {
+                    failed("The host, group or workspace changed.", created: true)
+                    return
+                }
+                let move = BNCommand.OneOf_Body.setWorkspaceGroup(.with { $0.workspaceID = workspaceID; $0.groupID = group.groupID })
+                switch await self.run(move, onHost: id) {
+                case .success(let answer):
+                    guard SidebarOwnerGroups.matches(move, answer), case .workspace(let workspace) = answer,
+                          workspace.projectID == source.members[workspaceID]?.projectID,
+                          workspace.createdMs == source.members[workspaceID]?.createdMs else {
+                        failed("Unexpected workspace from the host.", created: true)
+                        return
+                    }
+                case .failure(let failure):
+                    failed(failure.message, created: true)
+                }
             case .failure(let failure):
                 failed(failure.message)
             }

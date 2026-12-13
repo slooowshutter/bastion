@@ -7,25 +7,57 @@ struct SidebarOwnerGroups: Equatable {
         let projectID: String
         let groupID: String
         let archived: Bool
+        let createdMs: UInt64
+        let assignedGroupID: String
+        let active: Bool
+    }
+
+    struct Creation: Equatable {
+        let projectID: String?
+        let workspaceID: String?
     }
 
     let hostID: String?
     let groups: [BNWorkspaceGroup]
     let members: [String: Member]
+    private let projects: [String: UInt64]
+    var creation: Creation?
 
     @MainActor init(hostID: String? = nil, work: WorkState = WorkState()) {
         self.hostID = hostID
         groups = work.workspaceGroups
-        members = Dictionary(WorkController.withoutChief(work).workspaces.map { workspace in
+        let visible = WorkController.withoutChief(work)
+        projects = Dictionary(visible.projects.map { ($0.projectID, $0.createdMs) }, uniquingKeysWith: { first, _ in first })
+        members = Dictionary(visible.workspaces.map { workspace in
             (workspace.workspaceID, Member(
                 projectID: workspace.projectID, groupID: work.group(of: workspace)?.groupID ?? "",
-                archived: WorkController.isArchived(workspace)))
+                archived: WorkController.isArchived(workspace), createdMs: workspace.createdMs,
+                assignedGroupID: workspace.groupID, active: workspace.state == .ready
+                    && SidebarGroup.of(work.progress[workspace.workspaceID]?.stage) != .done))
         }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// The new group may arrive on the stream before the command answers.
+    func permitsCreation(now: Self, projectID: String?, created: BNWorkspaceGroup? = nil) -> Bool {
+        guard let creation, creation.projectID == projectID, hostID != nil, hostID == now.hostID,
+              groups == now.groups || created.map({ groups + [$0] == now.groups }) == true else { return false }
+        if let workspaceID = creation.workspaceID {
+            guard let member = members[workspaceID], member.active, member == now.members[workspaceID],
+                  projectID == nil || projectID == member.projectID else { return false }
+            return projects[member.projectID] != nil && projects[member.projectID] == now.projects[member.projectID]
+        }
+        guard let projectID else { return true }
+        return projects[projectID] != nil && projects[projectID] == now.projects[projectID]
+    }
+
     /// An upsert of a vanished group would recreate it. A reorder must still describe the entire host.
-    func permits(_ command: BNCommand.OneOf_Body, now: Self) -> Bool {
+    func permits(_ command: BNCommand.OneOf_Body, now: Self, projectID: String? = nil) -> Bool {
         guard hostID != nil, hostID == now.hostID, groups == now.groups else { return false }
+        if creation != nil {
+            guard case .upsertWorkspaceGroup(let request) = command,
+                  !groups.contains(where: { $0.groupID == request.group.groupID }) else { return false }
+            return permitsCreation(now: now, projectID: projectID)
+        }
         if case .createWorkspace(let create) = command {
             return !create.groupID.isEmpty && groups.contains { $0.groupID == create.groupID }
         }
@@ -70,7 +102,9 @@ extension SidebarView {
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        let create = DockMenuAction.item("New group…") { [weak self, owner] in self?.edit(nil, in: owner) }
+        let create = DockMenuAction.item("New group…") { [weak self, owner, projectID] in
+            self?.newOwnerGroup(in: owner, projectID: projectID)
+        }
         create.isEnabled = !ownerBusy && owner.hostID != nil
         menu.addItem(create)
         return menu
@@ -99,7 +133,7 @@ extension SidebarView {
     }
 
     func addGroupMenu(to menu: NSMenu, workspaceID: String, projectID: String?) {
-        guard !owner.groups.isEmpty, let member = owner.members[workspaceID], member.projectID == projectID else { return }
+        guard let member = owner.members[workspaceID], member.projectID == projectID else { return }
         let choices = NSMenu()
         choices.autoenablesItems = false
         func add(_ group: BNWorkspaceGroup?) {
@@ -112,9 +146,30 @@ extension SidebarView {
             item.isEnabled = !ownerBusy && member.groupID != target
             choices.addItem(item)
         }
-        for group in owner.groups { add(group) }
-        add(nil)
-        menu.addItem(withTitle: "Move to group", action: nil, keyEquivalent: "").submenu = choices
+        if !owner.groups.isEmpty {
+            for group in owner.groups { add(group) }
+            add(nil)
+            menu.addItem(withTitle: "Move to group", action: nil, keyEquivalent: "").submenu = choices
+        }
+        if member.active && (byOwner || !owner.groups.isEmpty) {
+            let create = DockMenuAction.item("New group with it") { [weak self, owner, focus = self.projectID] in
+                self?.newOwnerGroup(in: owner, projectID: focus, workspaceID: workspaceID)
+            }
+            create.isEnabled = !ownerBusy && owner.hostID != nil
+            create.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            menu.addItem(create)
+        }
+    }
+
+    func newOwnerGroup(in source: SidebarOwnerGroups, projectID: String?, workspaceID: String? = nil) {
+        guard source.hostID == hostID, !ownerBusy, ownerForm == nil else { return }
+        var source = source
+        source.creation = .init(projectID: projectID, workspaceID: workspaceID)
+        guard source.permitsCreation(now: owner, projectID: self.projectID) else {
+            ownerError = "Groups or workspace changed. Open the menu again."
+            return
+        }
+        edit(nil, in: source)
     }
 
     func moveWorkspace(_ id: String, to target: String, in source: SidebarOwnerGroups) {
@@ -172,14 +227,17 @@ extension SidebarView {
             ownerError = "Groups changed. Open the menu again."
             return
         }
+        let previousGrouping = byOwner
         byOwner = true
         ownerError = nil
         let form = SidebarOwnerForm(group: group, removing: removing)
+        if group == nil { form.creationSource = source }
         ownerForm = form
         form.cancel.onClick = { [weak self, weak form] in
             guard let self, let form, self.ownerForm === form else { return }
             self.ownerForm = nil
             self.ownerError = nil
+            if group == nil { self.byOwner = previousGrouping }
         }
         form.accept.onClick = { [weak self, weak form] in
             guard let self, let form, self.ownerForm === form else { return }
@@ -188,11 +246,11 @@ extension SidebarView {
                 return
             }
             let name = form.name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if group != nil && (name.isEmpty || name == group?.name) {
+            if name.isEmpty || name == group?.name {
                 form.cancel.onClick?()
                 return
             }
-            guard !name.isEmpty, name.unicodeScalars.count <= Limits.workspaceGroupNameMax,
+            guard name.unicodeScalars.count <= Limits.workspaceGroupNameMax,
                   !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
                 self.ownerError = "Use 1–\(Limits.workspaceGroupNameMax) characters without control characters."
                 return
@@ -205,7 +263,7 @@ extension SidebarView {
             layoutSubtreeIfNeeded()
             form.scrollToVisible(form.bounds)
         }
-        if !removing, window?.isKeyWindow == true { form.name.selectText(nil) }
+        if !removing, let window, window.makeFirstResponder(form.name) { form.name.currentEditor()?.selectAll(nil) }
     }
 
     private func saveGroup(_ group: BNWorkspaceGroup, in source: SidebarOwnerGroups) {
@@ -215,7 +273,7 @@ extension SidebarView {
     func sendGroup(_ command: BNCommand.OneOf_Body, in source: SidebarOwnerGroups) {
         guard source.hostID == hostID, !ownerBusy else { return }
         ownerForm = nil
-        guard source.permits(command, now: owner) else {
+        guard source.permits(command, now: owner, projectID: projectID) else {
             ownerError = "Groups changed. Open the menu again."
             return
         }

@@ -59,6 +59,8 @@ final class SidebarView: FlippedView {
             projectID = nil
             foldedGroups.removeAll()
             createdWorkspaceID = nil
+            createdGroupID = nil
+            creatingGroupID = nil
             progress = [:]
             ownerForm = nil
             ownerError = nil
@@ -68,21 +70,40 @@ final class SidebarView: FlippedView {
 
     /// Only the Sidebar's list is filtered. The host's workspace selection stays as it was.
     private(set) var projectID: String? {
-        didSet { if projectID != oldValue { invalidate() } }
+        didSet {
+            guard projectID != oldValue else { return }
+            if ownerForm?.creationSource != nil { ownerForm = nil }
+            createdGroupID = nil
+            creatingGroupID = nil
+            invalidate()
+        }
     }
 
     var owner = SidebarOwnerGroups() {
         didSet {
             guard owner != oldValue else { return }
-            if ownerForm?.rename != nil, owner.groups != oldValue.groups || owner.hostID != oldValue.hostID {
+            if let source = ownerForm?.creationSource, !source.permitsCreation(now: owner, projectID: projectID) {
+                ownerForm = nil
+                ownerError = "Groups or workspace changed. Open the menu again."
+            } else if ownerForm?.rename != nil, owner.groups != oldValue.groups || owner.hostID != oldValue.hostID {
                 ownerForm = nil
                 ownerError = "Groups changed. Open the menu again."
             }
+            if let id = creatingGroupID, oldValue.groups.contains(where: { $0.groupID == id }),
+               !owner.groups.contains(where: { $0.groupID == id }) { creatingGroupID = nil }
             foldedGroups.formIntersection(owner.groups.map(\.groupID) + [""])
             invalidate()
         }
     }
     private var foldedGroups = Set<String>()
+    var creatingGroupID: String?
+    var createdGroupID: String? {
+        didSet {
+            revealGroup = createdGroupID != nil
+            needsLayout = true
+        }
+    }
+    private var revealGroup = false
 
     func foldOwner(_ id: String) {
         guard byOwner, ownerForm == nil, !ownerBusy else { return }
@@ -95,6 +116,8 @@ final class SidebarView: FlippedView {
             guard byOwner != oldValue else { return }
             ownerForm = nil
             ownerError = nil
+            createdGroupID = nil
+            creatingGroupID = nil
             onGrouping?(byOwner)
             invalidate()
         }
@@ -326,6 +349,7 @@ final class SidebarView: FlippedView {
     // MARK: Home (CONTRACTS-22.md 6.1)
 
     @objc private func closeOwnerRename(_ note: Notification) {
+        creatingGroupID = nil
         if ownerForm?.rename != nil { ownerForm = nil }
     }
 
@@ -539,6 +563,12 @@ final class SidebarView: FlippedView {
                 }
             }
             for group in owner.groups { addGroup(group) }
+            let create = SidebarNavRow(symbol: "plus", title: "New group", id: "sidebar.group.new")
+            create.onClick = { [weak self, owner, projectID] in
+                guard let self, byOwner else { return }
+                newOwnerGroup(in: owner, projectID: projectID)
+            }
+            add(create, key: "newGroup", height: M.rowHeight, gap: blocks.isEmpty ? 0 : M.rowGap)
             if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
         }
         let groups = byOwner ? [:] : SidebarGroup.rows(sections, progress: progress, projectID: projectID)
@@ -679,7 +709,8 @@ final class SidebarView: FlippedView {
         for block in blocks {
             if let heading = block.view as? SidebarOwnerHeading {
                 let naming = ownerForm?.renameID == heading.groupID
-                heading.isHidden = heading.count == 0 && !movingRow && !naming && (heading.groupID.isEmpty || projectID != nil)
+                heading.isHidden = heading.count == 0 && !movingRow && !naming && heading.groupID != createdGroupID
+                    && (heading.groupID.isEmpty || projectID != nil)
                 if heading.isHidden { continue }
                 heading.showDropHint(movingRow)
                 group = heading.groupID
@@ -688,6 +719,11 @@ final class SidebarView: FlippedView {
             }
             y += block.gap
             block.view.frame = NSRect(x: M.inset, y: y, width: max(0, width - 2 * M.inset), height: block.height)
+            if block.key == "newGroup" {
+                block.view.isEnabled = !ownerBusy && owner.hostID != nil
+                block.view.isHidden = ownerForm?.creationSource != nil
+                if block.view.isHidden { ownerForm?.frame = block.view.frame }
+            }
             if let heading = block.view as? SidebarOwnerHeading, let form = ownerForm, heading.groupID == form.renameID {
                 heading.isHidden = true
                 heading.frame.size.height = M.headingHeight
@@ -700,6 +736,10 @@ final class SidebarView: FlippedView {
         }
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(y + M.listBottom, scroll.contentSize.height))
         content.layoutSubtreeIfNeeded()
+        if revealGroup, let id = createdGroupID, let heading = block("owner:" + id) {
+            revealGroup = false
+            heading.scrollToVisible(heading.bounds)
+        }
         if let id = createdWorkspaceID, id == selectedWorkspaceID, let row = block("r:" + id) {
             createdWorkspaceID = nil
             row.scrollToVisible(row.bounds)

@@ -143,6 +143,7 @@ final class SidebarOwnerHeading: SidebarButton {
 /// A confirmation never shares a button with the menu item that opened it.
 @MainActor
 final class SidebarOwnerForm: FlippedView {
+    var creationSource: SidebarOwnerGroups?
     let name: NSTextField
     let rename: DockRenameField?
     let renameID: String?
@@ -153,8 +154,8 @@ final class SidebarOwnerForm: FlippedView {
 
     init(group: BNWorkspaceGroup?, removing: Bool) {
         renameID = removing ? nil : group?.groupID
-        if let group, !removing {
-            let field = DockRenameField(text: group.name, tokens: Theme.style, font: SidebarColors.font(M.nameSize), placeholder: "Group name")
+        if !removing {
+            let field = DockRenameField(text: group?.name ?? "", tokens: Theme.style, font: SidebarColors.font(M.nameSize), placeholder: "Group name")
             name = field.field
             rename = field
         } else {
@@ -188,10 +189,6 @@ final class SidebarOwnerForm: FlippedView {
             name.lineBreakMode = .byTruncatingTail
             name.stringValue = "Remove “\(group.name)”?"
             name.toolTip = name.stringValue
-        } else {
-            name.usesSingleLineMode = true
-            name.target = accept
-            name.action = #selector(NSButton.performClick(_:))
         }
         [name, note, cancel, accept].forEach(addSubview)
     }
