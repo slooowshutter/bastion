@@ -94,6 +94,7 @@ final class DockReviewHost: ReviewHost {
         guard let dock, views[kind] != nil else { return }
         let id = Self.panelID(kind)
         let beside = kinds.lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first
+        dock.setGroup(holding: id, visible: true)
         dock.change { $0.add(id, to: beside) }
         review?.render()
     }
@@ -151,6 +152,7 @@ final class DockReviewHost: ReviewHost {
     private func bringForward(_ path: String) {
         let id = Self.filePanelID(path)
         let group = home()
+        dock?.setGroup(holding: id, visible: true)
         dock?.change { $0.add(id, to: group) }
     }
 

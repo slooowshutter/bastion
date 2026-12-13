@@ -297,6 +297,7 @@ public final class AppModel {
         // The dock's list is always open: its tab comes forward.
         review.showWorkspaces = { [weak self] in self?.dock.showWorkspaces() }
         review.openDrawer = { [weak self] kind in
+            self?.dock.controller.dock.setGroup(holding: DockReviewHost.panelID(kind), visible: true)
             self?.drawer = kind
             self?.render()
         }
@@ -1228,15 +1229,34 @@ public final class AppModel {
     /// the workspace comes forward with the keyboard, and a workspace with
     /// none opens one, as cmd-T.
     public func toggleTerminal() {
+        let owner = dock.controller
+        guard !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
+            owner.dock.draggedPanel == nil, owner.dock.renaming == nil
+        else { return }
         guard let id = selectedTabID else { return addTab() }
+        owner.home.leave()
+        owner.chief.leave()
+        let panel = DockAppHost.terminalPanelID(id)
         if let view = surface(of: id), view.window != nil,
             (host.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
         {
+            if let shown = chat.shown {
+                let conversation = DockChatHost.panelID(shown.chatID)
+                owner.dock.setGroup(holding: conversation, visible: true)
+                owner.dock.change { $0.activate(conversation) }
+                if owner.dock.model.group(holding: conversation)?.id != owner.dock.model.group(holding: panel)?.id {
+                    owner.dock.setGroup(holding: panel, visible: false)
+                }
+            } else {
+                owner.dock.setGroup(holding: panel, visible: false)
+            }
             chat.focusComposer()
             return
         }
         drawer = .terminal
         render()
+        owner.dock.setGroup(holding: panel, visible: true)
+        owner.dock.change { $0.activate(panel) }
         focusContent()
     }
 

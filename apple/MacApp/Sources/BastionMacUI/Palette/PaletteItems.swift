@@ -363,9 +363,26 @@ extension PaletteController {
         if owner.dock.panel(DockWorkShell.panelID) != nil {
             list.append(
                 PaletteCommand(id: "view.workspaces", title: "View: Show or hide the workspaces", keys: ["⇧", "⌘", "L"]) { [weak owner] in
-                    owner?.dock.setSidebarVisible(true)
-                    owner?.dock.change { $0.add(DockWorkShell.panelID) }
+                    guard let dock = owner?.dock else { return }
+                    if dock.model.group(holding: DockWorkShell.panelID) == nil {
+                        dock.change { $0.add(DockWorkShell.panelID) }
+                    } else {
+                        dock.toggleGroup(holding: DockWorkShell.panelID)
+                    }
                 })
+        }
+        if owner.toolsPanel != nil {
+            list.append(PaletteCommand(id: "view.tools", title: "View: Show or hide the tools", keys: ["⌥", "⌘", "B"]) { [weak owner] in
+                guard let owner, let panel = owner.toolsPanel else { return }
+                owner.dock.toggleGroup(holding: panel)
+            })
+        }
+        if owner.terminalPanel != nil {
+            let keys = Shortcut.all(in: NSApp?.mainMenu).first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
+            list.append(PaletteCommand(id: "view.terminal", title: "View: Show or hide the terminal", keys: keys) { [weak owner] in
+                guard let owner, let panel = owner.terminalPanel else { return }
+                owner.dock.toggleGroup(holding: panel)
+            })
         }
         list.append(PaletteCommand(id: "view.reset", title: "View: Reset the layout") { [weak owner] in owner?.resetLayout() })
         // Part 22, card A2206. Home, as the house of the title bar and ⇧⌘H: on, or off again; and Home on "Needs you".

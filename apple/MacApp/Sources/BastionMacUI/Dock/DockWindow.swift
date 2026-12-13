@@ -258,7 +258,8 @@ final class DockRootView: NSView {
         if keyEquivalent?(event) == true { return true }
         // Give editors their own bindings before using ⌘B for the Sidebar.
         if super.performKeyEquivalent(with: event) { return true }
-        return (window?.windowController as? DockWindowController)?.sidebarKey(event) ?? false
+        guard let controller = window?.windowController as? DockWindowController else { return false }
+        return controller.sidebarKey(event) || controller.toolsKey(event)
     }
 
     override func layout() {
@@ -706,6 +707,7 @@ public final class DockWindowController: NSWindowController {
     public func openDashboard(page: DashboardPageID? = nil, alone: Bool = false) {
         guard let dashboard, !root.hasSheet else { return }
         if palette.isOpen { palette.close() }
+        dock.setGroup(holding: DashboardController.panelID, visible: true)
         dashboard.open(page: page)
         if alone, dock.model.maximized == nil, let group = dock.model.group(holding: DashboardController.panelID)?.id {
             dock.change { $0.maximize(group) }
@@ -732,6 +734,7 @@ public final class DockWindowController: NSWindowController {
         // Card A2206: the search is the workspace's, behind Home; card A3001: and not Chief's.
         home.leave()
         chief.leave()
+        dock.setGroup(holding: SearchController.panelID, visible: true)
         search.show()
     }
 
