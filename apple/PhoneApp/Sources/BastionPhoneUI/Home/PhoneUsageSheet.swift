@@ -58,8 +58,15 @@ struct PhoneUsageSheet: View {
                     } else {
                         Self.machineMenu(machine, in: machines) { selectedID = $0 }
                             .accessibilityIdentifier("usage.machine")
-                        if let request {
-                            if let host, let report = loader.report, loader.request == request {
+                        if let request, let host {
+                            if let waiting = host.waiting {
+                                PhoneUsageWaitList(now: host.now) {
+                                    guard selected?.id == request.recordID else { return nil }
+                                    return waiting()
+                                }
+                                .id(request.recordID)
+                            }
+                            if let report = loader.report, loader.request == request {
                                 content(report, host: host)
                             } else {
                                 ProgressView("Loading usage…")

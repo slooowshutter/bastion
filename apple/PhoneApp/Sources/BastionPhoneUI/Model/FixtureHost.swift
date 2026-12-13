@@ -455,6 +455,15 @@ actor FixtureWorld {
         return (changed, told(.organizationUpserted(changed)))
     }
 
+    func setRestart(_ request: BNCheckedChatAction) -> ChiefEvent? {
+        guard case .continueAtReset(let enabled)? = request.action, request.hasExpected,
+              var chat = record(chat: request.expected.chatID), chat == request.expected, chat.state == .limitWait,
+              let initial = base.chats.first(where: { $0.chatID == chat.chatID }) else { return nil }
+        chat.continueAtReset = enabled ? "on" : "off"
+        chat.continuesAtMs = enabled ? initial.continuesAtMs : 0
+        return told(.chatUpserted(chat))
+    }
+
     func record(chat id: String) -> BNChat? { chats.first { $0.chatID == id } }
 
     /// The approvals that wait: the `approval_requested` events that no
@@ -1232,9 +1241,13 @@ enum FixtureContent {
         account.agent = "claude"
         account.name = "Claude account b"
         organization.accounts = [account]
-        if ProcessInfo.processInfo.arguments.contains("--fixture-account-priority") {
+        let waits = ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
+        let priority = ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
+        if waits || priority {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
+        }
+        if priority {
             var reserve = BNAgentAccount()
             reserve.accountID = BastionID.make()
             reserve.agent = AgentKinds.claude.id
@@ -1252,7 +1265,7 @@ enum FixtureContent {
         project.originURL = PhoneShipSample.repository + ".git"
         // A second project, so "New workspace" offers a choice.
         var other = BNProject()
-        other.projectID = "proj-fitfight"
+        other.projectID = waits ? BastionID.make() : "proj-fitfight"
         other.name = "fitfight"
         other.organizationID = organization.organizationID
         other.kind = .git
@@ -1281,6 +1294,30 @@ enum FixtureContent {
                 var record = chat(
                     id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
                 record.account = account.name
+                snapshot.chats.append(record)
+            }
+        }
+        if waits {
+            var space = BNWorkspace()
+            space.workspaceID = BastionID.make()
+            space.projectID = other.projectID
+            space.name = "Standings review"
+            space.state = .ready
+            snapshot.workspaces.append(space)
+            for scheduled in [true, false] {
+                let id = BastionID.make()
+                let age: UInt64 = scheduled ? 1_800_000 : 900_000
+                let events = try events(id: id, state: .unread, detail: "Paused at the usage limit.", nowMs: nowMs, ageMs: age)
+                stored[id] = events
+                var record = chat(id: id, workspace: space.workspaceID, title: scheduled ? "Check standings" : "Review the export",
+                                  state: .idle, activeMs: events.first?.tsMs ?? 0, events: events)
+                record.account = account.name
+                record.state = .limitWait
+                record.continueAtReset = scheduled ? "on" : "off"
+                if scheduled {
+                    record.resetsAtMs = nowMs + 3_600_000
+                    record.continuesAtMs = nowMs + 3_660_000
+                }
                 snapshot.chats.append(record)
             }
         }
@@ -1705,6 +1742,12 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .checkedChatAction(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait"):
+            guard let event = await world.setRestart(request) else {
+                return failed(command, .failedPrecondition, "The waiting chat changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return hostEvents([event]) + [.message(reply)]
         case .setAccountChange(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
             guard let (organization, event) = await world.setAccountChange(request) else {
                 return failed(command, .failedPrecondition, "The account settings changed.")

@@ -48,6 +48,7 @@ struct PhoneUsageSource: Sendable {
     var tools: PhoneToolActivity.Source?
     var models: PhoneModelSpendSource?
     var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
+    var waiting: (@MainActor @Sendable () -> [UsageWaitAction.Target]?)?
 
     @MainActor
     static func live(recordID: String, model: PhoneModel, home: Bool = false) -> Self? {
@@ -71,7 +72,16 @@ struct PhoneUsageSource: Sendable {
         if !home {
             source.models = PhoneModelSpendSource.live(model, recordID: recordID)
             if let verified = source.models {
-                source.accountSwitch = { PhoneAccountSwitch.target($0, on: model, verified: verified) }
+                source.accountSwitch = { id in
+                    targets(on: model, verified: verified) { work -> [AccountSwitch]? in
+                        guard let owner = work.organizations.first(where: { $0.organizationID == id }),
+                              let policy = AccountSwitch(owner, in: work.organizations) else { return nil }
+                        return [policy]
+                    }?.first
+                }
+                source.waiting = {
+                    targets(on: model, verified: verified) { UsageWait.list(in: $0) }
+                }
             }
         } else if let paired = host.record.firstHostID, !paired.isEmpty {
             let identity = PhoneToolActivity.Identity(
@@ -89,6 +99,20 @@ struct PhoneUsageSource: Sendable {
                 })
         }
         return source
+    }
+
+    /// Both switches use the current host stream and recheck pairing,
+    /// generation and epoch without requiring a spend or limits query.
+    @MainActor private static func targets<Policy: UsageLimitPolicy>(
+        on model: PhoneModel, verified: PhoneModelSpendSource, policies: (WorkState) -> [Policy]?
+    ) -> [UsageChange<Policy>.Target]? {
+        let identity = verified.id.machine
+        guard verified.current(), let host = model.hosts.first(where: { $0.id == identity.recordID }),
+              let machine = OrganizationAccounts.display(host.record.name),
+              model.hosts.count(where: { OrganizationAccounts.display($0.record.name)?.lowercased() == machine.lowercased() }) == 1,
+              let connection = model.connection(ofRecord: identity.recordID), ObjectIdentifier(connection) == identity.connection
+        else { return nil }
+        return policies(host.work)?.map { .init(hostID: identity.hostID, machine: machine, connection: connection, policy: $0) }
     }
 }
 
