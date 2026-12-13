@@ -137,7 +137,10 @@ struct PhoneAgentsFilter {
 struct PhoneAgentsScreen: View {
     let home: PhoneHomeValues
     @State var page: PhoneAgentsPage
+    var selection: Binding<PhoneAgentDetails.Target?>?
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
+    @State private var inspecting: PhoneAgentDetails.Target?
+    @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var filter = PhoneAgentsFilter()
     @State private var unavailable = false
     @Environment(\.dismiss) private var dismiss
@@ -145,6 +148,7 @@ struct PhoneAgentsScreen: View {
     var body: some View {
         let groups = filter.groups(rows: home.rows, projects: home.projects, page: page, organizations: home.organizations)
         let selected = home.organizations.choices.first { $0.id == filter.organization }
+        let details = controls?.details(in: home) ?? PhoneAgentDetails()
         NavigationStack {
             List {
                 if home.waiting?.stale == true {
@@ -184,7 +188,13 @@ struct PhoneAgentsScreen: View {
                             }
                             .disabled(group.agentCount == 0)
                             .accessibilityIdentifier("project.agents." + group.id)
-                            ForEach(group.rows) { row in workspace(row) }
+                            ForEach(group.rows) { row in
+                                VStack(alignment: .leading) {
+                                    workspace(row)
+                                    PhoneAgentDetailButton(agents: details.agents(row), id: "project." + row.id,
+                                                           context: row.workspace.name, choose: { inspect($0) })
+                                }
+                            }
                         } else {
                             PhoneAgentsTree(items: group.agents, filter: $filter) { select($0, chatID: $1) }
                         }
@@ -207,6 +217,24 @@ struct PhoneAgentsScreen: View {
                 }
             }
             .navigationTitle(page.rawValue)
+            .navigationDestination(item: $inspecting) { target in
+                if let agent = details.current(target) {
+                    PhoneAgentDetailView(agent: agent, team: details.agents(agent.row), inspect: { inspect($0) }) {
+                        guard let current = controls?.details(in: home).current(target), inspecting == target else {
+                            unavailable = true
+                            return
+                        }
+                        select(current.row, chatID: current.chat.id)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { dismiss() }.accessibilityIdentifier("inspect.done")
+                        }
+                    }
+                } else {
+                    ContentUnavailableView("Agent unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+                }
+            }
             .searchable(text: $filter.query, prompt: page == .agents ? "Find an agent or workspace" : "Find a project or workspace")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -221,6 +249,26 @@ struct PhoneAgentsScreen: View {
                 Button("OK", role: .cancel) {}
             }
         }
+        .onChange(of: inspecting.map { details.current($0) == nil }) {
+            if let inspecting, details.current(inspecting) == nil {
+                self.inspecting = nil
+                unavailable = true
+            }
+        }
+        .onAppear {
+            if page == .agents, let target = selection?.wrappedValue, details.current(target) != nil {
+                inspecting = target
+            }
+        }
+    }
+
+    private func inspect(_ agent: PhoneAgentDetails.Agent) {
+        guard controls?.details(in: home).current(agent.target) != nil else {
+            unavailable = true
+            return
+        }
+        selection?.wrappedValue = agent.target
+        inspecting = agent.target
     }
 
     private var filters: some View {

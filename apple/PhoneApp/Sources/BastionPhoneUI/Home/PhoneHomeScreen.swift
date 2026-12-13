@@ -125,12 +125,15 @@ struct PhoneHomeScreen: View {
     var workspaceStart: PhoneHomeStart?
     @State private var response: String?
     @State private var browser: PhoneAgentsPage?
+    @State private var selectedAgent: PhoneAgentDetails.Target?
+    @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
 
     @Environment(\.phoneDrawerMenu) private var menu
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        let details = controls?.details(in: values) ?? PhoneAgentDetails()
         VStack(spacing: 0) {
             HStack {
                 if let menu {
@@ -192,8 +195,8 @@ struct PhoneHomeScreen: View {
                     }
                     let listed = Set(values.shipping.map(\.id))
                     let working = values.working.filter { !listed.contains($0.id) }
-                    if !working.isEmpty { section("Working now", rows: working) }
-                    if !values.machines.isEmpty { machines }
+                    if !working.isEmpty { section("Working now", rows: working, details: details) }
+                    if !values.machines.isEmpty { machines(details) }
                     let hosts = actions.usageSource.flatMap {
                         PhoneToolActivity.hosts(values, shown: shown && browser == nil && !showingActivity, source: $0)
                     }
@@ -227,8 +230,11 @@ struct PhoneHomeScreen: View {
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
+        .onChange(of: selectedAgent.map { details.current($0) == nil }) {
+            if let selectedAgent, details.current(selectedAgent) == nil { self.selectedAgent = nil }
+        }
         .sheet(item: $browser) { page in
-            PhoneAgentsScreen(home: values, page: page, open: actions.openAgent)
+            PhoneAgentsScreen(home: values, page: page, selection: $selectedAgent, open: actions.openAgent)
         }
         .sheet(isPresented: $showingActivity) {
             TimelineView(.everyMinute) { _ in
@@ -336,8 +342,18 @@ struct PhoneHomeScreen: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func section(_ title: String, rows: [PhoneDrawerRow], shipping: Bool = false) -> some View {
-        let stack = shipping && textSize.isAccessibilitySize
+    private func inspect(_ agent: PhoneAgentDetails.Agent) {
+        guard shown, browser == nil, !showingActivity else { return }
+        guard let current = controls?.details(in: values).current(agent.target), current.isWorking else {
+            response = "This agent is no longer available."
+            return
+        }
+        selectedAgent = current.target
+        browser = .agents
+    }
+
+    private func section(_ title: String, rows: [PhoneDrawerRow], shipping: Bool = false, details: PhoneAgentDetails? = nil) -> some View {
+        let stack = textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 0))
         return VStack(alignment: .leading, spacing: 0) {
@@ -378,6 +394,11 @@ struct PhoneHomeScreen: View {
                         .accessibilityIdentifier("home.row.\(row.id)")
                         // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
                         if shipping && values.canShip(row) { shipButton(row) }
+                        if let details {
+                            PhoneAgentDetailButton(agents: details.agents(row).filter(\.isWorking),
+                                                   id: "working." + row.id, context: row.workspace.name, choose: { inspect($0) })
+                                .padding(.horizontal, H.gap)
+                        }
                     }
                     .overlay(alignment: .bottom) {
                         if row.id != rows.last?.id { Rectangle().fill(C.line).frame(height: 1).padding(.leading, H.gap * 2 + H.project) }
@@ -422,7 +443,7 @@ struct PhoneHomeScreen: View {
         }
     }
 
-    private var machines: some View {
+    private func machines(_ details: PhoneAgentDetails) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             heading("Machines")
             Button(action: actions.openMachines) {
@@ -450,6 +471,12 @@ struct PhoneHomeScreen: View {
             }
             .buttonStyle(PhonePlainStyle())
             .accessibilityIdentifier("home.machines")
+            ForEach(values.machines) { row in
+                if let agents = details.working[row.recordID], let first = agents.first {
+                    PhoneAgentDetailButton(agents: agents, id: "machine." + row.recordID, context: first.machine,
+                                           title: "\(first.machine) · Open in Agents", choose: { inspect($0) })
+                }
+            }
         }
     }
 }

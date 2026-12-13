@@ -82,6 +82,11 @@ final class PhoneAgentControls {
 
     init(_ model: PhoneModel) { self.model = model }
 
+    func details(in home: PhoneHomeValues) -> PhoneAgentDetails {
+        PhoneAgentDetails(home: home, hosts: model.hosts, sources: PhoneDrawerGroups.live(model),
+                          generations: model.modelListsConnection)
+    }
+
     func target(_ item: PhoneAgentsTreeRow) -> PhoneAgentTurn? {
         let row = item.workspace
         guard item.parent == nil, item.chat.parentID.isEmpty,

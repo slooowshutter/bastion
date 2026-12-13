@@ -1294,6 +1294,9 @@ enum FixtureContent {
                 var record = chat(
                     id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
                 record.account = account.name
+                if tab.id == "tab-review" && ProcessInfo.processInfo.arguments.contains("--fixture-agent-family") {
+                    record.parentChatID = "tab-rule"
+                }
                 snapshot.chats.append(record)
             }
         }

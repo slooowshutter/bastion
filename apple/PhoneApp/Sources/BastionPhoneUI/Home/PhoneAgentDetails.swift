@@ -1,0 +1,122 @@
+import BastionKit
+
+/// Keep only an identity between presentations. Chat state and team membership come from the current host stream.
+struct PhoneAgentDetails {
+    struct Session: Hashable {
+        let id: String
+        let created: UInt64
+        let native: String
+        let parent: String
+        let agent: String
+        let kind: Int
+    }
+
+    struct Target: Hashable {
+        let id: PhoneAgentsTreeRow.ID
+        let pairing: String
+        let connection: ObjectIdentifier
+        let epoch: UInt32
+        let generation: Int
+        let organization: String
+        let projectCreated: UInt64
+        let workspaceCreated: UInt64
+        let branch: String
+        let chat: Session
+        let parent: Session?
+    }
+
+    struct Agent: Identifiable {
+        var id: PhoneAgentsTreeRow.ID { target.id }
+        let target: Target
+        let row: PhoneDrawerRow
+        let chat: PhoneDrawerChat
+        let project: String
+        let machine: String
+        let state: String
+        let isWorking: Bool
+    }
+
+    private var workspaces: [PhoneGitKey: [Agent]] = [:]
+    private(set) var working: [String: [Agent]] = [:]
+
+    func agents(_ row: PhoneDrawerRow) -> [Agent] {
+        workspaces[PhoneGitKey(recordID: row.recordID, workspaceID: row.workspace.id)] ?? []
+    }
+
+    func current(_ target: Target) -> Agent? {
+        let key = PhoneGitKey(recordID: target.id.recordID, workspaceID: target.id.workspaceID)
+        return workspaces[key]?.first { $0.target == target }
+    }
+
+    init() {}
+
+    @MainActor init(home: PhoneHomeValues, hosts: [PhoneHost], sources: [PhoneDrawerGroups], generations: [String: Int]) {
+        let rows = Dictionary(grouping: home.rows, by: \.recordID)
+        let paired = Dictionary(grouping: sources, by: \.recordID)
+        for host in hosts {
+            guard !host.id.isEmpty, hosts.count(where: { $0.id == host.id }) == 1,
+                  let listed = rows[host.id], host.state == .ready, host.row == nil, !host.catchingUp,
+                  let pairing = host.record.firstHostID, !pairing.isEmpty, let epoch = host.host.epoch,
+                  paired[host.id]?.count == 1, let source = paired[host.id]?.first, source.current,
+                  source.hostID == pairing, source.epoch == epoch, let connection = source.connectionID else { continue }
+            let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            let projects = Dictionary(grouping: host.work.projects, by: \.projectID)
+            let agents = Dictionary(grouping: host.work.agents, by: \.agentID)
+            let records = Dictionary(grouping: host.work.chats, by: \.chatID)
+            let unique = Dictionary(grouping: listed, by: \.workspace.id)
+            for row in listed where row.fromSyncedHost {
+                let id = row.workspace.id
+                guard !id.isEmpty, !row.projectID.isEmpty, unique[id]?.count == 1, spaces[id]?.count == 1,
+                      let space = spaces[id]?.first, space.state == .ready, !host.work.isChiefWorkspace(id),
+                      space.workspaceID.utf8.elementsEqual(id.utf8), space.projectID.utf8.elementsEqual(row.projectID.utf8),
+                      space.createdMs > 0, space.createdMs == UInt64(exactly: row.workspace.created), space.branch == row.workspace.branch,
+                      space.label == row.workspace.name, projects[row.projectID]?.count == 1,
+                      let project = projects[row.projectID]?.first, project.projectID.utf8.elementsEqual(row.projectID.utf8),
+                      !project.chief, project.kind == .git || project.kind == .folder else { continue }
+                let chats = Dictionary(grouping: row.chats, by: \.id)
+                let parents = PhoneAgentsTreeRow.parents(in: row.chats)
+                func session(_ chat: PhoneDrawerChat) -> Session? {
+                    guard !chat.id.isEmpty, chats[chat.id]?.count == 1, records[chat.id]?.count == 1,
+                          let record = records[chat.id]?.first, record.chatID.utf8.elementsEqual(chat.id.utf8),
+                          record.workspaceID.utf8.elementsEqual(id.utf8), record.createdMs > 0, record.createdMs == chat.createdMs,
+                          record.parentChatID.utf8.elementsEqual(chat.parentID.utf8),
+                          chat.parentID.isEmpty || parents[chat.id]?.id == chat.parentID,
+                          (record.title.isEmpty ? "New chat" : record.title) == chat.title,
+                          agents[record.agent]?.count == 1, let agent = agents[record.agent]?.first,
+                          agent.agentID.utf8.elementsEqual(record.agent.utf8), !agent.agentID.isEmpty,
+                          AgentKinds.name(of: agent) == chat.agent, Self.status(record.state) != nil else { return nil }
+                    return Session(id: chat.id, created: chat.createdMs, native: record.nativeSessionID, parent: chat.parentID,
+                                   agent: record.agent, kind: agent.kind.rawValue)
+                }
+                for chat in row.chats {
+                    guard let current = session(chat), let record = records[chat.id]?.first,
+                          let state = Self.status(record.state) else { continue }
+                    let parent = parents[chat.id].flatMap { session($0) }
+                    guard chat.parentID.isEmpty || parent != nil else { continue }
+                    let key = PhoneAgentsTreeRow.ID(recordID: host.id, projectID: row.projectID, workspaceID: id, chatID: chat.id)
+                    let target = Target(id: key, pairing: pairing, connection: connection, epoch: epoch,
+                                        generation: generations[host.id, default: 0], organization: project.organizationID,
+                                        projectCreated: project.createdMs, workspaceCreated: space.createdMs,
+                                        branch: space.branch, chat: current, parent: parent)
+                    let active = AgentDot.of(chat: record, seenSeq: record.lastSeq, lastTurnFailed: false) == .working
+                    let agent = Agent(target: target, row: row, chat: chat, project: project.name, machine: source.machine,
+                                      state: state, isWorking: active)
+                    workspaces[PhoneGitKey(recordID: host.id, workspaceID: id), default: []].append(agent)
+                    if active { working[host.id, default: []].append(agent) }
+                }
+            }
+        }
+    }
+
+    private static func status(_ state: BNSessionState) -> String? {
+        switch state {
+        case .running: "Running"
+        case .starting: "Starting"
+        case .idle: "Idle"
+        case .requiresAction: "Needs you"
+        case .compacting: "Compacting"
+        case .limitWait: "Waiting for a limit reset"
+        default: nil
+        }
+    }
+}
