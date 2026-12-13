@@ -54,9 +54,11 @@ struct HomeWorkspaceViews: View {
         let hosts = work.source.hosts()
         let rows = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
         if presentation == .projects {
-            let projects = HomeProjectSummary.make(hosts: hosts, machines: work.source.machines(), rows: rows)
-            HomeProjects(model: model, projects: projects, width: width, opened: $model.titleProject) { row in
-                workspaceButton(row) {
+            let machines = work.source.machines()
+            let owners = HomeOrganization.make(hosts: hosts, machines: machines)
+            let projects = HomeProjectSummary.make(hosts: hosts, machines: machines, rows: rows, organizations: owners)
+            HomeProjects(model: model, work: work, organizations: owners, projects: projects, width: width, opened: $model.titleProject) { row, current in
+                workspaceButton(row, current: current) {
                     VStack(alignment: .leading, spacing: M.lineGap) {
                         HStack(spacing: M.lineGap) {
                             title(row)
@@ -229,7 +231,8 @@ struct HomeWorkspaceViews: View {
         }
     }
 
-    private func workspaceButton<Content: View>(_ row: HomeWorkspace, @ViewBuilder label: () -> Content) -> some View {
+    private func workspaceButton<Content: View>(_ row: HomeWorkspace, current: @escaping @MainActor () -> Bool = { true },
+                                                 @ViewBuilder label: () -> Content) -> some View {
         var parts = [row.project, row.name, row.hostName, row.statusGroup.title, DashboardAgent.Status(row.mark).word,
                      row.branch, ago(row)]
         if presentation == .board {
@@ -241,6 +244,7 @@ struct HomeWorkspaceViews: View {
         }
         let detail = parts.filter { !$0.isEmpty }.joined(separator: ", ")
         return Button {
+            guard current() else { return }
             row.open(on: model, with: work, fromProject: presentation == .projects)
         } label: {
             label().contentShape(Rectangle())
