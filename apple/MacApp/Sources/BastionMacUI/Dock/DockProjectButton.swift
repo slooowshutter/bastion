@@ -9,6 +9,7 @@ final class DockProjectButton: HoverControl {
         let workspaceID: String
         let name: String
         let port: String
+        let face: ProjectFace
     }
 
     private let style: StyleModel
@@ -38,7 +39,8 @@ final class DockProjectButton: HoverControl {
               root.detail == DockRootView.detail(of: selection) else { return nil }
         let port = selection.workspace.portBase
         return Destination(id: .init(hostID: selection.hostID, projectID: project.projectID),
-                           workspaceID: selection.workspace.workspaceID, name: project.name, port: port == 0 ? "" : ":\(port)")
+                           workspaceID: selection.workspace.workspaceID, name: project.name, port: port == 0 ? "" : ":\(port)",
+                           face: ProjectFace.of(project) ?? ProjectFace.letter(of: project.name))
     }
 
     func follow(_ root: DockRootView) {
@@ -126,7 +128,8 @@ final class DockProjectButton: HoverControl {
             NSBezierPath(roundedRect: bounds, xRadius: DockMetrics.headerButtonRadius, yRadius: DockMetrics.headerButtonRadius).fill()
         }
         var x = bounds.minX
-        if showsMark, let image = ProjectIcon.of(projectID: project.id.projectID).image() {
+        if showsMark {
+            let image = ProjectIconRender.image(of: project.face, side: SidebarMetrics.glyph)
             let rect = CGRect(x: (SidebarMetrics.iconBox - image.size.width) / 2, y: (bounds.height - image.size.height) / 2,
                               width: image.size.width, height: image.size.height)
             image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)

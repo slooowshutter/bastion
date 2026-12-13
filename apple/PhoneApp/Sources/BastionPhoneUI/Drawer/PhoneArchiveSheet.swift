@@ -233,10 +233,11 @@ struct PhoneArchiveSheet: View {
             if rows.isEmpty && connected { line("No archived workspaces.") }
             ForEach(rows) { item in
                 let space = host.work.workspaces.first { $0.workspaceID == item.id.workspaceID }
+                let project = host.work.projects.first { $0.projectID == item.projectID && !item.projectID.isEmpty }
                 let failure = space?.error.message ?? ""
                 VStack(alignment: .leading, spacing: H.gap) {
                     HStack(spacing: H.gap) {
-                        PhoneProjectBadge(projectID: item.projectID, size: PhoneTheme.Drawer.project)
+                        PhoneProjectBadge(face: ProjectFace.of(project), size: PhoneTheme.Drawer.project)
                             .saturation(0)
                         VStack(alignment: .leading, spacing: H.gap) {
                             workspace(item)

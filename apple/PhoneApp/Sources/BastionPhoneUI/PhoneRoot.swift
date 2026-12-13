@@ -1914,7 +1914,11 @@ extension PhoneRoot {
                 // Card A3011: never Chief's project, in any picker (11.1 rule 2).
                 .filter { $0.kind == .git && !$0.chief }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                .map { PhoneProject(recordID: host.id, projectID: $0.projectID, name: $0.name, machine: machine(of: host.record)) }
+                .map {
+                    PhoneProject(
+                        recordID: host.id, projectID: $0.projectID, name: $0.name, machine: machine(of: host.record),
+                        face: ProjectFace.of($0))
+                }
         }
     }
 
@@ -1998,6 +2002,9 @@ extension PhoneRoot {
             effortID: source.effort, newerHost: model.newerHosts.shown.contains(recordID) ? newerBanner(host) : nil,
             retry: retryRow(of: drawn), steers: ChatCapabilities(source.capabilities).canSteer, connected: host.state == .ready)
         values.projectID = space.projectID
+        if !space.projectID.isEmpty {
+            values.workspace.projectFace = ProjectFace.of(host.work.projects.first { $0.projectID == space.projectID })
+        }
         values.recordID = recordID
         values.emptyForQuickStart = space.state == .ready && !thread && !host.catchingUp
             && (source.state == .idle || source.state == .exited) && (state == .idle || state == .exited)

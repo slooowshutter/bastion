@@ -403,6 +403,7 @@ struct PhoneProject: Equatable, Sendable, Identifiable {
     var projectID: String
     var name: String
     var machine: PhoneMachine
+    var face: ProjectFace?
     /// A project is known by its record and its ID, which two records may share.
     var id: String { recordID + "/" + projectID }
 }

@@ -10,6 +10,7 @@ struct NeedsYouProject: Identifiable, Equatable, Sendable {
     let id: ID
     let label: String
     let machine: PhoneMachine
+    let face: ProjectFace?
 
     static func options(_ projects: [ID: PhoneProject], machines: [NeedsYouFilter.Machine]) -> [Self] {
         let names = Dictionary(uniqueKeysWithValues: machines.map { ($0.id, $0.label) })
@@ -20,7 +21,9 @@ struct NeedsYouProject: Identifiable, Equatable, Sendable {
             let ids = groups[label, default: []].sorted { ($0.recordID, $0.projectID) < ($1.recordID, $1.projectID) }
             return ids.enumerated().compactMap { index, id -> Self? in
                 guard let project = projects[id] else { return nil }
-                return Self(id: id, label: ids.count == 1 ? label : "\(label) (\(index + 1))", machine: project.machine)
+                return Self(
+                    id: id, label: ids.count == 1 ? label : "\(label) (\(index + 1))", machine: project.machine,
+                    face: project.face)
             }
         }
     }
@@ -47,7 +50,7 @@ struct NeedsYouProjectMenu: View {
                     Label {
                         Text(verbatim: project.label)
                     } icon: {
-                        Image(systemName: PhoneProjectBadge.icon(of: project.id.projectID).symbol)
+                        PhoneProjectBadge(face: project.face, size: N.headIcon)
                     }
                     .tag(Optional(project.id))
                 }
@@ -56,7 +59,7 @@ struct NeedsYouProjectMenu: View {
         } label: {
             HStack(spacing: N.laterGap) {
                 if let selected {
-                    PhoneProjectBadge(projectID: selected.id.projectID, size: N.headIcon)
+                    PhoneProjectBadge(face: selected.face, size: N.headIcon)
                     PhoneDot(color: selected.machine.color, size: M.hostDotSmall)
                 } else {
                     Image(systemName: "folder")
@@ -144,7 +147,7 @@ struct NeedsYouProjectHeader: View {
             .foregroundStyle(openWorkspace == nil ? C.text : C.accent)
             HStack(spacing: N.laterGap) {
                 if let project {
-                    PhoneProjectBadge(projectID: project.projectID, size: N.headIcon)
+                    PhoneProjectBadge(face: project.face, size: N.headIcon)
                 }
                 if !test.project.isEmpty {
                     Text(verbatim: test.project).phoneFont(N.metaSize).foregroundStyle(C.mute)

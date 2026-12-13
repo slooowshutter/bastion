@@ -105,6 +105,11 @@ public enum Limits {
     /// The name of a group of workspaces, and its glyph and its color, in characters (`WORKSPACE_GROUP_NAME_MAX` of
     /// CONTRACTS-2.md section 10).
     public static let workspaceGroupNameMax = 40
+    /// Part 32 (CONTRACTS-32.md sections 7 and 10): the side of the image of a project that travels, in pixels
+    /// (`PROJECT_ICON_SIDE`), and the smaller sides a Mac draws it at again when it weighs too much.
+    public static let projectIconSides = [96, 64, 48]
+    /// One image of a project, in bytes (`PROJECT_ICON_MAX_BYTES`).
+    public static let projectIconMaxBytes = 16_384
     /// The body of a pull request, in bytes (64 KiB, `PR_BODY_MAX_BYTES` of
     /// CONTRACTS-6.md section 14).
     public static let prBodyMaxBytes = 65_536

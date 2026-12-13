@@ -164,6 +164,35 @@ pub const COPY_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// The project file `bastion.json`.
 pub const PROJECT_FILE_MAX_BYTES: u64 = 65_536;
 
+/// Part 32 (CONTRACTS-32.md section 10): the side of the image of a project
+/// that travels, in pixels: 30 points at 3x on the iPhone.
+pub const PROJECT_ICON_SIDE: u32 = 96;
+
+/// The smallest side of an image of a project that the engine keeps.
+pub const PROJECT_ICON_MIN_SIDE: u32 = 16;
+
+/// One image of a project.
+pub const PROJECT_ICON_MAX_BYTES: usize = 16_384;
+
+/// The images of all projects of one host together: each travels in every
+/// host snapshot, one frame of `MAX_MESSAGE_FRAME`.
+pub const PROJECTS_ICONS_TOTAL_MAX_BYTES: usize = 524_288;
+
+/// A found image file, and one `read_project_icon_file` (768 KiB).
+pub const PROJECT_ICON_FILE_MAX_BYTES: u64 = 786_432;
+
+/// Found icons in one `list_project_icons`.
+pub const PROJECT_ICONS_MAX: usize = 60;
+
+/// The path of a pick or of a read, in bytes.
+pub const PROJECT_ICON_PATH_MAX: usize = 1_024;
+
+/// Files that the walk of a project of kind `FOLDER` looks at.
+pub const PROJECT_ICON_WALK_MAX: usize = 20_000;
+
+/// A long side at most this many times the short side is close to square.
+pub const PROJECT_ICON_SQUARE_RATIO: f64 = 1.25;
+
 /// Folder tokens that an engine keeps in memory.
 pub const FOLDER_TOKENS_MAX: usize = 10_000;
 

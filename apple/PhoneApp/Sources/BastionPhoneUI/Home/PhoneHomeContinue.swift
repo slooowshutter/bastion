@@ -93,7 +93,7 @@ struct PhoneHomeContinue: View {
         let pulse = shown && space.state == .working && !reduceMotion && !still
         return VStack(alignment: .leading, spacing: H.gap) {
             header {
-                PhoneProjectBadge(projectID: card.row.projectID, size: H.project, state: space.state)
+                PhoneProjectBadge(face: card.row.face, size: H.project, state: space.state)
                 Text(verbatim: card.chat.title)
                     .phoneFont(H.detailSize).foregroundStyle(C.soft)
                     .lineLimit(large ? nil : 1)

@@ -311,13 +311,15 @@ struct NeedsYouValues: Equatable, Sendable {
         var assignments: [PhoneGitKey: PhoneProject] = [:]
         for host in hosts {
             let machine = PhoneRoot.machine(of: host.record)
-            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0) }, uniquingKeysWith: { first, _ in first })
             for space in host.work.workspaces where PhoneRoot.isListed(space) {
                 let name = space.label
-                let project = projects[space.projectID] ?? ""
+                let project = projects[space.projectID]?.name ?? ""
                 if !host.id.isEmpty, !space.workspaceID.isEmpty, !space.projectID.isEmpty, !project.isEmpty {
                     assignments[PhoneGitKey(recordID: host.id, workspaceID: space.workspaceID)] =
-                        PhoneProject(recordID: host.id, projectID: space.projectID, name: project, machine: machine)
+                        PhoneProject(
+                            recordID: host.id, projectID: space.projectID, name: project, machine: machine,
+                            face: ProjectFace.of(projects[space.projectID]))
                 }
                 if WorkspaceList.status(space.state) == .failed {
                     let step = WorkspaceList.stepText(space.step)

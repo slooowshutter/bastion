@@ -82,12 +82,21 @@ struct SidebarOwnerGroups: Equatable {
     }
 }
 
+private let groupSymbols = [
+    "trophy", "building.columns", "waveform", "gauge.with.needle", "camera.filters", "paperplane",
+    "chevron.left.forwardslash.chevron.right", "terminal", "globe", "iphone", "cylinder.split.1x2", "cloud", "cpu",
+    "brain.head.profile", "brain", "square.3.layers.3d", "shippingbox", "bolt", "flame", "leaf", "star", "heart",
+    "music.note", "camera", "paintpalette", "gamecontroller", "dumbbell", "cart", "book", "map",
+]
+
 @MainActor
 private extension BNWorkspaceGroup {
     var sidebarImage: NSImage? {
         let color = RGB(hex: color)?.color() ?? SidebarColors.soft
-        let fallback = ProjectIcon(symbol: "folder", color: color)
-        return glyph.isEmpty ? fallback.image() : ProjectIcon(symbol: glyph, color: color).image() ?? fallback.image()
+        let configuration = NSImage.SymbolConfiguration(pointSize: ProjectIconView.point, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        let image = glyph.isEmpty ? nil : NSImage(systemSymbolName: glyph, accessibilityDescription: nil)
+        return (image ?? NSImage(systemSymbolName: "folder", accessibilityDescription: nil))?.withSymbolConfiguration(configuration)
     }
 }
 
@@ -205,7 +214,7 @@ extension SidebarView {
             }
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
         }
-        choices("Icon", key: \.glyph, values: ProjectIcon.symbols.map { ($0.replacingOccurrences(of: ".", with: " ").capitalized, $0) })
+        choices("Icon", key: \.glyph, values: groupSymbols.map { ($0.replacingOccurrences(of: ".", with: " ").capitalized, $0) })
         choices("Color", key: \.color, values: SidebarMetrics.namedColors.map { ($0.name, String(format: "#%06X", $0.hex)) })
         if source.groups.count > 1 { menu.addItem(.separator()) }
         for (title, other) in [("Move up", index - 1), ("Move down", index + 1)] where source.groups.indices.contains(other) {

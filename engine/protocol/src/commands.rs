@@ -298,6 +298,12 @@ impl Body {
             Body::MarkXPost(_) => v2("mark_x_post").app_only(),
             // CONTRACTS-3.md section 18.
             Body::SteerPrompt(_) => v2("steer_prompt"),
+            // Part 32 (CONTRACTS-32.md section 2): the icon is the owner's
+            // arrangement, as `update_project`: any device may set it. A list
+            // runs `git ls-files`, and a read can be large: both beside.
+            Body::ListProjectIcons(_) => v2("list_project_icons").beside(),
+            Body::ReadProjectIconFile(_) => v2("read_project_icon_file").beside(),
+            Body::SetProjectIcon(_) => v2("set_project_icon"),
             // Part 19 (CONTRACTS-8.md 19.1): `sysctl`, `ps`, `pmset`,
             // `fdesetup` and `defaults`, each up to `MACHINE_READ_TIMEOUT`.
             // An agent on the host speaks as `cli`: it may read the health,

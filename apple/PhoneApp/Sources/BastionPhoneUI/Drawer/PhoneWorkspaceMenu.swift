@@ -138,7 +138,7 @@ struct PhoneWorkspacePreview: View {
         let summary = ["\(count) \(count == 1 ? "chat" : "chats")", changes, pull].filter { !$0.isEmpty }.joined(separator: " · ")
         VStack(alignment: .leading, spacing: PhoneTheme.Drawer.placeGap) {
             HStack {
-                PhoneProjectBadge(projectID: row.projectID, size: PhoneTheme.Drawer.project, state: space.state)
+                PhoneProjectBadge(face: row.face, size: PhoneTheme.Drawer.project, state: space.state)
                 VStack(alignment: .leading) {
                     Text(verbatim: space.name).phoneFont(PhoneTheme.Drawer.nameSize, .semibold)
                     if !space.branch.isEmpty {
