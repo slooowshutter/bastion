@@ -195,7 +195,9 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
             };
             pools::check_primary(&vault, key_id, "", value)?;
-            vault.keys[index] = stored(key_id, &name, value);
+            let mut next = stored(key_id, &name, value);
+            next.set_ms = next.set_ms.max(vault.keys[index].set_ms.saturating_add(1));
+            vault.keys[index] = next;
         }
     }
     write(paths, &vault)?;
@@ -222,6 +224,13 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
         }
         return Err(EngineError::not_found(NOT_IN_VAULT));
     };
+    // A caller of the original single-key command cannot confirm unseen alternatives.
+    if pools::has_backups(&vault, key_id) {
+        return Err(EngineError::new(
+            ErrorCode::FailedPrecondition,
+            "This key has alternatives. Refresh the Vault in an updated Mac app and confirm the entire list.",
+        ));
+    }
     vault.keys.remove(index);
     vault.pools.retain(|pool| pool.provider_id != key_id);
     write(paths, &vault)?;

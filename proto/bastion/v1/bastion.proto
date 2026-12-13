@@ -4926,6 +4926,8 @@ message ChangeVaultPool {
     // Remove one backup only while the matching provider and endpoint are inactive.
     string remove_inactive_id = 6;
     CheckedVaultEdit checked = 7;
+    // Remove an owner-defined key and all alternatives only if this masked list still matches.
+    VaultPool remove_custom = 8;
   }
 }
 

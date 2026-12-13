@@ -279,7 +279,7 @@ final class VaultFeed: ObservableObject {
     private var focusing: Set<String> = []
     private var busy: [String: String] = [:]
     private var rowErrors: [String: String] = [:]
-    private var confirming: String?
+    private var confirming: (row: String, pool: BNVaultPool?)?
     private var adding = false
     private var addBusy: String?
     private var addError: String?
@@ -504,7 +504,8 @@ final class VaultFeed: ObservableObject {
     /// "Remove": the question, in the row.
     func askRemove(_ row: String, hostID: String) {
         guard hostID == self.hostID, facts.row(row)?.isSet == true, busy[row] == nil else { return }
-        confirming = row
+        let pool = facts.pools.first { $0.providerID == row }
+        confirming = (row, pool)
         publish()
     }
 
@@ -516,21 +517,33 @@ final class VaultFeed: ObservableObject {
 
     /// The answer to the question: sent to the host it was asked for, if the page still shows it.
     func confirmRemove(_ row: String, hostID: String) {
-        guard poolBusy == nil, confirming == row else { return }
+        guard poolBusy == nil, let shown = confirming, shown.row == row else { return }
         confirming = nil
-        guard hostID == self.hostID, facts.row(row)?.isSet == true, busy[row] == nil else {
+        guard hostID == self.hostID, let key = facts.row(row), key.isSet, busy[row] == nil,
+              shown.pool == facts.pools.first(where: { $0.providerID == row }) else {
             publish()
             return
         }
         busy[row] = "Removing…"
         rowErrors[row] = nil
-        var remove = BNRemoveVaultKey()
-        remove.keyID = row
-        sendForVault(.removeVaultKey(remove), to: hostID) { [weak self] failure in
+        let command: BNCommand.OneOf_Body
+        if let pool = shown.pool, !key.builtin {
+            // An older host must refuse this action instead of ignoring a guard on remove_vault_key.
+            command = .changeVaultPool(.with {
+                $0.providerID = row
+                $0.removeCustom = pool
+            })
+        } else {
+            command = .removeVaultKey(.with { $0.keyID = row })
+        }
+        sendForVault(command, to: hostID) { [weak self] failure in
             self?.rowErrors[row] = failure
         } done: { [weak self] taken in
             self?.busy[row] = nil
-            guard taken else { return }
+            guard taken else {
+                if shown.pool != nil, !key.builtin { self?.read(includeAccount: false) }
+                return
+            }
             self?.editing.remove(row)
             self?.focusing.remove(row)
             self?.drafts[row] = nil
@@ -647,7 +660,7 @@ final class VaultFeed: ObservableObject {
             case .save(let save): checked.save = save
             case .removeID(let id): checked.removeID = id
             case .removeInactiveID(let id): checked.removeInactiveID = id
-            case .order, .checked: return
+            case .order, .checked, .removeCustom: return
             }
             command.checked = checked
         }
@@ -1057,6 +1070,9 @@ final class VaultFeed: ObservableObject {
             let current = poolEdit.mode == .removeInactive ? facts.inactivePools : facts.pools
             if !host.isReady || !current.contains(poolEdit.pool) { clearPoolEdit() }
         }
+        if let shown = confirming, !host.isReady || shown.pool != facts.pools.first(where: { $0.providerID == shown.row }) {
+            confirming = nil
+        }
         facts.refreshError = listError
         facts.poolEnabled = host.isReady && reading == nil && listError == nil && busy.isEmpty && addBusy == nil
             && poolBusy == nil && providers.state(hostID).busy == nil
@@ -1067,7 +1083,7 @@ final class VaultFeed: ObservableObject {
             VaultRow(
                 id: key.keyID, hostID: hostID, name: key.name, use: key.use, masked: key.masked, builtin: key.builtin,
                 editing: (key.builtin && key.masked.isEmpty) || editing.contains(key.keyID), focusesField: focusing.contains(key.keyID),
-                busy: busy[key.keyID], error: rowErrors[key.keyID], question: key.keyID == confirming ? removalQuestion(key) : nil)
+                busy: busy[key.keyID], error: rowErrors[key.keyID], question: key.keyID == confirming?.row ? removalQuestion(key) : nil)
         }
         facts.builtins = rows.filter(\.builtin)
         facts.keys = rows.filter { !$0.builtin }

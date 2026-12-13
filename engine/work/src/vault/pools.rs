@@ -116,10 +116,14 @@ fn selected<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Option<
 
 /// A CLI may supply the initial ElevenLabs agent only before any credentials exist.
 pub(crate) fn has_voice_backups(_guard: &MutexGuard<'_, ()>, paths: &Paths) -> Result<bool, EngineError> {
-    Ok(read(paths)?
+    Ok(has_backups(&read(paths)?, ELEVENLABS))
+}
+
+pub(super) fn has_backups(vault: &VaultFile, provider: &str) -> bool {
+    vault
         .pools
         .iter()
-        .any(|pool| pool.provider_id == ELEVENLABS && !pool.backups.is_empty()))
+        .any(|pool| pool.provider_id == provider && !pool.backups.is_empty())
 }
 
 pub(super) fn check_primary(vault: &VaultFile, provider: &str, endpoint: &str, value: &str) -> Result<(), EngineError> {
@@ -223,6 +227,7 @@ impl Pool {
                 }
                 self.order = new.key_ids;
             }
+            Action::RemoveCustom(_) => return Err(EngineError::invalid("Confirm removal from the Vault.")),
             Action::RemoveId(id) => self.remove_backup(&id)?,
             Action::RemoveInactiveId(_) => return Err(EngineError::invalid("This provider is active. Refresh the Vault.")),
             Action::Save(save) => {
@@ -366,8 +371,25 @@ fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb
             Some(i) => vault.pools.remove(i),
             None => Pool::new(update.provider_id, update.endpoint),
         };
-        pool.apply(primary, action, full)?;
-        vault.pools.push(pool);
+        if let Action::RemoveCustom(expected) = action {
+            let at = vault
+                .keys
+                .iter()
+                .position(|key| is_owners(key) && key.key_id == pool.provider_id)
+                .ok_or_else(changed)?;
+            let ids: HashSet<_> = expected.keys.iter().map(|key| key.key_id.as_str()).collect();
+            if !bastion_protocol::ids::is_valid_id(&pool.provider_id)
+                || ids.len() != pool.backups.len() + 1
+                || pool.listed(&primary.name, Some(primary)) != expected
+                || has_backups(&vault, &pool.provider_id)
+            {
+                return Err(changed());
+            }
+            vault.keys.remove(at);
+        } else {
+            pool.apply(primary, action, full)?;
+            vault.pools.push(pool);
+        }
     } else {
         current.inactive(&update.provider_id, &update.endpoint).ok_or_else(changed)?;
         let i = index.ok_or_else(changed)?;
@@ -574,6 +596,57 @@ mod e3152_tests {
         std::fs::create_dir(paths.vault_file())?;
         assert!(voice::set_voice_key(&paths, &caller, &request_key()).is_err());
         assert!(!paths.voice_file().try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn e3190_custom_removal_checks_every_key_and_the_current_order() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let provider = new_id();
+        let other = new_id();
+        let mut vault = VaultFile {
+            keys: vec![stored(&provider, "Weather", &new_id()), stored(&other, "Other", &new_id())],
+            pools: vec![pool(&provider, "")],
+        };
+        write(&paths, &vault)?;
+        let current = super::super::listed(&paths)?.pools.remove(0);
+        let before = std::fs::read(paths.vault_file())?;
+        assert!(matches!(remove_key(&paths, &provider), Err(e) if e.code == ErrorCode::FailedPrecondition));
+        let remove = |list| change(&paths, request(&provider, "", Action::RemoveCustom(list)), true);
+        let mut stale = current.clone();
+        stale.keys.pop();
+        assert!(remove(stale).is_err());
+        let mut stale = current.clone();
+        stale.keys.reverse();
+        assert!(remove(stale).is_err());
+        let mut stale = current.clone();
+        stale.keys[0].set_ms += 1;
+        assert!(remove(stale).is_err());
+        let mut stale = current.clone();
+        stale.keys[0].name = "New name".into();
+        assert!(remove(stale).is_err());
+        assert!(change(&paths, request(&other, "", Action::RemoveCustom(current.clone())), true).is_err());
+        assert!(change(&paths, request(X, "", Action::RemoveCustom(current.clone())), true).is_err());
+        assert!(std::fs::read(paths.vault_file())? == before);
+
+        // A corrupt saved order must never make hidden keys eligible for deletion.
+        let order = vault.pools[0].order.clone();
+        vault.pools[0].order.remove(0);
+        write(&paths, &vault)?;
+        let partial = super::super::listed(&paths)?.pools.remove(0);
+        assert!(remove(partial).is_err());
+        vault.pools[0].order = order;
+        vault.keys[0].set_ms += 1;
+        write(&paths, &vault)?;
+        assert!(remove(current).is_err());
+        let refreshed = super::super::listed(&paths)?.pools.remove(0);
+        let after = remove(refreshed.clone())?;
+        assert!(remove(refreshed).is_err());
+        assert_eq!(after.pools.len(), 1);
+        assert_eq!(after.pools[0].provider_id, other);
+        assert!(read(&paths)?.pools.is_empty());
+        remove_key(&paths, &other)?;
         Ok(())
     }
 

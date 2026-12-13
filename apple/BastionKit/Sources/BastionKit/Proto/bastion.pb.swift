@@ -16316,6 +16316,15 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     set {action = .checked(newValue)}
   }
 
+  /// Remove an owner-defined key and all alternatives only if this masked list still matches.
+  public var removeCustom: BNVaultPool {
+    get {
+      if case .removeCustom(let v)? = action {return v}
+      return BNVaultPool()
+    }
+    set {action = .removeCustom(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
@@ -16327,6 +16336,8 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     /// Remove one backup only while the matching provider and endpoint are inactive.
     case removeInactiveID(String)
     case checked(BNCheckedVaultEdit)
+    /// Remove an owner-defined key and all alternatives only if this masked list still matches.
+    case removeCustom(BNVaultPool)
 
   }
 
@@ -40861,7 +40872,7 @@ nonisolated extension BNVaultKeyOrder: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChangeVaultPool"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -40926,6 +40937,19 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
           self.action = .checked(v)
         }
       }()
+      case 8: try {
+        var v: BNVaultPool?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .removeCustom(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .removeCustom(v)
+        }
+      }()
       default: break
       }
     }
@@ -40962,6 +40986,10 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
     case .checked?: try {
       guard case .checked(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    case .removeCustom?: try {
+      guard case .removeCustom(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
     }()
     case nil: break
     }
