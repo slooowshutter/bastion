@@ -78,7 +78,8 @@ private struct NeedsYouPageBody: View {
     @State private var kind: HomeNeedKind?
 
     var body: some View {
-        let filter = NeedsYouFilter(NeedsYouEntry.all(model: model, work: work), kind: kind)
+        let projects = NeedsYouProjects(work.source.hosts())
+        let filter = projects.filter(NeedsYouEntry.all(model: model, work: work), projectID: model.needsYou.projectID, kind: kind)
         let front = model.needsYouFrontEntry(in: filter.rows)
         GeometryReader { proxy in
             let inner = max(0, min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset)
@@ -89,7 +90,7 @@ private struct NeedsYouPageBody: View {
                         // Card A1712: "Workspaces by stage" under the list, in its pane.
                         ScrollView(.vertical) {
                             VStack(alignment: .leading, spacing: 0) {
-                                NeedsYouList(model: model, work: work, filter: filter, front: front, kind: $kind, reader: reader)
+                                NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: $kind, reader: reader)
                                 NeedsYouStages(model: model, work: work)
                                     .overlay(alignment: .top) { Rectangle().fill(model.look.line).frame(height: 0.5) }
                             }
@@ -118,7 +119,8 @@ private struct NeedsYouPageBody: View {
                     // A narrow tab: the item under the list, the page scrolling; the stages under the item.
                     NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                         VStack(spacing: NeedsYouMetrics.gap) {
-                            NeedsYouList(model: model, work: work, filter: filter, front: front, kind: $kind, reader: reader).needsYouSurface(model.look)
+                            NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: $kind, reader: reader)
+                                .needsYouSurface(model.look)
                             NeedsYouPane(model: model, work: work, front: front, kind: $kind).needsYouSurface(model.look)
                             if !work.state.stages.isEmpty {
                                 NeedsYouStages(model: model, work: work).needsYouSurface(model.look)
@@ -135,6 +137,9 @@ private struct NeedsYouPageBody: View {
         .background(NeedsYouCoverWatch(model: model))
         // Pin only what is drawn. An empty filter must also release the previous pin.
         .onChange(of: front?.id, initial: true) { _, id in model.pinNeedsYou(id) }
+        .onChange(of: projects.choices) { _, _ in model.syncNeedsYouProject(projects) }
+        .onChange(of: model.layout()) { _, _ in model.followNeedsYouProject(work) }
+        .onChange(of: ObjectIdentifier(work), initial: true) { _, _ in model.followNeedsYouProject(work) }
         .onAppear { work.watch(true) }
         .onDisappear { work.watch(false) }
         // Card A3003: each part a container, so the IDs of its rows and buttons stay theirs (an ID on a plain stack
@@ -218,6 +223,7 @@ extension DashboardModel {
 private struct NeedsYouList: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
+    let projects: [AgentsProject]
     let filter: NeedsYouFilter
     let front: NeedsYouEntry?
     @Binding var kind: HomeNeedKind?
@@ -244,12 +250,17 @@ private struct NeedsYouList: View {
             .padding(.horizontal, 16)
             .padding(.top, 16)
             .padding(.bottom, 12)
-            NotionSegmented<HomeNeedKind?>(
+            let kinds = NotionSegmented<HomeNeedKind?>(
                 "Kind of item",
                 options: [.init(nil, "All")] + HomeNeedKind.allCases.map { .init($0, "\($0.label) \(filter.counts[$0, default: 0])") },
                 value: kind
             ) { kind = $0 }
             .environment(\.notionTokens, look.tokens)
+            let picker = NeedsYouProjectPicker(model: model, work: work, projects: projects)
+            ViewThatFits(in: .horizontal) {
+                HStack { kinds; Spacer(minLength: 0); picker }.fixedSize()
+                VStack(alignment: .leading, spacing: 8) { kinds; picker }
+            }
             .padding(.horizontal, 16)
             VStack(alignment: .leading, spacing: 0) {
                 if !chief.isEmpty {
@@ -496,7 +507,7 @@ private struct NeedsYouPane: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(NeedsYouID.front)
         } else {
-            NeedsYouEmpty(model: model, kind: $kind)
+            NeedsYouEmpty(model: model, work: work, kind: $kind)
                 .accessibilityIdentifier(NeedsYouID.empty)
         }
     }
@@ -505,6 +516,7 @@ private struct NeedsYouPane: View {
 /// Nothing waits: the web's empty state, bare in the pane.
 private struct NeedsYouEmpty: View {
     @ObservedObject var model: DashboardModel
+    let work: NeedsYouWork
 
     @Binding var kind: HomeNeedKind?
 
@@ -516,7 +528,7 @@ private struct NeedsYouEmpty: View {
                 .foregroundStyle(Color(look.tokens.text, alpha: 0.49))
                 .frame(width: DashboardMetrics.emptyIcon, height: DashboardMetrics.emptyIcon)
                 .background(RoundedRectangle(cornerRadius: DashboardMetrics.emptyIconRadius, style: .continuous).fill(look.wash))
-            Text(kind == nil ? "Nothing waits on you" : "Nothing of this kind waits")
+            Text(kind != nil ? "Nothing of this kind waits" : model.needsYou.projectID == nil ? "Nothing waits on you" : "Nothing in this project waits")
                 .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong).padding(.top, 16)
             Text(NeedsYouWords.empty(running: model.state.running.count))
                 .font(look.ui(DashboardMetrics.bodyFont))
@@ -526,8 +538,11 @@ private struct NeedsYouEmpty: View {
                 .frame(maxWidth: DashboardMetrics.emptyText)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 4)
-            if kind != nil {
-                Button("Show everything") { kind = nil }
+            if kind != nil || model.needsYou.projectID != nil {
+                Button("Show everything") {
+                    kind = nil
+                    model.focusNeedsYouProject(nil, work: work)
+                }
                     .padding(.top, 12)
                     .accessibilityIdentifier("needs-you.show-all")
             }

@@ -139,6 +139,10 @@ final class DashboardModel: ObservableObject {
     func refresh() {
         let next = read()
         if next != state { state = next }
+        // An empty project can disappear without changing any entry in the queue.
+        if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
+            syncNeedsYouProject(NeedsYouProjects(work.source.hosts()))
+        }
         let time = clock()
         // The clock of the page moves by the minute: a draw a second would be for nothing.
         if Int(time.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) { now = time }

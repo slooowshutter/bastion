@@ -692,6 +692,10 @@ public final class DockWindowController: NSWindowController {
     func attach(_ dashboard: DashboardController) {
         guard self.dashboard == nil else { return }
         self.dashboard = dashboard
+        dashboard.model.needsYou.sidebar = { [weak self] in
+            guard let panel = self?.workShell?.view.list as? WorkPanelView, !panel.sidebar.isHidden else { return nil }
+            return panel.sidebar
+        }
         dashboard.join(self)
         // Card A2206. Home shows the Dashboard: the house comes with it.
         root.homeButton.isHidden = false

@@ -69,6 +69,7 @@ final class SidebarView: FlippedView {
     }
 
     /// Only the Sidebar's list is filtered. The host's workspace selection stays as it was.
+    var onProjectChange: (() -> Void)?
     private(set) var projectID: String? {
         didSet {
             guard projectID != oldValue else { return }
@@ -76,6 +77,7 @@ final class SidebarView: FlippedView {
             createdGroupID = nil
             creatingGroupID = nil
             invalidate()
+            onProjectChange?()
         }
     }
 
@@ -443,9 +445,15 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func filterProject(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID else { return }
-        if let id = choice.projectID, !sections.contains(where: { $0.projects.contains { $0.id == id } }) { return }
-        projectID = choice.projectID
+        guard let choice = item.representedObject as? ProjectChoice else { return }
+        if choice.hostID == hostID, choice.projectID == projectID { onProjectChange?() }
+        filterProject(choice.projectID, on: choice.hostID)
+    }
+
+    func filterProject(_ id: String?, on host: String?) {
+        guard host == hostID else { return }
+        if let id, !sections.contains(where: { $0.projects.contains { $0.id == id } }) { return }
+        projectID = id
     }
 
     // MARK: New workspace
