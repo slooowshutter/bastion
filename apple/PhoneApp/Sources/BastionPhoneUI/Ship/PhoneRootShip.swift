@@ -13,14 +13,19 @@ extension PhoneRoot {
         let project = host.work.projects.first { $0.projectID == space.projectID }
         let chats = host.work.chats(ofWorkspace: key.workspaceID)
         let git = model.gits[key]
-        let base = project?.settings.baseBranch ?? ""
+        let base = baseBranch(of: project)
         return PhoneShipValues(
             workspace: workspace(space, on: host, chats: chats, facts: model.chatFacts, now: now, progress: host.work.progress[key.workspaceID]),
-            projectID: space.projectID, base: base.isEmpty ? "main" : base, git: git?.state, gitEnded: git?.ended,
+            projectID: space.projectID, base: base, git: git?.state, gitEnded: git?.ended,
             gitHub: hasGitHub(project, in: host.work), connected: host.state == .ready,
             chatTitles: chats.sorted { $0.createdMs > $1.createdMs }.map(\.title),
             watchingBranch: model.gitWatchers[key] != nil && model.connection(ofRecord: key.recordID) != nil
                 && PhoneChangesEntry.available(key, on: model.hosts))
+    }
+
+    private static func baseBranch(of project: BNProject?) -> String {
+        let value = project?.settings.baseBranch ?? ""
+        return value.isEmpty ? "main" : value
     }
 
     /// CONTRACTS-6.md 5.1: a git project with a GitHub origin, whose organization has a GitHub login.
@@ -53,11 +58,31 @@ extension PhoneRoot {
             watch: { $0 ? model.watchGit(key) : model.unwatchGit(key) },
             bar: { values in
                 guard model.chatRecordID == key.recordID, model.chat?.chatID == values.chatID,
-                    !model.chatCatchingUp, model.connection(ofRecord: key.recordID) != nil
+                    !model.chatCatchingUp, let connection = model.connection(ofRecord: key.recordID),
+                    let current = model.hosts.first(where: { $0.id == key.recordID })
                 else { return nil }
                 // Closing Ship leaves a cached Git snapshot. Only an active watch can add facts to live progress.
                 let git = model.gitWatchers[key] == nil ? nil : model.gits[key]?.state
-                return PhoneShipBar.Info.current(on: model.hosts, key, values: values, git: git)
+                guard var info = PhoneShipBar.Info.current(on: model.hosts, key, values: values, git: git) else { return nil }
+                if !info.target.branch.isEmpty {
+                    let project = current.work.projects.first { $0.projectID == info.target.projectID }
+                    let base = baseBranch(of: project)
+                    let id = PhoneShipBar.CheckSource.ID(
+                        target: info.target, chat: values.chatID, epoch: current.host.epoch, connection: ObjectIdentifier(connection),
+                        base: base, stage: info.stage, number: info.number, detail: info.detail)
+                    info.checks = .init(id: id, live: {
+                        guard model.chatRecordID == key.recordID, model.chat?.chatID == id.chat, !model.chatCatchingUp,
+                            model.connection(ofRecord: key.recordID) === connection,
+                            let host = model.hosts.first(where: { $0.id == key.recordID }), host.host.epoch == id.epoch,
+                            baseBranch(of: host.work.projects.first { $0.projectID == id.target.projectID }) == id.base
+                        else { return false }
+                        let watched = model.gitWatchers[key] == nil ? nil : model.gits[key]?.state
+                        let latest = PhoneShipBar.Info.current(on: model.hosts, key, values: values, git: watched)
+                        return latest?.target == id.target && latest?.stage == id.stage
+                            && latest?.number == id.number && latest?.detail == id.detail
+                    }, read: { try await model.readPullRequest(key) })
+                }
+                return info
             })
     }
 }

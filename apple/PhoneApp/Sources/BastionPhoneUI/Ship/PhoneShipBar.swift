@@ -65,6 +65,7 @@ struct PhoneShipBar: View {
         let title: String
         let detail: String
         let spokenDetail: String
+        var checks: CheckSource?
 
         @MainActor
         static func current(on hosts: [PhoneHost], _ key: PhoneGitKey, values: ChatValues, git: BNGitState?) -> Self? {
@@ -126,7 +127,9 @@ struct PhoneShipBar: View {
     }
 
     let info: Info
+    var availableHeight: CGFloat = 0
     let open: @MainActor (PhoneRootSheet) -> Void
+    @State private var expanded = false
 
     private var mark: (icon: String, color: Color) {
         switch info.stage {
@@ -138,8 +141,30 @@ struct PhoneShipBar: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            controls
+            if expanded, let source = info.checks {
+                PhoneShipBarChecks(source: source, height: availableHeight)
+            }
+        }
+        .phoneFont(S.icon)
+        .buttonStyle(PhonePlainStyle())
+        .padding(.horizontal, S.gap)
+        .padding(.vertical, PhoneTheme.Workspaces.rowLineGap)
+        .background(RoundedRectangle(cornerRadius: S.cardRadius).fill(C.surface))
+        .overlay(RoundedRectangle(cornerRadius: S.cardRadius).stroke(C.line))
+        .padding(.horizontal, PhoneTheme.Composer.side)
+        .padding(.bottom, PhoneTheme.Composer.bottom)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.ship")
+    }
+
+    private var controls: some View {
         HStack(spacing: S.gap) {
-            Button { open(.ship(info.target.id)) } label: {
+            Button {
+                expanded = false
+                open(.ship(info.target.id))
+            } label: {
                 HStack(spacing: S.gap) {
                     Image(systemName: mark.icon).foregroundStyle(mark.color).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -159,9 +184,22 @@ struct PhoneShipBar: View {
             }
             .accessibilityHint("Opens pull request details")
             .accessibilityIdentifier("chat.ship.open")
+            if info.checks != nil {
+                Button { expanded.toggle() } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .foregroundStyle(C.soft)
+                        .frame(width: M.tap, height: M.tap)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(expanded ? "Hide checks" : "Show checks")
+                .accessibilityIdentifier("chat.ship.toggle")
+            }
             if info.stage == .merged {
                 Divider().frame(height: S.chipHeight)
-                Button("Archive") { open(.archive(info.target)) }
+                Button("Archive") {
+                    expanded = false
+                    open(.archive(info.target))
+                }
                     .phoneFont(S.rowSize, .semibold)
                     .foregroundStyle(C.accent)
                     .frame(minHeight: M.tap)
@@ -170,15 +208,5 @@ struct PhoneShipBar: View {
                     .accessibilityIdentifier("chat.ship.archive")
             }
         }
-        .phoneFont(S.icon)
-        .buttonStyle(PhonePlainStyle())
-        .padding(.horizontal, S.gap)
-        .padding(.vertical, PhoneTheme.Workspaces.rowLineGap)
-        .background(RoundedRectangle(cornerRadius: S.cardRadius).fill(C.surface))
-        .overlay(RoundedRectangle(cornerRadius: S.cardRadius).stroke(C.line))
-        .padding(.horizontal, PhoneTheme.Composer.side)
-        .padding(.bottom, PhoneTheme.Composer.bottom)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.ship")
     }
 }

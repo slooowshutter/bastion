@@ -104,11 +104,12 @@ struct ChatScreen: View {
                     .padding(.horizontal, PhoneTheme.Composer.side)
                     .padding(.bottom, PhoneTheme.Composer.bottom)
             } else if let values = live?.values, let bar = ship?.bar, let info = bar(values), let shipRoute {
-                PhoneShipBar(info: info) { sheet in
+                PhoneShipBar(info: info, availableHeight: height) { sheet in
                     guard let current = bar(values), current.target == info.target,
                         current.stage == info.stage, current.number == info.number else { return }
                     shipRoute(sheet)
                 }
+                .id(info.checks?.id)
             }
             Composer(
                 model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture,

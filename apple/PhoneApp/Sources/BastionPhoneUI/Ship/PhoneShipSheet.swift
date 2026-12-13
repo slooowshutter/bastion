@@ -857,12 +857,12 @@ private struct PhoneShipMethodsSheet: View {
 
 // MARK: A check
 
-private struct PhoneShipCheckRow: View {
+struct PhoneShipCheckRow: View {
     var check: BNCheck
     var open: () -> Void
 
-    private var look: (icon: String, color: Color, word: String) {
-        switch check.state {
+    static func look(for state: BNCheckState) -> (icon: String, color: Color, word: String) {
+        switch state {
         case .passed: ("checkmark.circle.fill", S.pine, "Passed")
         case .failed: ("xmark.circle.fill", C.del, "Failed")
         case .pending: ("clock.fill", C.amber, "Running")
@@ -873,7 +873,7 @@ private struct PhoneShipCheckRow: View {
     }
 
     var body: some View {
-        let look = look
+        let look = Self.look(for: check.state)
         let opens = check.url.hasPrefix("https://")
         Button(action: open) {
             HStack(spacing: S.gap) {
