@@ -46,6 +46,8 @@ final class DataModel: ObservableObject {
     @Published var structure: BNDataStructure?
     @Published var sql = ""
     @Published var console: BNDataResult?
+    @Published private(set) var consoleRun: DataConsoleRun?
+    @Published private(set) var stoppedQuery: DataConsoleRun.Stop?
     var consoleStatement: DataStatement?
 
     private var pending: Task<Void, Never>?
@@ -289,7 +291,7 @@ final class DataModel: ObservableObject {
     }
 
     func run(_ statement: String, source: DataStatement? = nil) {
-        guard browsing, page == .console, !isRunning else { return }
+        guard browsing, page == .console, !busy else { return }
         consoleStatement = nil
         guard statement.utf8.count < Limits.maxMessageFrame else {
             error = "The selection is too large to send."
@@ -305,7 +307,8 @@ final class DataModel: ObservableObject {
             error = "SQL cannot contain a NUL character."
             return
         }
-        query(statement, isCount: false, source: source)
+        let submitted = source.flatMap { $0.sql.utf8.elementsEqual(statement.utf8) ? $0 : nil }
+        query(statement, isCount: false, source: submitted)
     }
 
     private func query(_ statement: String, isCount: Bool, source: DataStatement? = nil) {
@@ -345,6 +348,7 @@ final class DataModel: ObservableObject {
                 model.console = result
             }
         }
+        if !isCount { consoleRun = DataConsoleRun(id: query.runID, statement: source) }
     }
 
     var cell: BNDataCell? {
@@ -403,9 +407,19 @@ final class DataModel: ObservableObject {
         }
     }
 
+    func stopConsole(_ id: String) {
+        guard browsing, page == .console, let run = consoleRun, run.id == id, runID == id else { return }
+        let elapsed = run.started.duration(to: .now)
+        stop()
+        error = nil
+        stoppedQuery = .init(run: run, elapsed: elapsed)
+    }
+
     /// The host cancels by run ID. A reply can still arrive after Stop, including after another run has started.
     func stop() {
         ticket += 1
+        consoleRun = nil
+        stoppedQuery = nil
         // Cancelling the waiter also drops a queued command before a reconnect can replay it.
         pending?.cancel()
         pending = nil
@@ -417,13 +431,24 @@ final class DataModel: ObservableObject {
         guard let id = runID else { return }
         runID = nil
         if page == .console {
-            error = console == nil ? "Query stopped." : "Query stopped. Showing the previous result."
+            error = console == nil ? "Stopped waiting for the query." : "Stopped waiting. Showing the previous result."
         } else if page == .rows && rows == nil && object != nil {
             error = "Loading stopped. Select the table again to reload."
         }
-        Task { [request] in
-            do { _ = try await request(.stopDataRun(.with { $0.runID = id })) }
-            catch { NSLog("Bastion: could not stop the database run (%@)", String(describing: type(of: error))) }
+        let current = ticket
+        Task { [weak self, request] in
+            let status: DataConsoleRun.Stop.Status
+            do {
+                guard case .done = try await request(.stopDataRun(.with { $0.runID = id })) else {
+                    throw DataModel.unexpected
+                }
+                status = .requested
+            } catch {
+                NSLog("Bastion: could not stop the database run (%@)", String(describing: type(of: error)))
+                status = .failed(AppModel.text(of: error))
+            }
+            guard let self, ticket == current, stoppedQuery?.run.id == id else { return }
+            stoppedQuery?.status = status
         }
     }
 
@@ -450,7 +475,8 @@ final class DataModel: ObservableObject {
                 }
             } catch {
                 guard let self, ticket == current else { return }
-                let message = (error as? CommandError)?.message ?? error.localizedDescription
+                let message = page == .console && error is ConnectionError ? AppModel.text(of: error)
+                    : (error as? CommandError)?.message ?? error.localizedDescription
                 self.error = message
                 if case .readDataSchema(let read) = body { failures[read.connectionID] = message }
             }
@@ -458,6 +484,7 @@ final class DataModel: ObservableObject {
             pending = nil
             requestedSort = nil
             counting = false
+            consoleRun = nil
             runID = nil
             readingCell = false
             discovering = false

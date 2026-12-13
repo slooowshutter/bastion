@@ -7,6 +7,7 @@ import SwiftUI
 struct DataStatement {
     private let document: String
     private let start: Int
+    private let selection: NSRange
     let sql: String
 
     init?(_ document: String, selection: NSRange) {
@@ -31,11 +32,17 @@ struct DataStatement {
             while bottom.end < text.length, let next = line(at: bottom.end) { bottom = next }
             range = NSRange(location: top, length: bottom.contentsEnd - top)
         }
+        guard Range(range, in: document) != nil else { return nil }
         let sql = text.substring(with: range)
         guard !sql.allSatisfy(\.isWhitespace) else { return nil }
         self.sql = sql
         self.start = range.location
         self.document = document
+        self.selection = selection
+    }
+
+    func matches(_ text: String, selection: NSRange) -> Bool {
+        self.selection == selection && document.utf8.elementsEqual(text.utf8)
     }
 
     func errorRange(_ position: UInt32, in current: String) -> NSRange? {
@@ -60,9 +67,10 @@ struct DataStatement {
 final class DataSQLEditor: NSView, ObservableObject {
     let code = CodeView()
     var onRun: ((DataStatement) -> Void)?
+    weak var model: DataModel?
     private var marked: NSRange?
 
-    private var textView: NSTextView? {
+    var textView: NSTextView? {
         code.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first
     }
 
@@ -96,14 +104,65 @@ final class DataSQLEditor: NSView, ObservableObject {
         _ = code.takeKeyboard()
     }
 
+    private var available: Bool {
+        guard let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+              (window.contentView as? DockRootView)?.hasSheet != true,
+              (window.windowController as? DockWindowController)?.palette.isOpen != true,
+              let textView, !textView.hasMarkedText() else { return false }
+        return true
+    }
+
+    private func stopFocusedQuery() -> Bool {
+        guard available, let textView, window?.firstResponder === textView, let model,
+              let run = model.consoleRun else { return false }
+        model.stopConsole(run.id)
+        return true
+    }
+
+    // Plain Escape reaches the responder chain after the editor's Find and Go to Line bars.
+    override func cancelOperation(_ sender: Any?) {
+        if !stopFocusedQuery() {
+            _ = nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
+        }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.window == nil || event.window === window,
+              let textView, window?.firstResponder === textView, available else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if PairOverlayKeys.isEscape(event), !event.isARepeat, code.handleKey(event) || stopFocusedQuery() {
+            return true
+        }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
-        guard modifiers == .command, event.keyCode == 36 || event.keyCode == 76,
-              let textView, window?.firstResponder === textView else {
+        guard modifiers == .command, event.keyCode == 36 || event.keyCode == 76 else {
             return super.performKeyEquivalent(with: event)
         }
         if !event.isARepeat { submit() }
         return true
+    }
+
+    func canRepeat(_ stopped: DataConsoleRun.Stop) -> Bool {
+        guard let model, model.page == .console, !model.busy,
+              model.stoppedQuery?.run.id == stopped.run.id, model.stoppedQuery?.status == .requested,
+              let statement = stopped.run.statement, let textView,
+              model.sql.utf8.elementsEqual(textView.string.utf8) else { return false }
+        return statement.matches(model.sql, selection: textView.selectedRange())
+    }
+
+    func repeatQuery(_ stopped: DataConsoleRun.Stop) {
+        guard available, canRepeat(stopped), let statement = stopped.run.statement else { return }
+        onRun?(statement)
+    }
+
+    func showError(_ error: BNDataQueryError) {
+        guard available, let model, model.page == .console, !model.busy,
+              model.console?.error == error, let textView,
+              model.sql.utf8.elementsEqual(textView.string.utf8),
+              let range = model.consoleStatement?.errorRange(error.position, in: textView.string),
+              code.takeKeyboard() else { return }
+        textView.setSelectedRange(NSRange(location: range.location, length: 0))
+        textView.scrollRangeToVisible(range)
     }
 
     func mark(_ range: NSRange?) {
@@ -130,19 +189,22 @@ private struct DataCode: NSViewRepresentable {
     func makeNSView(context: Context) -> DataSQLEditor { editor }
 
     func updateNSView(_ view: DataSQLEditor, context: Context) {
+        view.model = model
         view.code.applyColors()
         view.code.text = model.sql
         view.code.onAction = { [weak model, weak view] action in
             guard action == .textChanged, let view else { return }
             model?.sql = view.code.text
         }
-        view.onRun = { [weak model, history = $showingHistory] statement in
-            guard let model, model.page == .console, !model.isRunning else { return }
+        view.onRun = { [weak model, weak view, id = model.selectedID, history = $showingHistory] statement in
+            guard let model, model.selectedID == id, model.page == .console, !model.busy,
+                  let selection = view?.textView?.selectedRange(),
+                  statement.matches(model.sql, selection: selection) else { return }
             history.wrappedValue = false
             model.run(statement.sql, source: statement)
         }
         let position = model.console?.error.position ?? 0
-        if position > 0, !model.isRunning {
+        if position > 0, !model.isRunning, model.sql.utf8.elementsEqual(view.code.text.utf8) {
             view.mark(model.consoleStatement?.errorRange(position, in: model.sql))
         } else {
             view.mark(nil)
@@ -168,6 +230,7 @@ struct DataConsoleView: View {
         .foregroundStyle(DataLook.text)
         .buttonStyle(.plain)
         .onChange(of: model.selectedID) { showingHistory = false }
+        .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { showingHistory = false } }
     }
 
     private var header: some View {
@@ -179,13 +242,15 @@ struct DataConsoleView: View {
             }
             Spacer(minLength: 0)
             Text(verbatim: model.schema?.server ?? "").foregroundStyle(DataLook.mute)
-            if model.isRunning {
-                Button(action: model.stop) {
+            if let run = model.consoleRun {
+                Button { model.stopConsole(run.id) } label: {
                     Label("Stop", systemImage: "stop.fill")
                         .foregroundStyle(DataLook.red)
                         .padding(.horizontal, 12).frame(height: 28)
                         .background(DataLook.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 }
+                .fixedSize().help("Stop the query (⌘. or Escape in the editor)")
+                .accessibilityIdentifier("data.console.stop")
             } else {
                 Button(action: editor.submit) {
                     HStack(spacing: 6) {
@@ -198,7 +263,7 @@ struct DataConsoleView: View {
                     .padding(.horizontal, 12).frame(height: 28)
                     .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .disabled(model.sql.allSatisfy(\.isWhitespace))
+                .disabled(model.busy || model.sql.allSatisfy(\.isWhitespace))
                 .help("Run the selection or the statement under the cursor (⌘↩)")
                 .accessibilityIdentifier("data.console.run")
             }
@@ -214,11 +279,14 @@ struct DataConsoleView: View {
                     DataSegment(title: "History", selected: showingHistory) { showingHistory = true }
                 }
                 .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
-                if showingHistory {
-                    Text("\(model.statements.count) queries")
-                } else if model.isRunning {
+                if let run = model.consoleRun {
                     ProgressView().controlSize(.small)
-                    Text("Running")
+                    TimelineView(.periodic(from: .now, by: Limits.commandStepsEvery)) { _ in
+                        Text(verbatim: run.runningLabel).monospacedDigit()
+                            .accessibilityIdentifier("data.console.running")
+                    }
+                } else if showingHistory {
+                    Text("\(model.statements.count) queries")
                 } else if let result = model.console {
                     Text(verbatim: Self.summary(result))
                         .monospacedDigit().textSelection(.enabled)
@@ -228,7 +296,11 @@ struct DataConsoleView: View {
             .foregroundStyle(DataLook.mute).padding(.horizontal, 16).frame(height: 44)
             if showingHistory {
                 history
-            } else if let result = model.console, !model.isRunning {
+            } else if let stopped = model.stoppedQuery {
+                DataConsoleStopped(stopped: stopped, editor: editor, sql: model.sql,
+                                   hasPrevious: model.console != nil)
+            }
+            if !showingHistory, let result = model.console, !model.isRunning {
                 if !result.notice.isEmpty {
                     Text(verbatim: result.notice).foregroundStyle(DataLook.mute)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
@@ -238,7 +310,7 @@ struct DataConsoleView: View {
                 } else if !result.columns.isEmpty {
                     DataResultGrid(result: result)
                 }
-            } else if !model.isRunning, model.error == nil {
+            } else if !showingHistory, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
                 Text("Nothing has run yet")
                     .foregroundStyle(DataLook.mute)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -294,6 +366,10 @@ struct DataConsoleView: View {
                 if !error.code.isEmpty {
                     let label = model.selected?.kind == .sqlite ? "SQLite" : "SQLSTATE"
                     Text(verbatim: "\(label)  \(error.code)").font(DataLook.mono()).foregroundStyle(DataLook.mute)
+                }
+                if !model.busy, model.consoleStatement?.errorRange(error.position, in: model.sql) != nil {
+                    Button("Show in editor") { editor.showError(error) }
+                        .buttonStyle(.bordered).accessibilityIdentifier("data.console.showError")
                 }
             }
             .foregroundStyle(DataLook.soft).textSelection(.enabled)
