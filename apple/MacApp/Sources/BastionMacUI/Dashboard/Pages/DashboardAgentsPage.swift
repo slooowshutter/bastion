@@ -74,7 +74,8 @@ struct DashboardAgentsPage: View {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                         AgentsHead(model: model, link: link, state: state) { choose($0) }
                         if state.all.isEmpty {
-                            AgentsEmpty(look: model.look)
+                            AgentsEmpty(look: model.look, link: link,
+                                        project: state.emptyProjects.first(where: { $0.id == link.projectID }))
                         } else if !stacked {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                                 tree(front, in: state)
@@ -295,12 +296,28 @@ final class AgentsWindowView: NSView {
 /// With no chat at all.
 private struct AgentsEmpty: View {
     let look: DashboardLook
+    let link: AgentsLink
+    let project: AgentsProject?
 
     var body: some View {
-        Text("No agent yet: each chat is one, with the agents it starts under it.")
-            .font(look.ui(DashboardMetrics.bodyFont))
-            .foregroundStyle(look.muted)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 24)
+        VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
+            if let project {
+                Text(verbatim: "No agents are currently listed for \(project.name) on \(project.machine).")
+                    .accessibilityIdentifier("dashboard.agents.empty.project")
+                Button("All projects") {
+                    if link.projectID == project.id { link.focus(nil) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(look.accent)
+                .accessibilityIdentifier("dashboard.agents.empty.all")
+            } else {
+                Text("No agents are currently listed. Each chat appears with the agents it starts.")
+            }
+        }
+        .font(look.ui(DashboardMetrics.bodyFont))
+        .foregroundStyle(look.muted)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 24)
     }
 }

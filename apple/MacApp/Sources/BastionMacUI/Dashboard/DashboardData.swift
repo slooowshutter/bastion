@@ -74,6 +74,8 @@ struct DashboardState: Equatable, Sendable {
     /// Card A959. The agents stopped on the owner as "Needs you" lists them, with what the app holds of each chat's
     /// card (`NeedsYouItem.items`). Empty where nothing gave them (`make` alone).
     var asks: [NeedsYouItem] = []
+    /// Present on the same hosts but without a lead in this snapshot.
+    var emptyProjects: [AgentsProject] = []
 
     /// Every agent, each lead followed by its sub-agents.
     var all: [DashboardAgent] { leads.flatMap { [$0] + $0.children } }
@@ -98,7 +100,8 @@ struct DashboardState: Equatable, Sendable {
     @MainActor
     /// `lists`: the last model lists of each host, which name a chat's model.
     static func make(hosts: [WorkHost], dots: [ChatDotInfo], lists: ModelLists = ModelLists()) -> DashboardState {
-        let projects = AgentsProject.byID(hosts)
+        let ordered = AgentsProject.ordered(hosts)
+        let projects = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var listing: [String: [Int]] = [:]
         for (index, host) in hosts.enumerated() {
             let rows = Set(WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows).map(\.id))
@@ -173,6 +176,8 @@ struct DashboardState: Equatable, Sendable {
             lead.children = children[agent.id] ?? []
             state.leads.append(lead)
         }
+        let listed = Set(state.leads.compactMap { $0.project?.id })
+        state.emptyProjects = ordered.filter { !listed.contains($0.id) }
         // Card A955c. Leads that would share a name (two chats of one workspace) are named by their chat's title;
         // what they work on is then their workspace: its branch, else its name.
         let names = Dictionary(grouping: state.leads, by: \.name).filter { $0.value.count > 1 }.keys

@@ -445,10 +445,20 @@ final class AgentsLink: ObservableObject {
         guard let projectID else { return state }
         let leads = state.leads.filter { $0.project?.id == projectID }
         if !leads.isEmpty { return DashboardState(leads: leads) }
-        // The last lead left the selected project. Fall back to All without carrying over an armed answer.
+        if front != nil || pinned != nil {
+            accessVisit = UUID()
+            pinned = nil
+            pinnedChat = nil
+            pinnedByOwner = false
+            ownerGoneSince = nil
+            front = nil
+            arming.restart()
+        }
+        if let project = state.emptyProjects.first(where: { $0.id == projectID }) {
+            return DashboardState(emptyProjects: [project])
+        }
+        // The project itself left the host. A missing filter must not hide other agents.
         self.projectID = nil
-        front = nil
-        arming.restart()
         return state
     }
 
