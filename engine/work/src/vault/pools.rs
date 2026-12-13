@@ -114,6 +114,14 @@ fn selected<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Option<
     vault.pools.iter().find(|p| p.provider_id == provider && p.endpoint == endpoint)
 }
 
+/// A CLI may supply the initial ElevenLabs agent only before any credentials exist.
+pub(crate) fn has_voice_backups(_guard: &MutexGuard<'_, ()>, paths: &Paths) -> Result<bool, EngineError> {
+    Ok(read(paths)?
+        .pools
+        .iter()
+        .any(|pool| pool.provider_id == ELEVENLABS && !pool.backups.is_empty()))
+}
+
 pub(super) fn check_primary(vault: &VaultFile, provider: &str, endpoint: &str, value: &str) -> Result<(), EngineError> {
     if selected(vault, provider, endpoint).is_some_and(|p| p.backups.iter().any(|key| key.value.expose() == value)) {
         return Err(EngineError::new(ErrorCode::AlreadyExists, "This key is already in the list."));
@@ -515,6 +523,57 @@ mod e3152_tests {
     fn azure(paths: &Paths, endpoint: &str, key: &str) -> Result<(), Box<dyn std::error::Error>> {
         let settings = serde_json::json!({"azure": {"endpoint": endpoint, "key": key, "region": "test", "set_ms": 1}});
         voice::write_state_file(paths, &paths.voice_providers_file(), &serde_json::to_vec(&settings)?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn e3189_cli_must_not_reactivate_dormant_voice_credentials() -> Result<(), Box<dyn std::error::Error>> {
+        use bastion_net::devices::CLI_DEVICE_ID;
+        use bastion_term::registry::Caller;
+
+        let dir = tempfile::tempdir()?;
+        let paths = Paths::new(dir.path());
+        let mut caller = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 1,
+            peer_pid: None,
+        };
+        let request_key = || pb::SetVoiceKey {
+            agent_id: new_id(),
+            api_key: new_id(),
+        };
+        voice::set_voice_key(&paths, &caller, &request_key())?;
+        write(
+            &paths,
+            &VaultFile {
+                pools: vec![pool(OPENROUTER_ID, ""), pool(ELEVENLABS, "")],
+                ..Default::default()
+            },
+        )?;
+        let (off, _) = remove_key(&paths, ELEVENLABS)?;
+        let saved = std::fs::read(paths.vault_file())?;
+        let refused = voice::set_voice_key(&paths, &caller, &request_key());
+        assert!(matches!(refused, Err(e) if e.code == ErrorCode::FailedPrecondition));
+        assert!(!paths.voice_file().try_exists()?);
+        assert!(std::fs::read(paths.vault_file())? == saved);
+
+        caller.device_id = new_id();
+        voice::set_voice_key(&paths, &caller, &request_key())?;
+        remove_key(&paths, ELEVENLABS)?;
+        for list in off.inactive_pools.iter().filter(|list| list.provider_id == ELEVENLABS) {
+            for key in &list.keys {
+                change(&paths, request(ELEVENLABS, "", Action::RemoveInactiveId(key.key_id.clone())), true)?;
+            }
+        }
+        caller.device_id = CLI_DEVICE_ID.into();
+        voice::set_voice_key(&paths, &caller, &request_key())?;
+        remove_key(&paths, ELEVENLABS)?;
+        assert_eq!(read(&paths)?.pools.len(), 1);
+        std::fs::remove_file(paths.vault_file())?;
+        std::fs::create_dir(paths.vault_file())?;
+        assert!(voice::set_voice_key(&paths, &caller, &request_key()).is_err());
+        assert!(!paths.voice_file().try_exists()?);
         Ok(())
     }
 

@@ -13,7 +13,9 @@
 
 mod pools;
 
-pub(crate) use pools::{check_locked_primary, guard_primary, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys};
+pub(crate) use pools::{
+    check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};

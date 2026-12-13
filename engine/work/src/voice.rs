@@ -325,6 +325,7 @@ fn voices_of(status: u16, body: &[u8]) -> Result<pb::VoiceList, EngineError> {
 ///    also one that does not parse): `FAILED_PRECONDITION` `KEY_IS_SET`,
 ///    also for an empty key (`bastion voice off`). A file that cannot be
 ///    looked at is `INTERNAL` with its cause: the rule fails closed.
+///    A dormant ElevenLabs backup is still a stored credential.
 /// 3. Both are trimmed. An empty `api_key` removes the file (a missing one
 ///    is fine): voice is off, and `agent_id` is not looked at.
 /// 4. Else each must be non-empty printable ASCII with no space, else
@@ -349,6 +350,12 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(EngineError::internal(&format!("cannot look at {}", file.display()), error)),
         }
+        if crate::vault::has_voice_backups(&guard, paths)? {
+            return Err(EngineError::new(
+                ErrorCode::FailedPrecondition,
+                "The Vault has saved ElevenLabs keys. Change the agent or remove the alternatives from the Mac app.",
+            ));
+        }
     }
     if api_key.is_empty() {
         return remove_voice_file(&file);
@@ -360,7 +367,9 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
     if !is_token(agent_id) {
         return Err(EngineError::invalid("agent_id must be printable ASCII with no space"));
     }
-    crate::vault::check_locked_primary(&guard, paths, crate::voice_providers::ELEVENLABS_ID, "", api_key)?;
+    if caller.device_id != CLI_DEVICE_ID {
+        crate::vault::check_locked_primary(&guard, paths, crate::voice_providers::ELEVENLABS_ID, "", api_key)?;
+    }
     write_voice_file(paths, api_key, agent_id)
 }
 
