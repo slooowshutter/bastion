@@ -557,6 +557,31 @@ func a1802Spaced(_ text: String) -> String { text.replacingOccurrences(of: "\u{2
     #expect(y.olderError == "Home Mac: The host is busy." && y.hasMore)
 }
 
+// MARK: - Order
+
+@MainActor @Test func a1802_postsKeepTheOrderOfXAndTheListTurnsAroundOldestFirst() throws {
+    let hosts = A1802Hosts()
+    let id = { (json: String) in XPostContent(json: json)?.id ?? "" }
+    // One sync stamps each post as it writes it, X's newest first: the newest bookmark has the earliest time.
+    let (page, x) = try a1802Read(
+        hosts,
+        posts: [
+            a1802Post(XFixtures.text, savedMinutesAgo: 12, seq: 4), a1802Post(XFixtures.onePhoto, savedMinutesAgo: 11, seq: 3),
+            a1802Post(XFixtures.video, savedMinutesAgo: 10, seq: 2),
+        ],
+        ideas: [a1802Idea("i-new", "New", minutesAgo: 5)], more: true)
+    #expect(page.items.map(\.id.key.id) == ["i-new", id(XFixtures.text), id(XFixtures.onePhoto), id(XFixtures.video)])
+    #expect(x.cutMs == a1802NowMs - 12 * 60_000)
+    // Oldest first reads every older post, then turns the list around.
+    page.oldestFirst = true
+    #expect(x.readsAll)
+    #expect(try #require(hosts.lists.last).value.beforeSeq == 2)
+    try hosts.answerLast("home", a1802Page([a1802Post(XFixtures.longPost, savedMinutesAgo: 9, seq: 1)], account: a1802Account(signedIn: false)), isListXPosts)
+    #expect(page.items.map(\.id.key.id) == [id(XFixtures.longPost), id(XFixtures.video), id(XFixtures.onePhoto), id(XFixtures.text), "i-new"])
+    page.oldestFirst = false
+    #expect(!x.readsAll && page.items.first?.id.key.id == "i-new")
+}
+
 // MARK: - Pictures
 
 @MainActor @Test func a1802_picturesComeFromTheHostInChunksElseFromX() async throws {
