@@ -16,6 +16,14 @@ struct PhoneUsageRange: Sendable {
     let toMs: UInt64
     let offsetMinutes: Int
 
+    init(previous: Range<UInt64>, timeZone: TimeZone) {
+        tokensFromMs = previous.lowerBound
+        limitsFromMs = previous.lowerBound
+        toMs = previous.upperBound
+        let date = Date(timeIntervalSince1970: Double(toMs) / 1000)
+        offsetMinutes = timeZone.secondsFromGMT(for: date) / 60
+    }
+
     init(_ period: PhoneUsagePeriod, now: Date, timeZone: TimeZone) {
         var calendar = Calendar(identifier: .iso8601)
         calendar.timeZone = timeZone

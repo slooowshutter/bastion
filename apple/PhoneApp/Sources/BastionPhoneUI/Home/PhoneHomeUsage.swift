@@ -105,6 +105,9 @@ struct PhoneHomeUsage: View {
                 if let request, let host {
                     if loader.request == request, let report = loader.report {
                         content(report, host: host)
+                        if settings != nil {
+                            PhoneWorkspaceSpend(source: host, recordID: request.recordID, refresh: request.refresh)
+                        }
                     } else {
                         ProgressView("Loading limits…").frame(maxWidth: .infinity)
                     }
