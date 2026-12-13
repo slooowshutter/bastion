@@ -27,70 +27,21 @@ struct AgentsToolSource {
     }
 
     static func loaded(in state: ChatState, rows: [ChatRow]) -> [AgentsToolCall] {
-        let entries = Dictionary(grouping: state.entries, by: \.id)
-        // A waiting or hidden item still owns its ID. ChatRows uses the nested
-        // ID, while timestamps and cut flags come from the enclosing entry.
-        var counts: [String: Int] = [:]
-        for entry in state.entries {
-            if case .item(let item) = entry.body { counts[item.itemID, default: 0] += 1 }
-        }
-        var calls: [AgentsToolCall] = []
-        for row in rows {
-            guard case .tools(let tools) = row else { continue }
-            for var line in tools.lines where line.status != .waiting {
-                guard !line.id.isEmpty, !line.id.unicodeScalars.contains(where: {
-                    $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isBidiControl
-                }), counts[line.id] == 1, let matches = entries[line.id], matches.count == 1, let entry = matches.first,
-                      case .item(let item) = entry.body, entry.id.utf8.elementsEqual(item.itemID.utf8),
-                      item.kind == .toolCall, !item.redacted, item.status != .unspecified, item.toolKind != .unspecified else { continue }
-                if case .UNRECOGNIZED = item.status { continue }
-                if case .UNRECOGNIZED = item.toolKind { continue }
-                let cut = item.inputCut || line.inputJSON == #"{"cut":true}"#
-                let pending = item.status == .pending
-                if pending || cut || ToolCallText.sensitive(line.name) || ToolCallText.sensitive(line.command) || ToolCallText.sensitive(line.inputJSON) {
-                    line.name = AgentsToolKind(verb: line.verb, name: "Tool").name
-                }
-                calls.append(AgentsToolCall(line: line, when: entry.tsMs, inputCut: cut, pending: pending))
-            }
-        }
-        return calls
+        LoadedToolCall.history(in: state, rows: rows)
     }
 }
 
-struct AgentsToolCall: Identifiable {
-    let line: ToolLine
-    let when: UInt64
-    let inputCut: Bool
-    var pending = false
-    var kind: AgentsToolKind { AgentsToolKind(verb: line.verb, name: line.name) }
-    var id: String { line.id }
-    var failed: Bool { line.status == .failed || line.status == .declined }
-    var status: String { line.status == .running ? "running" : line.status.label }
+typealias AgentsToolCall = LoadedToolCall
+
+extension LoadedToolCall {
+    var kind: AgentsToolKind { AgentsToolKind(verb: line.verb, name: line.name.isEmpty ? "Tool" : line.name) }
 
     static func name(_ kind: AgentsToolKind) -> String {
         guard !kind.name.isEmpty, !ToolCallText.sensitive(kind.name) else { return "Tool" }
         return String(kind.name.unicodeScalars.prefix(Limits.toolTitleMax))
     }
 
-    var brief: String {
-        let fallback = Self.name(kind)
-        guard !inputCut, !line.name.isEmpty, !ToolCallText.sensitive(line.name) else { return fallback }
-        return String(line.name.unicodeScalars.prefix(Limits.toolTitleMax))
-    }
-
-    var input: String {
-        guard !inputCut, line.inputJSON != #"{"cut":true}"# else { return "Input was cut by the host." }
-        if pending { return "Waiting for input…" }
-        guard !line.inputJSON.isEmpty else { return "No input recorded." }
-        return ToolCallText.safe(line.inputJSON)
-    }
-
-    var output: String {
-        if line.status == .running { return "Waiting for the result…" }
-        if line.outputCut { return "Output was cut by the host." }
-        guard !line.output.isEmpty else { return failed ? "No error details recorded." : "No output recorded." }
-        return ToolCallText.safe(line.output)
-    }
+    var brief: String { shortName ?? Self.name(kind) }
 
     static func destination(_ key: KeyEquivalent, current: Int, count: Int) -> Int? {
         guard (0..<count).contains(current) else { return nil }
