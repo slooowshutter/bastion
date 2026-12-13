@@ -9,6 +9,7 @@ struct HomeProjectSummary: Identifiable {
     let ambiguous: Bool
     let kind: String
     let projectKind: BNProjectKind
+    let repository: String?
     let unavailable: Bool
     let rows: [HomeWorkspace]
 
@@ -27,6 +28,7 @@ struct HomeProjectSummary: Identifiable {
         for host in hosts where !host.chip.id.isEmpty {
             let work = WorkController.withoutChief(host.work)
             let projectIDs = Dictionary(grouping: work.projects, by: \.projectID)
+            let workspaceIDs = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
             let away = unavailable(host: host.chip.id, machines: machines)
             for record in work.projects {
                 let key = AgentsProject.ID(hostID: host.chip.id, projectID: record.projectID)
@@ -38,10 +40,16 @@ struct HomeProjectSummary: Identifiable {
                 case .git: "Git repository"
                 default: "Project"
                 }
-                let workspaces = (grouped[key] ?? []).filter { !$0.workspaceID.isEmpty && listed.insert($0.id).inserted }
+                let repository = record.kind == .git && !ambiguous ? GitHubOrigin.repository(record.originURL) : nil
+                let workspaces = (grouped[key] ?? []).filter { row in
+                    guard !row.workspaceID.isEmpty, let matches = workspaceIDs[row.workspaceID], matches.count == 1,
+                          let current = matches.first, current.projectID == record.projectID,
+                          current.workspaceID != work.chief.home?.workspaceID, NeedsYouWorkState.counts(current) else { return false }
+                    return listed.insert(row.id).inserted
+                }
                 result.append(Self(project: project, organization: owner?.name ?? "", organizationID: record.organizationID,
                                    organizationKey: owner?.id, ambiguous: ambiguous, kind: kind, projectKind: record.kind,
-                                   unavailable: away || ambiguous, rows: ambiguous ? [] : workspaces))
+                                   repository: repository, unavailable: away || ambiguous, rows: ambiguous ? [] : workspaces))
             }
         }
         return result
@@ -52,7 +60,7 @@ struct HomeProjectSummary: Identifiable {
         let items = Self.make(hosts: work.source.hosts(), machines: work.source.machines(), rows: [])
         guard let fresh = items.first(where: { $0.id == id }), !fresh.unavailable else { return false }
         return fresh.project == project && fresh.projectKind == projectKind && fresh.organizationID == organizationID
-            && fresh.organizationKey == organizationKey && fresh.organization == organization
+            && fresh.organizationKey == organizationKey && fresh.organization == organization && fresh.repository == repository
     }
 
     static func unavailable(host: String, machines: [NeedsYouMachine]) -> Bool {
@@ -119,9 +127,11 @@ struct HomeProjects<Row: View>: View {
                     }
                     .frame(width: wide ? M.wordsMin : nil, alignment: .leading)
                 }
-                if items.isEmpty, let scope {
+                if let scope {
                     if let owner = organizations.first(where: { $0.id == scope }) {
-                        Text(verbatim: "No projects in \(owner.title) yet.").foregroundStyle(Color(tokens.soft))
+                        HomeRepositories(owner: owner, items: items, current: current, wide: wide, choose: { choose($0) }) {
+                            details($0)
+                        }
                     } else {
                         Text("This organization is no longer available.").foregroundStyle(Color(tokens.soft))
                     }
@@ -160,14 +170,18 @@ struct HomeProjects<Row: View>: View {
         }
     }
 
+    private func choose(_ item: HomeProjectSummary) {
+        guard projects.contains(where: { $0.id == item.id }), focus == nil || focus == item.organizationKey else { return }
+        organization = focus
+        if opened != nil { opened = item.id } else { selected = item.id }
+        titleWhenPicked = opened
+    }
+
     private func choices(_ items: [HomeProjectSummary], _ current: HomeProjectSummary?, wide: Bool) -> some View {
         ForEach(items) { item in
             let active = item.id == current?.id
             Button {
-                guard projects.contains(where: { $0.id == item.id }), focus == nil || focus == item.organizationKey else { return }
-                organization = focus
-                if opened != nil { opened = item.id } else { selected = item.id }
-                titleWhenPicked = opened
+                choose(item)
             } label: {
                 HStack(spacing: M.lineGap) {
                     item.project.mark

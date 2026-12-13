@@ -10,6 +10,7 @@ struct HomeOrganization: Identifiable {
     let name: String
     let machine: String
     let unavailable: Bool
+    let accounts: [String]
 
     var title: String { "\(name) · \(machine)" }
 
@@ -27,7 +28,8 @@ struct HomeOrganization: Identifiable {
             for record in records where !record.organizationID.isEmpty && owners[record.organizationID]?.count == 1 {
                 let key = ID(hostID: chip.id, organizationID: record.organizationID)
                 let name = label(record.name, id: key.organizationID, duplicate: titles[record.name]?.count != 1)
-                choices.append(Self(id: key, name: name, machine: machine, unavailable: away))
+                choices.append(Self(id: key, name: name, machine: machine, unavailable: away,
+                                    accounts: away ? [] : OrganizationAccounts.names(record, in: host.work)))
             }
         }
         return choices

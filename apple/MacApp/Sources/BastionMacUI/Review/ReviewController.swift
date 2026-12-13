@@ -479,7 +479,7 @@ public final class ReviewController {
 
     /// The three forms of a GitHub origin (CONTRACTS-6.md 5.1).
     static func isGitHub(_ origin: String) -> Bool {
-        ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].contains { origin.hasPrefix($0) }
+        GitHubOrigin.matches(origin)
     }
 
     private func behindModel(_ selection: WorkSelection) -> BehindModel {
