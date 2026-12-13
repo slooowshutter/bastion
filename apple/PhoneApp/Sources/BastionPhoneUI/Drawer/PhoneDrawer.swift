@@ -87,6 +87,7 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     var projectID: String
     var stage: BNWorkspaceStage?
     var chats: [PhoneDrawerChat]
+    var archive: PhoneArchiveTarget?
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -135,6 +136,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     /// The 5-hour window used, 0 to 1, when the phone knows it.
     var usage: Double?
     var machines: [PhoneMachineRow] = []
+    var archivedCount: Int?
 }
 
 struct PhoneDrawerActions {
@@ -152,6 +154,8 @@ struct PhoneDrawerActions {
     var togglePin: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var openSettings: @MainActor () -> Void = {}
     var openMachines: @MainActor () -> Void = {}
+    var archive: @MainActor (PhoneArchiveTarget) -> Void = { _ in }
+    var openArchived: @MainActor () -> Void = {}
 }
 
 // MARK: The drawer
@@ -192,6 +196,11 @@ struct PhoneDrawer: View {
                             .foregroundStyle(C.soft)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, D.sectionTop * 2)
+                    }
+                    if let count = values.archivedCount {
+                        place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
+                            .padding(.horizontal, D.rowInset)
+                            .padding(.top, D.sectionTop)
                     }
                 }
                 .padding(.bottom, D.sectionTop)
@@ -397,6 +406,11 @@ struct PhoneDrawer: View {
             .contextMenu {
                 Button { actions.togglePin(row) } label: {
                     Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
+                }
+                if let target = row.archive {
+                    Button { actions.archive(target) } label: {
+                        Label("Archive…", systemImage: "archivebox")
+                    }
                 }
             }
             if expanded {

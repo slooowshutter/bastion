@@ -57,6 +57,9 @@ struct MachineHealthPanel: View {
                 restart(phase, now: now, busy: entry.busy)
             } else if let health = entry.health {
                 healthLines(health)
+                if health.os == "macos", mac.link == .connected {
+                    keepAwake(health, entry: entry)
+                }
                 restartButton(health, busy: entry.busy)
             }
             if let error = entry.actionError {
@@ -77,6 +80,76 @@ struct MachineHealthPanel: View {
         .padding(.bottom, A.detailTop)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("machines.health.\(mac.recordID)")
+    }
+
+    private func keepAwake(_ health: BNMachineHealth, entry: PhoneMachineHealth.Entry) -> some View {
+        let choices = MachineHealthWords.keepAwakeChoices
+        let id = "machines.health.\(mac.recordID).keepAwake"
+        return VStack(alignment: .leading, spacing: W.rowLineGap) {
+            Text("Keep awake")
+                .phoneFont(A.titleSize, .semibold)
+                .foregroundStyle(C.text)
+                .accessibilityAddTraits(.isHeader)
+            if entry.reading {
+                ProgressView("Checking Keep awake…")
+            } else if let error = entry.error {
+                Text(verbatim: error)
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(C.del)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(id).error")
+                pill("Check again", filled: false, enabled: !entry.busy) { store.read(mac.recordID) }
+            } else if let current = choices.first(where: { $0.value == entry.keepAwake }) {
+                Menu {
+                    ForEach(choices, id: \.value) { choice in
+                        Button {
+                            store.setKeepAwake(choice.value, recordID: mac.recordID, from: entry)
+                        } label: {
+                            if choice.value == current.value {
+                                Label(choice.label, systemImage: "checkmark")
+                            } else {
+                                Text(choice.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: W.pillGap) {
+                        Text(current.label)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                    .phoneFont(W.detailSize, .medium)
+                    .foregroundStyle(C.accent)
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(PhonePlainStyle())
+                .disabled(entry.busy)
+                .accessibilityLabel("Keep awake on \(mac.machine.name)")
+                .accessibilityValue(current.label)
+                .accessibilityIdentifier(id)
+                if entry.settingAwake {
+                    ProgressView("Saving Keep awake…")
+                } else {
+                    Text(health.awakeHeld ? "Bastion is preventing idle sleep now." : "Bastion is allowing idle sleep now.")
+                        .phoneFont(W.detailSize, .medium)
+                        .foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("\(id).hold")
+                }
+                Text("The display can still turn off and lock.")
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("This Mac reported an unknown Keep awake setting.")
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(C.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     static func color(_ level: BNHealthLevel) -> Color {

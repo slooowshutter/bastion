@@ -77,6 +77,7 @@ extension PhoneRoot {
             talksNote: IdeasScreen.note(list: ideas.talksList, hostReady: ready, hostName: ideas.hostName),
             stale: !ready && (ideas.list == .loaded || ideas.talksList == .loaded))
         ideas.x.fill(&values, now: now)
+        values.askRetries = ideas.x.retries
         return values
     }
 
@@ -136,6 +137,14 @@ extension PhoneRoot {
             compose: compose,
             loadPhoto: loadPhoto, openPost: openPost, openAsk: openAsk)
         ideas.x.fill(&actions)
+        let x = ideas.x
+        let owner = x.hostVersion
+        actions.retryDraft = { id in owner == x.hostVersion ? x.retryDraft(id) : nil }
+        actions.startRetry = { draft, request, askID in try await x.startRetry(draft, request: request, askID: askID) }
+        actions.resendRetry = { id in
+            guard owner == x.hostVersion else { return }
+            await x.resendRetry(id)
+        }
         return actions
     }
 

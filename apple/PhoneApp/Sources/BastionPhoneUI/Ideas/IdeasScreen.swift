@@ -164,6 +164,7 @@ struct IdeasValues: Equatable, Sendable {
     /// Where the list of the posts stands; nil when it is there.
     var postsNote: IdeasNote? = nil
     var asks: [AskSection] = []
+    var askRetries: [String: AskRetryState] = [:]
     var asksNote: IdeasNote? = nil
     /// The host does not know Build it and Asks.
     var asksOlderHost = false
@@ -268,6 +269,9 @@ struct IdeasActions: Sendable {
     var refreshAsks: @MainActor @Sendable () async -> Void = {}
     /// A started ask opens its workspace.
     var openAsk: @MainActor @Sendable (_ askID: String) -> Void = { _ in }
+    var retryDraft: @MainActor @Sendable (String) -> AskRetryDraft? = { _ in nil }
+    var startRetry: @MainActor @Sendable (AskRetryDraft, BuildRequest, String) async throws -> Void = { _, _, _ in throw IdeasError.noHost }
+    var resendRetry: @MainActor @Sendable (String) async -> Void = { _ in }
     /// Start of Build it: `start_build` with the ask's ID (CONTRACTS-18.md 5.1).
     var startBuild: @MainActor @Sendable (_ request: BuildRequest, _ askID: String) async throws -> Void = { _, _ in }
     /// Card A1805: the posts read again with other filters (CONTRACTS-18.md 11.2).
@@ -290,6 +294,7 @@ struct IdeasScreen: View {
     @State private var bookmarkSearch = ""
     /// The Build it sheet, from a long press on a row.
     @State private var building: BuildItSource?
+    @State private var retrying: AskRetryDraft?
     /// "Started in <project>", for a while after a Build it.
     @State private var started: BuildStartedNote?
     /// Card A1805: the post whose row is swiped open; one at a time.
@@ -349,7 +354,8 @@ struct IdeasScreen: View {
                     case .asks:
                         AsksScreen(
                             sections: values.asks, note: values.asksNote, olderHost: values.asksOlderHost, open: actions.openAsk,
-                            refresh: actions.refresh
+                            refresh: actions.refresh, retries: values.askRetries,
+                            review: { retrying = actions.retryDraft($0) }, resend: actions.resendRetry
                         )
                         .padding(.top, I.listTop - W.groupTopFirst / 2)
                     }
@@ -392,6 +398,7 @@ struct IdeasScreen: View {
             swiped = nil
             naming = nil
             building = nil
+            retrying = nil
             started = nil
         }
         .onChange(of: filter) { _, next in
@@ -405,6 +412,12 @@ struct IdeasScreen: View {
             if request.filter != .x, values.postFilter.isOn {
                 Task { await actions.filterPosts(XPostFilter()) }
             }
+        }
+        .sheet(item: $retrying) { draft in
+            BuildItSheet(
+                source: draft.source, choices: draft.choices,
+                start: { [actions] request, askID in try await actions.startRetry(draft, request, askID) },
+                draft: draft.failed.note)
         }
         .sheet(item: $building) { source in
             BuildItSheet(

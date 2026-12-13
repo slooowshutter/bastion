@@ -33,6 +33,7 @@ struct IdeasHost: Sendable {
     /// Card A1803: the projects, agents and workspaces of the host, for
     /// Build it and Asks; empty with no record.
     var work: @MainActor @Sendable () -> WorkState = { WorkState() }
+    var newChatModel: @MainActor @Sendable () -> NewChatModel? = { nil }
 }
 
 extension TalkLink {
@@ -65,7 +66,8 @@ extension IdeasHost {
                 guard let recordID = model.hosts.first?.id, let connection = model.connection(ofRecord: recordID) else { return .lost }
                 return await connection.talk(talkID)
             },
-            work: { model.hosts.first?.work ?? WorkState() })
+            work: { model.hosts.first?.work ?? WorkState() },
+            newChatModel: { model.defaultNewChatModel })
     }
 }
 

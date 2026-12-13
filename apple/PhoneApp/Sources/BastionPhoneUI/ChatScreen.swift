@@ -54,6 +54,7 @@ struct ChatScreen: View {
     @State private var step: PhoneStepDetail?
     /// The pull request of the workspace, in the Chats sheet: a host's chat only.
     var ship: PhoneShipEntry? = nil
+    var changes: PhoneChangesEntry? = nil
 
     /// Part 30 (CONTRACTS-30.md 11.1): a thread of Chief, the level of the
     /// workspace for the chip of the head, and the strip over the composer,
@@ -140,7 +141,7 @@ struct ChatScreen: View {
         }
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
-            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship)
+            failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -246,12 +247,13 @@ extension ChatScreen {
     /// `editing` a draft of the strip in the field, for a picture.
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
-        editing: ChiefStripRow? = nil, ship: PhoneShipEntry? = nil
+        editing: ChiefStripRow? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
         self.editing = editing
         self.ship = ship
+        self.changes = changes
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks

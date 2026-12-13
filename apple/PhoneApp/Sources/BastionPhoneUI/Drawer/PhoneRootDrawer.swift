@@ -25,7 +25,7 @@ extension PhoneRoot {
                                 state: PhoneAgentState(dot(of: chat, facts: facts)),
                                 age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)),
                                 agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID)
-                        }))
+                        }, archive: space.state == .ready ? PhoneArchiveTarget(space, on: host) : nil))
             }
         }
         rows.sort { before(($0.recordID, $0.workspace), ($1.recordID, $1.workspace)) }
