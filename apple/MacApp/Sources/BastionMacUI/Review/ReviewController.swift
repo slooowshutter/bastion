@@ -171,6 +171,7 @@ public final class ReviewController {
     /// The state of the `git:` stream of the workspace on the screen.
     public private(set) var git: BNGitState?
     private var gitEnded = ""
+    private var pageGitSource: EditorFileSource?
 
     public private(set) var listing: FileListing? {
         didSet {
@@ -274,6 +275,7 @@ public final class ReviewController {
             editorVisit = UUID()
             watched = false
             git = nil
+            pageGitSource = nil
             gitEnded = ""
             listing = nil
             filesError = ""
@@ -348,13 +350,17 @@ public final class ReviewController {
     public func receive(_ event: GitStreamEvent, from hostID: String) {
         switch event {
         case .state(let workspaceID, let state):
-            guard key == Key(hostID: hostID, workspaceID: workspaceID), git != state else { return }
+            guard let key, key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
+            let source = fileSource(key)
+            guard git != state || pageGitSource != source else { return }
+            pageGitSource = source
             git = state
             changed()
         case .ended(let workspaceID, _, let message):
             guard key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
             // The connection let go of the stream. It is asked again at the
             // next connection or on "Try again", never by itself.
+            pageGitSource = nil
             gitEnded = message.isEmpty ? "the host ended the stream" : message
             watched = false
             changed()
@@ -407,6 +413,7 @@ public final class ReviewController {
     public func render() {
         closeStaleForwards()
         renderHeader()
+        reviewChat?.refreshChatPage()
         renderDrawer()
         renderEditor()
         keepPolling()
@@ -910,6 +917,19 @@ public final class ReviewController {
     }
 
     // MARK: - Opening a file
+
+    func chatPageReview(for selection: WorkSelection) -> ChatPageReview? {
+        guard let key, ready == selection, key.hostID == selection.hostID, key.workspaceID == selection.workspace.workspaceID,
+              isGit(selection), isReady(key.hostID), movedReason(key) == nil,
+              let project = selection.project, project.projectID == selection.workspace.projectID else { return nil }
+        let source = fileSource(key)
+        guard sample != nil || source != nil else { return nil }
+        let fresh = gitEnded.isEmpty && (sample != nil || (source != nil && source == pageGitSource))
+        let branch = selection.workspace.branch
+        guard !fresh || git?.branch.utf8.elementsEqual(branch.utf8) != false else { return nil }
+        let changes = !diffLoading && diffError.isEmpty && (sample != nil || source == diffSource) ? diff : nil
+        return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil, diff: changes)
+    }
 
     func chatFiles(for workspace: Key) -> ChatFileListing? {
         guard !workspace.hostID.isEmpty, !workspace.workspaceID.isEmpty, key == workspace,

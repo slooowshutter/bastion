@@ -669,6 +669,12 @@ public final class ChatController {
         pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
         // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
         renderChief(slot, work: work)
+        if slot === frontSlot {
+            pane.refreshPage = { [weak self] in self?.refreshChatPage() }
+            refreshChatPage()
+        } else {
+            pane.setPage(nil)
+        }
         updateStarters(slot, record: record, state: state)
     }
 
