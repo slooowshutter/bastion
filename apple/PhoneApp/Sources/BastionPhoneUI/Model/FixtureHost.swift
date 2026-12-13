@@ -1297,6 +1297,21 @@ enum FixtureContent {
                 snapshot.chats.append(record)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-review-mark"),
+           let index = snapshot.workspaces.firstIndex(where: { $0.workspaceID == "ws-admin" }),
+           var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == "ws-admin" }),
+           let number = PhoneShip.reference(in: progress) {
+            var group = BNWorkspaceGroup()
+            group.groupID = "fixture-review"
+            group.name = "Dashboard"
+            snapshot.workspaceGroups = [group]
+            snapshot.workspaces[index].groupID = group.groupID
+            // This group's pull belongs to the project. The ungrouped sample's belongs to another repository.
+            for step in progress.left.indices where ["pr_open", "merge"].contains(progress.left[step].id) {
+                progress.left[step].url = "\(PhoneShipSample.repository)/pull/\(number)"
+            }
+            snapshot.workspaceProgress.append(progress)
+        }
         if waits {
             var space = BNWorkspace()
             space.workspaceID = BastionID.make()
