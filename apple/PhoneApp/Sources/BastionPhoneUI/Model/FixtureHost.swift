@@ -266,6 +266,20 @@ actor FixtureWorld {
     private var terminals: [BNTerminalInfo]
     private var stored: [String: [BNAgentEvent]]
     private var hostSeq: UInt64 = 1
+    private var sleepMode = BNKeepAwake.off
+
+    func sleepHealth(_ value: BNKeepAwake? = nil) -> BNMachineHealth {
+        if let value { sleepMode = value }
+        var health = MachineHealthSample.health(.healthy)
+        health.keepAwake = sleepMode
+        if sleepMode == .off, let index = health.comeBack.firstIndex(where: { $0.id == "sleep" }) {
+            health.awakeHeld = false
+            health.comeBack[index].state = .off
+            health.comeBack[index].good = false
+            health.comeBack[index].value = "Sleeps when macOS decides"
+        }
+        return health
+    }
     private var echoed: [String: Data] = [:]
     /// Card A1001: the ideas of the host, by ID.
     private var ideas: [String: BNIdea] = [:]
@@ -1857,6 +1871,12 @@ actor FixtureTransport: Transport {
             } catch {
                 return failed(command, error.code, error.message)
             }
+        case .readMachineHealth where ProcessInfo.processInfo.arguments.contains("--fixture-machine-sleep"):
+            reply.commandResult.machineHealth = await world.sleepHealth()
+            return [.message(reply)]
+        case .setKeepAwake(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-machine-sleep"):
+            reply.commandResult.machineHealth = await world.sleepHealth(request.keepAwake)
+            return [.message(reply)]
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)

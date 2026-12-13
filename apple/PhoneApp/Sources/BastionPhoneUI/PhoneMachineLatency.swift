@@ -3,23 +3,14 @@ import Foundation
 
 /// A row can reuse a reading only for the same pairing, device and host stream.
 struct PhoneMachineLatency: Equatable {
-    let source: PhoneToolActivity.Identity
-    private let epoch: UInt32
-    private let device: String
+    private let link: PhoneMachineLink.ID
+    var source: PhoneToolActivity.Identity { link.source }
     private let milliseconds: Int
 
     @MainActor init?(_ row: PhoneMachineRow, hosts: [PhoneHost], connection: Connection, generation: Int) {
-        guard row.link == .connected, !row.recordID.isEmpty,
-              hosts.count(where: { $0.id == row.recordID }) == 1, let host = hosts.first(where: { $0.id == row.recordID }),
-              host.id.utf8.elementsEqual(row.recordID.utf8), PhoneMachineRow.link(of: host) == .connected, !host.catchingUp,
-              let pairing = host.record.firstHostID, !pairing.isEmpty, !host.record.deviceID.isEmpty,
-              hosts.count(where: { $0.record.firstHostID == pairing }) == 1,
-              let epoch = host.host.epoch, row.machine == PhoneRoot.machine(of: host.record),
-              row.address == PairingAddress.text(of: host.record.endpoint),
-              let ms = connection.roundTripMilliseconds, ms >= 0 else { return nil }
-        source = .init(recordID: host.id, hostID: pairing, connection: ObjectIdentifier(connection), generation: generation)
-        self.epoch = epoch
-        device = host.record.deviceID
+        guard let link = PhoneMachineLink(row.recordID, hosts: hosts, connection: connection, generation: generation),
+              link.matches(row), let ms = connection.roundTripMilliseconds, ms >= 0 else { return nil }
+        self.link = link.id
         milliseconds = ms
     }
 
