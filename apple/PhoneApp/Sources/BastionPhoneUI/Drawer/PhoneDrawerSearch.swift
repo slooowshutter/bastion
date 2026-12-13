@@ -77,16 +77,27 @@ struct PhoneDrawerResult: Identifiable, Equatable, Sendable {
 private typealias C = PhoneTheme.Color
 private typealias D = PhoneTheme.Drawer
 
+struct PhoneDrawerReturnMark: View {
+    var body: some View {
+        Image(systemName: "return")
+            .phoneFont(D.noteSize, .semibold)
+            .foregroundStyle(C.accent)
+            .accessibilityHidden(true)
+    }
+}
+
 struct PhoneDrawerSearchRow: View {
     let title: String
     let detail: String
     let symbol: String?
     let spoken: String
     let id: String
+    let marked: Bool
     let open: @MainActor () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
-    init(action: PhoneDrawerSearchAction, open: @escaping @MainActor () -> Void) {
+    init(action: PhoneDrawerSearchAction, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
         title = action.title
         detail = action.detail
         symbol = action.symbol
@@ -95,7 +106,8 @@ struct PhoneDrawerSearchRow: View {
         self.open = open
     }
 
-    init(chat result: PhoneDrawerSearchChat, open: @escaping @MainActor () -> Void) {
+    init(chat result: PhoneDrawerSearchChat, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
         title = result.chat.title
         detail = "\(result.row.workspace.name) · \(result.machine)"
         symbol = "bubble.left"
@@ -104,7 +116,8 @@ struct PhoneDrawerSearchRow: View {
         self.open = open
     }
 
-    init(result: PhoneDrawerResult, open: @escaping @MainActor () -> Void) {
+    init(result: PhoneDrawerResult, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
         title = result.title
         detail = result.detail
         symbol = if case .idea = result.item { "lightbulb" } else { nil }
@@ -113,7 +126,8 @@ struct PhoneDrawerSearchRow: View {
         self.open = open
     }
 
-    init(place: PhoneDrawerSearchPlace, open: @escaping @MainActor () -> Void) {
+    init(place: PhoneDrawerSearchPlace, marked: Bool = false, open: @escaping @MainActor () -> Void) {
+        self.marked = marked
         title = place.title
         detail = place.detail
         symbol = place.symbol
@@ -141,14 +155,17 @@ struct PhoneDrawerSearchRow: View {
                 }
                 .lineLimit(size.isAccessibilitySize ? nil : 1)
                 Spacer(minLength: 0)
+                if marked { PhoneDrawerReturnMark() }
             }
             .padding(.horizontal, D.sectionSide)
             .padding(.vertical, D.workspaceVertical)
             .frame(minHeight: D.placeHeight)
+            .background(RoundedRectangle(cornerRadius: D.rowRadius).fill(marked ? C.hover : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel(Text(verbatim: spoken))
+        .accessibilityHint(marked ? "Press Return to open" : "")
         .accessibilityIdentifier(id)
     }
 }

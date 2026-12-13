@@ -185,6 +185,8 @@ struct PhoneDrawer: View {
     var usage: PhoneDrawerUsage?
 
     @State private var query = ""
+    @State private var selection: PhoneDrawerSelection?
+    @State private var keepIdeaSearch = false
     @FocusState private var searching: Bool
     /// The rows whose chats show, by `PhoneDrawerRow.id`. The row of the chat on screen opens by itself.
     @State private var open: Set<String> = []
@@ -198,111 +200,20 @@ struct PhoneDrawer: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let results = PhoneDrawerSearchResults(query: query, values: values, actions: actions, grouping: grouping)
+        let current = results.first(mergedExpanded: searchMergedExpanded)
+        let mark = visible && selection?.matches(current) == true && actions.canOpenPlaces() ? current?.mark : nil
         VStack(spacing: 0) {
-            search
+            search(current: current, term: results.term)
                 .padding(.horizontal, D.side)
                 .padding(.bottom, D.rowInset)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if term.isEmpty { places }
+                    if results.term.isEmpty { places }
                     if !values.groupHosts.isEmpty {
                         PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
                     }
-                    let chats = PhoneDrawerSearchChat.find(term, in: values)
-                    if !chats.isEmpty {
-                        section("Chats")
-                        ForEach(chats) { result in
-                            PhoneDrawerSearchRow(chat: result) {
-                                guard visible else { return }
-                                searching = false
-                                swiped = nil
-                                actions.openWorkspace(result.row, result.chat.id)
-                            }
-                        }
-                    }
-                    let shown = values.rows.filter { matches($0, term: term) }
-                    if grouping == .stages {
-                        let expanded = term.isEmpty ? $mergedExpanded : $searchMergedExpanded
-                        ForEach(values.stages(shown)) { section in
-                            PhoneDrawerStageHeader(section: section, expanded: expanded)
-                            if section.id != .stage(.merged) || expanded.wrappedValue {
-                                ForEach(section.rows) { row($0) }
-                            }
-                        }
-                    } else {
-                        let pinned = shown.filter { values.pinned.contains($0.id) }
-                        if !pinned.isEmpty {
-                            section("Pinned")
-                            ForEach(pinned) { row($0) }
-                        }
-                        if grouping == .groups && values.hasGroups {
-                            ForEach(values.grouped(shown)) { group in
-                                section(group.title)
-                                ForEach(group.rows) { row($0) }
-                            }
-                        } else {
-                            ForEach(PhoneGroup.allCases, id: \.self) { group in
-                                let rows = shown.filter { !values.pinned.contains($0.id) && $0.group == group }
-                                if !rows.isEmpty {
-                                    section(group.title)
-                                    ForEach(rows) { row($0) }
-                                }
-                            }
-                        }
-                    }
-                    if !term.isEmpty {
-                        let commands = actions.searchActions?.find(term, in: values) ?? []
-                        let found = actions.searchIdeas(term)
-                        let matches = PhoneDrawerSearchPlace.find(term, in: values, loadedIdeas: found.loadedIdeas)
-                        // Keep a place such as Dashboard above actions on similarly named workspaces.
-                        if matches.isEmpty && !commands.isEmpty { actionResults(commands, term: term) }
-                        if let note = found.note {
-                            Text(verbatim: note)
-                                .phoneFont(D.detailSize)
-                                .foregroundStyle(C.soft)
-                                .padding(.horizontal, D.sectionSide)
-                                .padding(.vertical, D.rowInset)
-                                .accessibilityIdentifier("drawer.searchNote")
-                        }
-                        if !found.rows.isEmpty {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(found.rows) { result in
-                                    PhoneDrawerSearchRow(result: result) {
-                                        guard query.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
-                                        searching = false
-                                        actions.openResult(result)
-                                    }
-                                }
-                            }
-                        } else if shown.isEmpty && matches.isEmpty && chats.isEmpty && commands.isEmpty {
-                            Text(verbatim: "Nothing matches “\(query)”.")
-                                .phoneFont(D.detailSize)
-                                .foregroundStyle(C.soft)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, D.sectionTop * 2)
-                        }
-                        if !matches.isEmpty {
-                            section("Places")
-                            ForEach(matches) { place in
-                                PhoneDrawerSearchRow(place: place) {
-                                    guard visible else { return }
-                                    actions.openPlace(place.id, query: query, term: term) {
-                                        searching = false
-                                        query = ""
-                                    }
-                                }
-                                .disabled(!visible || !actions.canOpenPlaces())
-                            }
-                            if !commands.isEmpty { actionResults(commands, term: term) }
-                        }
-                        if let source = actions.searchIdea, PhoneDrawerSearchIdea.offered(term) {
-                            PhoneDrawerSearchIdeaRow(source: source, term: term, query: $query, searching: $searching) {
-                                visible && actions.canOpenPlaces()
-                            }
-                            .id(term)
-                        }
-                    }
+                    searchResults(results, mark: mark)
                     if let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
                             .padding(.horizontal, D.rowInset)
@@ -318,20 +229,41 @@ struct PhoneDrawer: View {
         .background(C.drawer.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("drawer")
-        .onChange(of: visible) { if !visible { swiped = nil } }
+        .onChange(of: visible) {
+            if !visible {
+                swiped = nil
+                if keepIdeaSearch {
+                    selection = nil
+                    searching = false
+                    keepIdeaSearch = false
+                } else { clearSearch() }
+            }
+        }
         .onChange(of: query) {
+            selection = results.first(mergedExpanded: true)
+            keepIdeaSearch = false
             swiped = nil
             searchMergedExpanded = true
         }
-        .onChange(of: grouping) { swiped = nil }
+        .onChange(of: grouping) {
+            selection = current
+            swiped = nil
+        }
         .onChange(of: values.hasGroups) {
             if !values.hasGroups && grouping == .groups { grouping = .status }
         }
         .onChange(of: mergedExpanded) { swiped = nil }
-        .onChange(of: searchMergedExpanded) { swiped = nil }
-        .onChange(of: values.ideasHostVersion) { _, _ in query = "" }
-        .onChange(of: values.groupHosts.first?.hostID) { query = "" }
-        .onChange(of: values.groupHosts) { _, hosts in mover.follow(hosts) }
+        .onChange(of: searchMergedExpanded) {
+            selection = current
+            swiped = nil
+        }
+        .onChange(of: values.ideasHostVersion) { clearSearch() }
+        .onChange(of: values.groupHosts) { old, hosts in
+            mover.follow(hosts)
+            if !old.elementsEqual(hosts, by: {
+                $0.recordID == $1.recordID && $0.hostID == $1.hostID && $0.epoch == $1.epoch && $0.connectionID == $1.connectionID
+            }) { clearSearch() }
+        }
         .alert("Couldn’t move workspace", isPresented: Binding(
             get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } }
         )) {
@@ -341,27 +273,106 @@ struct PhoneDrawer: View {
         }
     }
 
-    @ViewBuilder private func actionResults(_ commands: [PhoneDrawerSearchAction], term: String) -> some View {
-        section("Actions")
-        ForEach(commands) { result in
-            PhoneDrawerSearchRow(action: result) {
-                guard visible else { return }
-                actions.searchActions?.open(result, query: query, term: term, actions: actions) {
+    @ViewBuilder private func searchResults(_ results: PhoneDrawerSearchResults, mark: PhoneDrawerSelection.Mark?) -> some View {
+        let term = results.term
+        if !results.places.isEmpty {
+            section("Places")
+            ForEach(results.places) { place in
+                PhoneDrawerSearchRow(place: place, marked: mark == .place(place.id)) {
+                    guard visible else { return }
+                    actions.openPlace(place.id, query: query, term: term, dismissSearch: clearSearch)
+                }
+                .disabled(!visible || !actions.canOpenPlaces())
+            }
+        }
+        if !results.chats.isEmpty {
+            section("Chats")
+            ForEach(results.chats) { result in
+                PhoneDrawerSearchRow(chat: result, marked: mark == .chat(result.id)) {
+                    guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
                     searching = false
-                    query = ""
+                    swiped = nil
+                    actions.openWorkspace(result.row, result.chat.id)
                 }
             }
-            .disabled(!visible || !actions.canOpenPlaces())
+        }
+        let expanded = term.isEmpty ? $mergedExpanded : $searchMergedExpanded
+        ForEach(results.stages) { stage in
+            PhoneDrawerStageHeader(section: stage, expanded: expanded)
+            if stage.id != .stage(.merged) || expanded.wrappedValue {
+                ForEach(stage.rows) { row($0, marked: mark == .workspace($0.id)) }
+            }
+        }
+        if !results.pinned.isEmpty {
+            section("Pinned")
+            ForEach(results.pinned) { row($0, marked: mark == .workspace($0.id)) }
+        }
+        ForEach(results.groups) { group in
+            section(group.title)
+            ForEach(group.rows) { row($0, marked: mark == .workspace($0.id)) }
+        }
+        ForEach(results.statuses, id: \.group) { status in
+            section(status.group.title)
+            ForEach(status.rows) { row($0, marked: mark == .workspace($0.id)) }
+        }
+        if !results.commands.isEmpty {
+            section("Actions")
+            ForEach(results.commands) { result in
+                PhoneDrawerSearchRow(action: result, marked: mark == .command(result.id)) {
+                    guard visible else { return }
+                    actions.searchActions?.open(result, query: query, term: term, actions: actions, dismissSearch: clearSearch)
+                }
+                .disabled(!visible || !actions.canOpenPlaces())
+            }
+        }
+        if !term.isEmpty { searchContent(results, mark: mark) }
+    }
+
+    @ViewBuilder private func searchContent(_ results: PhoneDrawerSearchResults, mark: PhoneDrawerSelection.Mark?) -> some View {
+        let term = results.term
+        if let note = results.content.note {
+            Text(verbatim: note)
+                .phoneFont(D.detailSize)
+                .foregroundStyle(C.soft)
+                .padding(.horizontal, D.sectionSide)
+                .padding(.vertical, D.rowInset)
+                .accessibilityIdentifier("drawer.searchNote")
+        }
+        if !results.content.rows.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(results.content.rows) { result in
+                    PhoneDrawerSearchRow(result: result, marked: mark == .item(result.id)) {
+                        guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
+                        // A3156 keeps the search available on return from a tapped idea.
+                        if case .idea = result.item { keepIdeaSearch = true }
+                        searching = false
+                        actions.openResult(result)
+                    }
+                }
+            }
+        } else if results.empty {
+            Text(verbatim: "Nothing matches “\(query)”.")
+                .phoneFont(D.detailSize)
+                .foregroundStyle(C.soft)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, D.sectionTop * 2)
+        }
+        if let source = actions.searchIdea, PhoneDrawerSearchIdea.offered(term) {
+            PhoneDrawerSearchIdeaRow(source: source, term: term, query: $query, searching: $searching) {
+                visible && actions.canOpenPlaces()
+            }
+            .id(term)
         }
     }
 
-    private func matches(_ row: PhoneDrawerRow, term: String) -> Bool {
-        guard !term.isEmpty else { return true }
-        let haystack = [row.workspace.name, row.workspace.branch, row.workspace.detail] + row.chats.map(\.title)
-        return haystack.contains { $0.localizedCaseInsensitiveContains(term) }
+    private func clearSearch() {
+        searching = false
+        selection = nil
+        keepIdeaSearch = false
+        query = ""
     }
 
-    private var search: some View {
+    private func search(current: PhoneDrawerSelection?, term: String) -> some View {
         HStack(spacing: D.rowInset) {
             Image(systemName: "magnifyingglass")
                 .phoneFont(D.searchIcon, .medium)
@@ -372,7 +383,12 @@ struct PhoneDrawer: View {
                 .phoneFont(D.searchSize)
                 .foregroundStyle(C.text)
                 .autocorrectionDisabled()
-                .accessibilityLabel("Search workspaces, chats, ideas, bookmarks and places")
+                .submitLabel(.search)
+                .onSubmit {
+                    guard visible else { return }
+                    selection?.submit(current: current, query: query, term: term, actions: actions, dismiss: clearSearch)
+                }
+                .accessibilityLabel("Search workspaces, chats, ideas, bookmarks and places or run a command")
                 .accessibilityIdentifier("drawer.search")
             if !query.isEmpty {
                 Button { query = "" } label: {
@@ -381,6 +397,16 @@ struct PhoneDrawer: View {
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityLabel("Clear")
                 .accessibilityIdentifier("drawer.clear")
+            } else {
+                Button { if visible { searching = true } } label: {
+                    Text("/").phoneFont(D.searchSize, .medium).foregroundStyle(C.soft)
+                        .frame(minWidth: D.placeIcon, minHeight: D.searchHeight)
+                        .contentShape(Rectangle())
+                }
+                .keyboardShortcut(visible && !searching && actions.canOpenPlaces() ? KeyboardShortcut("/", modifiers: []) : nil)
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("Focus search")
+                .accessibilityIdentifier("drawer.search.focus")
             }
         }
         .padding(.horizontal, D.searchRadius)
@@ -485,7 +511,7 @@ struct PhoneDrawer: View {
         row.chats.count > 1 && (open.contains(row.id) || (onScreen(row) && !closed.contains(row.id)))
     }
 
-    private func row(_ row: PhoneDrawerRow) -> some View {
+    private func row(_ row: PhoneDrawerRow, marked: Bool) -> some View {
         let here = onScreen(row)
         let expanded = isOpen(row)
         let pinned = values.pinned.contains(row.id)
@@ -507,7 +533,9 @@ struct PhoneDrawer: View {
                                         .foregroundStyle(C.text)
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
-                                    if next == nil {
+                                    if marked {
+                                        PhoneDrawerReturnMark()
+                                    } else if next == nil {
                                         Text(row.workspace.age)
                                             .phoneFont(D.ageSize)
                                             .monospacedDigit()
@@ -524,6 +552,7 @@ struct PhoneDrawer: View {
                     }
                     .buttonStyle(PhonePlainStyle())
                     .accessibilityLabel(row.workspace.spoken(host: row.workspace.machine))
+                    .accessibilityHint(marked ? "Press Return to open" : "")
                     .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
                     if row.chats.count > 1 {
                         Button {
@@ -564,7 +593,7 @@ struct PhoneDrawer: View {
             .padding(.leading, D.searchRadius)
             .padding(.trailing, 2)
             .padding(.vertical, D.workspaceVertical)
-            .background(RoundedRectangle(cornerRadius: D.rowRadius, style: .continuous).fill(here ? C.hover : .clear))
+            .background(RoundedRectangle(cornerRadius: D.rowRadius, style: .continuous).fill(here || marked ? C.hover : .clear))
             .contextMenu {
                 workspaceMenu(row, pinned: pinned, source: source)
             } preview: {

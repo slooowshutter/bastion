@@ -14,12 +14,11 @@ struct PhoneDrawerSearchChat: Identifiable {
     var id: ID { ID(row: row.id, chat: chat.id) }
 
     static func find(_ query: String, in values: PhoneDrawerValues) -> [Self] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return [] }
+        guard let terms = PhoneDrawerSearchTerms(query) else { return [] }
         var results: [Self] = []
         for row in values.rows where row.chats.count > 1 {
             let machine = values.groupHosts.first { $0.recordID == row.recordID }?.machine ?? row.workspace.machine.name
-            for chat in row.chats where !chat.id.isEmpty && chat.title.localizedCaseInsensitiveContains(term) {
+            for chat in row.chats where !chat.id.isEmpty && terms.matches(chat.title) {
                 results.append(Self(row: row, chat: chat, machine: machine))
             }
         }

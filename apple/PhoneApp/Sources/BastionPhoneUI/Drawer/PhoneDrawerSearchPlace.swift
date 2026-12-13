@@ -14,6 +14,12 @@ struct PhoneDrawerSearchTerms {
             .split { !$0.isLetter && !$0.isNumber }
     }
 
+    private func includes(_ words: [Substring]) -> Bool {
+        terms.allSatisfy { term in words.contains { $0.hasPrefix(term) } }
+    }
+
+    func matches(_ text: String) -> Bool { includes(Self.words(text)) }
+
     func matches<T>(_ items: [T], title: (T) -> String, detail: (T) -> String, requireTitleWord: Bool = false) -> [T] {
         guard let first = terms.first else { return [] }
         var titles: [T] = []
@@ -21,7 +27,7 @@ struct PhoneDrawerSearchTerms {
         for item in items {
             let name = Self.words(title(item))
             let text = name + Self.words(detail(item))
-            guard terms.allSatisfy({ term in text.contains { $0.hasPrefix(term) } }) else { continue }
+            guard includes(text) else { continue }
             if name.contains(where: { $0.hasPrefix(first) }) {
                 titles.append(item)
             } else if !requireTitleWord || terms.contains(where: { term in name.contains { $0.hasPrefix(term) } }) {
