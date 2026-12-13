@@ -116,7 +116,9 @@ struct ChatScreen: View {
             }
             Composer(
                 model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture,
-                strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing, changes: changes)
+                strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing, changes: changes,
+                creating: making, openChats: { showingChats = true })
+                .id(PhoneGitKey(recordID: live?.values.recordID ?? "", workspaceID: workspace.id))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
@@ -1198,6 +1200,11 @@ private struct Composer: View {
     let changes: PhoneChangesEntry?
     @State private var attachments = PhoneAttachments()
     @FocusState private var focused: Bool
+    let creating: Bool
+    let openChats: () -> Void
+    @Environment(\.phoneShipRoute) private var shipRoute
+    @State private var slashDismissed = false
+    @State private var slashSheet: PhoneSlashSheet?
     /// What the two menus offer for the chat on screen: nil while it loads.
     @State private var choices: PhoneChoices?
     /// Why the list of the menus did not come.
@@ -1224,7 +1231,8 @@ private struct Composer: View {
     init(
         model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0,
         picture: DictationPicture? = nil, strip: [ChiefStripRow] = [], stripNow: @escaping @Sendable () -> Date = { Date() },
-        height: CGFloat = 0, editing: ChiefStripRow? = nil, changes: PhoneChangesEntry? = nil
+        height: CGFloat = 0, editing: ChiefStripRow? = nil, changes: PhoneChangesEntry? = nil,
+        creating: Bool, openChats: @escaping () -> Void
     ) {
         self.model = model
         self.effort = effort
@@ -1235,6 +1243,8 @@ private struct Composer: View {
         self.stripNow = stripNow
         self.height = height
         self.changes = changes
+        self.creating = creating
+        self.openChats = openChats
         var composer = ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed)
         // A picture of a draft in the field.
         if let editing { composer.beginEdit(editing, chat: live?.values.chatID ?? "") }
@@ -1289,7 +1299,60 @@ private struct Composer: View {
 
     /// The field of the chat on screen: what is typed belongs to that chat.
     private var typed: Binding<String> {
-        Binding(get: { composer.text(of: chat) }, set: { composer.edit($0, chat: chat) })
+        Binding(get: { composer.text(of: chat) }, set: { next in
+            // A vertical field can deliver the software keyboard's Go as a newline.
+            // A pasted command, edited argument or multiline prompt stays ordinary text.
+            if let menu = slash, let first = menu.first, next == menu.text + "\n" {
+                choose(first, in: menu)
+            } else {
+                composer.edit(next, chat: chat)
+            }
+        })
+    }
+
+    private var slash: PhoneSlashMenu? {
+        guard text.first == "/", !slashDismissed, let live, dictationPhase == .idle, !startingChat,
+              !composer.isSending(chat: chat), pickedModel == nil, pickedEffort == nil else { return nil }
+        return PhoneSlashMenu(
+            text: text, live: live, editing: editing != nil, hasFiles: !attachments.chips(for: target).isEmpty,
+            canShip: shipRoute != nil, changes: changes?.id, choices: choices, choicesFailure: choicesFailure, creating: creating)
+    }
+
+    private func choose(_ command: PhoneSlashCommand, in menu: PhoneSlashMenu) {
+        guard let live, let current = menu.destination(command, current: slash) else { return }
+        // The text belongs to this exact menu. Clear it before a route can
+        // switch chats, and leave all writes to the destination's controls.
+        composer.edit("", chat: current.route.chatID)
+        focused = false
+        switch command {
+        case .terminal: live.actions.openTerminal()
+        case .pr, .merge: shipRoute?(.ship(current.key))
+        case .changes: slashSheet = PhoneSlashSheet(id: .changes, target: current)
+        case .model: slashSheet = PhoneSlashSheet(id: .model, target: current)
+        case .new: openChats()
+        }
+    }
+
+    @ViewBuilder private func destination(_ sheet: PhoneSlashSheet) -> some View {
+        if let live, live.actions.slashTarget(live.values) == sheet.target {
+            switch sheet.id {
+            case .changes:
+                PhoneChangesSheet(entry: changes?.id == sheet.target.key ? changes : nil)
+            case .model:
+                if let choices {
+                    PhoneSlashModels(choices: choices, values: live.values) { choice, model in
+                        guard slashSheet?.target == sheet.target, live.actions.slashTarget(live.values) == sheet.target,
+                              (model ? choices.models : choices.efforts).contains(choice) else { return }
+                        slashSheet = nil
+                        if model, choice.id != live.values.modelID { pick(model: choice.id, from: sheet.target) }
+                        if !model, choice.id != live.values.effortID { pick(effort: choice.id, from: sheet.target) }
+                    }
+                }
+            }
+        } else {
+            Text("This chat is no longer available.")
+            Button("Done") { slashSheet = nil }
+        }
     }
 
     // MARK: The strip (card A3011)
@@ -1376,6 +1439,7 @@ private struct Composer: View {
     }
 
     var body: some View {
+        let menu = slash
         VStack(spacing: 0) {
             if let live, PhoneChatStarter.shows(live.values) {
                 PhoneNewChat(values: live.values, available: allowsStarter) { choice in
@@ -1393,7 +1457,18 @@ private struct Composer: View {
                     // The expiry task can keep the same row IDs across a new welcome.
                     .id(stripClock)
             }
-            box
+            if let menu {
+                PhoneSlashList(menu: menu, height: height, choose: { choose($0, in: menu) }, keepText: { slashDismissed = true })
+                    .layoutPriority(1)
+            }
+            box(menu)
+                .layoutPriority(menu == nil ? 0 : 1)
+        }
+        .sheet(item: $slashSheet) { destination($0) }
+        .onChange(of: text) { slashDismissed = false }
+        .onChange(of: focused) {
+            // iOS may consume Escape itself to resign the editing field.
+            if !focused, menu != nil { slashDismissed = true }
         }
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
@@ -1403,6 +1478,8 @@ private struct Composer: View {
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
         // A draft is bound to the chat where its edit began: another chat ends the edit, and the draft stays (10.3 rule 2).
         .onChange(of: chat) { old, _ in
+            slashSheet = nil
+            slashDismissed = false
             pickFailure = nil
             composer.endEdit(chat: old, clear: true)
             // Another chat on screen: done, and the words go to the chat of the tap.
@@ -1460,14 +1537,14 @@ private struct Composer: View {
         }
     }
 
-    private var box: some View {
+    private func box(_ menu: PhoneSlashMenu?) -> some View {
         VStack(spacing: 0) {
             editLine
             if editing == nil, let target, !attachments.chips(for: target).isEmpty {
                 PhoneAttachmentChips(files: attachments, target: target)
                     .disabled(composer.isSending(chat: chat))
             }
-            field
+            field(menu)
                 .padding(.horizontal, Z.textSide)
                 .padding(.top, editing == nil ? Z.textTop : S.editGap)
             if composer.showsError(chat: chat) {
@@ -1508,7 +1585,7 @@ private struct Composer: View {
                     .padding(.top, A.detailTop)
                     .accessibilityIdentifier("composer.pickError")
             }
-            controls
+            controls(menu)
         }
         .background(RoundedRectangle(cornerRadius: Z.radius, style: .continuous).fill(C.surface))
         .overlay(RoundedRectangle(cornerRadius: Z.radius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
@@ -1544,7 +1621,7 @@ private struct Composer: View {
     }
 
     /// A pick of a menu: `update_chat`; the menu shows the pick until then.
-    private func pick(model: String? = nil, effort: String? = nil) {
+    private func pick(model: String? = nil, effort: String? = nil, from slash: PhoneSlashTarget? = nil) {
         guard let live else { return }
         let chatID = live.values.chatID
         if let model { pickedModel = model }
@@ -1552,6 +1629,7 @@ private struct Composer: View {
         pickFailure = nil
         Task {
             do {
+                if let slash, live.actions.slashTarget(live.values) != slash { throw PhoneCreateError.notConnected }
                 try await live.actions.pick(chatID, model, effort)
             } catch {
                 pickFailure = ChatScreen.pickFailedLine(model: model != nil, PhoneCreateError.of(error).message)
@@ -1567,26 +1645,40 @@ private struct Composer: View {
         return list?.first { $0.id == picked }?.name ?? current
     }
 
-    private var field: some View {
+    private func field(_ menu: PhoneSlashMenu?) -> some View {
         let spacing = PhoneTheme.lineSpacing(Z.textLine, size: Z.textSize, factor: factor)
+        let offersCommands = live?.values.recordID != nil && live?.values.thread == false && editing == nil
+            && attachments.chips(for: target).isEmpty
+        let prompt = offersCommands ? "Reply, or type / for commands" : "Ask for a change"
         return ZStack(alignment: .topLeading) {
             if empty {
                 // Card A318: while the agent works, a message steers it. Part 28: the mic listens.
                 Text(
                     dictationPhase == .starting || dictationPhase == .listening
-                        ? "Listening…" : live?.values.running == true && live?.values.steers == true ? "Steer the agent" : "Ask for a change")
+                        ? "Listening…" : live?.values.running == true && live?.values.steers == true ? "Steer the agent" : prompt)
                     .phoneFont(Z.textSize)
                     .foregroundStyle(C.placeholder)
                     .accessibilityHidden(true)
             }
             TextField("", text: typed, axis: .vertical)
                 .textFieldStyle(.plain)
-                .phoneFont(Z.textSize)
+                .phoneFont(Z.textSize, mono: menu != nil)
                 .foregroundStyle(C.text)
                 .tint(C.text)
                 .lineLimit(1...Z.maxLines)
                 .focused($focused)
+                .submitLabel(menu?.first == nil ? .return : .go)
+                .onSubmit {
+                    if let menu, let first = menu.first { choose(first, in: menu) }
+                }
+                .onKeyPress(keys: [.return, .escape], phases: .down) { key in
+                    guard let menu else { return .ignored }
+                    return menu.handle(key.key, modifiers: key.modifiers, keepText: { slashDismissed = true }) {
+                        choose($0, in: menu)
+                    }
+                }
                 .accessibilityLabel("Ask for a change")
+                .accessibilityHint(offersCommands ? "Type slash for commands" : "")
                 .accessibilityIdentifier("composer.text")
         }
         .lineSpacing(spacing)
@@ -1597,7 +1689,7 @@ private struct Composer: View {
 
     /// The menus, attach, the mic and Send; while the mic of this chat
     /// dictates, the row of the dictation.
-    @ViewBuilder private var controls: some View {
+    @ViewBuilder private func controls(_ menu: PhoneSlashMenu?) -> some View {
         if dictationPhase != .idle {
             DictationBar(
                 phase: dictationPhase, level: { [dictation] in dictation?.level ?? 0 }, startedAt: dictation?.startedAt, picture: picture,
@@ -1606,11 +1698,11 @@ private struct Composer: View {
             .padding(.horizontal, Z.rowSide)
             .frame(minHeight: Z.rowHeight)
         } else {
-            row
+            row(menu)
         }
     }
 
-    private var row: some View {
+    private func row(_ commands: PhoneSlashMenu?) -> some View {
         let send = Z.send * factor
         return HStack(spacing: 0) {
             menu(
@@ -1642,7 +1734,7 @@ private struct Composer: View {
             if let live, editing == nil, ChatScreen.showsStop(text, values: live.values, hasFiles: files?.isEmpty == false) {
                 stopButton(send)
             } else {
-                sendButton(send)
+                sendButton(send, menu: commands)
             }
         }
         .padding(.horizontal, Z.rowSide)
@@ -1667,10 +1759,16 @@ private struct Composer: View {
         .accessibilityIdentifier("composer.dictate")
     }
 
-    private func sendButton(_ side: CGFloat) -> some View {
-        let on = live == nil ? !empty : canSend
-        return Button { submit() } label: {
-            Image(systemName: "arrow.up")
+    private func sendButton(_ side: CGFloat, menu: PhoneSlashMenu?) -> some View {
+        let on = menu == nil ? (live == nil ? !empty : canSend) : menu?.first != nil
+        return Button {
+            if let menu {
+                if let first = menu.first { choose(first, in: menu) }
+            } else {
+                submit()
+            }
+        } label: {
+            Image(systemName: menu == nil ? "arrow.up" : "return")
                 .phoneFont(Z.sendIcon, .semibold)
                 .foregroundStyle(on ? C.bg : C.mute)
                 .frame(width: side, height: side)
@@ -1678,8 +1776,8 @@ private struct Composer: View {
                 .tapTarget(width: side, height: side)
         }
         .buttonStyle(PhonePlainStyle())
-        .disabled(live != nil && !canSend)
-        .accessibilityLabel(editing == nil ? "Send" : "Send the draft")
+        .disabled(live != nil && !on)
+        .accessibilityLabel(menu.map { "Open " + ($0.first?.word ?? "command") } ?? (editing == nil ? "Send" : "Send the draft"))
         .accessibilityIdentifier("composer.send")
     }
 

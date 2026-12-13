@@ -2200,6 +2200,10 @@ extension PhoneRoot {
             talking: talking)
         if let target = model.attachmentTarget(recordID: recordID, workspaceID: workspaceID) {
             actions.attachmentTarget = target
+            actions.slashTarget = { [weak model, weak chat = model.chat, route = target.route] values in
+                guard let model, let chat, model.chat === chat else { return nil }
+                return PhoneSlashTarget.current(model, route: route, values: values)
+            }
             actions.send = { try await target.send($0, []) }
             actions.canStartPrompt = { [weak model, weak chat = model.chat, route = target.route] choice in
                 guard let model, let chat, model.chat === chat,

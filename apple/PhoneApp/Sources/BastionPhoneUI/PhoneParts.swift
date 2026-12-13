@@ -514,6 +514,8 @@ struct ChatActions: Sendable {
     var canStartPrompt: @MainActor @Sendable (PhoneChatStarter) -> Bool = { _ in false }
     /// The current record, workspace and chat for the paperclip. Nil in a picture.
     var attachmentTarget: PhoneAttachmentTarget? = nil
+    /// Resolve again at the time of a slash command, including after a reconnect.
+    var slashTarget: @MainActor @Sendable (ChatValues) -> PhoneSlashTarget? = { _ in nil }
     /// `interrupt_chat { chat_id }`: the stop button (`PhoneModel.interruptChat`).
     var stop: @MainActor @Sendable () -> Void
     /// `answer_approval`: `(chatID, requestID, decision, choiceID)`, with an

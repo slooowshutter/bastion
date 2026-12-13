@@ -84,6 +84,12 @@ struct PhoneNewChat: View {
                     .accessibilityLabel(choice.rawValue)
                     .accessibilityHint("Sends this prompt to the selected chat")
                 }
+                if values.recordID != nil, !values.thread {
+                    Text("Type / for commands")
+                        .phoneFont(S.subSize)
+                        .foregroundStyle(C.soft)
+                        .accessibilityLabel("Type slash for commands")
+                }
             }
             .padding(PhoneTheme.Metric.side)
         }
