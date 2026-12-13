@@ -498,6 +498,32 @@ public actor Connection {
     private var hostOffset: TimeInterval = 0
     private var unansweredPings = 0
     private var pongCount = 0
+    // Measure the most recent probe only. Older replies still count for liveness.
+    private var measuredPing: (nonce: UInt64, sent: ContinuousClock.Instant, pauses: Int)?
+    private let roundTrip = OSAllocatedUnfairLock<(ms: Int, at: ContinuousClock.Instant, pauses: Int)?>(initialState: nil)
+
+    public static let roundTripChanged = Notification.Name("BastionKit.Connection.roundTripChanged")
+
+    /// Application round trip, including queueing at both ends. Zero means less than a millisecond.
+    public nonisolated var roundTripMilliseconds: Int? {
+        guard let sample = roundTrip.withLock({ $0 }), sample.pauses == hold.pauses,
+              sample.at.duration(to: .now) <= .seconds(timing.pingInterval) else { return nil }
+        return sample.ms
+    }
+
+    private func publishRoundTrip(_ ms: Int?) {
+        let pauses = hold.pauses
+        let changed = roundTrip.withLock { previous in
+            let old = previous?.ms
+            previous = ms.map { ($0, .now, pauses) }
+            return ms != nil || old != nil
+        }
+        if changed {
+            Task { @MainActor in
+                NotificationCenter.default.post(name: Self.roundTripChanged, object: self)
+            }
+        }
+    }
     /// The pauses of the read loop that the last ping tick knew of.
     private var readPausesAtLastTick = 0
 
@@ -1125,6 +1151,8 @@ public actor Connection {
     /// closes it afterwards.
     @discardableResult
     private func endConnection() -> (any Transport)? {
+        measuredPing = nil
+        publishRoundTrip(nil)
         pinger?.cancel()
         pinger = nil
         outbox?.finish()
@@ -1517,6 +1545,8 @@ public actor Connection {
     private func sendPing() {
         var message = BNClientMessage()
         message.ping.nonce = UInt64.random(in: 1...UInt64.max)
+        if measuredPing != nil || hold.isPaused { publishRoundTrip(nil) }
+        measuredPing = hold.isPaused ? nil : (message.ping.nonce, .now, hold.pauses)
         send(message)
     }
 
@@ -1625,9 +1655,18 @@ public actor Connection {
 
     private func received(_ message: BNHostMessage) {
         switch message.body {
-        case .pong:
+        case .pong(let pong):
             unansweredPings = 0
             pongCount += 1
+            if let probe = measuredPing, probe.nonce == pong.nonce {
+                measuredPing = nil
+                let elapsed = probe.sent.duration(to: .now)
+                guard probe.pauses == hold.pauses, elapsed <= .seconds(timing.pingInterval) else {
+                    publishRoundTrip(nil)
+                    return
+                }
+                publishRoundTrip(Int(exactly: (elapsed / .milliseconds(1)).rounded(.down)))
+            }
         case .commandResult(let result):
             commands.removeValue(forKey: result.commandID)?.waiter.resume(returning: result)
         case .resumeCurrent(let current):
