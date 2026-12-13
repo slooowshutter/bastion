@@ -554,7 +554,7 @@ The owner's answer of 11 Nov, in his words:
 **To reach "any endpoint on any agent", two steps.**
 
 1. **First: OpenRouter as the bridge.** OpenRouter has almost every model of every provider behind one key. It speaks the format of Codex. If it also offers Anthropic's format for Claude Code, all three agents reach every model with no translator of ours. This last point is not checked.
-2. **Then: a translator in the engine**, for an endpoint that speaks only the plain OpenAI "chat" format, for example a model that the owner hosts himself. It is for API keys only. A subscription login never goes through it.
+2. **Then: a translator in the engine**, for an endpoint that speaks only the plain OpenAI "chat" format, for example a model that the owner hosts himself. It is for API keys only. A subscription login never goes through it. On 13 Dec, for the owner's own models, section 118 proposes OpenCode in place of a translator.
 
 **Limit to tell the user.** A model that is not made for an agent can use that agent's tools badly. The picker can mark such a pair as "not tested".
 
@@ -11405,6 +11405,8 @@ The choice is mostly the idea and the features, not a better model: the same mod
 
 **For Bastion, not now.** OpenCode already fills "any model". In a Bastion chat, Pi would show no approval card (it asks for nothing), and `pi-acp` does not pass MCP servers to Pi, so the hub's tools would be missing. Its subscription logins also run into the same terms as 112.2, from the other side.
 
+On 13 Dec the owner asked for Pi anyway, with the other harnesses: 112.9. The two gaps above become its work.
+
 ### 112.6 Rules for every new agent
 
 1. **Try it first as a plain ACP entry**, with no code (112.2 steps 1 to 4).
@@ -11421,6 +11423,57 @@ The choice is mostly the idea and the features, not a better model: the same mod
 ### 112.8 Status
 
 112.2 built and deployed on 1 Dec (commit c7da624e on the 14, branch `seoul/google-neon-grok-pi`): `agy` 1.5.21 installed on the 14, Antigravity the fourth built-in agent, "Log in…" types `agy acp --login`, `bastion chat new --agent`. Checked live on the 14 with no login: the handshake answers ACP 1 with resume and pictures, and a chat says "Antigravity is not logged in." with its Log in button. Still to check once the owner is logged in: a turn, the model and effort lists, approvals, interrupt, resume, the hub. The rest is idea only, not in PLAN.md. 112 points at 1, 4, 20, 22, 103 and CONTRACTS-5.md 3, 7, 13, 14, 15 and 18. 107 to 111 are held by other workspaces, so it took 112.
+
+### 112.9 Other harnesses: Pi first, then one at a time (13 Dec)
+
+Asked by the owner on 13 Dec, in chat, after 118 made OpenCode the harness of every model without a vendor plan:
+
+> add as todo md to add other harnesses yes pl like Pi
+
+**The fact that keeps it cheap.** Bastion already runs any ACP agent as a plain entry, with no code (112, CONTRACTS-5.md 18.4). The ACP registry (agentclientprotocol.com, read 13 Dec) lists about 75 agents. So adding a harness is the path of 112.6: a plain entry first, built in only once the owner uses it daily.
+
+**The list, in order.** Checked 13 Dec on the ACP site; "to check" means the command is not on the page. On the 14 today: `agy`, `opencode` and `hermes`; none of the others. The 16 has none of them.
+
+| Order | Harness | Maker | ACP command | Why this one |
+|---|---|---|---|---|
+| 1 | **Pi** | Earendil (pi.dev) | `pi-acp`, an adapter that runs `pi --mode rpc`. Needs Node 22 (the 14 has 22.23) and Pi 0.99 or later | The smallest harness: a short prompt, 4 tools, TypeScript extensions. The light harness for local models (117, 118.3) |
+| 2 | **Hermes Agent** | Nous Research | `hermes acp` | Already installed on the 14, with the owner's 97 skills. Section 6 already wants it as an agent |
+| 3 | **Goose** | Block | To check | Open source, any model, a large MCP catalog |
+| 4 | **Kimi Code** | Moonshot | `kimi acp` | The vendor harness of the Kimi models |
+| 5 | **Qwen Code** | Alibaba | To check | The vendor harness of the Qwen models, which `li` runs locally |
+| 6 | **Mistral Vibe** | Mistral | `vibe-acp` | The vendor harness of Mistral's models |
+| 7 | **GitHub Copilot CLI** | GitHub | `copilot --acp --stdio` (preview) | A Copilot plan gives Claude, GPT and Gemini models through one login |
+| 8 | **Muse Code** | In the ACP registry, maker to check | To check | Named by the owner in 118 among the vendors with their own harness |
+| When asked | Amp, Augment (`auggie --acp`), Kiro (`kiro-cli acp`), Junie (`junie --acp true`), Cline, Kilo, OpenHands, Devin, GitLab Duo, and the rest of the registry | | | One row each in this table when the owner names one |
+
+### 112.9.1 Pi: the plan
+
+| Step | Who | What | Code |
+|---|---|---|---|
+| 1 | Assistant | Install on the 14: `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`, and `pi-acp` globally too, not `npx` at each start, so the version stays pinned (7.2) | None |
+| 2 | Owner | Log in once in a Bastion terminal on the 14. API keys first (OpenRouter from the Vault, `li` with no key). A subscription by OAuth only after reading that plan's terms (112.6 rule 3) | None |
+| 3 | Assistant | Add the plain entry: name "Pi", kind ACP, command `pi-acp`. Then the live check of 112.2 step 4: the model list, a prompt, an edit, a command, interrupt, a restart and a resume, one hub tool, a picture | None |
+| 4 | Assistant | Close the two gaps of 112.5 (below) | Small |
+| 5 | Assistant, after the owner's yes | Built in once the owner uses it daily: a row in `BUILT_IN` (`engine/store/src/agents.rs`) and in `AgentKinds`, install and login lines, one row each in CONTRACTS-5.md 3.2, 3.5 and 18.6, as 112.2 step 6 | 1 h |
+
+**The gaps.** What `pi-acp` does and lacks, from its README, read 13 Dec:
+
+| Gap | Today | Proposal |
+|---|---|---|
+| Approvals | Pi asks for nothing before a built-in tool. `pi-acp` turns an extension's `ctx.ui.confirm` into a permission request, which Bastion shows as its approval card | A small Pi extension that Bastion ships: it asks through `ctx.ui.confirm` before bash and edits, so the chat's approval mode works (7.1). Until then, the chip of a Pi chat says "No approvals" |
+| Hub tools | `pi-acp` takes the MCP servers of the session but does not pass them to Pi. pi.dev now says MCP is built in; on 1 Dec 112.5 found none | Check Pi's own MCP. If it has it, write the hub into Pi's MCP config for the chat; if not, a pull request to `pi-acp` that passes the servers |
+| Model | No `/model` in `pi-acp` | Bastion's model picker, from the agent's config options. To check in step 3 that it lists Pi's models |
+| Other | No `fs/*` or `terminal/*` from the client, `ctx.ui.input` and `ctx.ui.editor` cancelled, no `/clear`. Pictures not confirmed | Nothing for now. Step 3 checks pictures |
+
+What it already has: streaming, tool calls, slash commands, saved sessions with `session/load` and `session/close`, the context used, and steering in the middle of a turn.
+
+### 112.9.2 Open questions, each with a proposal
+
+1. **After Pi, which next?** Proposal: Hermes, because it is already installed on the 14. Then one more only when the owner names it, as a plain entry first.
+2. **A page that lists the registry?** The ACP registry is a list that an app can read: each agent with its install line. A page in the Agents sheet could show it, with "Try" adding the plain entry. Proposal: after Pi and Hermes, when a third harness is added by hand.
+3. **Who may send prompts to each harness?** Proposal: the same rule as 112.6 rule 3, written on the agent's row: the owner only, or also Chief and habits, from that plan's terms.
+
+**Status.** Idea only, not started. Not in PLAN.md.
 
 ## 113. Loops and graphs of agents, for every agent: one runner in the engine, not one in each harness (1 Dec)
 
@@ -12012,6 +12065,97 @@ Size: four cards, about one day with the gate.
 
 **Built 5 Dec: the Engine and Protocol cards, and BastionKit's state** (CONTRACTS-2.md 6.8). The table is `workspace_group` and the column `workspace.group_id`, as every table of the store is named in the singular; migration `0032_workspace_groups.sql`. Commands `upsert_workspace_group`, `remove_workspace_group`, `reorder_workspace_groups`, `set_workspace_group`, and `CreateWorkspace.group_id`; `HostSnapshot.workspace_groups` and the events `workspace_group_upserted` and `workspace_group_removed`; `WorkState.workspaceGroups` and `WorkState.group(of:)` in BastionKit. The Mac and iPhone cards are not started.
 
+## 117. Local models on the host: download any open model, run it, swap it, and use it in the app, like `li` (13 Dec)
+
+Asked by the owner on 13 Dec, in chat:
+
+> add in the todo.md we should have somethign like the scripit repo on my computer (check it!!! and on gh) and have local inference on it so we can use any model download them inmference them swap them easiliy, use them in the app etc....
+
+**What exists: `li`.** The owner's scripts repo (`~/Documents/Code/scripts` on the 16, `marclelamy/scripts` on GitHub, folder `apps/local-inference`, PR #15 merged on 2 Dec) has `li`: local MLX models with a chat UI and an OpenAI-compatible API. Read on 13 Dec:
+
+| | `li` |
+|---|---|
+| Run | `li` asks which model; `li serve <part of a name>` asks nothing. One `mlx_lm.server` for each model, behind one address, `http://localhost:8800/v1`, with any key. A model that is not running loads at its first request. Ctrl+C unloads every model |
+| Get | `li pull <Hugging Face repo>`: a progress bar, a check of disk and RAM first, and a rerun resumes. `li models` and `li rm` |
+| See | A web UI: Chat (queue or steer while it answers), Requests (every call with its trace and tool calls), Dashboard (tok/s, time to first token, each client by its `X-Client` header), Models & RAM (start, stop, delete, download), Settings (sampling, thinking, system prompt) |
+| Keep | `~/.local/share/li`: the weights in the Hugging Face cache format, `li.db` (SQLite: requests, conversations, settings), one log for each model server |
+| Safe | It listens on `127.0.0.1` only and checks the Host header against DNS rebinding. `/v1` allows any web page; `/api` (the history) does not |
+| Needs | `uv` and `mlx-lm` 0.32.2 or later |
+
+**Where it runs today.** On the 16 only (48 GB), with three models of 26B to 35B. Not on the 14 (M1 Max, 64 GB, 1.2 TB free), the host where every chat runs.
+
+**What the owner wants.** Any open model: find it, download it, load it, swap it for another in one click, and use it wherever Bastion takes a model, from the Mac and the iPhone.
+
+### 117.1 The plan: `li` on the 14 first, then a page in Bastion that drives it
+
+All of it on the host (the 14); the apps only mirror it.
+
+| Step | What | Code in Bastion |
+|---|---|---|
+| 1 | Install `li` on the 14 (`./li install` in a clone of the scripts repo), pull one model that leaves room for builds, and add it to OpenCode (118). A local model in a Bastion chat the same day | None |
+| 2 | `li` runs as a launch agent of the 14, like the engine, so it is up after a restart. A model unloads after it is idle for some minutes, so it does not hold the RAM that builds need | None. A flag in `li` |
+| 3 | A **Local models** page in Settings, on the Mac and the iPhone: the models of the host with their size and RAM, Download (search Hugging Face, a progress bar), Load, Unload, Delete, and the default. The engine calls `li`'s own `/api` (`/api/models`, `/api/models/start`, `/api/models/stop`, `/api/downloads`, `/api/models/delete`, `/api/memory`), so the model code is not written a second time | Engine: a client of that `/api` and a few commands in `proto/`. Apps: one page |
+| 4 | The Usage page shows local turns: tokens, tok/s, time to first token, $0. From the `requests` table of `li.db`, where the engine's calls carry `X-Client: bastion` | The engine reads it. No new table |
+| 5 | Only if steps 1 to 4 show a reason: the engine starts `mlx_lm.server` itself, and `li` leaves | Large |
+
+### 117.2 Where a local model is used
+
+| Place | How | Section |
+|---|---|---|
+| A chat | OpenCode with the `li` provider. The model picker lists the local models beside the others | 118 |
+| Small calls | Titles, summaries, the brief of a chat: a small local model, free and private | 83 |
+| Talk's brain | The local voice stack on 64 GB | 74.7 |
+| Pages | `bastion.api("local", ...)` from an artifact, the same path as a key of the Vault, with no key and $0 | 109 |
+
+### 117.3 Open questions, each with a proposal
+
+1. **`li` inside Bastion, or beside it?** Proposal: beside it (steps 1 to 4). It works today, it has its own UI, and the owner keeps it on the 16. Bastion drives it by its `/api`. It moves into the engine only if step 5 is needed.
+2. **The 16 too?** Proposal: no. The host runs the models; the 16's `li` stays a personal tool outside Bastion, and its models are not copied to the 14.
+3. **Models and builds share 64 GB.** Proposal: a loaded model counts as a heavy job in the queue of the machine (114), and the page shows the RAM that is left for builds.
+4. **The first model.** Proposal: the page marks each model "fits" or "too big" from its size and the free RAM of the 14, as `li pull` already checks. A model is the default of a chat only after a live OpenCode turn with tools passes (118.1 step 2).
+5. **Reach `li` from the 16 or the iPhone directly?** Proposal: no. `li` stays on `127.0.0.1`; everything goes through the engine, which already has its login and Tailscale.
+
+### 117.4 Status
+
+Idea only, not started. Not in PLAN.md.
+
+## 118. A harness for local models: OpenCode, not a new one (13 Dec)
+
+Asked by the owner on 13 Dec, in the same message as 117:
+
+> also add as another todo that since well have model like this well need a harnesss. can we use opencode for them oh yeah i guess we can then i guess we dont need new hRNESS right since we can just use opencode for anything non google/anthropic/openai/grok/muse etccc right ? https://opencode.ai/docs/models/#local
+
+**The answer: yes. OpenCode, no new harness.** Checked on 13 Dec:
+
+1. OpenCode takes any OpenAI-compatible server as a custom provider in its settings: a base address, the model ids, and for each model whether it has tools and its context and output limits (opencode.ai/docs/models, "Local", and opencode.ai/docs/providers, read 13 Dec). It finds Ollama, LM Studio and vLLM by itself at their default addresses; `li` is a custom provider at `http://127.0.0.1:8800/v1`.
+2. Bastion already runs OpenCode as a built-in ACP agent, and an ACP agent gives its own model list (`AGENTS` in `engine/agent/src/decode.rs`: an empty `models` means "the agent gives its list"). So a provider in OpenCode's settings shows in the composer's model picker with no engine code.
+3. `li` passes tool calls through (its request log keeps `tool_calls`), which an agent needs.
+
+**The rule, then.** A vendor's own harness when the owner logs in with that vendor's plan: Claude Code for Anthropic, Codex for OpenAI, Antigravity for Google, Grok Build for xAI (112), and the same for any other vendor that ships one. OpenCode for everything else: local models (117), OpenRouter, any API key.
+
+### 118.1 What to do
+
+| Step | What | Code |
+|---|---|---|
+| 1 | On the 14, add the `li` provider to OpenCode's global settings, each model with `tools` and its real context and output limits. Without them OpenCode assumes 200,000 and 32,000 tokens for a model that it does not know, and a model with less fails late in a long chat. To check: Bastion's `OPENCODE_CONFIG_CONTENT` keeps the provider of the global settings | None |
+| 2 | A live OpenCode chat in Bastion on a local model: an edit, a command, an approval, interrupt, resume, one tool of the hub. Note which models call tools well, and the time to the first word of a turn | None |
+| 3 | The Local models page (117.1 step 3) writes the provider into OpenCode's settings when a model is downloaded or deleted, through the agent settings of 22, so the owner never edits the file | Small, with 22 |
+| 4 | The model picker groups OpenCode's models by provider and marks the local ones ("on the 14, $0") | Small |
+
+### 118.2 Limits to tell the owner
+
+1. **The first word is slow.** OpenCode's prompt and tool list are large (112.5), and an Apple chip reads a long prompt much slower than a cloud model. Later turns reuse the cache. Step 2 measures it.
+2. **Tools.** A small local model calls tools worse than the big cloud ones (4.1). The picker marks a local model "not tested" until step 2 passes with it.
+3. **RAM.** Each loaded model holds its size in RAM. Two chats on two large models at once may not fit in 64 GB beside the builds (117.3 point 3).
+
+### 118.3 Open question, with a proposal
+
+**A lighter harness for small models?** If OpenCode's prompt is too heavy for a local model, the candidate is Pi (112.5): under 1,000 tokens of prompt and tools. On 13 Dec the owner asked for Pi (112.9), so this is no longer a question: once both run, step 2 runs the same local model in OpenCode and in Pi, and compares the time to the first word and the tool calls.
+
+### 118.4 Status
+
+Idea only, not started. Not in PLAN.md. Steps 1 and 2 need no code.
+
 ## 119. One main AI app: Chief for anything, started by voice from the iPhone, with the phone's apps, the photos, messages and the web (13 Dec)
 
 Asked by the owner on 13 Dec (`notes/2026-12-13-owner-notes-one-ai-app.md`, oa-1 to oa-4):
@@ -12167,4 +12311,6 @@ Size: measured at the go.
 - Idea added 30 Nov, by voice, idea only and not started: 100.16 to 100.24, the map that teaches you your own app: zoom levels from the screen down to the file and line, in layers that can turn in 3D; the why of each part from the repo's notes, PRs and history, with where each answer comes from; each PR on the map before and after, with claims checked against the diff by another agent; the database on the map, with the rows a change updates, how a new column gets filled, and a flag for a duplicate column. Subsections of 100, so no new number: 107 and 108 are held by another workspace (auckland-v2). The owner's words are in `notes/2026-11-30-owner-notes-codebase-map.md`, cm-1 to cm-13. Thirty web prototypes on a made-up codebase, on Bastion and on BlendAI were built and then deleted (100.21, 100.23). Postponed by the owner on 2 Dec (100.24). Not in PLAN.md. 100.16 to 100.22 point at 8, 12, 13.4, 33.1, 44, 49 B1, 72.5, 72.9, 82.6, 82.7 and part 13. One sentence in 8, 12, 72.5 and 82.6 points at them.
 - Idea added 30 Nov, with a demo in testing-ui and no engine change: 109, artifacts that use a key of the Vault by its name: the page calls `bastion.api`, the owner allows it once with a cap in dollars for each day, the engine adds the key and calls only the key's host, and the page never sees the key; five ways to show it in testing-ui (Info bar, Sheet, Inspector, Pill, Address bar). Not in PLAN.md. 107 and 108 are held by the workspace `jarvis-voice-control-app` (Jarvis on the Mac, and this list), not merged yet, so it took 109. 109 points at 94, 103 and CONTRACTS-18.md sections 2 and 6.1.
 - Idea added 4 Dec, from the owner's chat message, idea only and not started: 115, Extra features: one page in Settings with a switch for each feature that not everyone needs. Off hides its screens on the Mac and the iPhone and stops its background work; its data stays on the host. X bookmarks is the first row; Talk and dictation stay core. Every such feature after it is built behind a row from its first card. Not in PLAN.md. 115 was free in every workspace and branch on 4 Dec; 116 is held by `tacoma` and `workspace-grouping`. 115 points at 43, 53, 63, 64, 73, 76, 94, part 18 (`CONTRACTS-18.md`), part 23 and part 28. One sentence in 63.6 points at 115. "Still to do for this list" stays at 108.
+- Ideas added 13 Dec, from the owner's chat message, idea only and not started: 117, local models on the host like the owner's `li` (download, run, swap any MLX model, a Local models page that drives `li`'s `/api`, local turns on the Usage page), and 118, OpenCode as the harness for them and for every model without a vendor plan, so no new harness. Not in PLAN.md. 117 and 118 were free in every workspace and branch on 13 Dec. 117 points at 74.7, 83, 109, 114 and 118; 118 points at 4.1, 22, 112, 112.5 and 117. One sentence in 4.1 points at 118. "Still to do for this list" stays at 108.
+- Idea added 13 Dec, from the owner's chat message, idea only and not started: 112.9, other harnesses, Pi first: the ACP registry's coding agents in order (Pi, Hermes, Goose, Kimi Code, Qwen Code, Mistral Vibe, GitHub Copilot CLI, Muse Code, the rest when asked), Pi's plan on the 14, and its two gaps (approvals through a Pi extension, the hub's MCP servers). It reverses the "not now" of 112.5. A subsection of 112, so no new number. One sentence in 112.5 and one in 118.3 point at 112.9.
 - Idea added 13 Dec, from the owner's messages oa-1 to oa-4, agreed and not started: 119, one main AI app: Chief for anything, started from the Action button, Vocal Shortcuts or Back Tap; an own index of every photo on charlot; charlot's iCloud data as tools; calls and texts that the owner confirms; other apps through Shortcuts. It builds on part 23 (Talk), part 26 (Phone Bridge) and part 30 (Chief). Not in PLAN.md. 117 and 118 are held by the workspaces `kampala` and `todomd-local-model-inference`, not merged, so it took 119. 119 points at 5, 5.8.3, 19, 64, 66, 93, 109 and 117, and at `CONTRACTS-23.md`, `CONTRACTS-26.md` and `CONTRACTS-30.md`. 119.5 is which tools the voice agent has and which only Chief has (oa-5 to oa-7). One sentence in 5 and one in 5.8.3 point at 119. "Still to do for this list" stays at 108.
