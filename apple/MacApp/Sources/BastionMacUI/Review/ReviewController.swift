@@ -1012,6 +1012,36 @@ public final class ReviewController {
         openEditor(path, content: content, goingBack: false)
     }
 
+    private func definition(_ name: String, from path: String, in session: EditorSession, key: Key) async -> CodeWorkspaceDefinition? {
+        let start = generation
+        let step = session.step
+        func current() -> Bool {
+            !Task.isCancelled && generation == start && self.key == key && shownEditor === session &&
+                session.step == step && session.path.utf8.elementsEqual(path.utf8) && !session.model.isSaving &&
+                session.model.conflict == nil && movedReason(key) == nil
+        }
+        guard current() else { return nil }
+        guard let files = chatFiles(for: key), files.reference(path) != nil,
+              let connection = connection(key.hostID), let epoch = await connection.chatActionGeneration
+        else { return .unavailable }
+
+        guard current(), chatFiles(for: key) === files else { return nil }
+        let answer: CodeWorkspaceDefinition
+        do {
+            let results = try await connection.searchFiles(workspaceID: key.workspaceID, query: name)
+            answer = await Task.detached(priority: .userInitiated) {
+                CodeWorkspaceDefinition.match(results, name: name, source: path)
+            }.value
+        } catch {
+            guard current(), self.connection(key.hostID) === connection else { return nil }
+            let code = (error as? CommandError)?.code ?? .unspecified
+            return .failed(code)
+        }
+        guard await connection.chatActionGeneration == epoch, current(), self.connection(key.hostID) === connection,
+              chatFiles(for: key) === files else { return nil }
+        return answer
+    }
+
     private func openEditor(_ path: String, content: BNFileContent?, goingBack: Bool) {
         guard let key else { return }
         if let open = editors[key] {
@@ -1036,6 +1066,9 @@ public final class ReviewController {
                   self.movedReason(key) == nil, !session.model.isSaving, session.model.conflict == nil,
                   session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true else { return nil }
             return self.chatFiles(for: key)
+        }, search: { [weak self, weak session] name, path in
+            guard let self, let session else { return nil }
+            return await self.definition(name, from: path, in: session, key: key)
         }, open: { [weak self, weak session] file in
             guard let self, let session, self.shownEditor === session, file.workspace == key else { return }
             self.openChatFile(file)

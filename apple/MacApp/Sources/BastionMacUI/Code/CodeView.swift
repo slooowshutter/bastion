@@ -148,6 +148,9 @@ public final class CodeView: NSView {
 
     var importFiles: (@MainActor () -> ChatFileListing?)?
     var onImport: (@MainActor (ChatFileReference) -> Void)?
+    var searchDefinition: (@MainActor (String, String) async -> CodeWorkspaceDefinition?)?
+    private var workspacePreview = false
+    private var jumping = false
     var definitionPath: String? {
         didSet { cancelPreview() }
     }
@@ -1148,7 +1151,14 @@ extension CodeView {
         return 0
     }
 
+    fileprivate func isPreviewing(_ range: NSRange) -> Bool {
+        workspacePreview && previewRange == range && preview != nil
+    }
+
     fileprivate func cancelPreview() {
+        if workspacePreview { textView.disarm() }
+        workspacePreview = false
+        jumping = false
         pendingPreview?.cancel()
         pendingPreview = nil
         previewRange = nil
@@ -1156,14 +1166,17 @@ extension CodeView {
         preview = nil
     }
 
-    fileprivate func hover(at point: NSPoint) {
+    fileprivate func hover(at point: NSPoint, command: Bool, flagsChanged: Bool = false) {
+        if jumping, flagsChanged { return }
         guard definitionPath != nil, let range = nameRange(at: point) else {
             cancelPreview()
             return
         }
-        guard range != previewRange else { return }
+        let workspace = command && language == .typescript
+        guard range != previewRange || (!jumping && workspace != workspacePreview) else { return }
         cancelPreview()
         previewRange = range
+        workspacePreview = workspace
         let generation = textGeneration
         // A plain pointer move must not run a synchronous scan of the document.
         let reading = definitionsReading
@@ -1172,23 +1185,86 @@ extension CodeView {
             catch { return }
             await reading?.value
             guard let self, !Task.isCancelled, self.textGeneration == generation, self.previewRange == range else { return }
-            self.showDefinition(range)
+            if workspace, let name = self.workspaceName(at: range) {
+                await self.lookup(name, range: range, generation: generation)
+            } else {
+                self.showDefinition(range)
+            }
+        }
+    }
+
+    private func workspaceName(at range: NSRange) -> String? {
+        guard language == .typescript, let path = definitionPath, path.hasSuffix(".ts") || path.hasSuffix(".tsx"),
+              searchDefinition != nil, let spans, Self.span(covering: range.location, in: spans) == nil,
+              range.length >= Limits.searchQueryMinChars, range.length <= Limits.searchQueryMaxBytes,
+              let storage = textView.textStorage?.mutableString, NSMaxRange(range) <= storage.length
+        else { return nil }
+        let name = storage.substring(with: range)
+        guard name.first?.isNumber == false, storedDefinitions?[name] == nil else { return nil }
+        var previous = range.location
+        while previous > 0 {
+            previous -= 1
+            let unit = storage.character(at: previous)
+            if unit == 46 { return nil } // A member access is not a top-level declaration.
+            if unit != 32 && unit != 9 { break }
+        }
+        return name
+    }
+
+    fileprivate func jumpToWorkspaceName(at point: NSPoint) -> Bool {
+        guard let range = nameRange(at: point), let name = workspaceName(at: range) else { return false }
+        cancelPreview()
+        previewRange = range
+        jumping = true
+        let generation = textGeneration
+        pendingPreview = Task { [weak self] in
+            await self?.lookup(name, range: range, generation: generation)
+        }
+        return true
+    }
+
+    private func lookup(_ name: String, range: NSRange, generation: Int) async {
+        guard !Task.isCancelled, textGeneration == generation, let searchDefinition,
+              let path = definitionPath, window != nil, !isHiddenOrHasHiddenAncestor else { return }
+        let answer = await searchDefinition(name, path)
+        guard !Task.isCancelled, textGeneration == generation, previewRange == range, window != nil,
+              !isHiddenOrHasHiddenAncestor, let answer else { return }
+
+        if case .found(let destination, let line, let source) = answer,
+           !EnvFile.isEnvFile(destination), let file = importFiles?()?.reference("\(destination):\(line)"),
+           file.path.utf8.elementsEqual(destination.utf8), file.line == line {
+            if jumping {
+                cancelPreview()
+                onImport?(file)
+            } else {
+                textView.arm(range)
+                presentPreview(source, location: "\(destination):\(line), ⌘-click to open", range: range)
+            }
+        } else if jumping {
+            jumping = false
+            let reason = answer.explanation ?? "This definition is unavailable in Files."
+            presentPreview("Go to definition", location: reason, range: range)
+            NSAccessibility.post(element: self, notification: .announcementRequested,
+                                 userInfo: [.announcement: reason, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
     }
 
     private func showDefinition(_ range: NSRange) {
         guard let path = definitionPath, window != nil, !isHiddenOrHasHiddenAncestor,
-              let manager = textView.layoutManager, let container = textView.textContainer,
               let storage = textView.textStorage?.mutableString, NSMaxRange(range) <= storage.length,
               let line = storedDefinitions?[storage.substring(with: range)], line != self.line(at: range.location)
         else { return }
-
         let source = storage.substring(with: characterRange(ofLine: line)).trimmingCharacters(in: .whitespacesAndNewlines)
+        presentPreview(source, location: "\(path):\(line), ⌘-click to open", range: range)
+    }
+
+    private func presentPreview(_ source: String, location: String, range: NSRange) {
+        guard let manager = textView.layoutManager, let container = textView.textContainer else { return }
         let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
         let origin = textView.textContainerOrigin
         let bounds = manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: origin.x, dy: origin.y)
         let anchor = convert(bounds, from: textView)
-        guard let card = CodeDefinitionPreview(text: source, path: path, line: line, anchor: anchor, visible: visibleRect) else { return }
+        guard let card = CodeDefinitionPreview(text: source, location: location, anchor: anchor, visible: visibleRect) else { return }
         preview = card
         addSubview(card)
     }
@@ -1419,14 +1495,16 @@ private final class CodeTextView: NSTextView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        code?.hover(at: convert(event.locationInWindow, from: nil))
+        code?.hover(at: convert(event.locationInWindow, from: nil), command: Self.onlyCommand(event.modifierFlags))
         arm(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
     }
 
     override func flagsChanged(with event: NSEvent) {
         super.flagsChanged(with: event)
         guard let window else { return }
-        arm(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), flags: event.modifierFlags)
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        code?.hover(at: point, command: Self.onlyCommand(event.modifierFlags), flagsChanged: true)
+        arm(at: point, flags: event.modifierFlags)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1447,6 +1525,10 @@ private final class CodeTextView: NSTextView {
             }
             return
         }
+        if Self.onlyCommand(event.modifierFlags), code?.jumpToWorkspaceName(at: convert(event.locationInWindow, from: nil)) == true {
+            disarm()
+            return
+        }
         super.mouseDown(with: event)
     }
 
@@ -1458,19 +1540,27 @@ private final class CodeTextView: NSTextView {
     /// underlined in `text`, and the pointer is a hand; else nothing is.
     private func arm(at point: NSPoint, flags: NSEvent.ModifierFlags) {
         let link = Self.onlyCommand(flags) ? code?.link(at: point) : nil
+        if link == nil, let armed, Self.onlyCommand(flags), code?.isPreviewing(armed) == true {
+            NSCursor.pointingHand.set()
+            return
+        }
         guard link?.range != armed else {
             if link != nil { NSCursor.pointingHand.set() }
             return
         }
         disarm()
-        guard let link, let manager = layoutManager else { return }
-        armed = link.range
+        if let link { arm(link.range) }
+    }
+
+    fileprivate func arm(_ range: NSRange) {
+        guard let manager = layoutManager else { return }
+        armed = range
         manager.addTemporaryAttributes(
-            [.underlineStyle: CodeLook.linkUnderline.rawValue, .foregroundColor: Theme.Color.text], forCharacterRange: link.range)
+            [.underlineStyle: CodeLook.linkUnderline.rawValue, .foregroundColor: Theme.Color.text], forCharacterRange: range)
         NSCursor.pointingHand.set()
     }
 
-    private func disarm() {
+    fileprivate func disarm() {
         guard let armed, let manager = layoutManager else { return }
         self.armed = nil
         guard NSMaxRange(armed) <= (textStorage?.length ?? 0) else { return }

@@ -221,8 +221,10 @@ public final class EditorView: NSView {
     public var onAction: (@MainActor (EditorAction) -> Void)?
 
     func bindImports(files: @escaping @MainActor () -> ChatFileListing?,
+                     search: @escaping @MainActor (String, String) async -> CodeWorkspaceDefinition?,
                      open: @escaping @MainActor (ChatFileReference) -> Void) {
         codeView.importFiles = files
+        codeView.searchDefinition = search
         codeView.onImport = open
     }
 

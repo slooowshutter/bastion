@@ -12,12 +12,12 @@ final class CodeDefinitionPreview: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    init?(text: String, path: String, line: Int, anchor: NSRect, visible: NSRect) {
+    init?(text: String, location detail: String, anchor: NSRect, visible: NSRect) {
         let snippet = NSTextField(labelWithString: text)
         snippet.font = Theme.Font.mono(CodeLook.hintSize)
         snippet.textColor = Theme.Color.text
         snippet.lineBreakMode = .byTruncatingTail
-        let location = NSTextField(labelWithString: "\(path):\(line), ⌘-click to open")
+        let location = NSTextField(labelWithString: detail)
         location.font = Theme.Font.ui(11)
         location.textColor = Theme.Color.mute
         location.lineBreakMode = .byTruncatingMiddle
