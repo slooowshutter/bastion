@@ -25,6 +25,7 @@ final class A3530DrawerMatchesTests: XCTestCase {
         field.tap()
         app.typeText("badge cop")
         let badge = Sim.wait(app, "drawer.result.fixture.ws-tie.tab-badge")
+        Sim.until(10, "The new first result is visible above the keyboard") { badge.isHittable }
         XCTAssertTrue(badge.label.contains("Tie badge copy"))
         Sim.shot("matches-chat")
         app.typeText("\n")

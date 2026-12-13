@@ -242,6 +242,9 @@ struct PhoneDrawer: View {
                 }
                 .padding(.bottom, D.sectionTop)
             }
+            // Return opens the first safe match. A previous search may have
+            // been scrolled down to its overflow button.
+            .id(results.term)
             .scrollIndicators(.hidden)
             if cancelCommand == nil { foot }
         }
