@@ -33,10 +33,29 @@ struct PhoneAgentsFilter {
     var projectID: String? { didSet { if oldValue != projectID { folded.removeAll() } } }
     var state: PhoneAgentState? { didSet { if oldValue != state { folded.removeAll() } } }
     var query = "" { didSet { if oldValue != query { folded.removeAll() } } }
-    private(set) var folded = Set<PhoneAgentsTreeRow.ID>()
+    private(set) var folded: [PhoneAgentsTreeRow.ID: Bool] = [:]
 
-    mutating func toggle(_ id: PhoneAgentsTreeRow.ID) {
-        if !folded.insert(id).inserted { folded.remove(id) }
+    mutating func toggle(_ id: PhoneAgentsTreeRow.ID, initiallyFolded: Bool = false) {
+        folded[id] = !(folded[id] ?? initiallyFolded)
+    }
+
+    /// Keep the full set of matches for navigation and counts. Only the
+    /// unfiltered browser starts quiet branches folded.
+    func visibleAgents(_ items: [PhoneAgentsTreeRow]) -> [PhoneAgentsTreeRow] {
+        guard projectID == nil, state == nil, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return items
+        }
+        var result: [PhoneAgentsTreeRow] = []
+        var foldedDepth: Int?
+        for var item in items {
+            if let foldedDepth, item.depth > foldedDepth { continue }
+            if item.childCount > 0 && item.idleBranch && folded[item.id] == nil {
+                item.folded = true
+            }
+            foldedDepth = item.folded ? item.depth : nil
+            result.append(item)
+        }
+        return result
     }
 
     struct Group: Identifiable {
@@ -220,7 +239,7 @@ struct PhoneAgentsTree: View {
     let open: @MainActor (PhoneDrawerRow, String) -> Void
 
     var body: some View {
-        ForEach(items) { item in agent(item) }
+        ForEach(filter.visibleAgents(items)) { item in agent(item) }
     }
 
     private func agent(_ item: PhoneAgentsTreeRow) -> some View {
@@ -263,7 +282,7 @@ struct PhoneAgentsTree: View {
                 }
             }
             if item.childCount > 0 {
-                Button { filter.toggle(item.id) } label: {
+                Button { filter.toggle(item.id, initiallyFolded: item.folded) } label: {
                     HStack(spacing: PhoneTheme.Workspaces.machineGap) {
                         Image(systemName: item.folded ? "chevron.right" : "chevron.down")
                         Text(String(item.childCount)).monospacedDigit()

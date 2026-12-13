@@ -61,6 +61,7 @@ struct ChatScreen: View {
     /// with its clock. A chat of a host takes them from its values.
     var thread = false
     var level: BNWorkspaceLevel? = nil
+    var stage: PhoneStageChip? = nil
     var strip: [ChiefStripRow] = []
     var stripNow: @Sendable () -> Date = { Date() }
     /// A picture of a draft of the strip in the field.
@@ -90,7 +91,7 @@ struct ChatScreen: View {
             if live?.values.catchingUp == true { CatchingUpBar() }
             Composer(
                 model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture,
-                strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing)
+                strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing, changes: changes)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
@@ -124,7 +125,7 @@ struct ChatScreen: View {
         return ChatHead(
             workspace: workspace, tabs: tabs, onBack: onBack, onTerminal: onTerminal, onTitle: thread ? nil : open,
             onCompose: thread ? nil : addChat, composeOff: making || addOff, thread: thread, level: thread ? nil : level,
-            openLevel: { showingLevel = true })
+            openLevel: { showingLevel = true }, stage: thread ? nil : stage)
     }
 
     private var chatsSheet: ChatsSheet {
@@ -247,11 +248,12 @@ extension ChatScreen {
     /// `editing` a draft of the strip in the field, for a picture.
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
-        editing: ChiefStripRow? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil
+        editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
         self.editing = editing
+        self.stage = stage
         self.ship = ship
         self.changes = changes
         workspace = values.workspace
@@ -652,6 +654,8 @@ private struct ChatList: View {
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
     @State private var scroll = ChatScroll()
 
+    private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values) } }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -665,7 +669,7 @@ private struct ChatList: View {
                         .padding(.bottom, K.listBottom)
                         // The history of a chat that opens lands whole, at
                         // the end of its replay: it fades in, in place.
-                        .animation(.easeOut(duration: K.landFade)) { $0.opacity(blocks.isEmpty ? 0 : 1) }
+                        .animation(.easeOut(duration: K.landFade)) { $0.opacity(blocks.isEmpty && working == nil ? 0 : 1) }
                 } else {
                     VStack(alignment: .leading, spacing: 0) { rows }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -685,6 +689,10 @@ private struct ChatList: View {
                 if ChatScroll.follow(atBottom: atBottom, newestChanged: true, ownerSent: owner) {
                     proxy.scrollTo(new.id, anchor: .bottom)
                 }
+            }
+            .onChange(of: working != nil) { _, shown in
+                guard shown, let last = blocks.last?.id, scroll.atBottom(newest: last) else { return }
+                proxy.scrollTo(last, anchor: .bottom)
             }
             // Another chat opens at its newest (`ChatScroll.chatChanged`).
             .onChange(of: live?.values.chatID) { _, _ in scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
@@ -712,13 +720,18 @@ private struct ChatList: View {
         if let live, live.values.hasOlder || live.values.loadingOlder {
             OlderRow(values: live.values, actions: live.actions)
         }
+        let activity = working
+        if blocks.isEmpty, let activity { PhoneWorkingLine(label: activity) }
         ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
-            BlockRow(
-                id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
-                answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
-                attachmentNames: live?.values.attachmentNames[entry.id] ?? []
-            )
-            .equatable()
+            VStack(alignment: .leading, spacing: K.blockGap) {
+                BlockRow(
+                    id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
+                    answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
+                    attachmentNames: live?.values.attachmentNames[entry.id] ?? []
+                )
+                .equatable()
+                if index == blocks.indices.last, let activity { PhoneWorkingLine(label: activity) }
+            }
             .padding(.top, gap(before: index))
             .onAppear { scroll.appeared(entry.id) }
             .onDisappear { scroll.disappeared(entry.id) }
@@ -1092,6 +1105,7 @@ private struct Composer: View {
 
     /// What is typed, sent and stopped for each chat (`ChatComposer`).
     @State private var composer: ChatComposer
+    let changes: PhoneChangesEntry?
     @State private var attachments = PhoneAttachments()
     @FocusState private var focused: Bool
     /// What the two menus offer for the chat on screen: nil while it loads.
@@ -1119,7 +1133,7 @@ private struct Composer: View {
     init(
         model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0,
         picture: DictationPicture? = nil, strip: [ChiefStripRow] = [], stripNow: @escaping @Sendable () -> Date = { Date() },
-        height: CGFloat = 0, editing: ChiefStripRow? = nil
+        height: CGFloat = 0, editing: ChiefStripRow? = nil, changes: PhoneChangesEntry? = nil
     ) {
         self.model = model
         self.effort = effort
@@ -1129,6 +1143,7 @@ private struct Composer: View {
         self.strip = strip
         self.stripNow = stripNow
         self.height = height
+        self.changes = changes
         var composer = ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed)
         // A picture of a draft in the field.
         if let editing { composer.beginEdit(editing, chat: live?.values.chatID ?? "") }
@@ -1497,7 +1512,9 @@ private struct Composer: View {
             ) { pick(effort: $0) }
             .layoutPriority(-1)
             if let target, let live {
-                PhoneAttachmentButton(files: attachments, target: target)
+                PhoneAttachmentButton(
+                    files: attachments, target: target, openTerminal: live.values.thread ? nil : live.actions.openTerminal,
+                    changes: changes)
                     .id(target.route)
                     .disabled(editing != nil || composer.isSending(chat: chat) || ChatScreen.isWaiting(live.values))
             } else {

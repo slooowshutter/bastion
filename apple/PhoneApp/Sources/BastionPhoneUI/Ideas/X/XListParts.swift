@@ -411,6 +411,15 @@ private struct XChipFace: ViewModifier {
 
 struct XBookmarkSearch: View {
     @Binding var text: String
+    var filter = IdeasFilter.x
+
+    var label: String {
+        switch filter {
+        case .all: "Search ideas and bookmarks"
+        case .ideas: "Search ideas"
+        case .x: "Search bookmarks"
+        }
+    }
 
     var body: some View {
         HStack(spacing: X.filterGap) {
@@ -418,20 +427,20 @@ struct XBookmarkSearch: View {
                 .phoneFont(PhoneTheme.Drawer.searchIcon, .medium)
                 .foregroundStyle(C.mute)
                 .accessibilityHidden(true)
-            TextField("", text: $text, prompt: Text("Search by text, name or @handle").foregroundStyle(C.placeholder))
+            TextField("", text: $text, prompt: Text(filter == .x ? "Search by text, name or @handle" : label).foregroundStyle(C.placeholder))
                 .textFieldStyle(.plain)
                 .phoneFont(PhoneTheme.Drawer.searchSize)
                 .foregroundStyle(C.text)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .accessibilityLabel("Search bookmarks")
-                .accessibilityIdentifier("ideas.searchBookmarks")
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(filter == .x ? "ideas.searchBookmarks" : "ideas.search")
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(C.mute)
                 }
                 .buttonStyle(PhonePlainStyle())
-                .accessibilityLabel("Clear bookmark search")
+                .accessibilityLabel(filter == .x ? "Clear bookmark search" : "Clear search")
             }
         }
         .padding(.horizontal, PhoneTheme.Drawer.searchRadius)

@@ -43,6 +43,16 @@ struct IdeaRow: Identifiable, Equatable, Sendable {
     var share = ""
     /// Card A1803: when it was made, for its place among the posts.
     var createdMs: Int64 = 0
+    /// Search the actual text, even when the row shows only the first line.
+    var body = ""
+    var summary = ""
+    var transcript = ""
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || [title, body, summary, transcript].contains {
+            $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
 }
 
 /// The rows of one day or span, under its head.
@@ -291,7 +301,7 @@ struct IdeasScreen: View {
     @State private var moved = false
     @State private var page: IdeasPage
     @State private var filter: IdeasFilter
-    @State private var bookmarkSearch = ""
+    @State private var search = ""
     /// The Build it sheet, from a long press on a row.
     @State private var building: BuildItSource?
     @State private var retrying: AskRetryDraft?
@@ -336,11 +346,9 @@ struct IdeasScreen: View {
                         )
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, X.filterTop)
-                        if filter == .x {
-                            XBookmarkSearch(text: $bookmarkSearch)
-                                .padding(.horizontal, PhoneTheme.Metric.side)
-                                .padding(.top, X.filterGap)
-                        }
+                        XBookmarkSearch(text: $search, filter: filter)
+                            .padding(.horizontal, PhoneTheme.Metric.side)
+                            .padding(.top, X.filterGap)
                         if filter != .ideas, let line = values.xLine {
                             XSyncLineView(line: line)
                                 .padding(.horizontal, PhoneTheme.Metric.side + 2)
@@ -394,17 +402,15 @@ struct IdeasScreen: View {
         }
         .onChange(of: values.asksRequest) { _, _ in page = .asks }
         .onChange(of: values.xHostVersion) { _, _ in
-            bookmarkSearch = ""
+            search = ""
             swiped = nil
             naming = nil
             building = nil
             retrying = nil
             started = nil
         }
-        .onChange(of: filter) { _, next in
-            if next != .x { bookmarkSearch = "" }
-            swiped = nil
-        }
+        .onChange(of: filter) { _, _ in swiped = nil }
+        .onChange(of: search) { _, _ in swiped = nil }
         .onChange(of: values.filterRequest, initial: true) { _, request in
             guard request.count > 0 else { return }
             page = .ideas
@@ -447,16 +453,19 @@ struct IdeasScreen: View {
     }
 
     @ViewBuilder private var list: some View {
-        let query = filter == .x ? bookmarkSearch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let feed = Self.feed(
             sections: values.sections, posts: values.posts, filter: filter, folder: values.folder, morePosts: values.morePosts, query: query)
         if let note = listNote {
             IdeasNoteLine(text: note.text, failed: note.failed, refresh: actions.refresh)
         }
-        if !query.isEmpty, listNote == nil, let message = Self.searchNote(empty: feed.isEmpty, more: values.morePosts) {
+        if !query.isEmpty, listNote == nil, let message = Self.searchNote(
+            empty: feed.isEmpty, more: values.morePosts, filter: filter, olderHost: values.xLine == .olderHost
+        ) {
             Text(message)
                 .phoneFont(W.detailSize)
                 .foregroundStyle(C.mute)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, PhoneTheme.Metric.side)
                 .padding(.top, X.lineTop)
                 .accessibilityIdentifier("ideas.searchNote")
@@ -542,7 +551,14 @@ struct IdeasScreen: View {
     nonisolated static let noUnreadPosts = "No unread posts."
     nonisolated static let noPostsInCategory = "No post is in this category yet."
 
-    nonisolated static func searchNote(empty: Bool, more: Bool) -> String? {
+    nonisolated static func searchNote(empty: Bool, more: Bool, filter: IdeasFilter = .x, olderHost: Bool = false) -> String? {
+        if filter == .ideas || (filter == .all && olderHost) {
+            return empty ? "No matches in loaded ideas or transcripts." : "Searching loaded ideas and transcripts only."
+        }
+        if filter == .all {
+            return empty ? "No matches in loaded ideas, transcripts or bookmarks." : "Searching loaded ideas, transcripts and bookmarks only."
+        }
+        if olderHost { return nil }
         if empty { return more ? "No matches in loaded bookmarks." : "No matching bookmarks." }
         return more ? "Searching loaded bookmarks only." : nil
     }
@@ -564,15 +580,17 @@ struct IdeasScreen: View {
     /// The ideas and the posts of `filter` in one list, newest first, by
     /// day: the posts keep the host's order and go between the ideas by when
     /// they were saved. While the host holds older posts, an idea older than
-    /// the last post listed waits for them.
+    /// the last post listed waits for them. A search includes every loaded idea.
     nonisolated static func feed(
         sections: [IdeaSection], posts: [XPostRow], filter: IdeasFilter, folder: String?, morePosts: Bool, query: String = ""
     ) -> [IdeasItemSection] {
-        let oldest = morePosts && filter == .all ? posts.last?.savedMs : nil
+        // A folder belongs to X. Switching to All clears it asynchronously.
+        let term = filter == .all && folder != nil ? "" : query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let oldest = morePosts && filter == .all && term.isEmpty ? posts.last?.savedMs : nil
         let ideas = filter == .x ? [] : sections.flatMap { section in section.rows.map { (section.title, $0) } }
-            .filter { oldest == nil || $0.1.createdMs >= oldest ?? 0 }
+            .filter { (oldest == nil || $0.1.createdMs >= oldest ?? 0) && $0.1.matches(term) }
         let shown = filter == .ideas ? [] : posts.filter {
-            filter != .x || ((folder == nil || $0.folderIDs.contains(folder ?? "")) && $0.matches(query))
+            (filter != .x || folder == nil || $0.folderIDs.contains(folder ?? "")) && $0.matches(term)
         }
         var items: [(title: String, item: IdeasItem)] = []
         var (idea, post) = (0, 0)
@@ -1099,7 +1117,8 @@ extension IdeasScreen {
                 age: PhoneFormat.age(seconds: max(0, Int(now.timeIntervalSince(idea.created)))), pending: pending.contains(idea.ideaID),
                 source: IdeaValues.sourceName(idea.source), thumb: idea.photos.first.map(tile),
                 site: idea.photos.isEmpty ? IdeaLinkValues.of(idea.url)?.site : nil, photoCount: idea.photos.count,
-                share: IdeaShare.text(title: idea.title, body: idea.body, summary: idea.summary, url: idea.url), createdMs: idea.createdMs)
+                share: IdeaShare.text(title: idea.title, body: idea.body, summary: idea.summary, url: idea.url), createdMs: idea.createdMs,
+                body: idea.body, summary: idea.summary, transcript: idea.transcript)
             if sections.last?.title == title {
                 sections[sections.count - 1].rows.append(row)
             } else {

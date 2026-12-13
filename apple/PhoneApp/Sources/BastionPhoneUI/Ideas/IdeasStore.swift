@@ -110,10 +110,15 @@ enum IdeasListState: Equatable, Sendable {
 final class IdeasStore {
     /// The ideas that the host keeps, newest first: the last `list_ideas`,
     /// and each idea that it answered since.
-    private(set) var saved: [PhoneIdea] = []
+    var saved: [PhoneIdea] { owner == x.hostVersion ? listedIdeas : [] }
+    private var listedIdeas: [PhoneIdea] = []
+    private var owner = 0
+    /// Only transcripts already received on this Mac, never fetched for a search.
+    private var transcripts: [String: String] = [:]
     /// The ideas of `ideas-pending.json`, oldest first.
     private(set) var pending: [PhoneIdea] = []
-    private(set) var list: IdeasListState = .notLoaded
+    var list: IdeasListState { owner == x.hostVersion ? listState : .notLoaded }
+    private var listState: IdeasListState = .notLoaded
     /// The reason of the last refusal of an idea that waits, by ID: the
     /// idea stays in the file, and its screen says why.
     private(set) var refused: [String: String] = [:]
@@ -167,7 +172,25 @@ final class IdeasStore {
     /// and those of the host, each once.
     var all: [PhoneIdea] {
         let waiting = Set(pending.map(\.ideaID))
-        return (pending + saved.filter { !waiting.contains($0.ideaID) }).sorted(by: Self.newestFirst)
+        let current = saved.compactMap { idea -> PhoneIdea? in
+            guard !waiting.contains(idea.ideaID) else { return nil }
+            guard idea.transcript.isEmpty, let transcript = transcripts[idea.ideaID] else { return idea }
+            var full = idea
+            full.transcript = transcript
+            return full
+        }
+        return (pending + current).sorted(by: Self.newestFirst)
+    }
+
+    /// The first paired Mac owns the searchable list. Pending ideas stay on the phone.
+    private func prepareList() {
+        guard owner != x.hostVersion else { return }
+        owner = x.hostVersion
+        listedIdeas = []
+        transcripts = [:]
+        answered = [:]
+        listing = false
+        listState = .notLoaded
     }
 
     func isPending(_ ideaID: String) -> Bool {
@@ -289,38 +312,43 @@ final class IdeasStore {
     /// Asks the host for its list, when its connection is ready (a command
     /// made while it is not would wait for the next connection).
     func refresh() async {
+        prepareList()
+        let requested = owner
         guard !listing else { return }
         guard host.isReady() else {
-            if list == .loading { list = .notLoaded }
+            if list == .loading { listState = .notLoaded }
             return
         }
         listing = true
-        defer { listing = false }
-        if list != .loaded { list = .loading }
+        defer { if requested == owner { listing = false } }
+        if list != .loaded { listState = .loading }
         do {
             let result = try await host.run(.listIdeas(BNListIdeas()))
+            guard requested == x.hostVersion else { return }
             switch result.result {
             case .ideas(let ideas)?:
                 var fresh = ideas.ideas.map(PhoneIdea.init)
                 let listed = Set(fresh.map(\.ideaID))
                 fresh += answered.values.filter { !listed.contains($0.ideaID) }
-                saved = fresh.sorted(by: Self.newestFirst)
-                list = .loaded
+                listedIdeas = fresh.sorted(by: Self.newestFirst)
+                transcripts = transcripts.filter { listed.contains($0.key) || answered[$0.key] != nil }
+                listState = .loaded
             case .error(let error)?:
                 ideasLog.error("list_ideas failed: \(error.message, privacy: .public)")
-                list = .failed(error.message)
+                listState = .failed(error.message)
             default:
                 ideasLog.error("list_ideas got another result")
-                list = .failed(IdeasError.unexpected.description)
+                listState = .failed(IdeasError.unexpected.description)
             }
         } catch {
+            guard requested == x.hostVersion else { return }
             // The view that asked went: the command was dropped, as when the host is not ready.
             if Task.isCancelled {
-                if list == .loading { list = .notLoaded }
+                if list == .loading { listState = .notLoaded }
                 return
             }
             ideasLog.error("list_ideas failed: \(String(describing: error), privacy: .public)")
-            list = .failed(Self.reason(error, host: host.name()))
+            listState = .failed(Self.reason(error, host: host.name()))
         }
     }
 
@@ -332,9 +360,14 @@ final class IdeasStore {
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
         var read = BNReadIdea()
         read.ideaID = ideaID
+        let requested = x.hostVersion
         let result = try await host.run(.readIdea(read))
+        guard requested == x.hostVersion else { throw XStore.hostChanged }
         switch result.result {
-        case .idea(let idea)?: return PhoneIdea(idea)
+        case .idea(let idea)?:
+            prepareList()
+            transcripts[idea.ideaID] = idea.transcript.isEmpty ? nil : idea.transcript
+            return PhoneIdea(idea)
         case .error(let error)?: throw IdeasError.refused(error.message)
         default: throw IdeasError.unexpected
         }
@@ -347,6 +380,7 @@ final class IdeasStore {
     /// waits takes it out of the file (4.3); a version that came while this
     /// one was on its way goes next.
     private func send(_ idea: PhoneIdea) async {
+        let requested = x.hostVersion
         defer {
             sending.remove(idea.ideaID)
             if let waiting = pending.first(where: { $0.ideaID == idea.ideaID }), waiting != idea { send() }
@@ -366,7 +400,7 @@ final class IdeasStore {
             }
             switch result.result {
             case .idea(let stored)?:
-                took(PhoneIdea(stored), for: idea)
+                took(PhoneIdea(stored), for: idea, owner: requested)
             case .error(let error)?:
                 ideasLog.error("save_idea \(idea.ideaID, privacy: .public) refused: \(error.message, privacy: .public)")
                 refused[idea.ideaID] = error.message
@@ -436,7 +470,7 @@ final class IdeasStore {
     /// reason. Else the list gets the stored idea, and the file loses the
     /// version that waits only when it is the one answered (4.3), or older
     /// than what the host holds.
-    private func took(_ stored: PhoneIdea, for sent: PhoneIdea) {
+    private func took(_ stored: PhoneIdea, for sent: PhoneIdea, owner: Int) {
         // The link tells only when the host answers this very edit: a newer
         // edit on the host may have removed it.
         if stored.editedMs < sent.editedMs || (stored.editedMs == sent.editedMs && !sent.url.isEmpty && stored.url.isEmpty) {
@@ -450,7 +484,7 @@ final class IdeasStore {
             writeFile()
         }
         refused[sent.ideaID] = nil
-        list(stored)
+        if owner == x.hostVersion { list(stored) }
         // The files of the photos that an edit took out, unless a version
         // that still waits has them again.
         let inUse = Set(stored.photos.map(\.photoID) + (pending.first { $0.ideaID == sent.ideaID }?.photos.map(\.photoID) ?? []))
@@ -470,13 +504,15 @@ final class IdeasStore {
 
     /// Into the list as the host keeps it, newest first.
     private func list(_ idea: PhoneIdea) {
+        prepareList()
         // The list does not hold transcripts: `read_idea` gives it.
         var listed = idea
+        if !idea.transcript.isEmpty { transcripts[idea.ideaID] = idea.transcript }
         listed.transcript = ""
         answered[idea.ideaID] = listed
-        saved.removeAll { $0.ideaID == idea.ideaID }
-        saved.append(listed)
-        saved.sort(by: Self.newestFirst)
+        listedIdeas.removeAll { $0.ideaID == idea.ideaID }
+        listedIdeas.append(listed)
+        listedIdeas.sort(by: Self.newestFirst)
     }
 
     // MARK: Photos (CONTRACTS-15.md 4.2)
