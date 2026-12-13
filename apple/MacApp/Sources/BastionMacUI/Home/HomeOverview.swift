@@ -248,7 +248,17 @@ private struct HomeOverviewTop: View {
                 VStack(alignment: .leading, spacing: M.sinceTop) {
                     day
                     atWork(working)
-                    views
+                    ViewThatFits(in: .horizontal) {
+                        views
+                        Picker("Home view", selection: $presentation) {
+                            ForEach(HomeWorkspaceMode.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("home.view")
+                    }
                 }
             }
             .accessibilityIdentifier(HomeOverviewID.top)

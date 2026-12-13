@@ -5,6 +5,7 @@ enum HomeWorkspaceMode: String, CaseIterable {
     case overview = "Overview"
     case board = "Board"
     case table = "Table"
+    case projects = "Projects"
 }
 
 private typealias M = HomeOverviewMetrics
@@ -21,9 +22,16 @@ extension HomeWorkspace {
     }
 
     @MainActor
-    func open(on model: DashboardModel, with work: NeedsYouWork) {
-        guard let host = work.source.hosts().first(where: { $0.chip.id == hostID }),
-            let current = WorkController.withoutChief(WorkController.active(host.work)).workspaces.first(where: { $0.workspaceID == workspaceID }),
+    func open(on model: DashboardModel, with work: NeedsYouWork, fromProject: Bool = false) {
+        let matches = work.source.hosts().filter { $0.chip.id == hostID }
+        guard matches.count == 1, let host = matches.first else { return }
+        let state = WorkController.withoutChief(WorkController.active(host.work))
+        if fromProject {
+            guard !HomeProjectSummary.unavailable(host: hostID, machines: work.source.machines()),
+                  state.projects.filter({ $0.projectID == projectID }).count == 1 else { return }
+        }
+        let spaces = state.workspaces.filter { $0.workspaceID == workspaceID }
+        guard spaces.count == 1, let current = spaces.first,
             current.projectID == projectID, NeedsYouWorkState.counts(current)
         else { return }
         model.leaveHome()
@@ -43,11 +51,35 @@ struct HomeWorkspaceViews: View {
     private static let groups: [SidebarGroup] = [.inProgress, .inReview, .done]
 
     var body: some View {
-        let rows = HomeOverviewData.workspaces(hosts: work.source.hosts(), agents: model.state.all, ports: { _, _ in [] })
-        let groups = Dictionary(grouping: rows, by: \.statusGroup)
-        if rows.isEmpty {
+        let hosts = work.source.hosts()
+        let rows = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
+        if presentation == .projects {
+            HomeProjects(projects: HomeProjectSummary.make(hosts: hosts, machines: work.source.machines(), rows: rows), width: width) { row in
+                workspaceButton(row) {
+                    VStack(alignment: .leading, spacing: M.lineGap) {
+                        HStack(spacing: M.lineGap) {
+                            title(row)
+                            agent(row)
+                        }
+                        DashboardFlow(spacing: M.lineGap, lineSpacing: M.sideGap) {
+                            if !row.branch.isEmpty {
+                                Label(row.branch, systemImage: "arrow.triangle.branch")
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Text(row.statusGroup.title)
+                            counts(row)
+                        }
+                        .font(tokens.ui(M.sideFont))
+                        .foregroundStyle(Color(tokens.soft))
+                    }
+                    .padding(M.cardInsetX)
+                    .overlay(RoundedRectangle(cornerRadius: M.cardRadius).strokeBorder(model.look.line))
+                }
+            }
+        } else if rows.isEmpty {
             Text(HomeWorkspaces.empty).foregroundStyle(Color(tokens.soft))
         } else {
+            let groups = Dictionary(grouping: rows, by: \.statusGroup)
             ScrollView(.horizontal) {
                 if presentation == .board {
                     board(groups)
@@ -208,7 +240,7 @@ struct HomeWorkspaceViews: View {
         }
         let detail = parts.filter { !$0.isEmpty }.joined(separator: ", ")
         return Button {
-            row.open(on: model, with: work)
+            row.open(on: model, with: work, fromProject: presentation == .projects)
         } label: {
             label().contentShape(Rectangle())
         }
