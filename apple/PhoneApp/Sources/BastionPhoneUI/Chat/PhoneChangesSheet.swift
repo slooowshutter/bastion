@@ -7,6 +7,7 @@ private typealias M = PhoneTheme.Metric
 
 struct PhoneChangesSheet: View {
     let entry: PhoneChangesEntry?
+    var title = "Changes"
     @Environment(\.dismiss) private var dismiss
     @State private var refresh = UUID()
 
@@ -14,8 +15,10 @@ struct PhoneChangesSheet: View {
         let source = entry?.source()
         VStack(spacing: S.gap) {
             HStack(spacing: S.gap) {
-                Text("Changes").phoneFont(S.sheetTitleSize, .semibold).foregroundStyle(C.text)
+                Text(verbatim: title).phoneFont(S.sheetTitleSize, .semibold).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("changes.title")
                 Spacer(minLength: 0)
                 if source != nil {
                     Button { refresh = UUID() } label: {
