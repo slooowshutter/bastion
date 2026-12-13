@@ -124,11 +124,13 @@ struct WorkspaceTimeline: View {
     private var look: DashboardLook { DashboardLook(Theme.style) }
 
     var body: some View {
-        ScrollView {
-            if live {
-                TimelineView(.everyMinute) { tick in content(now: tick.date) }
-            } else {
-                content(now: .now)
+        ScrollViewReader { reader in
+            ScrollView {
+                if live {
+                    TimelineView(.everyMinute) { tick in content(now: tick.date, reader: reader) }
+                } else {
+                    content(now: .now, reader: reader)
+                }
             }
         }
         .font(look.ui(13))
@@ -136,14 +138,16 @@ struct WorkspaceTimeline: View {
         .background(Color(Theme.style.sheet))
     }
 
-    private func content(now: Date) -> some View {
+    private func content(now: Date, reader: ScrollViewProxy) -> some View {
         LazyVStack(alignment: .leading, spacing: 12) {
             header(now: now)
             ViewThatFits(in: .horizontal) {
                 filters.pickerStyle(.segmented).fixedSize()
                 filters.pickerStyle(.menu)
             }
-            if feed.count(filter) == 0 {
+            if layout == .lanes, feed.count(.all) > 0 {
+                FeedLanes(days: feed.laneDays(), filter: $filter, look: look, reader: reader, show: show, openTest: openTest)
+            } else if feed.count(filter) == 0 {
                 Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
             } else if layout == .byChat {
                 ForEach(feed.groups(filter)) { group in
@@ -225,6 +229,15 @@ struct WorkspaceTimeline: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+            }
+            if layout == .report || layout == .lanes {
+                let totals = WorkspaceFeed.summary(feed.history + feed.waiting)
+                let changes = feed.history.first { $0.id == "progress" }?.detail ?? ""
+                let facts = [totals, "\(feed.waiting.count) open", changes]
+                Text(facts.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("feed.summary")
             }
         }
     }

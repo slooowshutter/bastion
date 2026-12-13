@@ -1,0 +1,199 @@
+import SwiftUI
+
+struct FeedLanes: View {
+    private struct Choice: Hashable {
+        let date: Date?
+    }
+
+    let days: [WorkspaceFeed.Day]
+    @Binding var filter: WorkspaceFeed.Filter
+    let look: DashboardLook
+    let reader: ScrollViewProxy
+    let show: (DashboardAgent) -> Void
+    let openTest: (WorkspaceFeed.Event) -> Void
+    @State private var picked: Choice?
+
+    var body: some View {
+        if let day = days.first(where: { Choice(date: $0.id) == picked }) ?? days.first {
+            HStack {
+                Picker("Day", selection: Binding(get: { Choice(date: day.id) }, set: { picked = $0 })) {
+                    ForEach(days) { item in
+                        Text(item.label).tag(Choice(date: item.id))
+                    }
+                }
+                .pickerStyle(.menu).controlSize(.small).labelsHidden().fixedSize()
+                .accessibilityLabel("Day").accessibilityIdentifier("feed.day")
+                Spacer(minLength: 0)
+                Text(WorkspaceFeed.summary(day.events)).font(look.ui(11)).foregroundStyle(look.soft)
+                    .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
+            .onChange(of: day.id) { _, date in picked = Choice(date: date) }
+            FeedStrip(day: day, lanes: day.lanes, visible: day.events.filter(filter.includes),
+                      filter: $filter, look: look, reader: reader, show: show, openTest: openTest)
+                .id(day.id)
+        }
+    }
+}
+
+private extension WorkspaceFeed.Event {
+    var clock: String { date?.formatted(date: .omitted, time: .shortened) ?? "Time unknown" }
+    var help: String { [title, detail, clock].filter { !$0.isEmpty }.joined(separator: " · ") }
+}
+
+/// A mark only reveals a row. The explicit links in the list use the panel's live destination checks.
+private struct FeedStrip: View {
+    typealias Event = WorkspaceFeed.Event
+    let day: WorkspaceFeed.Day
+    let lanes: [WorkspaceFeed.Lane]
+    let visible: [Event]
+    @Binding var filter: WorkspaceFeed.Filter
+    let look: DashboardLook
+    let reader: ScrollViewProxy
+    let show: (DashboardAgent) -> Void
+    let openTest: (Event) -> Void
+    @State private var hovered: String?
+    @State private var selected: Event?
+    @State private var reveal: Event?
+    @FocusState private var focusedMark: String?
+    @FocusState private var focusedRow: String?
+
+    private var lit: String? { hovered ?? focusedMark ?? focusedRow ?? selected?.id }
+    private let labelWidth: CGFloat = 94
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            plot
+            LazyVStack(alignment: .leading, spacing: 2) {
+                if visible.isEmpty {
+                    Text("Nothing of this kind on this day.").foregroundStyle(look.soft)
+                }
+                ForEach(visible) { event in row(event).id(event.id) }
+            }
+        }
+        .onChange(of: reveal) { _, event in
+            guard let event else { return }
+            reveal = nil
+            guard visible.contains(event) else { return }
+            focusedMark = nil
+            focusedRow = nil
+            hovered = nil
+            selected = event
+            reader.scrollTo(event.id, anchor: .center)
+        }
+        .onChange(of: day.events) { _, events in
+            if let selected, !events.contains(selected) { self.selected = nil }
+        }
+    }
+
+    private var plot: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if let first = day.events.last, let last = day.events.first {
+                HStack(spacing: 0) {
+                    Text("Local time").frame(width: labelWidth, alignment: .leading)
+                    if first.date == nil || first.ms == last.ms {
+                        Text(first.clock).frame(maxWidth: .infinity)
+                    } else {
+                        Text(first.clock)
+                        Spacer(minLength: 0)
+                        Text(last.clock)
+                    }
+                }
+                .font(look.ui(11)).monospacedDigit().foregroundStyle(look.soft)
+                ForEach(lanes) { lane in
+                    HStack(spacing: 0) {
+                        Text(lane.title).font(look.ui(12)).lineLimit(1).help(lane.title)
+                            .frame(width: labelWidth, alignment: .leading)
+                        GeometryReader { area in
+                            let columns = max(1, Int(area.size.width / 26))
+                            let marks = lane.marks(from: first.ms, to: last.ms, columns: columns)
+                            Rectangle().fill(look.line).frame(height: 1).offset(y: area.size.height / 2)
+                            ForEach(marks, id: \.column) { mark in
+                                if let event = mark.events.first {
+                                    button(event, group: mark.events)
+                                        .position(x: (CGFloat(mark.column) + 0.5) * area.size.width / CGFloat(columns),
+                                                  y: area.size.height / 2)
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 34)
+                    .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 1) }
+                }
+            }
+        }
+        .padding(9)
+        .background(look.well, in: RoundedRectangle(cornerRadius: look.innerRadius))
+        .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
+    }
+
+    private func pick(_ event: Event) {
+        guard let next = day.revealing(event, under: filter) else { return }
+        filter = next
+        reveal = event
+    }
+
+    private func highlight(_ id: String, on: Bool) {
+        if on { hovered = id }
+        else if hovered == id { hovered = nil }
+    }
+
+    private func button(_ event: Event, group: [Event]) -> some View {
+        let active = group.contains { $0.id == lit }
+        let title = group.count == 1 ? event.help : "\(group.count) nearby events, choose one to reveal"
+        let tone = event.pending ? look.amber : event.filter == .agents ? look.accent : look.body
+        return Group {
+            if group.count == 1 {
+                Button { pick(event) } label: {
+                    Image(systemName: event.symbol).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Circle())
+                }
+            } else {
+                Menu {
+                    ForEach(group) { item in
+                        Button { pick(item) } label: { Text(verbatim: item.help) }
+                    }
+                } label: {
+                    Text("\(group.count)").monospacedDigit().minimumScaleFactor(0.6)
+                }
+                .menuStyle(.button).menuIndicator(.hidden)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(look.ui(11, .medium)).foregroundStyle(tone)
+        .frame(width: 23, height: 23)
+        .background(look.control, in: Circle())
+        .overlay(Circle().strokeBorder(active ? look.strong : look.hairline))
+        .opacity(active || group.contains(where: filter.includes) ? 1 : 0.45)
+        .focused($focusedMark, equals: event.id)
+        .onHover { highlight(event.id, on: $0) }
+        .help(title).accessibilityLabel(title).accessibilityHint("Reveal in activity list")
+        .accessibilityIdentifier("feed.mark." + event.id)
+    }
+
+    private func row(_ event: Event) -> some View {
+        HStack(spacing: 8) {
+            Text(event.clock).font(look.mono(11)).foregroundStyle(look.soft).fixedSize()
+            Image(systemName: event.symbol).foregroundStyle(event.pending ? look.amber : look.soft)
+                .frame(width: 16).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(event.title).lineLimit(2)
+                if !event.detail.isEmpty { Text(event.detail).font(look.ui(11)).foregroundStyle(look.soft) }
+            }
+            Spacer(minLength: 0)
+            if let agent = event.agent {
+                Button { show(agent) } label: { Image(systemName: "arrow.up.right") }
+                    .help("Open chat").accessibilityLabel("Open chat")
+                    .accessibilityIdentifier("feed.open." + event.id)
+            } else if event.pending && event.filter == .checks {
+                Button("Needs you") { openTest(event) }.accessibilityIdentifier("feed.check." + event.id)
+            }
+        }
+        .buttonStyle(.link)
+        .padding(6)
+        .background(lit == event.id ? look.accentWash : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+        .contentShape(Rectangle())
+        .onHover { highlight(event.id, on: $0) }
+        .focusable().focused($focusedRow, equals: event.id)
+        .help(event.help)
+    }
+}

@@ -8,7 +8,7 @@ struct FeedWaits: View {
     let openTest: (WorkspaceFeed.Event) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        LazyVStack(alignment: .leading, spacing: 9) {
             Text("Needs you · \(events.count)").font(look.ui(12, .semibold)).foregroundStyle(look.amber)
             ForEach(events) { event in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -90,8 +90,33 @@ struct FeedDay: View {
                 Text("\(day.events.count)").font(look.mono(11))
             }
             .foregroundStyle(look.soft).padding(.vertical, 4)
-            ForEach(day.events) { event in
-                row(event)
+            if layout == .report {
+                Text(WorkspaceFeed.summary(day.events)).font(look.ui(12)).foregroundStyle(look.soft)
+                    .padding(.bottom, 6)
+                ForEach(day.lanes) { lane in
+                    if lane.id != nil, let first = lane.events.first {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                title(first)
+                                Spacer(minLength: 0)
+                                action(first)
+                            }
+                            ForEach(lane.events) { event in
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    time(event)
+                                    mark(event)
+                                    detail(event)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 9)
+                        .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 1) }
+                    } else {
+                        ForEach(lane.events) { event in row(event) }
+                    }
+                }
+            } else {
+                ForEach(day.events) { event in row(event) }
             }
         }
     }
@@ -167,7 +192,7 @@ struct FeedDay: View {
             .padding(11)
             .background(look.card, in: RoundedRectangle(cornerRadius: look.innerRadius))
             .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
-        case .log, .byChat:
+        case .log, .byChat, .report, .lanes:
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 time(event).frame(minWidth: 59, alignment: .leading)
                 mark(event)

@@ -5,6 +5,7 @@ import Foundation
 struct WorkspaceFeed: Equatable {
     enum Layout: String, CaseIterable {
         case timeline = "Timeline", log = "Log", cards = "Cards", byChat = "By chat"
+        case report = "Report", lanes = "Lanes"
     }
 
     enum Filter: String, CaseIterable {
@@ -22,6 +23,7 @@ struct WorkspaceFeed: Equatable {
         var detail = ""
         var agent: DashboardAgent?
         var chatID: String?
+        var pending = false
 
         var date: Date? {
             guard ms >= DashboardState.knownFrom else { return nil }
@@ -32,6 +34,42 @@ struct WorkspaceFeed: Equatable {
     struct Day: Identifiable {
         let id: Date?
         let events: [Event]
+
+        var label: String { id?.formatted(date: .abbreviated, time: .omitted) ?? "Time unknown" }
+
+        var lanes: [Lane] {
+            Dictionary(grouping: events, by: \.chatID).map { Lane(id: $0.key, events: $0.value) }
+                .sorted { ($0.id ?? "") < ($1.id ?? "") }
+        }
+
+        func revealing(_ event: Event, under filter: Filter) -> Filter? {
+            guard events.contains(event) else { return nil }
+            return filter.includes(event) ? filter : .all
+        }
+    }
+
+    struct Lane: Identifiable {
+        let id: String?
+        let events: [Event]
+        var title: String { id == nil ? "Workspace" : events.first?.title ?? "New chat" }
+
+        /// A finite number of hit areas even for a burst of simultaneous test reports.
+        func marks(from start: UInt64, to end: UInt64, columns: Int) -> [(column: Int, events: [Event])] {
+            let last = max(0, columns - 1)
+            var buckets: [Int: [Event]] = [:]
+            for (index, event) in events.enumerated() {
+                let position: Double
+                if event.date == nil {
+                    position = Double(index + 1) / Double(events.count + 1)
+                } else if start < end {
+                    position = Double(min(end, max(start, event.ms)) - start) / Double(end - start)
+                } else {
+                    position = 0.5
+                }
+                buckets[Int((Double(last) * position).rounded()), default: []].append(event)
+            }
+            return buckets.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        }
     }
 
     struct Group: Identifiable {
@@ -76,7 +114,7 @@ struct WorkspaceFeed: Equatable {
                                  agent: agent, chatID: chat.chatID))
             if let agent, agent.status.needsOwner {
                 waiting.append(Event(id: "wait/" + chat.chatID, ms: agent.waitsSinceMs ?? 0, filter: .agents,
-                                     symbol: "hand.raised", title: title, detail: agent.status.word, agent: agent, chatID: chat.chatID))
+                                     symbol: "hand.raised", title: title, detail: agent.status.word, agent: agent, chatID: chat.chatID, pending: true))
             }
             if chat.activeMs > chat.createdMs {
                 let detail = ["Latest activity", kind, agent?.status.word ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -98,6 +136,7 @@ struct WorkspaceFeed: Equatable {
                 var event = Event(id: "test/\(index)/\(test.id)", ms: test.answeredMs, filter: .checks, symbol: "checklist", title: title)
                 if NeedsYouTest.isOpen(test) {
                     event.detail = "Ready to test"
+                    event.pending = true
                     waiting.append(event)
                 } else {
                     switch test.answer {
@@ -117,6 +156,11 @@ struct WorkspaceFeed: Equatable {
         history.count(where: filter.includes) + waiting.count(where: filter.includes)
     }
 
+    static func summary(_ events: [Event]) -> String {
+        let count = Set(events.compactMap(\.chatID)).count
+        return "\(count) \(count == 1 ? "chat" : "chats") · \(events.count) \(events.count == 1 ? "event" : "events")"
+    }
+
     func ageLine(now: Date) -> String {
         var words: [String] = []
         let nowMs = WorkspaceStages.ms(now)
@@ -131,6 +175,11 @@ struct WorkspaceFeed: Equatable {
 
     func days(_ filter: Filter, calendar: Calendar = .current) -> [Day] {
         Self.days(history.filter(filter.includes), calendar: calendar)
+    }
+
+    func laneDays(calendar: Calendar = .current) -> [Day] {
+        let events = (history + waiting).sorted { $0.ms == $1.ms ? $0.id < $1.id : $0.ms > $1.ms }
+        return Self.days(events, calendar: calendar)
     }
 
     private static func days(_ events: [Event], calendar: Calendar) -> [Day] {
