@@ -285,7 +285,8 @@ private struct DashboardUsageAccountCard: View {
                     .padding(.top, 12)
             }
             if let target = usage.preference(for: section.account.name) {
-                DashboardClaudePreference(usage: usage, target: target, look: look)
+                DashboardClaudePreference(usage: usage, target: target, look: look,
+                                          allowance: main.flatMap { readings[$0.label]?.allowance })
                     .padding(.top, 12)
             }
         }

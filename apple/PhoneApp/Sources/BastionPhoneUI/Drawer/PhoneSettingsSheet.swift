@@ -86,7 +86,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .presentationBackground(C.bg)
         .sheet(item: $showing) { shown in
             switch shown {
-            case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID)
+            case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker)
             case .tools:
                 if let tools { PhoneToolsSheet(machines: machines, source: tools, selectedID: selected?.id) }
             case .voice: voice()

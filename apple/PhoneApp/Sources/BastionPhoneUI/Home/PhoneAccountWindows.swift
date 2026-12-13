@@ -79,6 +79,15 @@ extension PhoneHomeUsageAccount {
         }
     }
 
+    func warns(_ choice: PhoneAccountWindow, now: Date) -> Bool {
+        guard id.kind == AgentKinds.claude.id, organization != nil, usageNote == nil else { return false }
+        let matches = windows.filter { $0.id.name == choice.rawValue }
+        guard matches.count == 1, let window = matches.first, window.id.kind == id.kind, window.id.account == id.name,
+              let allowance = PhoneUsageWarning(window, now: now) else { return false }
+        if case .remaining = allowance { return false }
+        return true
+    }
+
     func windows(first choice: PhoneAccountWindow) -> [PhoneUsageReport.Limit] {
         guard let index = windows.firstIndex(where: { $0.id.name == choice.rawValue }), index != 0 else { return windows }
         var ordered = windows
@@ -125,7 +134,7 @@ struct PhoneAccountWindows: View {
             }
             if let priority, let message = priority.picker.message(on: priority.recordID) {
                 Text(verbatim: message).phoneFont(H.rowSize).foregroundStyle(C.text)
-                    .accessibilityIdentifier("settings.accounts.message")
+                    .accessibilityIdentifier(scope + ".message")
             }
             // Expire the displayed readings at the reported reset times, without polling.
             TimelineView(.explicit([local] + resets)) { time in
@@ -150,10 +159,11 @@ struct PhoneAccountWindows: View {
                                 .accessibilityLabel(Text(verbatim: account.title + ", " + note))
                                 .accessibilityIdentifier("usage.accounts.note")
                         }
-                        if let priority, let order = priority.picker.option(account.id.name, on: priority.recordID),
+                        if account.id.kind == AgentKinds.claude.id,
+                           let priority, let order = priority.picker.option(account.id.name, on: priority.recordID),
                            order.owner.name == account.organization, order.identity.connection == host.connectionID,
                            host.organizations.contains(order.owner) {
-                            priorityRow(order, picker: priority.picker)
+                            priorityRow(order, picker: priority.picker, warning: showAllowances && account.warns(choice, now: now))
                         }
                         ForEach(account.windows(first: choice)) { limit in
                             PhoneHomeUsageMeter(
@@ -197,25 +207,29 @@ struct PhoneAccountWindows: View {
         }
     }
 
-    @ViewBuilder private func priorityRow(_ order: PhoneAccountOrder, picker: PhoneAccountPicker) -> some View {
+    @ViewBuilder private func priorityRow(_ order: PhoneAccountOrder, picker: PhoneAccountPicker, warning: Bool) -> some View {
         if order.first {
             Label("First for new chats", systemImage: "checkmark")
                 .phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
                 .accessibilityLabel(Text(verbatim: "\(order.account.name), first for new chats in \(order.owner.name)"))
-                .accessibilityIdentifier("settings.accounts.first")
+                .accessibilityIdentifier(scope + ".first")
         } else {
-            Button("Use first for new chats") {
+            Button {
                 guard action == nil else { return }
                 action = Task {
                     defer { action = nil }
                     confirmation = await picker.prepare(order)
                 }
+            } label: {
+                Text("Use first for new chats").phoneFont(H.rowSize, .medium)
+                    .foregroundStyle(warning ? C.bg : C.accent)
+                    .padding(.horizontal, warning ? H.gap : 0)
+                    .frame(minHeight: M.tap)
+                    .background(warning ? C.text : Color.clear, in: RoundedRectangle(cornerRadius: M.cardRadius))
             }
-            .phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
-            .frame(minHeight: M.tap)
             .disabled(picker.busy || action != nil)
             .accessibilityLabel(Text(verbatim: "Use \(order.account.name) first for new chats in \(order.owner.name)"))
-            .accessibilityIdentifier("settings.accounts.pick")
+            .accessibilityIdentifier(scope + ".pick")
         }
     }
 

@@ -11,6 +11,7 @@ struct PhoneUsageSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State var selectedID: String? = nil
+    var accountPicker: PhoneAccountPicker?
     @State private var period = PhoneUsagePeriod.today
     @State private var choice = PhoneAccountWindow.five
     @State private var refresh: UUID?
@@ -154,9 +155,16 @@ struct PhoneUsageSheet: View {
             message("No account limits reported in the past week.")
         }
         if !accounts.isEmpty {
+            let machine = host.models?.id.machine
+            let picker = accountPicker.flatMap { picker -> (picker: PhoneAccountPicker, recordID: String)? in
+                guard let machine, machine.recordID == selected?.id, host.models?.id == report.limitSource,
+                      machine.connection == host.connectionID else { return nil }
+                return (picker, machine.recordID)
+            }
             PhoneAccountWindows(
-                accounts: accounts, host: host, scope: "usage.accounts", choice: $choice, showAllowances: true,
+                accounts: accounts, host: host, scope: "usage.accounts", choice: $choice, priority: picker, showAllowances: true,
                 splitRevision: report.splitRevision(on: host, selected: selected?.id))
+                .id(machine?.connection)
                 .padding(M.cardInside)
                 .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
         }

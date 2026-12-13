@@ -278,5 +278,16 @@ struct PhoneHomeUsageMeter: View {
     }
 
     private var label: some View { Text(verbatim: title).foregroundStyle(C.body) }
-    private var value: some View { Text(reading).monospacedDigit().foregroundStyle(prominent ? C.text : C.soft) }
+    private var value: some View {
+        HStack(spacing: PhoneTheme.Workspaces.rowLineGap) {
+            switch allowance {
+            case .low, .reached:
+                Circle().fill(allowanceColor).frame(width: M.hostDotSmall, height: M.hostDotSmall)
+            default:
+                EmptyView()
+            }
+            Text(reading).monospacedDigit()
+        }
+        .foregroundStyle(allowanceColor)
+    }
 }
