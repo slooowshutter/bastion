@@ -203,7 +203,6 @@ struct XThumb: View {
 /// filter of posts off.
 struct IdeasFilterRow: View {
     @Binding var filter: IdeasFilter
-    @Binding var folder: String?
     var folders: [PhoneXFolder]
     /// Card A1805 (CONTRACTS-18.md 11.5): the filters of the host, its
     /// categories and its count of unread posts; `choose` reads the list
@@ -214,6 +213,7 @@ struct IdeasFilterRow: View {
     var choose: @MainActor (XPostFilter) -> Void = { _ in }
 
     private var postsShown: Bool { filter != .ideas }
+    private var foldersShown: Bool { !folders.isEmpty || !postFilter.folderID.isEmpty }
     private var categoriesShown: Bool { !categories.isEmpty || !postFilter.category.isEmpty }
 
     var body: some View {
@@ -225,9 +225,9 @@ struct IdeasFilterRow: View {
                 Spacer(minLength: X.chipGap)
                 if postsShown { unreadChip }
             }
-            if postsShown, !folders.isEmpty || categoriesShown {
+            if postsShown, foldersShown || categoriesShown {
                 HStack(spacing: X.chipGap) {
-                    if !folders.isEmpty { folderMenu }
+                    if foldersShown { folderMenu }
                     if categoriesShown { categoryMenu }
                     Spacer(minLength: 0)
                 }
@@ -243,10 +243,7 @@ struct IdeasFilterRow: View {
         let on = item == filter
         return Button {
             filter = item
-            if item != .x {
-                folder = nil
-                if postFilter.isOn { choose(XPostFilter()) }
-            }
+            if item != .x, postFilter.isOn { choose(XPostFilter()) }
         } label: {
             Group {
                 // X is its mark, as the app of X writes its name.
@@ -302,22 +299,28 @@ struct IdeasFilterRow: View {
         .accessibilityIdentifier("ideas.unread")
     }
 
-    private var chosen: PhoneXFolder? { folders.first { $0.id == folder } }
+    private func selectFolder(_ id: String) {
+        var next = postFilter
+        next.folderID = id
+        if !id.isEmpty { filter = .x }
+        choose(next)
+    }
 
     private var folderMenu: some View {
-        Menu {
+        let id = postFilter.folderID
+        let name = id.isEmpty ? "All folders" : folders.first { $0.id == id }?.name ?? "Selected folder"
+        return Menu {
             Button {
-                folder = nil
+                selectFolder("")
             } label: {
-                if folder == nil { Label("All folders", systemImage: "checkmark") } else { Text("All folders") }
+                if id.isEmpty { Label("All folders", systemImage: "checkmark") } else { Text("All folders") }
             }
             Divider()
             ForEach(folders) { item in
                 Button {
-                    folder = item.id
-                    filter = .x
+                    selectFolder(item.id)
                 } label: {
-                    if folder == item.id {
+                    if id == item.id {
                         Label("\(item.name)  ·  \(item.count)", systemImage: "checkmark")
                     } else {
                         Text("\(item.name)  ·  \(item.count)")
@@ -325,12 +328,12 @@ struct IdeasFilterRow: View {
                 }
             }
         } label: {
-            menuLabel(icon: "folder", title: chosen?.name ?? "All folders", on: chosen != nil)
+            menuLabel(icon: "folder", title: name, on: !id.isEmpty)
         }
         .menuStyle(.button)
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel("Folder")
-        .accessibilityValue(chosen?.name ?? "All folders")
+        .accessibilityValue(name)
         .accessibilityIdentifier("ideas.folders")
     }
 
@@ -406,6 +409,74 @@ private struct XChipFace: ViewModifier {
     }
 }
 
+struct XBookmarkSearch: View {
+    @Binding var text: String
+    var filter = IdeasFilter.x
+
+    var label: String {
+        switch filter {
+        case .all: "Search ideas and bookmarks"
+        case .ideas: "Search ideas"
+        case .x: "Search bookmarks"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: X.filterGap) {
+            Image(systemName: "magnifyingglass")
+                .phoneFont(PhoneTheme.Drawer.searchIcon, .medium)
+                .foregroundStyle(C.mute)
+                .accessibilityHidden(true)
+            TextField("", text: $text, prompt: Text(filter == .x ? "Search by text, name or @handle" : label).foregroundStyle(C.placeholder))
+                .textFieldStyle(.plain)
+                .phoneFont(PhoneTheme.Drawer.searchSize)
+                .foregroundStyle(C.text)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(filter == .x ? "ideas.searchBookmarks" : "ideas.search")
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(C.mute)
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel(filter == .x ? "Clear bookmark search" : "Clear search")
+            }
+        }
+        .padding(.horizontal, PhoneTheme.Drawer.searchRadius)
+        .frame(minHeight: PhoneTheme.Drawer.searchHeight)
+        .background(RoundedRectangle(cornerRadius: PhoneTheme.Drawer.searchRadius, style: .continuous).fill(C.line))
+    }
+}
+
+/// The account total includes bookmarks outside the current page and filters.
+struct XBookmarkFacts: Equatable, Sendable {
+    let total: Int
+    let synced: Date?
+
+    init(_ account: BNXAccount, now: Date) {
+        total = Int(account.postCount)
+        let last = Date(timeIntervalSince1970: Double(account.lastSyncMs) / 1000)
+        synced = account.lastSyncMs > 0 && last <= now ? last : nil
+    }
+
+    var title: String { total == 1 ? "1 bookmark from X" : "\(total) bookmarks from X" }
+
+    @MainActor var line: some View {
+        Group {
+            if let synced {
+                Text("\(title) · Synced \(synced, style: .relative) ago")
+            } else {
+                Text(verbatim: title)
+            }
+        }
+        .phoneFont(X.lineSize, .medium)
+        .foregroundStyle(C.soft)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("ideas.bookmarkSummary")
+    }
+}
+
 /// Where the sync of X stands, under the filter.
 struct XSyncLineView: View {
     var line: XSyncLine
@@ -435,6 +506,7 @@ struct XSyncLineView: View {
 struct MorePostsRow: View {
     var failure: String?
     var load: @MainActor @Sendable () async -> Void
+    var manual = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -446,6 +518,14 @@ struct MorePostsRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button { Task { await load() } } label: {
                     Text(PairingTexts.tryAgain)
+                        .phoneFont(W.detailSize, .medium)
+                        .foregroundStyle(C.text)
+                        .tapTarget()
+                }
+                .buttonStyle(PhonePlainStyle())
+            } else if manual {
+                Button { Task { await load() } } label: {
+                    Label("Load older bookmarks", systemImage: "arrow.down")
                         .phoneFont(W.detailSize, .medium)
                         .foregroundStyle(C.text)
                         .tapTarget()

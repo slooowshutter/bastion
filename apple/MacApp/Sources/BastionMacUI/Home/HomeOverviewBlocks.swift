@@ -117,17 +117,43 @@ private struct HomeWorkspaceRow: View {
     }
 }
 
-/// A project's icon with its agents' mark: the Sidebar's (`ProjectIconView`, card A2205).
-private struct HomeProjectIcon: NSViewRepresentable {
+/// A project's icon with its agents' mark: the Sidebar's (`ProjectIconView`, card A2205), with its project's face
+/// (card A3202). The row is kept while its workspace shows, so its box takes a new icon when the face is another one
+/// (an image came, the project was renamed).
+struct HomeProjectIcon: NSViewRepresentable {
     let projectID: String?
     let state: AgentDot
+    @ObservedObject private var observed = ProjectFaces.observed
 
-    func makeNSView(context: Context) -> ProjectIconView {
-        ProjectIconView(projectID: projectID, state: state)
+    init(projectID: String?, state: AgentDot) {
+        self.projectID = projectID
+        self.state = state
     }
 
-    func updateNSView(_ view: ProjectIconView, context: Context) {
-        view.state = state
+    func makeNSView(context: Context) -> Box {
+        let box = Box(frame: NSRect(x: 0, y: 0, width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox))
+        show(in: box)
+        return box
+    }
+
+    func updateNSView(_ box: Box, context: Context) {
+        _ = observed.revision
+        let face = ProjectFaces.face(of: projectID)
+        guard let icon = box.subviews.first as? ProjectIconView, icon.face == face else { return show(in: box) }
+        icon.state = state
+    }
+
+    private func show(in box: Box) {
+        box.subviews.forEach { $0.removeFromSuperview() }
+        let icon = ProjectIconView(projectID: projectID, state: state)
+        icon.frame = box.bounds
+        icon.autoresizingMask = [.width, .height]
+        box.addSubview(icon)
+    }
+
+    /// As the icon, it never takes a click: the row does.
+    final class Box: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
@@ -296,6 +322,15 @@ struct HomeLimits: View {
                 .foregroundStyle(Color(tokens.soft))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, M.subTop)
+            if !usage.hostChanged, !data.loadingRows, data.dayError.isEmpty, let amount = data.spend.total {
+                let period = data.period == .today ? "today" : "in the last 7 days"
+                let note = data.spend.partial ? " · Partial report" : ""
+                Text(verbatim: "\(WorkspaceSpend.dollars(amount)) reported \(period)\(note)")
+                    .font(tokens.ui(M.accountFont, .medium))
+                    .foregroundStyle(Color(tokens.text))
+                    .padding(.top, M.subTop)
+                    .accessibilityIdentifier("home-overview.spend")
+            }
             if !data.notConnected, !sections.isEmpty {
                 VStack(alignment: .leading, spacing: M.accountGap) {
                     ForEach(sections, id: \.account.name) { section in

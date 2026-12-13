@@ -202,7 +202,8 @@ public enum ChatBlockID {
 ///    `approvalAllowPaddingX` at each side) and "Deny" at the right end
 ///    (the identifier `deny(requestID)`, nothing behind, the word in
 ///    `approvalDenyWeight` in `approvalWarmSoft`, `approvalDenyPaddingX` at
-///    each side). "Allow" sends
+///    each side). A3134: when both do not fit, "Deny" takes the next row.
+///    "Allow" sends
 ///    `.answer(requestID: requestID, allow: true)`, "Deny" sends it with
 ///    false. With `summary.inputCut`, "Allow" is not enabled and has the
 ///    opacity `approvalOffOpacity`: only "Deny" works. There is no third
@@ -240,7 +241,7 @@ public enum ChatBlockID {
 /// - When a button would reach past the inner right edge of the card, it
 ///   starts a new row at the left, `approvalButtonGap` under the row
 ///   before. A button that is wider than the inner width alone is on a
-///   row of its own, as wide as it is.
+///   row of its own. A3134: wrap its title inside the card if needed.
 /// - With a `denyNote`: `approvalDenyNoteTop` under the last row of
 ///   buttons, a label of one line with the identifier
 ///   `denyNote(requestID)`, `approvalNoteHeight` high, in
@@ -251,19 +252,15 @@ public enum ChatBlockID {
 ///   `detail` line of step 2, as for every tool: `ApprovalSummary` already
 ///   puts it there.
 ///
-/// So such a card is as high as a card of part 3, with the height of the
-/// line of buttons replaced by `approvalButtonsTop` + the rows times
-/// `approvalButtonHeight` + (rows - 1) times `approvalButtonGap`, + with a
-/// note `approvalDenyNoteTop` + `approvalNoteHeight`.
-///
 /// So the height of a card is 2 times (1 + `approvalPadding`) +
 /// `approvalTitleHeight` + with a detail `approvalDetailTop` +
 /// `approvalDetailHeight` + `approvalBoxTop` + 2 times `approvalBoxPaddingY`
 /// + `approvalBoxLineHeight` times the lines that the box shows (from 1 to
 /// `approvalBoxMaxLines`) + for the notes, when there is one,
 /// `approvalNoteTop` + `approvalNoteHeight` times their count +
-/// `approvalButtonsTop` + `approvalButtonHeight` (for an engine question:
-/// the height of its `EngineQuestionButtons`).
+/// `approvalButtonsTop` + the measured rows of buttons with `approvalButtonGap`
+/// between rows (for an engine question: the height of its `EngineQuestionButtons`),
+/// + with a deny note `approvalDenyNoteTop` + `approvalNoteHeight`.
 @MainActor
 public enum ChatBlockViews {
     /// Card A725. The note of a request with an option that this build does
@@ -350,8 +347,9 @@ public enum ChatBlockViews {
         return height
     }
 
-    private static func makeTools(
-        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void
+    static func makeTools(
+        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat,
+        fileView: ((String, NSTextField) -> NSView)? = nil, onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
         let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
         let open = expanded.contains(tools.id)
@@ -383,9 +381,17 @@ public enum ChatBlockViews {
         let column = verbColumn(tools.lines)
         var y = linesTop
         for line in tools.lines {
-            let row = makeToolLine(line, column: column, width: lineWidth, onAction: onAction)
+            let (row, name) = makeToolLine(line, column: column, width: lineWidth, onAction: onAction)
             row.frame.origin = NSPoint(x: lineX, y: y)
             view.addSubview(row)
+            // The name is a sibling of the disclosure button so it works even
+            // on a step without output, where the disclosure is disabled.
+            if let source = line.fileReference, let fileView {
+                let link = fileView(source, name)
+                link.frame.origin = NSPoint(x: lineX + name.frame.minX, y: y + name.frame.minY)
+                name.removeFromSuperview()
+                view.addSubview(link)
+            }
             y += Theme.Chat.toolLineHeight
             if isLineOpen(line, expanded) {
                 let detail = makeToolDetail(line, width: lineWidth, expanded: expanded, onAction: onAction)
@@ -488,7 +494,7 @@ public enum ChatBlockViews {
         return max(Theme.Chat.toolVerbWidth, widest)
     }
 
-    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) -> (NSView, NSTextField) {
         let height = Theme.Chat.toolLineHeight
         let control = BlockControl(id: ChatBlockID.toolLine(line.id))
         control.isEnabled = hasDetail(line)
@@ -519,7 +525,7 @@ public enum ChatBlockViews {
             status.frame.origin = NSPoint(x: width - status.frame.width, y: (height - status.frame.height) / 2)
             control.addSubview(status)
         }
-        return control
+        return (control, name)
     }
 
     private static func lineStatus(_ line: ToolLine) -> NSView? {
@@ -738,14 +744,14 @@ public enum ChatBlockViews {
         height += Theme.Chat.approvalBoxTop + 2 * Theme.Chat.approvalBoxPaddingY + approvalBoxHeight(summary, boxTextWidth: boxTextWidth)
         let notes = approvalNoteCount(summary, boxTextWidth: boxTextWidth)
         if notes > 0 { height += Theme.Chat.approvalNoteTop + CGFloat(notes) * Theme.Chat.approvalNoteHeight }
-        if !approval.buttons.isEmpty {
-            return height + partFiveButtonsHeight(approval, inner: inner)
-        }
         height += Theme.Chat.approvalButtonsTop
-        if let question = approval.engineQuestion {
+        if approval.buttons.isEmpty, let question = approval.engineQuestion {
             height += ceil(engineButtons(question, width: inner).fittingSize.height)
         } else {
-            height += Theme.Chat.approvalButtonHeight
+            height += approvalPlaces(approval.buttons, inner: inner).last?.frame.maxY ?? 0
+            if !approval.buttons.isEmpty, approval.denyNote != nil {
+                height += Theme.Chat.approvalDenyNoteTop + Theme.Chat.approvalNoteHeight
+            }
         }
         return height
     }
@@ -865,15 +871,18 @@ public enum ChatBlockViews {
             addEngineButtons(question, to: card, x: inset, y: y, width: inner, inputCut: summary.inputCut, onAction: onAction)
             return row
         }
-        let allow = approvalButton("Allow", id: ChatBlockID.allow(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalAllowWeight), color: Theme.Color.bg, fill: Theme.Color.text, paddingX: Theme.Chat.approvalAllowPaddingX) { onAction(.answer(requestID: approval.requestID, allow: true)) }
+        let places = approvalPlaces([], inner: inner)
+        let allow = approvalButton(places[0], id: ChatBlockID.allow(approval.requestID), x: inset, y: y) {
+            onAction(.answer(requestID: approval.requestID, allow: true))
+        }
         if summary.inputCut {
             allow.isEnabled = false
             allow.alphaValue = Theme.Chat.approvalOffOpacity
         }
-        allow.frame.origin = NSPoint(x: inset, y: y)
         card.addSubview(allow)
-        let deny = approvalButton("Deny", id: ChatBlockID.deny(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalDenyWeight), color: Theme.Chat.approvalWarmSoft, fill: nil, paddingX: Theme.Chat.approvalDenyPaddingX) { onAction(.answer(requestID: approval.requestID, allow: false)) }
-        deny.frame.origin = NSPoint(x: max(allow.frame.maxX + Theme.Chat.approvalButtonGap, inset + inner - deny.frame.width), y: y)
+        let deny = approvalButton(places[1], id: ChatBlockID.deny(approval.requestID), x: inset, y: y) {
+            onAction(.answer(requestID: approval.requestID, allow: false))
+        }
         card.addSubview(deny)
         return row
     }
@@ -905,78 +914,83 @@ public enum ChatBlockViews {
         return scroll
     }
 
-    /// Card A38. The height of the buttons of a card of part 5, from the end
-    /// of the notes (or of the box) to the inner edge of the border: see
-    /// "The buttons of part 5" in the doc comment of `ChatBlockViews`.
-    private static func partFiveButtonsHeight(_ approval: ApprovalRow, inner: CGFloat) -> CGFloat {
-        let places = partFiveButtonPlaces(approval.buttons, inner: inner)
-        let rows = CGFloat((places.last?.row ?? 0) + 1)
-        var height = Theme.Chat.approvalButtonsTop + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap
-        if approval.denyNote != nil { height += Theme.Chat.approvalDenyNoteTop + Theme.Chat.approvalNoteHeight }
-        return height
-    }
-
     /// Card A38. Adds the buttons of a card of part 5 and its deny note,
     /// starting at `y` (the end of the notes, or of the box), and no hint.
     private static func addPartFiveButtons(_ approval: ApprovalRow, to card: NSView, at y: CGFloat, inner: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) {
         let inset = 1 + Theme.Chat.approvalPadding
         let top = y + Theme.Chat.approvalButtonsTop
-        let places = partFiveButtonPlaces(approval.buttons, inner: inner)
+        let places = approvalPlaces(approval.buttons, inner: inner)
         let requestID = approval.requestID
-        let looks = partFiveLooks(approval.buttons)
-        for ((button, place), look) in zip(zip(approval.buttons, places), looks) {
+        for (button, place) in zip(approval.buttons, places) {
             let isAllow = button.style == .allow
-            let view = approvalButton(
-                ChatRows.mark(button.title), id: ChatBlockID.choice(requestID, button.id), font: look.font, color: look.color, fill: look.fill, paddingX: look.paddingX
-            ) { onAction(.choose(requestID: requestID, answer: button.answer)) }
+            let view = approvalButton(place, id: ChatBlockID.choice(requestID, button.id), x: inset, y: top) {
+                onAction(.choose(requestID: requestID, answer: button.answer))
+            }
             if isAllow, approval.summary.inputCut {
                 view.isEnabled = false
                 view.alphaValue = Theme.Chat.approvalOffOpacity
             }
-            view.frame.origin = NSPoint(x: inset + place.x, y: top + CGFloat(place.row) * (Theme.Chat.approvalButtonHeight + Theme.Chat.approvalButtonGap))
             card.addSubview(view)
         }
         guard let text = approval.denyNote else { return }
         let firstDeny = zip(approval.buttons, places).first { $0.0.style == .deny }
-        let rows = CGFloat((places.last?.row ?? 0) + 1)
-        let noteX = firstDeny?.1.x ?? 0
+        let noteX = firstDeny?.1.frame.minX ?? 0
         let note = noteLabel(text, color: Theme.Color.mute, room: inner - noteX)
-        let noteY = top + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap + Theme.Chat.approvalDenyNoteTop
+        let noteY = top + (places.last?.frame.maxY ?? 0) + Theme.Chat.approvalDenyNoteTop
         note.frame.origin = NSPoint(x: inset + noteX, y: noteY)
         note.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.denyNote(requestID))
         card.addSubview(note)
     }
 
-    /// The row and the left edge (from the inner left edge) of each button.
-    /// The look of each button of a card of part 5: "allow" is the light
-    /// pill, "deny" a plain word. Card A912: in the web's look a second
-    /// "allow" is the web's "Always allow", `hover` behind and `text`.
-    private static func partFiveLooks(_ buttons: [ApprovalButton]) -> [(font: NSFont, color: NSColor, fill: NSColor?, paddingX: CGFloat)] {
-        var allowSeen = false
-        return buttons.map { button in
-            guard button.style == .allow else {
-                return (Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalDenyWeight), Theme.Chat.approvalWarmSoft, nil, Theme.Chat.approvalDenyPaddingX)
-            }
-            defer { allowSeen = true }
-            if allowSeen {
-                return (Theme.Font.ui(Theme.Chat.approvalButtonSize), Theme.Color.text, Theme.Color.hover, Theme.Chat.approvalSecondaryPaddingX)
-            }
-            return (Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalAllowWeight), Theme.Color.bg, Theme.Color.text, Theme.Chat.approvalAllowPaddingX)
-        }
+    private struct ApprovalPlace {
+        let frame: NSRect
+        let title: NSAttributedString
+        let fill: NSColor?
+        let wrapped: NSSize?
     }
 
-    private static func partFiveButtonPlaces(_ buttons: [ApprovalButton], inner: CGFloat) -> [(row: Int, x: CGFloat)] {
-        var places: [(row: Int, x: CGFloat)] = []
-        var row = 0
+    /// One layout for measurement and drawing. The original pair keeps Deny on the right.
+    private static func approvalPlaces(_ buttons: [ApprovalButton], inner: CGFloat) -> [ApprovalPlace] {
+        let labels = buttons.isEmpty ? [("Allow", true), ("Deny", false)] : buttons.map { (ChatRows.mark($0.title), $0.style == .allow) }
+        var places: [ApprovalPlace] = []
+        var allowSeen = false
         var x: CGFloat = 0
-        for (button, look) in zip(buttons, partFiveLooks(buttons)) {
-            let width = ceil((ChatRows.mark(button.title) as NSString).size(withAttributes: [.font: look.font]).width) + 2 * look.paddingX
+        var y: CGFloat = 0
+        let gap = Theme.Chat.approvalButtonGap
+        for (text, allow) in labels {
+            let (weight, color, fill, padding): (NSFont.Weight, NSColor, NSColor?, CGFloat)
+            if !allow {
+                (weight, color, fill, padding) = (Theme.Chat.approvalDenyWeight, Theme.Chat.approvalWarmSoft, nil, Theme.Chat.approvalDenyPaddingX)
+            } else if allowSeen {
+                (weight, color, fill, padding) = (.regular, Theme.Color.text, Theme.Color.hover, Theme.Chat.approvalSecondaryPaddingX)
+            } else {
+                allowSeen = true
+                (weight, color, fill, padding) = (Theme.Chat.approvalAllowWeight, Theme.Color.bg, Theme.Color.text, Theme.Chat.approvalAllowPaddingX)
+            }
+            let font = Theme.Font.ui(Theme.Chat.approvalButtonSize, weight)
+            let title = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+            let natural = ceil(title.size().width)
+            let wraps = natural + gap > inner || text.contains("\n")
+            let width = max(0, wraps ? inner : min(inner, natural + 2 * padding))
+            var height = Theme.Chat.approvalButtonHeight
+            var wrapped: NSSize?
+            if wraps {
+                let style = NSMutableParagraphStyle()
+                style.alignment = .center
+                title.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: title.length))
+                let room = max(1, width - gap)
+                let lines = ceil(wrappedHeight(title, width: room))
+                height += max(0, lines - ceil(font.ascender - font.descender))
+                wrapped = NSSize(width: room, height: lines)
+            }
             if x > 0, x + width > inner {
-                row += 1
+                y = (places.last?.frame.maxY ?? 0) + gap
                 x = 0
             }
-            places.append((row, x))
-            x += width + Theme.Chat.approvalButtonGap
+            if buttons.isEmpty && !allow { x = max(0, inner - width) }
+            let frame = NSRect(x: x, y: y, width: width, height: height)
+            places.append(ApprovalPlace(frame: frame, title: title, fill: fill, wrapped: wrapped))
+            x += width + gap
         }
         return places
     }
@@ -993,7 +1007,9 @@ public enum ChatBlockViews {
         let requestID = question.requestID
         buttons.onAnswer = { option in onAction(.decide(requestID: requestID, option: option)) }
         let height = ceil(buttons.fittingSize.height)
-        buttons.frame = NSRect(x: x, y: y, width: width, height: height)
+        // The fixed-width Allow once button can need some of the padding, even on its own row.
+        let room = min(card.bounds.width, max(width, ceil(buttons.fittingSize.width)))
+        buttons.frame = NSRect(x: x - (room - width) / 2, y: y, width: room, height: height)
         card.addSubview(buttons)
         buttons.layoutSubtreeIfNeeded()
         if inputCut {
@@ -1040,12 +1056,12 @@ public enum ChatBlockViews {
         return note
     }
 
-    private static func approvalButton(_ title: String, id: String, font: NSFont, color: NSColor, fill: NSColor?, paddingX: CGFloat, onClick: @escaping @MainActor () -> Void) -> BlockControl {
+    private static func approvalButton(_ place: ApprovalPlace, id: String, x: CGFloat, y: CGFloat, onClick: @escaping @MainActor () -> Void) -> BlockControl {
         let button = BlockControl(id: id)
-        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
-        let textWidth = (title as NSString).size(withAttributes: [.font: font]).width
-        button.frame = NSRect(x: 0, y: 0, width: ceil(textWidth) + 2 * paddingX, height: Theme.Chat.approvalButtonHeight)
-        if let fill {
+        button.attributedTitle = place.title
+        button.frame = place.frame.offsetBy(dx: x, dy: y)
+        (button.cell as? PlainTitleCell)?.wrappedTitle = place.wrapped
+        if let fill = place.fill {
             button.wantsLayer = true
             button.layer?.backgroundColor = fill.cgColor
             button.layer?.cornerRadius = Theme.Chat.approvalButtonRadius
@@ -1353,9 +1369,11 @@ private final class WashView: NSView {
 
 /// Draws the attributed title as it is, centered, in every state.
 private final class PlainTitleCell: NSButtonCell {
+    var wrappedTitle: NSSize?
+
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
         let own = attributedTitle
-        let size = own.size()
+        let size = wrappedTitle ?? own.size()
         let rect = NSRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width, height: size.height)
         own.draw(in: rect)
         return rect

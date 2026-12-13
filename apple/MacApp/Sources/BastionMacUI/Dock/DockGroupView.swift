@@ -87,6 +87,7 @@ final class DockGroupView: NSView {
     private let edges = DockGroupEdges()
     private var hover: Spot? { didSet { if hover != oldValue { needsDisplay = true } } }
     private var press: Press?
+    private var middlePress: String?
     /// Card A925. The turning arc of each tab whose chat's agent works, by panel.
     private var spinners: [String: DockTabSpinner] = [:]
     /// Part 22, card A2206. The keyboard's moves in the window (`isInFront`), and whether the tabs were last drawn
@@ -418,7 +419,7 @@ final class DockGroupView: NSView {
         }
         switch pressed {
         case .close(let panel) where spot(at: point) == .close(group.tabs.firstIndex(of: panel) ?? -1):
-            dock.change { $0.close(panel) }
+            close(panel)
         case .tab(let panel, _, _):
             dock.change(using: panel) { $0.activate(panel) }
             // Card A979. A click on the tab already in front, cut by an end of the strip, brings it into view too.
@@ -428,6 +429,41 @@ final class DockGroupView: NSView {
         default:
             return
         }
+    }
+
+    private func close(_ panel: String) {
+        dock?.change { $0.close(panel) }
+    }
+
+    /// A3171. A press on an inactive tab must leave focus in the active one.
+    /// Hit-test again on release in case a sheet, a popup, or another tab took its place.
+    private func middleTab(_ event: NSEvent) -> String? {
+        guard let window, event.window === window, window.attachedSheet == nil,
+            (window.contentView as? DockRootView)?.hasSheet != true,
+            window.contentView?.superview?.hitTest(event.locationInWindow) === self,
+            let dock, dock.draggedPanel == nil
+        else { return nil }
+        switch spot(at: convert(event.locationInWindow, from: nil)) {
+        case .tab(let index), .close(let index): return dock.panel(group.tabs[index])?.id
+        default: return nil
+        }
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == CGMouseButton.center.rawValue else { return super.otherMouseDown(with: event) }
+        middlePress = event.clickCount < 2 ? middleTab(event) : nil
+        if middlePress == nil { super.otherMouseDown(with: event) }
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard event.buttonNumber == CGMouseButton.center.rawValue, let middlePress else { return super.otherMouseDragged(with: event) }
+        if middleTab(event) != middlePress { self.middlePress = nil }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == CGMouseButton.center.rawValue, let middlePress else { return super.otherMouseUp(with: event) }
+        self.middlePress = nil
+        if middleTab(event) == middlePress { close(middlePress) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -485,8 +521,22 @@ final class DockGroupView: NSView {
         if drawnInFront != isInFront { needsDisplay = true }
     }
 
-    /// The menu of the "+" (card A913): a new chat, a new terminal, the closed
-    /// tabs, and the reset. A new tab opens in this group, in front.
+    /// Home borrows the Dashboard's view. It must still belong to this window when the menu item runs.
+    private var homeOwner: DockWindowController? {
+        guard let window, let owner = window.windowController as? DockWindowController, owner.dock === dock,
+              let dashboard = owner.dashboard, dashboard.view.window == nil || dashboard.view.window === window
+        else { return nil }
+        return owner
+    }
+
+    private var menuData: DataController? {
+        guard let owner = homeOwner, owner.dock.openDashboard != nil, owner.dock.groupView(group.id) === self,
+              let data = owner.data, owner.root.data === data, data.button.window === window
+        else { return nil }
+        return data
+    }
+
+    /// The menu of the "+" (card A913). A new tab opens in this group, in front.
     func plusMenu() -> NSMenu {
         guard let dock else { return NSMenu() }
         let id = group.id
@@ -495,6 +545,22 @@ final class DockGroupView: NSView {
         var dashboard: (@MainActor () -> Void)?
         if dock.openDashboard != nil {
             dashboard = { [weak dock] in dock?.openDashboard?(id) }
+        }
+        var home: (@MainActor () -> Void)?
+        if let owner = homeOwner {
+            home = { [weak self, weak owner] in
+                guard let owner, self?.homeOwner === owner, !owner.root.hasSheet else { return }
+                owner.showHome(nil)
+            }
+        }
+        var data: (@MainActor () -> Void)?
+        if let controller = menuData, let window {
+            data = { [weak self, weak window, weak controller, weak model = controller.model] in
+                guard let window, self?.window === window, window.attachedSheet == nil,
+                      let controller, self?.menuData === controller, controller.model === model
+                else { return }
+                controller.open()
+            }
         }
         return DockPlusMenu.make(
             tokens: tokens, closed: dock.closedPanels, agents: source?.agents(), machines: source?.machines(),
@@ -512,7 +578,7 @@ final class DockGroupView: NSView {
             },
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
             reset: { [weak dock] in dock?.reset() },
-            dashboard: dashboard)
+            dashboard: dashboard, home: home, data: data)
     }
 
     private func showMenu() {

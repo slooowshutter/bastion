@@ -92,6 +92,7 @@ enum PaletteText {
 @MainActor
 final class PaletteField: NSTextField {
     static let id = "palette.field"
+    weak var results: PaletteListView?
 
     init() {
         super.init(frame: .zero)
@@ -104,11 +105,16 @@ final class PaletteField: NSTextField {
         lineBreakMode = .byClipping
         cell?.isScrollable = true
         cell?.wraps = false
-        setAccessibilityLabel("Find a file, or type > for commands")
+        setAccessibilityRole(.comboBox)
+        setAccessibilityExpanded(true)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    override func accessibilitySharedFocusElements() -> [Any]? {
+        results?.accessibilitySelectedRows()
+    }
 
     override func becomeFirstResponder() -> Bool {
         let took = super.becomeFirstResponder()
@@ -125,6 +131,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
     static let id = "palette"
 
     let field = PaletteField()
+    let ideaButton: PaletteIdeaButton
     let scroll = NSScrollView()
     let list: PaletteListView
     private weak var controller: PaletteController?
@@ -134,11 +141,15 @@ final class PaletteCardView: NSView, DockRootOverlay {
         self.controller = controller
         self.style = style
         list = PaletteListView(controller: controller, style: style)
+        ideaButton = PaletteIdeaButton(controller)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(Self.id)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Command bar")
+        setAccessibilitySubrole(.dialog)
+        setAccessibilityLabel("Command palette")
+        field.results = list
+        field.setAccessibilityLinkedUIElements([list])
         field.delegate = controller
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
@@ -149,6 +160,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
         scroll.documentView = list
         addSubview(scroll)
         addSubview(field)
+        addSubview(ideaButton)
         applyLook()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -193,10 +205,22 @@ final class PaletteCardView: NSView, DockRootOverlay {
         }
     }
 
+    private var fieldLabel: String {
+        if let title { return title }
+        switch text.first {
+        case ">": return "Commands and settings"
+        case ":": return "Go to line"
+        case "@": return "Go to symbol in file"
+        case "?": return "Help"
+        default: return "Find a file, or type > for commands"
+        }
+    }
+
     /// The field in the theme's text and size, its placeholder in `mute`.
     private func applyLook() {
         let tokens = style.tokens
         field.font = tokens.font(Theme.Bar.fieldSize)
+        ideaButton.refresh(tokens)
         field.textColor = tokens.text.color()
         (field.currentEditor() as? NSTextView)?.insertionPointColor = tokens.text.color()
         field.placeholderAttributedString = NSAttributedString(
@@ -206,6 +230,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
     /// The rows changed: the heights, the placeholder and the drawing follow.
     func reload(scrollToTop: Bool) {
         applyLook()
+        field.setAccessibilityLabel(fieldLabel)
         list.reload()
         superview?.needsLayout = true
         needsLayout = true
@@ -252,8 +277,15 @@ final class PaletteCardView: NSView, DockRootOverlay {
         var y = card.minY + (hasTitle ? Theme.Bar.stepHeight : 0)
         let fieldLeft = card.minX + Theme.Bar.paddingX + (hasSearchGlyph ? Theme.Bar.searchGlyph + Theme.Bar.fieldGap : 0) - Theme.Bar.fieldTextInset
         let fieldHeight = ceil(field.intrinsicContentSize.height)
+        var fieldRight = card.maxX - Theme.Bar.paddingX
+        if !ideaButton.isHidden {
+            let size = ideaButton.fittingSize
+            let width = min(size.width, max(0, fieldRight - fieldLeft - Theme.Bar.fieldGap))
+            ideaButton.frame = CGRect(x: fieldRight - width, y: (y + (Theme.Bar.fieldHeight - size.height) / 2).rounded(), width: width, height: size.height)
+            fieldRight = ideaButton.frame.minX - Theme.Bar.fieldGap
+        }
         field.frame = CGRect(
-            x: fieldLeft, y: (y + (Theme.Bar.fieldHeight - fieldHeight) / 2).rounded(), width: max(0, card.maxX - Theme.Bar.paddingX - fieldLeft),
+            x: fieldLeft, y: (y + (Theme.Bar.fieldHeight - fieldHeight) / 2).rounded(), width: max(0, fieldRight - fieldLeft),
             height: fieldHeight)
         y += Theme.Bar.fieldHeight + Theme.Bar.rule
         let height = listHeight(width: card.width, windowHeight: windowHeight > 0 ? windowHeight : superview?.bounds.height ?? 0)
@@ -379,12 +411,20 @@ final class PaletteListView: NSView {
     /// The gear under the pointer, and the row or gear the pointer pressed.
     private var hoveredGear: Int?
     private var pressed: (row: Int, gear: Bool)?
+    private var accessibleGear: PaletteActionElement?
+    private var accessibleRows: [Int: PaletteActionElement] = [:]
+    private var accessibleText: [Int: NSAccessibilityElement] = [:]
+    private var accessibleSelection: Int?
+    private var workspace: ReviewController.Key?
 
     init(controller: PaletteController, style: StyleModel) {
         self.controller = controller
         self.style = style
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(Self.id)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.list)
+        setAccessibilityLabel("Command palette results")
     }
 
     @available(*, unavailable)
@@ -399,11 +439,162 @@ final class PaletteListView: NSView {
         laidWidth = -1
         hoveredGear = nil
         pressed = nil
+        workspace = controller?.owner?.review?.key
+        accessibleRows.removeAll()
+        accessibleText.removeAll()
+        updateSelection()
+        NSAccessibility.post(element: self, notification: .layoutChanged)
         needsDisplay = true
     }
 
     func selectionChanged() {
+        updateSelection()
         needsDisplay = true
+    }
+
+    // MARK: Accessibility
+
+    /// Only the information drawn on a result. In particular neither its key
+    /// nor any surrounding file contents belong in its accessible description.
+    private func spoken(_ item: PaletteItem) -> String {
+        var words = [item.label]
+        if case .content(let kind) = item.glyph { words.insert(kind.rawValue, at: 0) }
+        if case .mode(let prefix) = item.glyph { words.append(prefix) }
+        if let detail = item.detail { words.append(detail) }
+        if let aside = item.aside {
+            if case .line(let line) = aside { words.append("Line \(line)") }
+            else { words.append(asideText(aside, style.tokens).string) }
+        }
+        if !item.keys.isEmpty { words.append(item.keys.joined()) }
+        if item.checked { words.append("Checked") }
+        return words.joined(separator: ", ")
+    }
+
+    private func updateSelection() {
+        guard let controller, let card = controller.card, card.list === self else { return }
+        let index = controller.selected
+        if let old = accessibleSelection, old != index, let row = accessibleRows.removeValue(forKey: old) {
+            row.setAccessibilitySelected(false)
+            row.setAccessibilityEnabled(false)
+        }
+        accessibleGear?.setAccessibilityEnabled(false)
+        accessibleGear = nil
+        accessibleSelection = items.indices.contains(index) ? index : nil
+        accessibleRows[index]?.setAccessibilitySelected(true)
+        let description = accessibleSelection.map { spoken(items[$0]) } ?? controller.note ?? "No results"
+        card.field.setAccessibilityValueDescription(description)
+        NSAccessibility.post(element: self, notification: .selectedRowsChanged)
+        NSAccessibility.post(element: card.field, notification: .valueChanged)
+    }
+
+    /// Selection can bring an offscreen option into view. A press must
+    /// already be on screen and still belong to this opening and query.
+    private func available(_ index: Int) -> PaletteController? {
+        guard let controller, let card = controller.card, card.list === self,
+              let owner = controller.owner, let window, owner.window === window,
+              owner.review?.key == workspace, !owner.root.hasSheet,
+              window.attachedSheet == nil, NSApp.modalWindow == nil,
+              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, card.field.isEnabled, !card.field.isHidden,
+              card.field.stringValue.utf8.elementsEqual(controller.text.utf8),
+              items.indices.contains(index), items[index].contentAvailable?() != false else { return nil }
+        if controller.step.isRoot, controller.text.hasPrefix(">"), items[index].gear == nil,
+           !controller.commands().contains(where: { $0.id == items[index].key }) { return nil }
+        return controller
+    }
+
+    private func action(_ index: Int, gear: Bool) -> PaletteActionElement {
+        let element = PaletteActionElement { [weak self, generation = controller?.rowGeneration] in
+            guard let self, self.controller?.rowGeneration == generation, let controller = self.available(index),
+                  let row = self.rect(ofRow: index), self.visibleRect.intersects(row) else { return false }
+            if gear {
+                guard controller.selected == index, let open = self.items[index].gear,
+                      let rect = self.gearRect(self.items[index], in: row), self.visibleRect.intersects(rect) else { return false }
+                open()
+            } else {
+                if case .content = self.items[index].glyph { controller.hover(index) }
+                controller.run(index)
+            }
+            return true
+        }
+        element.setAccessibilityParent(self)
+        element.setAccessibilityEnabled(true)
+        element.setAccessibilityRole(gear ? .button : .row)
+        element.setAccessibilityLabel(gear ? "Open \(items[index].label) in Settings" : spoken(items[index]))
+        if !gear {
+            element.setAccessibilityIndex(index)
+            element.setAccessibilitySelected(index == accessibleSelection)
+        }
+        return element
+    }
+
+    /// Keep a row's identity while VoiceOver moves from the list to that
+    /// option. Use the same rectangles as drawing and pointer hit testing.
+    private func option(_ index: Int, _ frame: CGRect) -> PaletteActionElement {
+        let row = accessibleRows[index] ?? action(index, gear: false)
+        accessibleRows[index] = row
+        row.setAccessibilityFrameInParentSpace(frame)
+        return row
+    }
+
+    private func elements(onlyRows: Bool, visible: Bool) -> [NSAccessibilityElement] {
+        guard controller?.card?.list === self, !isHiddenOrHasHiddenAncestor else { return [] }
+        layOut(bounds.width)
+        var children: [NSAccessibilityElement] = []
+        if !onlyRows, let index = accessibleSelection, let row = rect(ofRow: index),
+           let rect = gearRect(items[index], in: row), visibleRect.intersects(rect) {
+            let button = accessibleGear ?? action(index, gear: true)
+            button.setAccessibilityFrameInParentSpace(rect)
+            accessibleGear = button
+            children.append(button)
+        }
+        for (offset, part) in parts.enumerated() {
+            switch part {
+            case .row(let index, let rect):
+                if !visible || visibleRect.intersects(rect) { children.append(option(index, rect)) }
+            case .heading(_, let rect), .note(let rect):
+                guard !onlyRows, !visible || visibleRect.intersects(rect) else { continue }
+                let element = accessibleText[offset] ?? NSAccessibilityElement()
+                element.setAccessibilityParent(self)
+                element.setAccessibilityRole(.staticText)
+                if case .heading(let title, _) = part {
+                    if #available(macOS 26, *) { element.setAccessibilityRole(NSAccessibility.Role(rawValue: "AXHeading")) }
+                    else { element.setAccessibilityRoleDescription("Heading") }
+                    element.setAccessibilityLabel(title)
+                } else {
+                    element.setAccessibilityLabel(controller?.note)
+                }
+                element.setAccessibilityFrameInParentSpace(rect)
+                accessibleText[offset] = element
+                children.append(element)
+            }
+        }
+        return children
+    }
+
+    override func accessibilityChildren() -> [Any]? { elements(onlyRows: false, visible: false) }
+    override func accessibilityVisibleChildren() -> [Any]? { elements(onlyRows: false, visible: true) }
+    override func accessibilityRows() -> [Any]? { elements(onlyRows: true, visible: false) }
+    override func accessibilityVisibleRows() -> [Any]? { elements(onlyRows: true, visible: true) }
+    override func accessibilityRowCount() -> Int { controller?.card?.list === self ? items.count : 0 }
+
+    override func accessibilitySelectedRows() -> [Any]? {
+        guard controller?.card?.list === self, !isHiddenOrHasHiddenAncestor,
+              let index = accessibleSelection, let rect = rect(ofRow: index) else { return [] }
+        return [option(index, rect)]
+    }
+
+    override func accessibilitySelectedChildren() -> [Any]? { accessibilitySelectedRows() }
+
+    override func setAccessibilitySelectedRows(_ rows: [Any]?) {
+        guard rows?.count == 1, let row = rows?.first as? PaletteActionElement, row.isAccessibilityEnabled(),
+              accessibleRows[row.accessibilityIndex()] === row,
+              let controller = available(row.accessibilityIndex()) else { return }
+        controller.hover(row.accessibilityIndex())
+        showSelected()
+    }
+
+    override func setAccessibilitySelectedChildren(_ children: [Any]?) {
+        setAccessibilitySelectedRows(children)
     }
 
     /// The height of the parts at `width`: the list's `p-1.5`, a note, the headings and the rows.
@@ -526,7 +717,7 @@ final class PaletteListView: NSView {
 
     private func glyphWidth(_ glyph: PaletteItem.Glyph) -> CGFloat {
         switch glyph {
-        case .file: return Theme.Bar.fileGlyph
+        case .file, .content: return Theme.Bar.fileGlyph
         case .hash: return Theme.Bar.hashGlyph
         case .at: return Theme.Bar.atGlyph
         case .mode: return Theme.Bar.fileGlyph
@@ -587,6 +778,9 @@ final class PaletteListView: NSView {
             case .file(let path): PaletteGlyph.file(path).draw(in: box, size: Theme.Bar.fileGlyph, color: mute, stroke: Theme.Bar.fileStroke)
             case .hash: PaletteGlyph.hash.draw(in: box, size: Theme.Bar.hashGlyph, color: mute)
             case .at: PaletteGlyph.at.draw(in: box, size: Theme.Bar.atGlyph, color: mute)
+            case .content(let kind):
+                let config = NSImage.SymbolConfiguration(pointSize: width, weight: .regular).applying(.init(paletteColors: [mute]))
+                NSImage(systemSymbolName: kind.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)?.draw(in: box)
             case .mode(let sign):
                 let text = NSAttributedString(string: sign, attributes: [.font: tokens.monoFont(Theme.Bar.modeSize), .foregroundColor: tokens.soft.color()])
                 let size = text.size()
@@ -678,6 +872,20 @@ final class PaletteListView: NSView {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class PaletteActionElement: NSAccessibilityElement {
+    private let press: @MainActor @Sendable () -> Bool
+
+    init(press: @escaping @MainActor @Sendable () -> Bool) {
+        self.press = press
+        super.init()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard Thread.isMainThread, isAccessibilityEnabled() else { return false }
+        return MainActor.assumeIsolated(press)
+    }
 }
 
 /// The web's `Toast`: a short line at the foot of the window after a

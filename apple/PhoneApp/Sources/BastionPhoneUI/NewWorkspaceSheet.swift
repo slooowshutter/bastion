@@ -16,8 +16,12 @@ struct NewWorkspaceSheet: View {
     var hosts: [String]
     /// `create_workspace`, then the new workspace opens; throws a `PhoneCreateError`.
     var make: @MainActor @Sendable (PhoneProject) async throws -> Void
+    var model: PhoneModel?
+    var open: (@MainActor (PhoneGitKey, String?) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @State private var start: PhoneWorkspaceStart?
+    @State private var detent = PresentationDetent.medium
     /// The project whose workspace is on its way.
     @State private var making: PhoneProject.ID?
     @State private var failure: String?
@@ -26,10 +30,45 @@ struct NewWorkspaceSheet: View {
     private var manyMachines: Bool { Set(projects.map(\.recordID)).count > 1 }
 
     var body: some View {
+        Group {
+            if let start, let open {
+                NewWorkspaceMessage(start: start, open: open)
+            } else {
+                choices
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(C.surface.ignoresSafeArea())
+        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+        .presentationBackground(C.surface)
+        .presentationCornerRadius(N.radius)
+        .interactiveDismissDisabled(making != nil || start?.busy == true || start?.draft.isEmpty == false)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sheet.newWorkspace")
+    }
+
+    private var choices: some View {
         VStack(spacing: 0) {
             head
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    if let model, open != nil, !projects.isEmpty {
+                        Button {
+                            guard making == nil else { return }
+                            detent = .large
+                            start = PhoneWorkspaceStart(model: model)
+                        } label: {
+                            Label("Start with a message", systemImage: "square.and.pencil")
+                                .phoneFont(N.footSize, .medium)
+                                .foregroundStyle(C.accent)
+                                .frame(minHeight: PhoneTheme.Metric.tap)
+                        }
+                        .buttonStyle(PhonePlainStyle())
+                        .padding(.horizontal, PhoneTheme.Metric.side)
+                        .disabled(making != nil)
+                        .accessibilityIdentifier("newWorkspace.withMessage")
+                    }
                     Text(projects.isEmpty ? emptyText : "Pick a project. \(maker) makes a new branch and folder for it, then a chat starts.")
                         .phoneFont(W.detailSize, lineHeight: N.lineHeight)
                         .foregroundStyle(C.mute)
@@ -51,15 +90,6 @@ struct NewWorkspaceSheet: View {
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(C.surface.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(C.surface)
-        .presentationCornerRadius(N.radius)
-        .interactiveDismissDisabled(making != nil)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("sheet.newWorkspace")
     }
 
     /// The host that makes the workspace: its name when every project is of one host.

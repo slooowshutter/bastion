@@ -454,6 +454,48 @@ public nonisolated enum BNSettingsSource: SwiftProtobuf.Enum, Swift.CaseIterable
 
 }
 
+public nonisolated enum BNFoundIconKind: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case favicon // = 1
+  case appIcon // = 2
+  case logo // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .favicon
+    case 2: self = .appIcon
+    case 3: self = .logo
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .favicon: return 1
+    case .appIcon: return 2
+    case .logo: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [BNFoundIconKind] = [
+    .unspecified,
+    .favicon,
+    .appIcon,
+    .logo,
+  ]
+
+}
+
 public nonisolated enum BNWorkspaceState: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -6891,6 +6933,52 @@ public nonisolated struct BNCommand: Sendable {
     set {body = .refreshPullRequest(newValue)}
   }
 
+  /// Part 32 (CONTRACTS-32.md): project icons. Protocol 2 only. 340 to 349
+  /// are part 32's (272 to 339 are held by parts of other workspaces).
+  /// `list_project_icons` answers `project_icons`; `read_project_icon_file`
+  /// answers `project_icon_file`; `set_project_icon` answers `project`.
+  public var listProjectIcons: BNListProjectIcons {
+    get {
+      if case .listProjectIcons(let v)? = body {return v}
+      return BNListProjectIcons()
+    }
+    set {body = .listProjectIcons(newValue)}
+  }
+
+  public var readProjectIconFile: BNReadProjectIconFile {
+    get {
+      if case .readProjectIconFile(let v)? = body {return v}
+      return BNReadProjectIconFile()
+    }
+    set {body = .readProjectIconFile(newValue)}
+  }
+
+  public var setProjectIcon: BNSetProjectIcon {
+    get {
+      if case .setProjectIcon(let v)? = body {return v}
+      return BNSetProjectIcon()
+    }
+    set {body = .setProjectIcon(newValue)}
+  }
+
+  /// Mac approvers only. Returns the Vault after the change.
+  public var changeVaultPool: BNChangeVaultPool {
+    get {
+      if case .changeVaultPool(let v)? = body {return v}
+      return BNChangeVaultPool()
+    }
+    set {body = .changeVaultPool(newValue)}
+  }
+
+  /// Dashboard actions must never fall back to an unchecked command on an older host.
+  public var checkedChatAction: BNCheckedChatAction {
+    get {
+      if case .checkedChatAction(let v)? = body {return v}
+      return BNCheckedChatAction()
+    }
+    set {body = .checkedChatAction(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -7127,6 +7215,17 @@ public nonisolated struct BNCommand: Sendable {
     case mergePullRequest(BNMergePullRequest)
     case readPullRequest(BNReadPullRequest)
     case refreshPullRequest(BNRefreshPullRequest)
+    /// Part 32 (CONTRACTS-32.md): project icons. Protocol 2 only. 340 to 349
+    /// are part 32's (272 to 339 are held by parts of other workspaces).
+    /// `list_project_icons` answers `project_icons`; `read_project_icon_file`
+    /// answers `project_icon_file`; `set_project_icon` answers `project`.
+    case listProjectIcons(BNListProjectIcons)
+    case readProjectIconFile(BNReadProjectIconFile)
+    case setProjectIcon(BNSetProjectIcon)
+    /// Mac approvers only. Returns the Vault after the change.
+    case changeVaultPool(BNChangeVaultPool)
+    /// Dashboard actions must never fall back to an unchecked command on an older host.
+    case checkedChatAction(BNCheckedChatAction)
 
   }
 
@@ -7930,6 +8029,24 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .pullRequestDetails(newValue)}
   }
 
+  /// Part 32 (CONTRACTS-32.md): 210 to 219 are part 32's (171 to 209 are
+  /// held by parts of other workspaces).
+  public var projectIcons: BNProjectIconList {
+    get {
+      if case .projectIcons(let v)? = _storage._result {return v}
+      return BNProjectIconList()
+    }
+    set {_uniqueStorage()._result = .projectIcons(newValue)}
+  }
+
+  public var projectIconFile: BNProjectIconFile {
+    get {
+      if case .projectIconFile(let v)? = _storage._result {return v}
+      return BNProjectIconFile()
+    }
+    set {_uniqueStorage()._result = .projectIconFile(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -8099,6 +8216,10 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     /// held by parts of other workspaces.
     /// For read_pull_request.
     case pullRequestDetails(BNPullRequestDetails)
+    /// Part 32 (CONTRACTS-32.md): 210 to 219 are part 32's (171 to 209 are
+    /// held by parts of other workspaces).
+    case projectIcons(BNProjectIconList)
+    case projectIconFile(BNProjectIconFile)
 
   }
 
@@ -8540,11 +8661,173 @@ public nonisolated struct BNProject: @unchecked Sendable {
     set {_uniqueStorage()._chief = newValue}
   }
 
+  /// Part 32 (CONTRACTS-32.md): the project's icon. Empty on a connection of
+  /// protocol 1. 14 to 19 are held by parts of other workspaces.
+  public var icon: BNProjectIcon {
+    get {_storage._icon ?? BNProjectIcon()}
+    set {_uniqueStorage()._icon = newValue}
+  }
+  /// Returns true if `icon` has been explicitly set.
+  public var hasIcon: Bool {_storage._icon != nil}
+  /// Clears the value of `icon`. Subsequent reads from it will return its default value.
+  public mutating func clearIcon() {_uniqueStorage()._icon = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// The icon of a project, as the host keeps it (CONTRACTS-32.md section 5).
+public nonisolated struct BNProjectIcon: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The owner's pick: empty (by itself), "letter", "upload", or the path of
+  /// a file of the project, relative to its main folder, with "/".
+  public var pick: String = String()
+
+  /// What `image` was made from: a path, "upload", or empty for no image.
+  public var source: String = String()
+
+  /// A square PNG drawn by a Mac app, PROJECT_ICON_MIN_SIDE to
+  /// PROJECT_ICON_SIDE pixels, at most PROJECT_ICON_MAX_BYTES. Empty: the
+  /// project shows its letter tile.
+  public var image: Data = Data()
+
+  /// When a Mac app last looked by itself (section 5.1). 0: never, so a Mac
+  /// app looks.
+  public var lookedMs: UInt64 = 0
+
+  /// The path that the key "icon" of `bastion.json` names. Empty: none.
+  public var filePick: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// An image file of the project (CONTRACTS-32.md section 3).
+public nonisolated struct BNFoundIcon: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Relative to the main folder, with "/".
+  public var path: String = String()
+
+  public var kind: BNFoundIconKind = .unspecified
+
+  /// "svg", "png", "ico", "icns", "jpeg" or "webp".
+  public var format: String = String()
+
+  /// In pixels, from the header. 0 by 0: not known.
+  public var width: UInt32 = 0
+
+  public var height: UInt32 = 0
+
+  /// The size of the file, in bytes.
+  public var bytes: UInt64 = 0
+
+  /// A file that a template puts in every new project: listed, never picked
+  /// by itself.
+  public var stock: Bool = false
+
+  /// May be picked by itself: not stock, and not a logo that is far from
+  /// square.
+  public var byItself: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Looks for the found icons of a project now. Answers `project_icons`.
+public nonisolated struct BNListProjectIcons: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var projectID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct BNProjectIconList: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var projectID: String = String()
+
+  /// In the engine's order (section 3), at most PROJECT_ICONS_MAX.
+  public var icons: [BNFoundIcon] = []
+
+  /// More were found than listed.
+  public var cut: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The bytes of one image file of a project. Answers `project_icon_file`.
+public nonisolated struct BNReadProjectIconFile: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var projectID: String = String()
+
+  public var path: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct BNProjectIconFile: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var projectID: String = String()
+
+  public var path: String = String()
+
+  /// As on disk, at most PROJECT_ICON_FILE_MAX_BYTES.
+  public var data: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Sets the pick of a project and its image (CONTRACTS-32.md section 5).
+/// Answers `project`.
+public nonisolated struct BNSetProjectIcon: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var projectID: String = String()
+
+  public var pick: String = String()
+
+  public var source: String = String()
+
+  public var image: Data = Data()
+
+  /// What a Mac app found by itself: only with an empty `pick`.
+  public var looked: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 /// Registers a folder of the host as a project.
@@ -10517,6 +10800,52 @@ public nonisolated struct BNInterruptChat: Sendable {
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+}
+
+/// Applied only to the same turn or failure under the host's chat lock.
+public nonisolated struct BNCheckedChatAction: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var expected: BNChat {
+    get {_expected ?? BNChat()}
+    set {_expected = newValue}
+  }
+  /// Returns true if `expected` has been explicitly set.
+  public var hasExpected: Bool {self._expected != nil}
+  /// Clears the value of `expected`. Subsequent reads from it will return its default value.
+  public mutating func clearExpected() {self._expected = nil}
+
+  public var action: BNCheckedChatAction.OneOf_Action? = nil
+
+  public var interrupt: BNInterruptChat {
+    get {
+      if case .interrupt(let v)? = action {return v}
+      return BNInterruptChat()
+    }
+    set {action = .interrupt(newValue)}
+  }
+
+  public var retry: BNRetryChat {
+    get {
+      if case .retry(let v)? = action {return v}
+      return BNRetryChat()
+    }
+    set {action = .retry(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Action: Equatable, Sendable {
+    case interrupt(BNInterruptChat)
+    case retry(BNRetryChat)
+
+  }
+
+  public init() {}
+
+  fileprivate var _expected: BNChat? = nil
 }
 
 public nonisolated struct BNAnswerApproval: Sendable {
@@ -16153,7 +16482,235 @@ public nonisolated struct BNVault: Sendable {
 
   public var keys: [BNVaultKey] = []
 
+  /// Configured API keys only. Older hosts leave this empty.
+  public var pools: [BNVaultPool] = []
+
+  /// Alternatives with no matching provider original. Only explicit removal is available.
+  public var inactivePools: [BNVaultPool] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct BNVaultPool: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// azure, openrouter, elevenlabs or the UUID of an owner-defined key.
+  public var providerID: String = String()
+
+  public var name: String = String()
+
+  /// In priority order. "primary" refers to the original key. Others are UUIDs.
+  public var keys: [BNVaultKey] = []
+
+  /// Azure resource endpoint. Empty for other providers.
+  public var endpoint: String = String()
+
+  /// The host can reject edits of a key another client already changed.
+  public var checkedEdits: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct BNCheckedVaultEdit: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var previousName: String = String()
+
+  public var previousSetMs: Int64 = 0
+
+  public var action: BNCheckedVaultEdit.OneOf_Action? = nil
+
+  public var save: BNSetVaultKey {
+    get {
+      if case .save(let v)? = action {return v}
+      return BNSetVaultKey()
+    }
+    set {action = .save(newValue)}
+  }
+
+  public var removeID: String {
+    get {
+      if case .removeID(let v)? = action {return v}
+      return String()
+    }
+    set {action = .removeID(newValue)}
+  }
+
+  public var removeInactiveID: String {
+    get {
+      if case .removeInactiveID(let v)? = action {return v}
+      return String()
+    }
+    set {action = .removeInactiveID(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Action: Equatable, Sendable {
+    case save(BNSetVaultKey)
+    case removeID(String)
+    case removeInactiveID(String)
+
+  }
+
+  public init() {}
+}
+
+public nonisolated struct BNVaultKeyOrder: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var keyIds: [String] = []
+
+  /// Require the order the owner saw. A second device might already have moved a key.
+  public var previousIds: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// A local Mac approver can configure an absent original and agent together.
+public nonisolated struct BNConfigureElevenLabs: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var settings: BNSetVoiceKey {
+    get {_settings ?? BNSetVoiceKey()}
+    set {_settings = newValue}
+  }
+  /// Returns true if `settings` has been explicitly set.
+  public var hasSettings: Bool {self._settings != nil}
+  /// Clears the value of `settings`. Subsequent reads from it will return its default value.
+  public mutating func clearSettings() {self._settings = nil}
+
+  /// The exact masked alternatives seen in the Vault, absent when there were none.
+  public var inactive: BNVaultPool {
+    get {_inactive ?? BNVaultPool()}
+    set {_inactive = newValue}
+  }
+  /// Returns true if `inactive` has been explicitly set.
+  public var hasInactive: Bool {self._inactive != nil}
+  /// Clears the value of `inactive`. Subsequent reads from it will return its default value.
+  public mutating func clearInactive() {self._inactive = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _settings: BNSetVoiceKey? = nil
+  fileprivate var _inactive: BNVaultPool? = nil
+}
+
+public nonisolated struct BNChangeVaultPool: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var providerID: String = String()
+
+  /// Echo the endpoint from VaultPool. Reject edits after a resource change.
+  public var endpoint: String = String()
+
+  public var action: BNChangeVaultPool.OneOf_Action? = nil
+
+  /// Empty key_id adds. Empty value renames. Replace the original through its existing controls.
+  public var save: BNSetVaultKey {
+    get {
+      if case .save(let v)? = action {return v}
+      return BNSetVaultKey()
+    }
+    set {action = .save(newValue)}
+  }
+
+  public var removeID: String {
+    get {
+      if case .removeID(let v)? = action {return v}
+      return String()
+    }
+    set {action = .removeID(newValue)}
+  }
+
+  /// Every ID including "primary", exactly once, highest priority first.
+  public var order: BNVaultKeyOrder {
+    get {
+      if case .order(let v)? = action {return v}
+      return BNVaultKeyOrder()
+    }
+    set {action = .order(newValue)}
+  }
+
+  /// Remove one backup only while the matching provider and endpoint are inactive.
+  public var removeInactiveID: String {
+    get {
+      if case .removeInactiveID(let v)? = action {return v}
+      return String()
+    }
+    set {action = .removeInactiveID(newValue)}
+  }
+
+  public var checked: BNCheckedVaultEdit {
+    get {
+      if case .checked(let v)? = action {return v}
+      return BNCheckedVaultEdit()
+    }
+    set {action = .checked(newValue)}
+  }
+
+  /// Remove an owner-defined key and all alternatives only if this masked list still matches.
+  public var removeCustom: BNVaultPool {
+    get {
+      if case .removeCustom(let v)? = action {return v}
+      return BNVaultPool()
+    }
+    set {action = .removeCustom(newValue)}
+  }
+
+  public var configureElevenlabs: BNConfigureElevenLabs {
+    get {
+      if case .configureElevenlabs(let v)? = action {return v}
+      return BNConfigureElevenLabs()
+    }
+    set {action = .configureElevenlabs(newValue)}
+  }
+
+  /// Remove a provider original only if its masked list and resource still match.
+  public var removeOriginal: BNVaultPool {
+    get {
+      if case .removeOriginal(let v)? = action {return v}
+      return BNVaultPool()
+    }
+    set {action = .removeOriginal(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Action: Equatable, Sendable {
+    /// Empty key_id adds. Empty value renames. Replace the original through its existing controls.
+    case save(BNSetVaultKey)
+    case removeID(String)
+    /// Every ID including "primary", exactly once, highest priority first.
+    case order(BNVaultKeyOrder)
+    /// Remove one backup only while the matching provider and endpoint are inactive.
+    case removeInactiveID(String)
+    case checked(BNCheckedVaultEdit)
+    /// Remove an owner-defined key and all alternatives only if this masked list still matches.
+    case removeCustom(BNVaultPool)
+    case configureElevenlabs(BNConfigureElevenLabs)
+    /// Remove a provider original only if its masked list and resource still match.
+    case removeOriginal(BNVaultPool)
+
+  }
 
   public init() {}
 }
@@ -18067,6 +18624,10 @@ nonisolated extension BNProjectKind: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension BNSettingsSource: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SETTINGS_SOURCE_UNSPECIFIED\0\u{1}SETTINGS_SOURCE_ENGINE\0\u{1}SETTINGS_SOURCE_FILE\0\u{1}SETTINGS_SOURCE_FILE_CHANGED\0\u{1}SETTINGS_SOURCE_FILE_BROKEN\0")
+}
+
+nonisolated extension BNFoundIconKind: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0FOUND_ICON_KIND_UNSPECIFIED\0\u{1}FOUND_ICON_KIND_FAVICON\0\u{1}FOUND_ICON_KIND_APP_ICON\0\u{1}FOUND_ICON_KIND_LOGO\0")
 }
 
 nonisolated extension BNWorkspaceState: SwiftProtobuf._ProtoNameProviding {
@@ -20826,7 +21387,7 @@ nonisolated extension BNExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{3}upsert_workspace_group\0\u{3}remove_workspace_group\0\u{3}reorder_workspace_groups\0\u{3}set_workspace_group\0\u{3}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}\u{5}register_phone\0\u{3}unregister_phone\0\u{3}answer_phone_query\0\u{4}\u{1c}mark_x_post\0\u{3}steer_prompt\0\u{4}\u{9}merge_pull_request\0\u{3}read_pull_request\0\u{3}refresh_pull_request\0\u{4}\u{12}open_chief\0\u{3}set_workspace_level\0\u{3}decide_chief_action\0\u{3}answer_chief_item\0\u{3}read_plan\0\u{3}list_plans\0\u{3}change_plan\0\u{3}start_plan\0\u{3}stop_plan\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{3}upsert_workspace_group\0\u{3}remove_workspace_group\0\u{3}reorder_workspace_groups\0\u{3}set_workspace_group\0\u{3}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}\u{5}register_phone\0\u{3}unregister_phone\0\u{3}answer_phone_query\0\u{4}\u{1c}mark_x_post\0\u{3}steer_prompt\0\u{4}\u{9}merge_pull_request\0\u{3}read_pull_request\0\u{3}refresh_pull_request\0\u{4}\u{12}open_chief\0\u{3}set_workspace_level\0\u{3}decide_chief_action\0\u{3}answer_chief_item\0\u{3}read_plan\0\u{3}list_plans\0\u{3}change_plan\0\u{3}start_plan\0\u{3}stop_plan\0\u{4} list_project_icons\0\u{3}read_project_icon_file\0\u{3}set_project_icon\0\u{4}\u{8}change_vault_pool\0\u{3}checked_chat_action\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -22954,6 +23515,71 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .stopPlan(v)
         }
       }()
+      case 340: try {
+        var v: BNListProjectIcons?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .listProjectIcons(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .listProjectIcons(v)
+        }
+      }()
+      case 341: try {
+        var v: BNReadProjectIconFile?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .readProjectIconFile(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .readProjectIconFile(v)
+        }
+      }()
+      case 342: try {
+        var v: BNSetProjectIcon?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .setProjectIcon(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .setProjectIcon(v)
+        }
+      }()
+      case 350: try {
+        var v: BNChangeVaultPool?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .changeVaultPool(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .changeVaultPool(v)
+        }
+      }()
+      case 351: try {
+        var v: BNCheckedChatAction?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .checkedChatAction(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .checkedChatAction(v)
+        }
+      }()
       default: break
       }
     }
@@ -23620,6 +24246,26 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       guard case .stopPlan(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 308)
     }()
+    case .listProjectIcons?: try {
+      guard case .listProjectIcons(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 340)
+    }()
+    case .readProjectIconFile?: try {
+      guard case .readProjectIconFile(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 341)
+    }()
+    case .setProjectIcon?: try {
+      guard case .setProjectIcon(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 342)
+    }()
+    case .changeVaultPool?: try {
+      guard case .changeVaultPool(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 350)
+    }()
+    case .checkedChatAction?: try {
+      guard case .checkedChatAction(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 351)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -23635,7 +24281,7 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CommandResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0\u{2}\u{18}vault\0\u{3}x_login\0\u{3}x_account\0\u{3}x_sync\0\u{3}x_posts\0\u{3}x_media_chunk\0\u{1}ask\0\u{1}asks\0\u{4}\u{8}machine_health\0\u{3}machine_restart\0\u{2}\u{4}tailnet\0\u{3}link_test\0\u{2}\u{4}access\0\u{4}\u{f}voice_agent\0\u{3}voice_providers\0\u{3}voice_preview\0\u{4}\u{8}phone_bridge\0\u{4}\u{a}workspace_group\0\u{2}\u{a}chief\0\u{3}chief_action\0\u{3}chief_item\0\u{1}plan\0\u{1}plans\0\u{4}\u{6}pull_request_details\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0\u{2}\u{18}vault\0\u{3}x_login\0\u{3}x_account\0\u{3}x_sync\0\u{3}x_posts\0\u{3}x_media_chunk\0\u{1}ask\0\u{1}asks\0\u{4}\u{8}machine_health\0\u{3}machine_restart\0\u{2}\u{4}tailnet\0\u{3}link_test\0\u{2}\u{4}access\0\u{4}\u{f}voice_agent\0\u{3}voice_providers\0\u{3}voice_preview\0\u{4}\u{8}phone_bridge\0\u{4}\u{a}workspace_group\0\u{2}\u{a}chief\0\u{3}chief_action\0\u{3}chief_item\0\u{1}plan\0\u{1}plans\0\u{4}\u{6}pull_request_details\0\u{4}\u{14}project_icons\0\u{3}project_icon_file\0")
 
   fileprivate class _StorageClass {
     var _commandID: String = String()
@@ -24815,6 +25461,32 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .pullRequestDetails(v)
           }
         }()
+        case 210: try {
+          var v: BNProjectIconList?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .projectIcons(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .projectIcons(v)
+          }
+        }()
+        case 211: try {
+          var v: BNProjectIconFile?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .projectIconFile(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .projectIconFile(v)
+          }
+        }()
         default: break
         }
       }
@@ -25182,6 +25854,14 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case .pullRequestDetails?: try {
         guard case .pullRequestDetails(let v)? = _storage._result else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 190)
+      }()
+      case .projectIcons?: try {
+        guard case .projectIcons(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 210)
+      }()
+      case .projectIconFile?: try {
+        guard case .projectIconFile(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 211)
       }()
       case nil: break
       }
@@ -25919,7 +26599,7 @@ nonisolated extension BNProjectSettings: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension BNProject: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Project"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}name\0\u{3}organization_id\0\u{1}kind\0\u{3}origin_url\0\u{1}settings\0\u{3}settings_source\0\u{3}settings_error\0\u{3}branch_prefix\0\u{3}created_ms\0\u{3}folder_name\0\u{3}setup_approved\0\u{1}chief\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}name\0\u{3}organization_id\0\u{1}kind\0\u{3}origin_url\0\u{1}settings\0\u{3}settings_source\0\u{3}settings_error\0\u{3}branch_prefix\0\u{3}created_ms\0\u{3}folder_name\0\u{3}setup_approved\0\u{1}chief\0\u{2}\u{7}icon\0")
 
   fileprivate class _StorageClass {
     var _projectID: String = String()
@@ -25935,6 +26615,7 @@ nonisolated extension BNProject: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     var _folderName: String = String()
     var _setupApproved: Bool = false
     var _chief: Bool = false
+    var _icon: BNProjectIcon? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -25958,6 +26639,7 @@ nonisolated extension BNProject: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       _folderName = source._folderName
       _setupApproved = source._setupApproved
       _chief = source._chief
+      _icon = source._icon
     }
   }
 
@@ -25989,6 +26671,7 @@ nonisolated extension BNProject: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         case 11: try { try decoder.decodeSingularStringField(value: &_storage._folderName) }()
         case 12: try { try decoder.decodeSingularBoolField(value: &_storage._setupApproved) }()
         case 13: try { try decoder.decodeSingularBoolField(value: &_storage._chief) }()
+        case 20: try { try decoder.decodeSingularMessageField(value: &_storage._icon) }()
         default: break
         }
       }
@@ -26040,6 +26723,9 @@ nonisolated extension BNProject: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       if _storage._chief != false {
         try visitor.visitSingularBoolField(value: _storage._chief, fieldNumber: 13)
       }
+      try { if let v = _storage._icon {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -26062,10 +26748,321 @@ nonisolated extension BNProject: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         if _storage._folderName != rhs_storage._folderName {return false}
         if _storage._setupApproved != rhs_storage._setupApproved {return false}
         if _storage._chief != rhs_storage._chief {return false}
+        if _storage._icon != rhs_storage._icon {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNProjectIcon: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ProjectIcon"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pick\0\u{1}source\0\u{1}image\0\u{3}looked_ms\0\u{3}file_pick\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.pick) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.image) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.lookedMs) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.filePick) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.pick.isEmpty {
+      try visitor.visitSingularStringField(value: self.pick, fieldNumber: 1)
+    }
+    if !self.source.isEmpty {
+      try visitor.visitSingularStringField(value: self.source, fieldNumber: 2)
+    }
+    if !self.image.isEmpty {
+      try visitor.visitSingularBytesField(value: self.image, fieldNumber: 3)
+    }
+    if self.lookedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.lookedMs, fieldNumber: 4)
+    }
+    if !self.filePick.isEmpty {
+      try visitor.visitSingularStringField(value: self.filePick, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNProjectIcon, rhs: BNProjectIcon) -> Bool {
+    if lhs.pick != rhs.pick {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs.image != rhs.image {return false}
+    if lhs.lookedMs != rhs.lookedMs {return false}
+    if lhs.filePick != rhs.filePick {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNFoundIcon: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FoundIcon"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}kind\0\u{1}format\0\u{1}width\0\u{1}height\0\u{1}bytes\0\u{1}stock\0\u{3}by_itself\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.format) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.width) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.height) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.bytes) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.stock) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.byItself) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 1)
+    }
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 2)
+    }
+    if !self.format.isEmpty {
+      try visitor.visitSingularStringField(value: self.format, fieldNumber: 3)
+    }
+    if self.width != 0 {
+      try visitor.visitSingularUInt32Field(value: self.width, fieldNumber: 4)
+    }
+    if self.height != 0 {
+      try visitor.visitSingularUInt32Field(value: self.height, fieldNumber: 5)
+    }
+    if self.bytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.bytes, fieldNumber: 6)
+    }
+    if self.stock != false {
+      try visitor.visitSingularBoolField(value: self.stock, fieldNumber: 7)
+    }
+    if self.byItself != false {
+      try visitor.visitSingularBoolField(value: self.byItself, fieldNumber: 8)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNFoundIcon, rhs: BNFoundIcon) -> Bool {
+    if lhs.path != rhs.path {return false}
+    if lhs.kind != rhs.kind {return false}
+    if lhs.format != rhs.format {return false}
+    if lhs.width != rhs.width {return false}
+    if lhs.height != rhs.height {return false}
+    if lhs.bytes != rhs.bytes {return false}
+    if lhs.stock != rhs.stock {return false}
+    if lhs.byItself != rhs.byItself {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNListProjectIcons: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListProjectIcons"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.projectID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.projectID.isEmpty {
+      try visitor.visitSingularStringField(value: self.projectID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNListProjectIcons, rhs: BNListProjectIcons) -> Bool {
+    if lhs.projectID != rhs.projectID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNProjectIconList: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ProjectIconList"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}icons\0\u{1}cut\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.projectID) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.icons) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.projectID.isEmpty {
+      try visitor.visitSingularStringField(value: self.projectID, fieldNumber: 1)
+    }
+    if !self.icons.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.icons, fieldNumber: 2)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNProjectIconList, rhs: BNProjectIconList) -> Bool {
+    if lhs.projectID != rhs.projectID {return false}
+    if lhs.icons != rhs.icons {return false}
+    if lhs.cut != rhs.cut {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNReadProjectIconFile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReadProjectIconFile"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}path\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.projectID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.projectID.isEmpty {
+      try visitor.visitSingularStringField(value: self.projectID, fieldNumber: 1)
+    }
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNReadProjectIconFile, rhs: BNReadProjectIconFile) -> Bool {
+    if lhs.projectID != rhs.projectID {return false}
+    if lhs.path != rhs.path {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNProjectIconFile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ProjectIconFile"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}path\0\u{1}data\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.projectID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 3: try { try decoder.decodeSingularBytesField(value: &self.data) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.projectID.isEmpty {
+      try visitor.visitSingularStringField(value: self.projectID, fieldNumber: 1)
+    }
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 2)
+    }
+    if !self.data.isEmpty {
+      try visitor.visitSingularBytesField(value: self.data, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNProjectIconFile, rhs: BNProjectIconFile) -> Bool {
+    if lhs.projectID != rhs.projectID {return false}
+    if lhs.path != rhs.path {return false}
+    if lhs.data != rhs.data {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNSetProjectIcon: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetProjectIcon"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}pick\0\u{1}source\0\u{1}image\0\u{1}looked\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.projectID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.pick) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 4: try { try decoder.decodeSingularBytesField(value: &self.image) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.looked) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.projectID.isEmpty {
+      try visitor.visitSingularStringField(value: self.projectID, fieldNumber: 1)
+    }
+    if !self.pick.isEmpty {
+      try visitor.visitSingularStringField(value: self.pick, fieldNumber: 2)
+    }
+    if !self.source.isEmpty {
+      try visitor.visitSingularStringField(value: self.source, fieldNumber: 3)
+    }
+    if !self.image.isEmpty {
+      try visitor.visitSingularBytesField(value: self.image, fieldNumber: 4)
+    }
+    if self.looked != false {
+      try visitor.visitSingularBoolField(value: self.looked, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNSetProjectIcon, rhs: BNSetProjectIcon) -> Bool {
+    if lhs.projectID != rhs.projectID {return false}
+    if lhs.pick != rhs.pick {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs.image != rhs.image {return false}
+    if lhs.looked != rhs.looked {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -29434,6 +30431,78 @@ nonisolated extension BNInterruptChat: SwiftProtobuf.Message, SwiftProtobuf._Mes
   public static func ==(lhs: BNInterruptChat, rhs: BNInterruptChat) -> Bool {
     if lhs.chatID != rhs.chatID {return false}
     if lhs.cancelQueued != rhs.cancelQueued {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNCheckedChatAction: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CheckedChatAction"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}expected\0\u{1}interrupt\0\u{1}retry\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._expected) }()
+      case 2: try {
+        var v: BNInterruptChat?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .interrupt(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .interrupt(v)
+        }
+      }()
+      case 3: try {
+        var v: BNRetryChat?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .retry(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .retry(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._expected {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    switch self.action {
+    case .interrupt?: try {
+      guard case .interrupt(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .retry?: try {
+      guard case .retry(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNCheckedChatAction, rhs: BNCheckedChatAction) -> Bool {
+    if lhs._expected != rhs._expected {return false}
+    if lhs.action != rhs.action {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -40460,7 +41529,7 @@ nonisolated extension BNVaultKey: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Vault"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}pools\0\u{3}inactive_pools\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -40469,6 +41538,8 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.keys) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.pools) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.inactivePools) }()
       default: break
       }
     }
@@ -40478,11 +41549,396 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if !self.keys.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.keys, fieldNumber: 1)
     }
+    if !self.pools.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.pools, fieldNumber: 2)
+    }
+    if !self.inactivePools.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.inactivePools, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: BNVault, rhs: BNVault) -> Bool {
     if lhs.keys != rhs.keys {return false}
+    if lhs.pools != rhs.pools {return false}
+    if lhs.inactivePools != rhs.inactivePools {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".VaultPool"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}name\0\u{1}keys\0\u{1}endpoint\0\u{3}checked_edits\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.providerID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.keys) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.endpoint) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.checkedEdits) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.providerID.isEmpty {
+      try visitor.visitSingularStringField(value: self.providerID, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    if !self.keys.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.keys, fieldNumber: 3)
+    }
+    if !self.endpoint.isEmpty {
+      try visitor.visitSingularStringField(value: self.endpoint, fieldNumber: 4)
+    }
+    if self.checkedEdits != false {
+      try visitor.visitSingularBoolField(value: self.checkedEdits, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNVaultPool, rhs: BNVaultPool) -> Bool {
+    if lhs.providerID != rhs.providerID {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.keys != rhs.keys {return false}
+    if lhs.endpoint != rhs.endpoint {return false}
+    if lhs.checkedEdits != rhs.checkedEdits {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNCheckedVaultEdit: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CheckedVaultEdit"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}previous_name\0\u{3}previous_set_ms\0\u{1}save\0\u{3}remove_id\0\u{3}remove_inactive_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.previousName) }()
+      case 2: try { try decoder.decodeSingularInt64Field(value: &self.previousSetMs) }()
+      case 3: try {
+        var v: BNSetVaultKey?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .save(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .save(v)
+        }
+      }()
+      case 4: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .removeID(v)
+        }
+      }()
+      case 5: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .removeInactiveID(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.previousName.isEmpty {
+      try visitor.visitSingularStringField(value: self.previousName, fieldNumber: 1)
+    }
+    if self.previousSetMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.previousSetMs, fieldNumber: 2)
+    }
+    switch self.action {
+    case .save?: try {
+      guard case .save(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .removeID?: try {
+      guard case .removeID(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    }()
+    case .removeInactiveID?: try {
+      guard case .removeInactiveID(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNCheckedVaultEdit, rhs: BNCheckedVaultEdit) -> Bool {
+    if lhs.previousName != rhs.previousName {return false}
+    if lhs.previousSetMs != rhs.previousSetMs {return false}
+    if lhs.action != rhs.action {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNVaultKeyOrder: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".VaultKeyOrder"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}key_ids\0\u{3}previous_ids\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedStringField(value: &self.keyIds) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.previousIds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.keyIds.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.keyIds, fieldNumber: 1)
+    }
+    if !self.previousIds.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.previousIds, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNVaultKeyOrder, rhs: BNVaultKeyOrder) -> Bool {
+    if lhs.keyIds != rhs.keyIds {return false}
+    if lhs.previousIds != rhs.previousIds {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNConfigureElevenLabs: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ConfigureElevenLabs"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}settings\0\u{1}inactive\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._settings) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._inactive) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._settings {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._inactive {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNConfigureElevenLabs, rhs: BNConfigureElevenLabs) -> Bool {
+    if lhs._settings != rhs._settings {return false}
+    if lhs._inactive != rhs._inactive {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ChangeVaultPool"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0\u{3}configure_elevenlabs\0\u{3}remove_original\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.providerID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.endpoint) }()
+      case 3: try {
+        var v: BNSetVaultKey?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .save(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .save(v)
+        }
+      }()
+      case 4: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .removeID(v)
+        }
+      }()
+      case 5: try {
+        var v: BNVaultKeyOrder?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .order(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .order(v)
+        }
+      }()
+      case 6: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .removeInactiveID(v)
+        }
+      }()
+      case 7: try {
+        var v: BNCheckedVaultEdit?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .checked(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .checked(v)
+        }
+      }()
+      case 8: try {
+        var v: BNVaultPool?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .removeCustom(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .removeCustom(v)
+        }
+      }()
+      case 9: try {
+        var v: BNConfigureElevenLabs?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .configureElevenlabs(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .configureElevenlabs(v)
+        }
+      }()
+      case 10: try {
+        var v: BNVaultPool?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .removeOriginal(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .removeOriginal(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.providerID.isEmpty {
+      try visitor.visitSingularStringField(value: self.providerID, fieldNumber: 1)
+    }
+    if !self.endpoint.isEmpty {
+      try visitor.visitSingularStringField(value: self.endpoint, fieldNumber: 2)
+    }
+    switch self.action {
+    case .save?: try {
+      guard case .save(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    }()
+    case .removeID?: try {
+      guard case .removeID(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    }()
+    case .order?: try {
+      guard case .order(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case .removeInactiveID?: try {
+      guard case .removeInactiveID(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 6)
+    }()
+    case .checked?: try {
+      guard case .checked(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    case .removeCustom?: try {
+      guard case .removeCustom(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    }()
+    case .configureElevenlabs?: try {
+      guard case .configureElevenlabs(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    }()
+    case .removeOriginal?: try {
+      guard case .removeOriginal(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNChangeVaultPool, rhs: BNChangeVaultPool) -> Bool {
+    if lhs.providerID != rhs.providerID {return false}
+    if lhs.endpoint != rhs.endpoint {return false}
+    if lhs.action != rhs.action {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

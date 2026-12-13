@@ -34,10 +34,26 @@ final class DockRootView: NSView {
     /// Card A1901. The line of many chats that retry, under the title bar
     /// (and under the banner of a newer host).
     private(set) var retryBanner: DockRetryBannerView?
+    weak var feed: WorkspaceFeedPanel?
+    weak var data: DataController? {
+        didSet { updateDataButton() }
+    }
+
+    func updateDataButton() {
+        guard let button = data?.button else { return }
+        button.isHidden = isPlace || button.title.isEmpty
+        needsLayout = true
+        needsDisplay = true
+    }
+
     private var headerRightWidth: CGFloat = 0
     /// Part 22, card A2206. The house at the right of the title bar, left of
     /// the host chip and the review's state, in a window that has Home.
     let homeButton: HomeButtonView
+    let projectButton: DockProjectButton
+    let commandCenter: DockCommandCenter
+    let settingsButton: DockTitleAction
+    let resetButton: DockTitleAction
     /// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 4). While Home is on, the
     /// title bar says "Home" with the house in place of the workspace's name
     /// and branch; what belongs to the workspace (the review's state, the
@@ -45,6 +61,9 @@ final class DockRootView: NSView {
     var isHome = false {
         didSet {
             guard isHome != oldValue else { return }
+            if !isHome, let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.titleProject != nil {
+                model.titleProject = nil
+            }
             homeButton.isOn = isHome
             homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
             placeChanged()
@@ -74,6 +93,8 @@ final class DockRootView: NSView {
             headerRight?.isHidden = false
             headerRightHidByHome = false
         }
+        updateDataButton()
+        if isPlace, data?.model.isRunning == true { data?.model.stop() }
         hostChip.isHidden = isPlace || hostChip.host == nil
         needsLayout = true
         needsDisplay = true
@@ -97,12 +118,20 @@ final class DockRootView: NSView {
         self.style = style
         hostChip = DockHostChipView(style: style)
         homeButton = HomeButtonView(style: style)
+        projectButton = DockProjectButton(style: style)
+        commandCenter = DockCommandCenter(style: style)
+        settingsButton = DockTitleAction(.settings, style: style)
+        resetButton = DockTitleAction(.reset, style: style)
         super.init(frame: .zero)
         addSubview(dock)
         hostChip.isHidden = true
         addSubview(hostChip, positioned: .above, relativeTo: dock)
         homeButton.isHidden = true
         addSubview(homeButton, positioned: .above, relativeTo: dock)
+        addSubview(projectButton, positioned: .above, relativeTo: dock)
+        addSubview(commandCenter, positioned: .above, relativeTo: dock)
+        addSubview(settingsButton, positioned: .above, relativeTo: dock)
+        addSubview(resetButton, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
 
@@ -112,6 +141,11 @@ final class DockRootView: NSView {
     override var isFlipped: Bool { true }
 
     @objc private func styleChanged(_ note: Notification) {
+        projectButton.needsDisplay = true
+        commandCenter.needsDisplay = true
+        settingsButton.needsDisplay = true
+        resetButton.needsDisplay = true
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -120,13 +154,19 @@ final class DockRootView: NSView {
     /// false, the second part is no branch and has no glyph. Card A919:
     /// `detail`, the project and the port (`detail(of:)`).
     func show(title: String, branch: String, isBranch: Bool = true, detail: String = "") {
+        feed?.follow()
+        data?.follow()
+        // A different host or workspace may have exactly the same title, branch and project name.
+        defer { projectButton.follow(self) }
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
         self.title = title
         self.branch = branch
         self.isBranch = isBranch
         self.detail = detail
+        setAccessibilityHelp([title, branch, detail].filter { !$0.isEmpty }.joined(separator: " · "))
         window?.title = windowTitle
         homeButton.say(HomeText.button(homeOn: isHome, workspace: title))
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -234,7 +274,10 @@ final class DockRootView: NSView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if keyEquivalent?(event) == true { return true }
-        return super.performKeyEquivalent(with: event)
+        // Give editors their own bindings before using ⌘B for the Sidebar.
+        if super.performKeyEquivalent(with: event) { return true }
+        guard let controller = window?.windowController as? DockWindowController else { return false }
+        return controller.sidebarKey(event) || controller.toolsKey(event)
     }
 
     override func layout() {
@@ -264,9 +307,24 @@ final class DockRootView: NSView {
                 x: right - size.width, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: size.width, height: size.height)
             right = hostChip.frame.minX - DockMetrics.hostGap
         }
-        // Card A2206. The house first among the buttons at the right, as the web's; alone there while Home is on.
+        // Keep Home, the host and its review actions together. Home stands alone when open.
         let side = DockMetrics.headerButton
         homeButton.frame = CGRect(x: right - side, y: ((DockMetrics.titleBar - side) / 2).rounded(), width: side, height: side)
+        if let button = data?.button, !button.isHidden {
+            if !homeButton.isHidden { right = homeButton.frame.minX - DockMetrics.hostGap }
+            let width = button.fittingSize.width + DockMetrics.hostPaddingX
+            button.frame = CGRect(x: right - width, y: homeButton.frame.minY, width: width, height: side)
+        }
+        let mark = isHome ? HomeMetrics.glyph : ChiefMetrics.titleMark
+        let titleRoom = isPlace ? mark + HomeMetrics.titleGap + ceil(nameText(style.tokens, windowTitle).size().width) : DockMetrics.windowTitle
+        let left = DockMetrics.titleLead + titleRoom + DockMetrics.titleSpacing
+        let previous = commandCenter.frame
+        commandCenter.place(center: bounds.midX, after: left, before: controlsStart - DockMetrics.titleSpacing)
+        let afterSearch = commandCenter.isHidden ? bounds.midX : commandCenter.frame.maxX
+        settingsButton.place(after: afterSearch, before: controlsStart)
+        resetButton.place(after: afterSearch, before: settingsButton.frame.minX, allowed: !isPlace && !settingsButton.isHidden)
+        projectButton.place(detail: detailRect, end: titleTextEnd)
+        if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
     }
 
@@ -308,19 +366,22 @@ final class DockRootView: NSView {
         }
         let name = nameText(tokens)
         let nameSize = name.size()
-        name.draw(at: CGPoint(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
+        let end = titleTextEnd
+        drawTitlePart(name, x: DockMetrics.titleLead, end: end)
         if !branch.isEmpty {
             var x = DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing
             if isBranch {
+                guard x + DockMetrics.branchGlyph + DockMetrics.branchSpacing + DockMetrics.branchFont <= end else { return }
                 let glyph = CGRect(
                     x: x, y: (DockMetrics.titleBar - DockMetrics.branchGlyph) / 2, width: DockMetrics.branchGlyph, height: DockMetrics.branchGlyph)
                 DockGlyph.branch.draw(in: glyph, size: DockMetrics.branchGlyph, color: tokens.soft.color())
                 x = glyph.maxX + DockMetrics.branchSpacing
             }
-            let text = branchText(tokens)
-            text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+            drawTitlePart(branchText(tokens), x: x, end: end)
         }
-        if let rect = detailRect {
+        if !projectButton.isHidden {
+            projectButton.drawPort()
+        } else if let rect = detailRect {
             // A long one is cut with "…" before the chips at the right.
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
@@ -358,11 +419,42 @@ final class DockRootView: NSView {
         guard !host.isEmpty else { return }
         let text = NSAttributedString(string: host, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
         let x = mark.maxX + HomeMetrics.titleGap + ceil(nameSize.width) + DockMetrics.titleSpacing
-        text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+        drawTitlePart(text, x: x, end: titleTextEnd)
     }
 
     private func branchText(_ tokens: StyleTokens) -> NSAttributedString {
         NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
+    }
+
+    private var controlsStart: CGFloat {
+        var right = bounds.width - DockMetrics.titleTrail
+        for view in [data?.button, homeButton, hostChip, headerRight].compactMap({ $0 }) where !view.isHidden && view.frame.width > 0 {
+            right = min(right, view.frame.minX)
+        }
+        return right
+    }
+
+    /// The leftmost visible control takes priority over all workspace labels.
+    var titleTextEnd: CGFloat {
+        let right = commandCenter.isHidden ? controlsStart : commandCenter.frame.minX
+        return max(DockMetrics.titleLead, right - DockMetrics.titleSpacing)
+    }
+
+    private func drawTitlePart(_ text: NSAttributedString, x: CGFloat, end: CGFloat) {
+        let size = text.size()
+        let width = end - x
+        guard width > 0 else { return }
+        let origin = CGPoint(x: x, y: ((DockMetrics.titleBar - size.height) / 2).rounded())
+        if size.width <= width {
+            text.draw(at: origin)
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let line = NSMutableAttributedString(attributedString: text)
+            line.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: line.length))
+            line.draw(with: CGRect(origin: origin, size: CGSize(width: width, height: ceil(size.height))),
+                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
     }
 
     /// Card A919. Where the project and the port go: `titleSpacing` after
@@ -377,17 +469,8 @@ final class DockRootView: NSView {
             if isBranch { x += DockMetrics.branchGlyph + DockMetrics.branchSpacing }
             x += ceil(branchText(tokens).size().width) + DockMetrics.titleSpacing
         }
-        var right = bounds.width - DockMetrics.titleTrail
-        if !homeButton.isHidden {
-            // Card A2206: the house is the first of the buttons at the right.
-            right = homeButton.frame.minX
-        } else if !hostChip.isHidden {
-            right = hostChip.frame.minX
-        } else if let headerRight, headerRightWidth > 0 {
-            right = headerRight.frame.minX
-        }
         let size = NSAttributedString(string: detail, attributes: [.font: tokens.font(DockMetrics.branchFont)]).size()
-        let width = min(ceil(size.width), right - DockMetrics.titleSpacing - x)
+        let width = min(ceil(size.width), titleTextEnd - x)
         guard width > 0 else { return nil }
         return CGRect(x: x, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: width, height: ceil(size.height))
     }
@@ -501,7 +584,27 @@ public final class DockWindowController: NSWindowController {
     /// The review whose views sit in the tabs Changes, Files and Checks
     /// (card A908). The window keeps it; its host gets the colors of each
     /// new theme.
-    public internal(set) var review: ReviewController?
+    public internal(set) var review: ReviewController? {
+        didSet {
+            if review != nil, data == nil, search != nil { attachData(sample: false) }
+        }
+    }
+
+    private(set) lazy var feed: WorkspaceFeedPanel = {
+        let panel = WorkspaceFeedPanel(owner: self)
+        root.feed = panel
+        return panel
+    }()
+
+    var dataHistoryURL: URL?
+    private(set) var data: DataController?
+
+    func attachData(sample: Bool) {
+        guard data == nil else { return }
+        data = DataController(owner: self, sample: sample)
+        root.data = data
+    }
+
     var reviewHost: DockReviewHost? {
         didSet {
             // Card A922. The command bar keeps the files opened in this run, and the list of the files it waits for.
@@ -566,6 +669,9 @@ public final class DockWindowController: NSWindowController {
         window.contentView = root
         window.center()
         super.init(window: window)
+        installTitleActions(style: style)
+        root.commandCenter.target = self
+        root.commandCenter.action = #selector(openFiles)
         root.onLayout = { [weak self] in self?.placeButtons() }
         root.keyEquivalent = { [weak self] event in
             guard let self else { return false }
@@ -591,6 +697,7 @@ public final class DockWindowController: NSWindowController {
         reviewHost?.applyColors()
         workShell?.applyColors()
         search?.view.applyColors()
+        data?.applyColors()
         root.applyColors()
     }
 
@@ -610,7 +717,12 @@ public final class DockWindowController: NSWindowController {
     func attach(_ dashboard: DashboardController) {
         guard self.dashboard == nil else { return }
         self.dashboard = dashboard
+        dashboard.model.needsYou.sidebar = { [weak self] in
+            guard let panel = self?.workShell?.view.list as? WorkPanelView, !panel.sidebar.isHidden else { return nil }
+            return panel.sidebar
+        }
         dashboard.join(self)
+        root.projectButton.follow(root)
         // Card A2206. Home shows the Dashboard: the house comes with it.
         root.homeButton.isHidden = false
         root.homeButton.onClick = { [weak self] in self?.home.toggle() }
@@ -625,12 +737,15 @@ public final class DockWindowController: NSWindowController {
     public func openDashboard(page: DashboardPageID? = nil, alone: Bool = false) {
         guard let dashboard, !root.hasSheet else { return }
         if palette.isOpen { palette.close() }
+        dock.setGroup(holding: DashboardController.panelID, visible: true)
         dashboard.open(page: page)
         if alone, dock.model.maximized == nil, let group = dock.model.group(holding: DashboardController.panelID)?.id {
             dock.change { $0.maximize(group) }
         }
         root.layoutSubtreeIfNeeded()
     }
+
+    @objc private func openFiles() { openPalette() }
 
     /// Card A922. Opens the command bar with `text` in its field: "" finds a
     /// file, ">" lists the commands (⌘P and ⇧⌘P, "Go to File…" and
@@ -649,6 +764,7 @@ public final class DockWindowController: NSWindowController {
         // Card A2206: the search is the workspace's, behind Home; card A3001: and not Chief's.
         home.leave()
         chief.leave()
+        dock.setGroup(holding: SearchController.panelID, visible: true)
         search.show()
     }
 

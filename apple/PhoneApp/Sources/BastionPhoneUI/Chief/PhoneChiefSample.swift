@@ -46,21 +46,21 @@ enum PhoneChiefSample {
     // MARK: The tab
 
     /// The tab with its three threads, newest first.
-    static var tab: ChiefTabValues {
+    @MainActor static var tab: ChiefTabValues {
         ChiefTabValues(hosts: [host(threads: work.chiefThreads)], host: .home)
     }
 
     /// The tab of a Mac where Chief is open and has no thread yet.
-    static var emptyTab: ChiefTabValues {
+    @MainActor static var emptyTab: ChiefTabValues {
         ChiefTabValues(hosts: [host(threads: [])], host: .home)
     }
 
     /// The tab with one thread: still a list, the owner picks.
-    static var oneThreadTab: ChiefTabValues {
+    @MainActor static var oneThreadTab: ChiefTabValues {
         ChiefTabValues(hosts: [host(threads: Array(work.chiefThreads.prefix(1)))], host: .home)
     }
 
-    static func host(threads: [BNChat], phase: ChiefTabPhase = .ready) -> ChiefTabHost {
+    @MainActor static func host(threads: [BNChat], phase: ChiefTabPhase = .ready) -> ChiefTabHost {
         ChiefTabHost(
             recordID: recordID, machine: .home, phase: phase,
             threads: threads.map { PhoneRoot.chiefThreadRow($0, in: work, facts: [:], now: now) })
@@ -72,7 +72,7 @@ enum PhoneChiefSample {
     /// reads and answer, and a wake of Bastion folded to its first event.
     /// Its strip: the held message to beijing, the draft for tokyo, and the
     /// plan that Chief changed, which waits for the owner's yes.
-    static var threadChat: ChatValues {
+    @MainActor static var threadChat: ChatValues {
         let chief = work.chief
         let rows = chief.held(ofThread: ChiefSamples.threadID).map { ChiefStripRow.row($0, inItsChat: false) }
             + chief.drafts(ofThread: ChiefSamples.threadID).map { ChiefStripRow.row($0, inItsChat: false) }
@@ -93,7 +93,7 @@ enum PhoneChiefSample {
 
     /// The same thread with every row that its strip can hold: the held
     /// message, the draft, the start that failed 20 s ago and both plans.
-    static var fullStripChat: ChatValues {
+    @MainActor static var fullStripChat: ChatValues {
         var values = threadChat
         values.strip = ChiefStripRow.thread(work.chief, threadID: ChiefSamples.threadID, nowMs: ChiefSamples.nowMs)
         return values

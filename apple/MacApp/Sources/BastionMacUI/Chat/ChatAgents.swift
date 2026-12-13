@@ -785,11 +785,13 @@ extension ChatController {
             fail(what, "no connection to this host", in: chat)
             return
         }
+        let rejected = model.map { dataModelPick($0, in: chat) }
         let update = enqueue(on: connection, ofHost: chat.hostID) { _ = try await $0.updateChat(chat.chatID, model: model, effort: effort) }
         Task {
             do {
                 try await update.value
             } catch {
+                rejected?()
                 self.fail(what, error, in: chat)
                 return
             }

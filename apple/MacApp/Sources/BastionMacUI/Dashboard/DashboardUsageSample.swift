@@ -18,7 +18,7 @@ enum DashboardUsageSample {
     ]
 
     /// The rows of the day for the chats that `state` holds, the names of their workspaces and chats, and their host.
-    static func day(state: DashboardState) -> (workspaces: [UsageRowValue], chats: [UsageRowValue], names: [String: String], hostID: String) {
+    static func day(state: DashboardState, period: DashboardUsagePeriod = .today) -> (workspaces: [UsageRowValue], chats: [UsageRowValue], names: [String: String], hostID: String) {
         var chats: [UsageRowValue] = []
         var workspaces: [String: UsageRowValue] = [:]
         var names: [String: String] = [:]
@@ -26,14 +26,19 @@ enum DashboardUsageSample {
         for agent in state.all {
             guard let tokens = Self.chats[agent.id] else { continue }
             var row = UsageRowValue(keys: [agent.id])
-            row.inputNew = tokens.input
-            row.cacheRead = tokens.cache
-            row.output = tokens.output
+            let days = period == .today ? 1 : UsageRange.week.milliseconds / UsageRange.day.milliseconds
+            row.inputNew = tokens.input * days
+            row.cacheRead = tokens.cache * days
+            row.output = tokens.output * days
+            row.turns = days
+            row.durationMs = days * 60_000
             chats.append(row)
             var workspace = workspaces[agent.workspaceID] ?? UsageRowValue(keys: [agent.workspaceID])
-            workspace.inputNew = (workspace.inputNew ?? 0) + tokens.input
-            workspace.cacheRead = (workspace.cacheRead ?? 0) + tokens.cache
-            workspace.output = (workspace.output ?? 0) + tokens.output
+            workspace.inputNew = (workspace.inputNew ?? 0) + tokens.input * days
+            workspace.cacheRead = (workspace.cacheRead ?? 0) + tokens.cache * days
+            workspace.output = (workspace.output ?? 0) + tokens.output * days
+            workspace.turns += row.turns
+            workspace.durationMs += row.durationMs
             workspaces[agent.workspaceID] = workspace
             names[agent.id] = agent.taskIsCode ? agent.name : agent.task
             if state.leads.contains(where: { $0.id == agent.id }) { names[agent.workspaceID] = agent.name }

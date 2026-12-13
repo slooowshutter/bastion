@@ -24,8 +24,9 @@ extension PhoneTheme {
         static let actionHeight: CGFloat = 50
         static let actionRadius: CGFloat = 14
         static let actionSize: CGFloat = 15.5
-        static let chipHeight: CGFloat = 30
-        static let chipSize: CGFloat = 13
+        static let project: CGFloat = 42
+        static let chipHeight: CGFloat = 34
+        static let chipSize: CGFloat = 13.5
         static let gap: CGFloat = 12
         static let radius: CGFloat = 24
     }
@@ -51,19 +52,45 @@ struct ChatHead: View {
     /// Part 30 (11.1 rule 5): the level chip of the workspace, before the button on the right. Nil: none.
     var level: BNWorkspaceLevel? = nil
     var openLevel: @MainActor () -> Void = {}
+    var stage: PhoneStageChip? = nil
 
     @Environment(\.phoneDrawerMenu) private var menu
 
     var body: some View {
-        HStack(spacing: 0) {
-            leading
-            Spacer(minLength: 0)
-            title
-            Spacer(minLength: 0)
-            trailing
+        Group {
+            if let stage, !thread {
+                ViewThatFits(in: .horizontal) {
+                    bar(inline: true)
+                    VStack(spacing: 0) {
+                        bar(inline: false)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: S.gap) { status(stage) }
+                            VStack(spacing: 0) { status(stage) }
+                        }
+                    }
+                }
+            } else {
+                bar(inline: true)
+            }
         }
         .padding(.horizontal, 4)
         .frame(minHeight: S.headHeight)
+    }
+
+    /// Keep a full-width title between the buttons when the chips need their own row.
+    private func bar(inline: Bool) -> some View {
+        HStack(spacing: 0) {
+            leading
+            Spacer(minLength: 0)
+            title(inline: inline)
+            Spacer(minLength: 0)
+            trailing(inline: inline)
+        }
+    }
+
+    @ViewBuilder private func status(_ stage: PhoneStageChip) -> some View {
+        StageChipView(chip: stage)
+        if let level { LevelChip(level: level, open: openLevel) }
     }
 
     @ViewBuilder private var leading: some View {
@@ -74,13 +101,14 @@ struct ChatHead: View {
         }
     }
 
-    @ViewBuilder private var trailing: some View {
+    @ViewBuilder private func trailing(inline: Bool) -> some View {
         if thread {
             // As wide as the button on the left, so that "Chief" stays in the middle.
             Color.clear.frame(width: PhoneTheme.Metric.tap, height: 0)
         } else {
             HStack(spacing: 2) {
-                if let level { LevelChip(level: level, open: openLevel) }
+                if inline, let level { LevelChip(level: level, open: openLevel) }
+                if menu != nil { PhoneCommandButton(id: "chat.commands") }
                 if let onCompose {
                     iconButton("square.and.pencil", label: "New chat", id: "chat.compose", off: composeOff) { onCompose() }
                 } else {
@@ -92,7 +120,14 @@ struct ChatHead: View {
 
     private var selected: PhoneChatTab? { tabs.first(where: \.selected) ?? tabs.first }
 
-    private var title: some View {
+    var spokenTitle: String {
+        var words = [thread ? "Chief" : workspace.name]
+        if !thread, let stage { words.append(stage.spoken) }
+        if let selected { words += [selected.title, selected.state.spoken] }
+        return words.joined(separator: ", ")
+    }
+
+    private func title(inline: Bool) -> some View {
         Button { onTitle?() } label: {
             VStack(spacing: 2) {
                 if thread {
@@ -104,10 +139,13 @@ struct ChatHead: View {
                             .lineLimit(1)
                     }
                 } else {
-                    Text(workspace.name)
-                        .phoneFont(S.titleSize, .semibold)
-                        .foregroundStyle(C.text)
-                        .lineLimit(1)
+                    HStack(spacing: PhoneTheme.Stage.side) {
+                        Text(verbatim: workspace.name)
+                            .phoneFont(S.titleSize, .semibold)
+                            .foregroundStyle(C.text)
+                            .lineLimit(1)
+                        if inline, let stage { StageChipView(chip: stage) }
+                    }
                 }
                 HStack(spacing: 5) {
                     if let selected {
@@ -115,7 +153,7 @@ struct ChatHead: View {
                             PhoneDot(color: selected.state.color, size: S.subDot, pulses: selected.state == .working)
                         }
                         Text(selected.title).lineLimit(1)
-                        if tabs.count > 1 {
+                        if tabs.count > 1, inline {
                             Text("· \(tabs.count) chats").foregroundStyle(C.faint).fixedSize()
                         }
                     } else {
@@ -133,9 +171,10 @@ struct ChatHead: View {
         }
         .buttonStyle(PhonePlainStyle())
         .disabled(onTitle == nil)
-        .accessibilityLabel(selected.map { "\(thread ? "Chief" : workspace.name), \($0.title), \($0.state.spoken)" } ?? (thread ? "Chief" : workspace.name))
+        .accessibilityLabel(spokenTitle)
         .accessibilityHint(onTitle == nil ? "" : "Shows the chats of this workspace")
         .accessibilityIdentifier("chat.title")
+        .modifier(ChatPullGesture())
     }
 
     private func iconButton(_ symbol: String, label: String, id: String, off: Bool = false, action: @escaping () -> Void) -> some View {
@@ -169,48 +208,95 @@ struct ChatsSheet: View {
     /// The row of the workspace's pull request, and the Ship sheet it opens over this one. Nil: no row (a project
     /// with no GitHub, a plain folder).
     var ship: PhoneShipEntry? = nil
+    var changes: PhoneChangesEntry? = nil
+    var projectID: String? = nil
+    var counts: PhoneShipTrack.Changes? = nil
 
     @State private var showingShip = false
+    @State private var showingChanges: PhoneChangesEntry?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: S.gap) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(workspace.name)
-                    .phoneFont(S.sheetTitleSize, .semibold)
-                    .foregroundStyle(C.text)
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
-                    Text(workspace.branch).lineLimit(1).truncationMode(.middle)
-                }
-                .phoneFont(S.branchSize, mono: true)
-                .foregroundStyle(C.soft)
+        ScrollView { content }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(C.bg.ignoresSafeArea())
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(S.radius)
+            .presentationBackground(C.bg)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("sheet.chats")
+            .sheet(isPresented: $showingShip) { ship?.sheet() }
+            .sheet(item: $showingChanges) { entry in
+                PhoneChangesSheet(entry: entry.id == changes?.id ? entry : nil)
             }
-            .padding(.top, S.gap * 2)
-            HStack(spacing: 8) {
-                chip {
-                    Circle().fill(workspace.machine.color).frame(width: 7, height: 7)
-                    Text(workspace.machine.name)
+            .onAppear { ship?.watch(true) }
+            .onDisappear { ship?.watch(false) }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: S.gap) {
+            HStack(spacing: S.gap) {
+                if let projectID, !projectID.isEmpty {
+                    PhoneProjectBadge(face: workspace.projectFace, size: S.project)
                 }
-                if workspace.added > 0 || workspace.removed > 0 {
-                    chip {
-                        Text("+\(PhoneFormat.count(workspace.added))").foregroundStyle(C.add)
-                        Text("−\(PhoneFormat.count(workspace.removed))").foregroundStyle(C.del)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: workspace.name)
+                        .phoneFont(S.sheetTitleSize, .semibold)
+                        .foregroundStyle(C.text)
+                    if !workspace.branch.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+                            Text(verbatim: workspace.branch).lineLimit(1).truncationMode(.middle)
+                        }
+                        .phoneFont(S.branchSize, mono: true)
+                        .foregroundStyle(C.soft)
                     }
                 }
+            }
+            .padding(.top, S.gap * 2)
+            PhoneFlowLayout(lineHeight: PhoneTheme.Metric.tap) {
+                if let ship { shipChip(ship.summary) }
                 Button(action: openTerminal) {
                     chip {
-                        Image(systemName: "apple.terminal")
+                        Image(systemName: "apple.terminal").accessibilityHidden(true)
                         Text("Terminal")
                     }
                 }
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityIdentifier("open-terminal")
+                chip {
+                    Circle().fill(workspace.machine.color).frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text(verbatim: workspace.machine.name).lineLimit(1).truncationMode(.middle)
+                }
+                if let counts {
+                    chip {
+                        Text(verbatim: "+\(PhoneFormat.count(counts.added))").foregroundStyle(C.add)
+                        Text(verbatim: "−\(PhoneFormat.count(counts.removed))").foregroundStyle(C.del)
+                    }
+                    .monospacedDigit()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: counts.spoken))
+                    .accessibilityIdentifier("chats.counts")
+                }
+                if let changes {
+                    Button { showingChanges = changes } label: {
+                        chip {
+                            Image(systemName: "doc.text.magnifyingglass").foregroundStyle(C.accent).accessibilityHidden(true)
+                            Text("Changes")
+                        }
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityHint("Shows this workspace’s file changes")
+                    .accessibilityIdentifier("chats.changes")
+                }
             }
-            if let ship { shipRow(ship.summary) }
-            VStack(spacing: 0) {
-                ForEach(tabs) { tab in row(tab) }
+            TimelineView(.everyMinute) { clock in
+                VStack(spacing: 0) {
+                    ForEach(tabs) { tab in row(tab, now: clock.date) }
+                }
+                .background(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).fill(C.surface))
             }
-            .background(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).fill(C.surface))
             newChat
             if let failure {
                 Text(failure)
@@ -222,21 +308,10 @@ struct ChatsSheet: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PhoneTheme.Metric.side + 4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(C.bg.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(S.radius)
-        .presentationBackground(C.bg)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("sheet.chats")
-        .sheet(isPresented: $showingShip) { ship?.sheet() }
-        .onAppear { ship?.watch(true) }
-        .onDisappear { ship?.watch(false) }
     }
 
     /// The pull request of the workspace: where it stands, and a tap opens the Ship sheet.
-    private func shipRow(_ summary: PhoneShip.Summary) -> some View {
+    private func shipChip(_ summary: PhoneShip.Summary) -> some View {
         let tint: Color =
             switch summary.tone {
             case .plain: C.soft
@@ -245,25 +320,15 @@ struct ChatsSheet: View {
             case .merged: C.accent
             case .failed: C.del
             }
+        let title = summary.title.replacingOccurrences(of: "Pull request", with: "PR")
         return Button { showingShip = true } label: {
-            HStack(spacing: S.gap) {
+            chip {
                 Image(systemName: summary.tone == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull")
-                    .phoneFont(15, .semibold)
                     .foregroundStyle(tint)
-                    .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(tint.opacity(0.14)))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(summary.title).phoneFont(S.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
-                    Text(summary.detail).phoneFont(S.subSize).foregroundStyle(summary.tone == .plain ? C.soft : tint).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").phoneFont(13, .semibold).foregroundStyle(C.faint)
+                Text(verbatim: title + " · " + summary.detail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
             }
-            .padding(.horizontal, S.gap + 2)
-            .frame(minHeight: S.rowHeight + 8)
-            .background(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).fill(C.surface))
-            .overlay(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).stroke(C.line))
-            .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
         .accessibilityElement(children: .ignore)
@@ -277,44 +342,62 @@ struct ChatsSheet: View {
         HStack(spacing: 5, content: content)
             .phoneFont(S.chipSize, .medium)
             .foregroundStyle(C.body)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, S.gap)
+            .padding(.vertical, 4)
             .frame(minHeight: S.chipHeight)
-            .background(Capsule().fill(C.line))
+            .background(RoundedRectangle(cornerRadius: S.chipHeight / 2).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: S.chipHeight / 2).stroke(C.line))
+            .padding(.trailing, 8)
+            .frame(minHeight: PhoneTheme.Metric.tap)
+            .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func row(_ tab: PhoneChatTab) -> some View {
+    private func row(_ tab: PhoneChatTab, now: Date) -> some View {
+        let age = tab.age(at: now)
+        let label = [tab.state.spoken, tab.title, age, tab.preview].compactMap { $0 }.joined(separator: ", ")
         let content = HStack(spacing: S.gap) {
             Circle()
                 .fill(tab.state == .idle ? C.faint.opacity(0.6) : tab.state.color)
                 .frame(width: S.rowDot, height: S.rowDot)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(tab.title).phoneFont(S.rowSize, tab.selected ? .semibold : .regular).foregroundStyle(C.text).lineLimit(1)
-                if tab.state != .idle {
-                    Text(tab.state.spoken).phoneFont(S.subSize).foregroundStyle(PhoneDrawer.detailColor(tab.state))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: tab.title)
+                        .phoneFont(S.rowSize, tab.selected ? .semibold : .medium)
+                        .foregroundStyle(C.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let age {
+                        Text(verbatim: age).phoneFont(S.branchSize).foregroundStyle(C.faint).fixedSize()
+                    }
                 }
+                Text(verbatim: tab.preview ?? tab.state.spoken)
+                    .phoneFont(S.subSize)
+                    .foregroundStyle(tab.preview == nil || tab.state == .needsYou ? PhoneDrawer.detailColor(tab.state) : C.soft)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
-            if tab.selected {
-                Image(systemName: "checkmark").phoneFont(S.subSize + 2, .semibold).foregroundStyle(C.accent)
-            }
+            Image(systemName: "checkmark")
+                .phoneFont(S.subSize + 2, .semibold)
+                .foregroundStyle(C.accent)
+                .opacity(tab.selected ? 1 : 0)
         }
         .padding(.horizontal, S.gap + 2)
+        .padding(.vertical, S.gap)
         .frame(minHeight: S.rowHeight)
         .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
             if tab.id != tabs.last?.id { Rectangle().fill(C.line).frame(height: 1).padding(.leading, S.gap * 2 + S.rowDot) }
         }
-        if let select {
-            Button { select(tab) } label: { content }
-                .buttonStyle(PhonePlainStyle())
-                .accessibilityIdentifier("chat.tab.\(tab.id)")
-                .accessibilityLabel(Text(verbatim: tab.state.spoken + ", " + tab.title))
-                .accessibilityAddTraits(tab.selected ? .isSelected : [])
-        } else {
-            content
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: tab.state.spoken + ", " + tab.title))
+        return Group {
+            if let select {
+                Button { select(tab) } label: { content }
+                    .buttonStyle(PhonePlainStyle())
+            } else {
+                content.accessibilityElement(children: .ignore)
+            }
         }
+        .accessibilityIdentifier("chat.tab.\(tab.id)")
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityAddTraits(tab.selected ? .isSelected : [])
     }
 
     private var newChat: some View {
@@ -323,7 +406,7 @@ struct ChatsSheet: View {
                 if adding {
                     ProgressView().controlSize(.small).tint(C.onText)
                 } else {
-                    Image(systemName: "plus")
+                    Image(systemName: "square.and.pencil")
                 }
                 Text(adding ? "Starting a chat…" : "New chat in this workspace")
             }

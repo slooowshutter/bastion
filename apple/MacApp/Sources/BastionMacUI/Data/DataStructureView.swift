@@ -1,0 +1,432 @@
+import BastionKit
+import SwiftUI
+
+enum DataStructureSection: String, CaseIterable {
+    case columns = "Columns", keys = "Keys", indexes = "Indexes", checks = "Checks"
+    case triggers = "Triggers", policies = "Policies", size = "Size on disk", definition = "Definition"
+
+    func count(_ table: BNDataStructure) -> Int {
+        switch self {
+        case .columns: table.object.columns.count
+        case .keys:
+            table.keysIn.count + table.keysOut.count + (table.object.columns.contains { $0.keyPosition > 0 } ? 1 : 0)
+        case .indexes: table.indexes.count
+        case .checks: table.checks.count
+        case .triggers: table.triggers.count
+        case .policies: table.policies.count
+        case .size: table.hasSize_p ? 1 : 0
+        case .definition: table.definition.contains { !$0.isWhitespace } ? 1 : 0
+        }
+    }
+
+    static func visible(in table: BNDataStructure, including part: Self? = nil) -> [Self] {
+        allCases.filter { $0 == part || $0.count(table) > 0 }
+    }
+}
+
+struct DataStructureView: View {
+    @ObservedObject var model: DataModel
+    var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
+
+    var body: some View {
+        if let table = model.currentStructure {
+            DataStructureDocument(model: model, table: table, target: model.structureTarget, writeDefinition: writeDefinition)
+                .id(model.structureID)
+        } else if let object = model.object, model.structure?.object == object {
+            // Workspace search uses the current selection, not the previous host’s metadata.
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Refresh the schema to read the structure again.").foregroundStyle(DataLook.mute)
+                DataStructureCodeView(model: model, search: model.structureCode, name: object.name, revision: model.gridID)
+            }
+            .padding(20)
+        }
+    }
+
+    /// format_type can qualify a type and quote either identifier.
+    static func enumLabels(in schema: BNDataSchema?, namespace: String) -> [String: [String]] {
+        var labels: [String: [String]] = [:]
+        for space in schema?.namespaces ?? [] {
+            for item in space.enums {
+                for name in [item.name, Connection.quotedDataName(item.name)] {
+                    for prefix in [space.name, Connection.quotedDataName(space.name)] {
+                        labels["\(prefix).\(name)"] = item.labels
+                    }
+                    if space.name == namespace || labels[name] == nil { labels[name] = item.labels }
+                }
+            }
+        }
+        return labels
+    }
+}
+
+private struct DataStructureDocument: View {
+    let model: DataModel
+    let table: BNDataStructure
+    let target: DataModel.StructureTarget?
+    let writeDefinition: @MainActor (String) -> Bool
+    @State private var current: DataStructureSection?
+    @State private var lastHeight: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { box in
+            let wide = box.size.width >= 780
+            let padding: CGFloat = wide ? 40 : 20
+            let gap: CGFloat = wide ? 48 : 16
+            let outline: CGFloat = wide ? 148 : 122
+            let available = max(0, box.size.width - 2 * padding - outline - gap)
+            let width = min(820, max(500, available))
+            let spacing: CGFloat = 40
+            // An empty section is shown only when explicitly requested.
+            let parts = DataStructureSection.visible(in: table, including: target?.part)
+            ScrollViewReader { reader in
+                HStack(alignment: .top, spacing: gap) {
+                    ScrollView([.horizontal, .vertical]) {
+                        VStack(alignment: .leading, spacing: spacing) {
+                            header(definitionWidth: min(width, available))
+                            DataStructureCodeView(model: model, search: model.structureCode,
+                                                  name: table.object.name, revision: model.gridID)
+                                .frame(width: min(width, available), alignment: .leading)
+                            VStack(alignment: .leading, spacing: spacing) {
+                                ForEach(parts, id: \.self) { part in
+                                    VStack(alignment: .leading, spacing: 14) {
+                                        HStack(spacing: 10) {
+                                            Text(part.rawValue).font(DataLook.ui(14, .semibold))
+                                                .accessibilityAddTraits(.isHeader)
+                                                .accessibilityIdentifier("data.structure.heading.\(part.rawValue)")
+                                            if part != .size && part != .definition {
+                                                Text("\(part.count(table))").foregroundStyle(DataLook.mute)
+                                            }
+                                        }
+                                        if part.count(table) == 0 {
+                                            Text("No entries in \(part.rawValue).").foregroundStyle(DataLook.mute)
+                                        } else {
+                                            content(part, width: part == .definition ? min(width, available) : width)
+                                        }
+                                    }
+                                    .id(part)
+                                    .onGeometryChange(for: CGFloat?.self) { part == parts.last ? $0.size.height : nil } action: { height in
+                                        if let height { lastHeight = height }
+                                    }
+                                    // The gap before a heading belongs to that part. Only publish boundary crossings.
+                                    .onGeometryChange(for: Bool.self) { proxy in
+                                        let frame = proxy.frame(in: .scrollView)
+                                        return frame.maxY > 0 && (part == parts.first || frame.minY <= spacing)
+                                    } action: { active in
+                                        if active { current = part }
+                                    }
+                                }
+                            }
+                        }
+                        .frame(width: width, alignment: .leading)
+                        // Leave enough scroll room for the last short part to reach the top.
+                        .padding(.top, 16).padding(.bottom, max(80, box.size.height - lastHeight))
+                    }
+                    .frame(maxWidth: width)
+                    .task(id: target?.id) {
+                        guard let target else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, model.structureTarget == target else { return }
+                        reader.scrollTo(target.part, anchor: .topLeading)
+                    }
+                    VStack(spacing: 2) {
+                        ForEach(DataStructureSection.allCases, id: \.self) { part in
+                            let count = part.count(table)
+                            let selected = part == (current ?? parts.first)
+                            Button {
+                                reader.scrollTo(part, anchor: .topLeading)
+                            } label: {
+                                HStack {
+                                    Text(part.rawValue)
+                                    Spacer(minLength: 4)
+                                    Text("\(count)").monospacedDigit()
+                                        .foregroundStyle(selected ? DataLook.soft : DataLook.faint)
+                                }
+                                .foregroundStyle(selected ? DataLook.text : DataLook.mute)
+                                .padding(.horizontal, 10).frame(height: 28)
+                                .background(selected ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
+                            }
+                            .disabled(count == 0 && target?.part != part)
+                            .accessibilityLabel(Text(part.rawValue))
+                            .accessibilityValue(Text("\(count)"))
+                            .accessibilityIdentifier("data.structure.part.\(part.rawValue)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    .frame(width: outline).padding(.top, 92)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Parts of the table")
+                }
+                .padding(.horizontal, padding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .font(DataLook.ui()).foregroundStyle(DataLook.text).buttonStyle(.plain)
+    }
+
+    private var kind: String {
+        switch table.object.kind {
+        case .table: "Table"
+        case .foreignTable: "Foreign table"
+        case .view: "View"
+        case .materializedView: "Materialized view"
+        default: "Object"
+        }
+    }
+
+    private func bytes(_ value: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory)
+    }
+
+    private func header(definitionWidth: CGFloat) -> some View {
+        let object = table.object
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: "\(kind) in \(model.namespace)").foregroundStyle(DataLook.mute)
+            Text(verbatim: object.name).font(DataLook.ui(19, .semibold)).textSelection(.enabled)
+            if !object.comment.isEmpty {
+                Text(verbatim: object.comment).font(DataLook.ui(14)).foregroundStyle(DataLook.soft)
+                    .textSelection(.enabled)
+            }
+            if let storage = DataDefinition.storage(for: object.kind) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(storage).foregroundStyle(DataLook.soft)
+                    if DataStructureSection.definition.count(table) == 0 {
+                        Text("No definition was returned for this view.").foregroundStyle(DataLook.mute)
+                    }
+                }
+                .frame(width: definitionWidth, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 24) {
+                if object.hasEstimate_p { Text("About \(object.rowEstimate.formatted()) rows") }
+                if table.hasSize_p { Text("\(bytes(table.totalBytes)) on disk") }
+                if object.kind == .table && model.selected?.kind == .postgres {
+                    HStack(spacing: 7) {
+                        Circle().fill(table.rowSecurity ? DataLook.green : DataLook.mute).frame(width: 7, height: 7)
+                        Text(table.rowSecurity ? "Row level security on" : "Row level security off")
+                        if table.rowSecurityForced { Text("Forced") }
+                    }
+                }
+            }
+            .foregroundStyle(DataLook.mute)
+        }
+    }
+
+    @ViewBuilder private func content(_ part: DataStructureSection, width: CGFloat) -> some View {
+        switch part {
+        case .columns:
+            columns(width: width)
+        case .keys:
+            keys
+        case .indexes:
+            ForEach(table.indexes.indices, id: \.self) { i in
+                let index = table.indexes[i]
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(verbatim: index.name).font(DataLook.mono(12.5))
+                        if index.primary { Text("Primary").foregroundStyle(DataLook.mute) }
+                        if index.unique { Text("Unique").foregroundStyle(DataLook.mute) }
+                    }
+                    if !index.definition.isEmpty { sql(index.definition) }
+                }
+            }
+        case .checks, .triggers:
+            let items = part == .checks ? table.checks : table.triggers
+            ForEach(items.indices, id: \.self) { i in
+                HStack(alignment: .top) {
+                    Text(verbatim: items[i].name).frame(width: width * 0.38, alignment: .leading)
+                    sql(items[i].definition)
+                }
+            }
+        case .policies:
+            ForEach(table.policies.indices, id: \.self) { i in
+                let policy = table.policies[i]
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: policy.name).font(DataLook.ui(13, .medium))
+                    let mode = policy.permissive ? "PERMISSIVE" : "RESTRICTIVE"
+                    let roles = policy.roles.isEmpty ? "PUBLIC" : policy.roles.joined(separator: ", ")
+                    sql("AS \(mode) FOR \(policy.command) TO \(roles)")
+                    if !policy.using.isEmpty { sql("USING \(policy.using)") }
+                    if !policy.withCheck.isEmpty { sql("WITH CHECK \(policy.withCheck)") }
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
+            }
+        case .size:
+            size
+        case .definition:
+            if model.selected?.kind == .sqlite {
+                DataAgentBar(model: model, result: nil).frame(width: width, alignment: .leading)
+            }
+            if table.object.kind == .view || table.object.kind == .materializedView {
+                if let source = model.selected, model.object == table.object {
+                    DataDefinition(model: model, table: table, source: source, revision: model.gridID, write: writeDefinition)
+                        .id(model.gridID)
+                        .frame(width: width, alignment: .leading)
+                }
+            } else {
+                sql(table.definition).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    private func sql(_ text: String) -> some View {
+        Text(verbatim: text).font(DataLook.mono()).foregroundStyle(DataLook.soft)
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func columns(width: CGFloat) -> some View {
+        let labels = DataStructureView.enumLabels(in: model.schema, namespace: model.namespace)
+        let nameWidth = width * 0.36
+        let typeWidth = width * 0.24
+        let nullWidth = max(90, width * 0.125)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Text("Name").frame(width: nameWidth, alignment: .leading)
+                Text("Type").frame(width: typeWidth, alignment: .leading)
+                Text("Can be NULL").frame(width: nullWidth, alignment: .leading)
+                Text("Default")
+            }
+            .font(DataLook.ui(12)).foregroundStyle(DataLook.mute).padding(.bottom, 8)
+            ForEach(table.object.columns.indices, id: \.self) { i in
+                let column = table.object.columns[i]
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(verbatim: column.name).font(DataLook.mono(12.5)).textSelection(.enabled)
+                            if column.keyPosition > 0 {
+                                Image(systemName: "key").font(DataLook.ui(11)).foregroundStyle(DataLook.soft)
+                                    .accessibilityLabel("Primary key")
+                            }
+                        }
+                        if !column.comment.isEmpty {
+                            Text(verbatim: column.comment).foregroundStyle(DataLook.mute).textSelection(.enabled)
+                        }
+                        ForEach(table.keysOut.indices, id: \.self) { k in
+                            let key = table.keysOut[k]
+                            if let position = key.fromColumns.firstIndex(of: column.name) {
+                                let target = key.toColumns.indices.contains(position) ? key.toColumns[position] : ""
+                                HStack(spacing: 5) {
+                                    Text("Points to").foregroundStyle(DataLook.mute)
+                                    link(key.toNamespace, key.toName, target)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.trailing, 10).frame(width: nameWidth, alignment: .leading)
+                    DataColumnType(type: column.type, labels: labels[column.type])
+                        .padding(.trailing, 10).frame(width: typeWidth, alignment: .leading)
+                    Text(column.nullable ? "Yes" : "No")
+                        .foregroundStyle(column.nullable ? DataLook.soft : DataLook.faint)
+                        .frame(width: nullWidth, alignment: .leading)
+                    sql(column.defaultValue)
+                }
+                .frame(width: width, alignment: .leading)
+                .padding(.vertical, 12)
+            }
+        }
+    }
+
+    private func link(_ namespace: String, _ table: String, _ columns: String) -> some View {
+        let prefix = namespace == model.namespace || namespace.isEmpty ? "" : namespace + "."
+        let label = prefix + table + (columns.isEmpty ? "" : "." + columns)
+        return Button {
+            model.showTable(namespace: namespace.isEmpty ? model.namespace : namespace, name: table)
+        } label: {
+            HStack(spacing: 3) {
+                Text(verbatim: label).font(DataLook.mono()).underline(color: DataLook.faint)
+                Image(systemName: "arrow.up.right").font(DataLook.ui(9)).foregroundStyle(DataLook.mute)
+            }
+        }
+    }
+
+    private var keys: some View {
+        let primary = table.object.columns.filter { $0.keyPosition > 0 }.sorted { $0.keyPosition < $1.keyPosition }
+        return Grid(alignment: .topLeading, horizontalSpacing: 42, verticalSpacing: 18) {
+            if !primary.isEmpty {
+                GridRow {
+                    Text("Primary key").foregroundStyle(DataLook.mute)
+                    HStack {
+                        Text(verbatim: primary.map(\.name).joined(separator: ", ")).font(DataLook.mono())
+                        Text(verbatim: table.primaryKeyName).foregroundStyle(DataLook.mute)
+                    }
+                }
+            }
+            ForEach(table.keysOut.indices, id: \.self) { i in
+                foreignKey(table.keysOut[i], outgoing: true, first: i == 0)
+            }
+            ForEach(table.keysIn.indices, id: \.self) { i in
+                foreignKey(table.keysIn[i], outgoing: false, first: i == 0)
+            }
+        }
+    }
+
+    private func foreignKey(_ key: BNDataForeignKey, outgoing: Bool, first: Bool) -> some View {
+        let from = key.fromColumns.joined(separator: ", ")
+        let to = key.toColumns.joined(separator: ", ")
+        return GridRow {
+            Text(first ? (outgoing ? "Points to" : "Pointed at by") : "").foregroundStyle(DataLook.mute)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    if outgoing { sql(from) } else { link(key.fromNamespace, key.fromName, from) }
+                    Image(systemName: "arrow.right").font(DataLook.ui(11)).foregroundStyle(DataLook.faint)
+                    if outgoing { link(key.toNamespace, key.toName, to) } else { sql(to) }
+                }
+                Text(verbatim: "ON UPDATE \(key.onUpdate)   ON DELETE \(key.onDelete)")
+                    .font(DataLook.mono(11.5)).foregroundStyle(DataLook.mute)
+            }
+            .help(key.name)
+        }
+    }
+
+    private var size: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(bytes(table.totalBytes)) on disk").font(DataLook.ui(14, .medium))
+            if table.totalBytes > 0 {
+                GeometryReader { box in
+                    HStack(spacing: 0) {
+                        DataLook.soft.frame(width: box.size.width * CGFloat(table.tableBytes) / CGFloat(table.totalBytes))
+                        DataLook.faint.frame(width: box.size.width * CGFloat(table.indexBytes) / CGFloat(table.totalBytes))
+                    }
+                }
+                .frame(height: 8).background(DataLook.wash).clipShape(Capsule())
+            }
+            HStack(spacing: 20) {
+                Text("Table   \(bytes(table.tableBytes))")
+                Text("Indexes   \(bytes(table.indexBytes))")
+            }
+            .foregroundStyle(DataLook.soft)
+        }
+    }
+}
+
+private struct DataColumnType: View {
+    let type: String
+    let labels: [String]?
+    @State private var open = false
+
+    var body: some View {
+        if let labels {
+            Button { open.toggle() } label: {
+                Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft).underline(color: DataLook.faint)
+            }
+            .popover(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: type).font(DataLook.mono(13))
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(labels.indices, id: \.self) { i in
+                                Text(verbatim: labels[i]).font(DataLook.mono()).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 260)
+                }
+                .padding(16).frame(width: 250)
+            }
+        } else {
+            Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft)
+        }
+    }
+}

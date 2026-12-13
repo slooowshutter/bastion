@@ -14,6 +14,7 @@ public enum AppWindow {
     @MainActor
     public static func open(style: StyleModel, layouts: URL, model: (DockAppHost) -> AppModel) -> (model: AppModel, controller: DockWindowController) {
         let dock = DockAppHost(style: style, store: DockStore(directory: layouts))
+        dock.controller.dataHistoryURL = layouts.deletingLastPathComponent().appendingPathComponent("data-history.json")
         let app = model(dock)
         dock.controller.paletteActions = paletteActions(of: app)
         // Card A955. The Dashboard reads the app again after each change of it, while its tab is open, and its

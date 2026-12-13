@@ -15,6 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bastion_agent::codex::side::CodexModel;
 use bastion_agent::decode::AgentKind;
+pub(crate) mod requests;
 use bastion_core::EngineError;
 use bastion_core::limits::{MODEL_LIST_FRESH, VOICE_AZURE_WAIT, VOICE_BRAIN_START_WAIT, VOICE_DEFAULT_AZURE_VOICE};
 use bastion_net::azure_speech::{self, SpeechKey, SpeechSite};
@@ -22,6 +23,7 @@ use bastion_net::mcp_http::{self, HttpWaits};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
+use requests::Keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -43,7 +45,7 @@ pub(crate) const ANTIGRAVITY_ID: &str = "antigravity";
 
 /// The name of the owner's Vault key of Azure Speech before the providers
 /// (30 Nov 2026): `<region>:<key>`. Read while no Azure provider is set.
-const LEGACY_AZURE_KEY: &str = "Azure Speech";
+pub(crate) const LEGACY_AZURE_KEY: &str = "Azure Speech";
 
 /// The brains of Claude Code on the owner's plan, with what was measured on
 /// 27 Nov 2026 (`docs/TODO.md` 74.8).
@@ -194,6 +196,9 @@ fn http_waits() -> HttpWaits {
 /// An endpoint as stored: `https://host`, with no path and no slash at its end.
 fn normal_endpoint(endpoint: &str) -> Result<String, String> {
     let endpoint = endpoint.trim().trim_end_matches('/');
+    if endpoint.contains(['@', '?', '#', '\\']) || endpoint.chars().any(char::is_control) {
+        return Err("Use the Azure resource host without credentials, a query or a fragment.".into());
+    }
     let endpoint = if endpoint.contains("://") {
         endpoint.to_string()
     } else {
@@ -203,10 +208,18 @@ fn normal_endpoint(endpoint: &str) -> Result<String, String> {
         return Err("The endpoint must start with https://.".to_string());
     };
     let host = host.split('/').next().unwrap_or("");
-    if host.is_empty() || !host.contains('.') || host.contains(char::is_whitespace) {
+    let domain = match host.split_once(':') {
+        Some((domain, port)) if port.parse::<u16>().is_ok() => domain,
+        _ => host,
+    };
+    if !domain.contains('.') || !domain.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
         return Err("This is not the endpoint of an Azure resource.".to_string());
     }
     Ok(format!("https://{host}"))
+}
+
+pub(crate) fn stored_endpoint(endpoint: &str) -> bool {
+    normal_endpoint(endpoint).is_ok_and(|normalized| normalized == endpoint)
 }
 
 /// Checks Azure: its token service for the endpoint gives the region of the
@@ -224,7 +237,7 @@ async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String>
         false,
     )
     .await
-    .map_err(|error| format!("Azure could not be reached at this endpoint ({error:?})."))?;
+    .map_err(|error| format!("Azure could not be reached at this endpoint ({error})."))?;
     match answer.status {
         200 => {}
         401 | 403 => return Err("Azure refused this key for this endpoint.".to_string()),
@@ -303,7 +316,7 @@ async fn check_openrouter(key: &str) -> Result<(), String> {
         false,
     )
     .await
-    .map_err(|error| format!("OpenRouter could not be reached ({error:?})."))?;
+    .map_err(|error| format!("OpenRouter could not be reached ({error})."))?;
     match answer.status {
         200 => Ok(()),
         401 | 403 => Err("OpenRouter refused this key.".to_string()),
@@ -314,53 +327,127 @@ async fn check_openrouter(key: &str) -> Result<(), String> {
 /// Whether the ElevenLabs key may speak: an empty text is refused for its
 /// emptiness (400) by a key that may, and for the key (401) by one that may
 /// not. No credit is used.
-async fn elevenlabs_speaks(key: &str) -> Result<(), String> {
+async fn elevenlabs_speaks(primary: &str, keys: &Keys) -> Result<(), String> {
+    keys.attempt(primary, |key| elevenlabs_probe(key, crate::voice::API, false)).await
+}
+
+pub(crate) async fn elevenlabs_probe(key: &str, api: &str, loopback: bool) -> Result<(), (Option<u16>, String)> {
     let headers = [("xi-api-key", key), ("content-type", "application/json")];
-    let url = format!(
-        "https://api.elevenlabs.io/v1/text-to-speech/{}",
-        bastion_core::limits::VOICE_DEFAULT_ID
-    );
-    let answer = mcp_http::request(
+    let url = format!("{api}/v1/text-to-speech/{}", bastion_core::limits::VOICE_DEFAULT_ID);
+    let answer = requests::request(
         "POST",
         &url,
         &headers,
         Some(b"{\"text\":\"\"}".to_vec()),
         16_384,
         http_waits(),
-        false,
+        loopback,
     )
     .await
-    .map_err(|error| format!("ElevenLabs could not be reached ({error:?})."))?;
-    match answer.status {
-        401 if String::from_utf8_lossy(&answer.body).contains("text_to_speech") => {
-            Err("Its key has no Text to speech access: turn it on for the key on ElevenLabs.".to_string())
-        }
-        401 | 403 => Err("ElevenLabs refused its key.".to_string()),
-        _ => Ok(()),
-    }
+    .map_err(|error| (None, format!("ElevenLabs could not be reached ({error}).")))?;
+    let reason = match answer.status {
+        401 | 403 => "ElevenLabs refused its key. Check the key and its Text to Speech access.".to_string(),
+        400 | 200 => return Ok(()),
+        status => format!("ElevenLabs answered HTTP {status}."),
+    };
+    Err((Some(answer.status), reason))
 }
 
-impl Engine {
-    fn read_providers_file(&self) -> ProvidersFile {
-        let file = self.paths().voice_providers_file();
+type VaultPrimary = (&'static str, String, bastion_core::Secret, i64);
+
+pub(crate) fn legacy_speech_enabled(paths: &bastion_core::Paths) -> bool {
+    ProvidersFile::checked(paths).is_some_and(|file| file.azure.is_none() && !file.legacy_off)
+}
+
+pub(crate) fn vault_primaries(paths: &bastion_core::Paths) -> Vec<VaultPrimary> {
+    checked_vault_primaries(paths).unwrap_or_default()
+}
+
+/// A failed read is not proof that a provider was removed.
+pub(crate) fn checked_vault_primaries(paths: &bastion_core::Paths) -> Option<Vec<VaultPrimary>> {
+    let file = ProvidersFile::checked(paths)?;
+    let mut keys = Vec::new();
+    if let Some(azure) = file.azure {
+        keys.push((AZURE, azure.endpoint, bastion_core::Secret::new(azure.key), azure.set_ms));
+    }
+    if let Some(router) = file.openrouter {
+        keys.push((OPENROUTER_ID, String::new(), bastion_core::Secret::new(router.key), router.set_ms));
+    }
+    Some(keys)
+}
+
+pub(crate) async fn check_backup(provider: &str, endpoint: &str, value: &str) -> Result<(), EngineError> {
+    match provider {
+        AZURE => check_azure(endpoint, value).await.map(|_| ()),
+        OPENROUTER_ID => check_openrouter(value).await,
+        ELEVENLABS_ID => elevenlabs_speaks(value, &Keys::default()).await,
+        _ => Ok(()),
+    }
+    .map_err(EngineError::invalid)
+}
+
+impl ProvidersFile {
+    fn read(paths: &bastion_core::Paths) -> Self {
+        Self::checked(paths).unwrap_or_default()
+    }
+
+    fn checked(paths: &bastion_core::Paths) -> Option<Self> {
+        let file = paths.voice_providers_file();
         match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                tracing::warn!(file = %file.display(), %error, "the voice providers do not parse: none is used");
-                ProvidersFile::default()
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => ProvidersFile::default(),
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    // A serde error can contain the malformed value, including a key.
+                    tracing::warn!(kind = ?error.classify(), "the voice providers do not parse: none is used");
+                    None
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Self::default()),
             Err(error) => {
-                tracing::warn!(file = %file.display(), %error, "the voice providers cannot be read: none is used");
-                ProvidersFile::default()
+                tracing::warn!(kind = ?error.kind(), "the voice providers cannot be read: none is used");
+                None
             }
         }
     }
 
-    fn write_providers_file(&self, providers: &ProvidersFile) -> Result<(), EngineError> {
-        let file = self.paths().voice_providers_file();
-        let text = serde_json::to_vec_pretty(providers).map_err(|error| EngineError::internal("the voice providers", error))?;
+    // A replacement must preserve the other service and the legacy opt-out.
+    fn for_update(paths: &bastion_core::Paths) -> Result<Self, EngineError> {
+        Self::checked(paths).ok_or_else(|| {
+            EngineError::new(
+                ErrorCode::FailedPrecondition,
+                "Could not read the voice providers file. No keys were changed.",
+            )
+        })
+    }
+
+    fn write(&self, paths: &bastion_core::Paths) -> Result<(), EngineError> {
+        let file = paths.voice_providers_file();
+        let text = serde_json::to_vec_pretty(self).map_err(|error| EngineError::internal("the voice providers", error))?;
         crate::helpers::write_atomic(&file, 0o600, &text)
             .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+    }
+}
+
+pub(crate) fn remove_provider_locked(
+    _guard: &std::sync::MutexGuard<'_, ()>,
+    paths: &bastion_core::Paths,
+    provider_id: &str,
+) -> Result<(), EngineError> {
+    let mut file = ProvidersFile::for_update(paths)?;
+    match provider_id {
+        AZURE => {
+            file.azure = None;
+            file.legacy_off = true;
+        }
+        OPENROUTER_ID => file.openrouter = None,
+        other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
+    }
+    file.write(paths)
+}
+
+impl Engine {
+    fn read_providers_file(&self) -> ProvidersFile {
+        ProvidersFile::read(self.paths())
     }
 
     /// The providers that a talk can use now.
@@ -373,12 +460,14 @@ impl Engine {
             }
             let value = self.vault_value_named(LEGACY_AZURE_KEY)?;
             let (region, key) = value.expose().trim().split_once(':')?;
-            (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric())).then(|| AzureProvider {
-                endpoint: String::new(),
-                key: key.to_string(),
-                region: region.to_string(),
-                deployments: Vec::new(),
-                set_ms: 0,
+            (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric()) && crate::voice::is_token(key)).then(|| {
+                AzureProvider {
+                    endpoint: String::new(),
+                    key: key.to_string(),
+                    region: region.to_string(),
+                    deployments: Vec::new(),
+                    set_ms: 0,
+                }
             })
         });
         Providers {
@@ -390,7 +479,13 @@ impl Engine {
 
     /// `list_voice_providers` (1.2).
     pub(crate) async fn list_voice_providers(&self) -> Result<pb::VoiceProviders, EngineError> {
-        let now = self.voice_providers_now();
+        let engine = self.clone();
+        let (now, eleven_keys) = crate::helpers::blocking(move || {
+            let now = engine.voice_providers_now();
+            let keys = now.elevenlabs.as_ref().map(|_| Keys::for_provider(&engine, &now, ELEVENLABS_ID));
+            Ok((now, keys))
+        })
+        .await?;
         let mut providers = Vec::new();
         let azure = now.azure.as_ref();
         providers.push(pb::VoiceProvider {
@@ -398,7 +493,10 @@ impl Engine {
             name: "Microsoft Azure".to_string(),
             gives: "Ears, voices, and the models you deployed".to_string(),
             needs_endpoint: true,
-            endpoint: azure.map(|azure| azure.endpoint.clone()).unwrap_or_default(),
+            endpoint: azure
+                .filter(|azure| stored_endpoint(&azure.endpoint))
+                .map(|azure| azure.endpoint.clone())
+                .unwrap_or_default(),
             masked: azure.map(|azure| crate::vault::masked_text(&azure.key)).unwrap_or_default(),
             found: azure
                 .map(|azure| {
@@ -430,12 +528,16 @@ impl Engine {
             help_url: "https://openrouter.ai/settings/keys".to_string(),
             built_in: false,
         });
-        let eleven = match now.elevenlabs.as_deref() {
-            None => "Set the ElevenLabs key in its row of the Vault.".to_string(),
-            Some(key) => match elevenlabs_speaks(key).await {
+        let eleven = match (now.elevenlabs.as_deref(), eleven_keys) {
+            (_, Some(Err(error))) => {
+                tracing::warn!(%error, "the ElevenLabs keys could not be read");
+                "Could not read the ElevenLabs keys. Refresh the Vault.".to_string()
+            }
+            (Some(key), Some(Ok(keys))) => match elevenlabs_speaks(key, &keys).await {
                 Ok(()) => "Its voices, with the key of its row of the Vault.".to_string(),
                 Err(why) => why,
             },
+            _ => "Set the ElevenLabs key in its row of the Vault.".to_string(),
         };
         providers.push(pb::VoiceProvider {
             provider_id: ELEVENLABS_ID.to_string(),
@@ -690,18 +792,29 @@ impl Engine {
         match set.provider_id.as_str() {
             AZURE => {
                 let azure = check_azure(&set.endpoint, key).await.map_err(EngineError::invalid)?;
-                let mut file = self.read_providers_file();
-                file.azure = Some(azure);
-                self.write_providers_file(&file)?;
+                let engine = self.clone();
+                crate::helpers::blocking(move || {
+                    let _guard = crate::vault::guard_primary(engine.paths(), AZURE, &azure.endpoint, &azure.key)?;
+                    let mut file = ProvidersFile::for_update(engine.paths())?;
+                    file.azure = Some(azure);
+                    file.write(engine.paths())
+                })
+                .await?;
             }
             OPENROUTER_ID => {
                 check_openrouter(key).await.map_err(EngineError::invalid)?;
-                let mut file = self.read_providers_file();
-                file.openrouter = Some(KeyProvider {
-                    key: key.to_string(),
-                    set_ms: now_ms() as i64,
-                });
-                self.write_providers_file(&file)?;
+                let engine = self.clone();
+                let key = key.to_owned();
+                crate::helpers::blocking(move || {
+                    let _guard = crate::vault::guard_primary(engine.paths(), OPENROUTER_ID, "", &key)?;
+                    let mut file = ProvidersFile::for_update(engine.paths())?;
+                    file.openrouter = Some(KeyProvider {
+                        key,
+                        set_ms: now_ms() as i64,
+                    });
+                    file.write(engine.paths())
+                })
+                .await?;
             }
             ELEVENLABS_ID => return Err(EngineError::invalid("The key of ElevenLabs is in its own row of the Vault.")),
             CLAUDE_ID => return Err(EngineError::invalid("Claude Code needs no key.")),
@@ -715,30 +828,46 @@ impl Engine {
 
     /// `remove_voice_provider` (1.2).
     pub(crate) async fn remove_voice_provider(&self, provider_id: &str) -> Result<pb::VoiceProviders, EngineError> {
-        let mut file = self.read_providers_file();
-        match provider_id {
-            AZURE => {
-                file.azure = None;
-                file.legacy_off = true;
-            }
-            OPENROUTER_ID => file.openrouter = None,
-            other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
-        }
-        self.write_providers_file(&file)?;
+        let engine = self.clone();
+        let provider_id = provider_id.to_owned();
+        crate::helpers::blocking(move || {
+            // This file holds both providers. Serialize its read-modify-write with saves.
+            remove_provider_locked(&crate::vault::lock(), engine.paths(), &provider_id)
+        })
+        .await?;
         self.list_voice_providers().await
     }
 
     /// The voices of every provider with a key, in the order of the menu:
     /// Azure, then Google's through OpenRouter, then ElevenLabs.
     pub(crate) async fn all_voices(&self) -> Result<pb::VoiceList, EngineError> {
-        let now = self.voice_providers_now();
+        let engine = self.clone();
+        let (now, azure_keys) = crate::helpers::blocking(move || {
+            let now = engine.voice_providers_now();
+            let azure = now.azure.as_ref().and_then(|_| match Keys::for_provider(&engine, &now, AZURE) {
+                Ok(keys) => Some(keys),
+                Err(error) => {
+                    tracing::warn!(%error, "the Azure keys could not be read");
+                    None
+                }
+            });
+            Ok((now, azure))
+        })
+        .await?;
         let mut voices = Vec::new();
-        if let Some(azure) = now.azure.as_ref() {
-            let key = SpeechKey {
-                key: azure.key.clone(),
-                region: azure.region.clone(),
-            };
-            match azure_speech::voices(&SpeechSite::azure(&azure.region), &key, VOICE_AZURE_WAIT).await {
+        if let (Some(azure), Some(azure_keys)) = (now.azure.as_ref(), azure_keys) {
+            match azure_keys
+                .attempt(&azure.key, |value| async move {
+                    let key = SpeechKey {
+                        key: value.to_owned(),
+                        region: azure.region.clone(),
+                    };
+                    azure_speech::voices(&SpeechSite::azure(&azure.region), &key, VOICE_AZURE_WAIT)
+                        .await
+                        .map_err(|error| (error.status, error))
+                })
+                .await
+            {
                 Ok(listed) => voices.extend(azure_voices(&listed)),
                 Err(error) => tracing::warn!(%error, "the voices of Azure could not be listed"),
             }
@@ -753,10 +882,8 @@ impl Engine {
                 note: "starts in about 1.5 s, English and French".to_string(),
             }));
         }
-        if let Some(key) = now.elevenlabs.as_deref()
-            && elevenlabs_speaks(key).await.is_ok()
-        {
-            match self.elevenlabs_voices().await {
+        if now.elevenlabs.is_some() {
+            match self.speech_voices().await {
                 Ok(list) => voices.extend(list.voices.into_iter().map(|voice| pb::Voice {
                     voice_id: format!("{ELEVENLABS_ID}:{}", voice.voice_id),
                     group: "ElevenLabs".to_string(),
@@ -779,7 +906,10 @@ impl Engine {
             true => "Bonjour. Réfléchissons à voix haute, et je retiens vos idées.".to_string(),
             false => format!("Hi, I'm {name}. Let's think out loud, and I'll keep your ideas."),
         };
-        let pcm = crate::voice_out::preview(setup, text).await.map_err(|cause| {
+        let engine = self.clone();
+        let voice = setup.clone();
+        let keys = crate::helpers::blocking(move || Keys::for_voice(&engine, &now, &voice)).await?;
+        let pcm = crate::voice_out::preview(setup, text, keys).await.map_err(|cause| {
             tracing::warn!(cause, "a preview of a voice failed");
             EngineError::new(
                 ErrorCode::ToolFailed,
@@ -1084,7 +1214,8 @@ pub(crate) fn chat_setup(brain: &str, now: &Providers) -> Option<ChatSetup> {
         extra.insert("reasoning".to_string(), json!({"effort": "low", "exclude": true}));
         return Some(ChatSetup {
             url: format!("{OPENROUTER}/chat/completions"),
-            auth: ("authorization".to_string(), format!("Bearer {key}")),
+            auth: ("authorization".to_string(), key.to_owned()),
+            keys: Keys::default(),
             model: model.to_string(),
             extra,
         });
@@ -1100,6 +1231,7 @@ pub(crate) fn chat_setup(brain: &str, now: &Providers) -> Option<ChatSetup> {
     Some(ChatSetup {
         url: format!("{}/openai/v1/chat/completions", azure.endpoint),
         auth: ("api-key".to_string(), azure.key.clone()),
+        keys: Keys::default(),
         model: name.to_string(),
         extra,
     })
@@ -1112,6 +1244,21 @@ pub(crate) fn default_voice(now: &Providers) -> Option<String> {
         return Some(format!("{AZURE}:{VOICE_DEFAULT_AZURE_VOICE}"));
     }
     now.openrouter.as_ref().map(|_| format!("{OPENROUTER_ID}:{GEMINI_TTS}:Kore"))
+}
+
+#[cfg(test)]
+#[test]
+fn e3152_azure_endpoint_never_contains_credentials_query_or_fragment() {
+    let marker = new_id();
+    for endpoint in [
+        format!("https://user:{marker}@east.example.com"),
+        format!("https://{marker}%40east.example.com"),
+        format!("east.example.com?key={marker}"),
+        format!("https://east.example.com/path#{marker}"),
+    ] {
+        assert!(normal_endpoint(&endpoint).is_err_and(|reason| !reason.contains(&marker)));
+    }
+    assert!(stored_endpoint("https://east.example.com:443"));
 }
 
 #[cfg(test)]

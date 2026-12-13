@@ -136,6 +136,16 @@ step() {  # step <name> <command...>
 # run, and the gate passed (found after A920: LeadMainLoop.swift in the
 # tests of MacApp).
 swift_test() {
+    # With skips, leave selection to SwiftPM as usual.
+    if [ "$#" -eq 2 ] && [ -n "${BASTION_MAC_TEST_BATCH_SIZE:-}" ]; then
+        case "$2" in
+            apple/MacApp)
+                python3 scripts/mac-test-batches.py "$BASTION_MAC_TEST_BATCH_SIZE"
+                return $?
+                ;;
+            apple/BastionKit|apple/PhoneApp) set -- "$@" --no-parallel ;;
+        esac
+    fi
     local out; out="$(mktemp)"
     swift test "$@" 2>&1 | tee "$out"
     local status=${PIPESTATUS[0]}

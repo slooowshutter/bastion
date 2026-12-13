@@ -2,8 +2,8 @@ import AppKit
 import BastionKit
 
 // Card A913. The menu of the "+" of a tab bar, as the web's `GroupActions`
-// (testing-ui/shots/v11-plus-menu.png): "New chat", "New terminal", then
-// "Open again" with the closed tabs, then "Reset the layout".
+// (testing-ui/shots/v11-plus-menu.png): "New chat", "New terminal", the window's
+// Dashboard, Home and Data, "Open again" with the closed tabs, then "Reset the layout".
 
 /// What the owner of the dock (the app, or the fixture) gives the "+": the
 /// agents that a new chat can have, the machines that a new terminal can
@@ -50,6 +50,8 @@ enum DockPlusID {
     static let reset = NSUserInterfaceItemIdentifier("dock.plus.reset")
     /// Card A955.
     static let dashboard = NSUserInterfaceItemIdentifier("dock.plus.dashboard")
+    static let home = NSUserInterfaceItemIdentifier("dock.plus.home")
+    static let data = NSUserInterfaceItemIdentifier("dock.plus.data")
     static func agent(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.agent.\(id)") }
     static func machine(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.machine.\(id)") }
     static func reopen(_ panel: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.reopen.\(panel)") }
@@ -69,12 +71,12 @@ enum DockPlusMenu {
     /// terminal" is off; one entry makes the item act, several make a
     /// submenu. Card A955: `dashboard` opens the Dashboard's tab ("Dashboard",
     /// after "New terminal", where the web lists its tools); `nil` for a
-    /// window with no Dashboard.
+    /// window with no Dashboard. A3146: `home` opens Overview over the dock.
     static func make(
         tokens: StyleTokens, closed: [DockPanel], agents: [DockPlusSource.Agent]?, machines: [DockPlusSource.Machine]?,
         newChat: @escaping @MainActor (String?) -> Void, newTerminal: @escaping @MainActor (String) -> Void,
         reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void,
-        dashboard: (@MainActor () -> Void)? = nil
+        dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -134,7 +136,19 @@ enum DockPlusMenu {
         if let dashboard {
             let item = DockMenuAction.item("Dashboard") { dashboard() }
             item.identifier = DockPlusID.dashboard
-            item.image = glyph(.dashboard, color: tokens.soft.color())
+            item.image = glyph(DockGlyph.dashboard.draw, color: tokens.soft.color())
+            menu.addItem(item)
+        }
+        if let home {
+            let item = DockMenuAction.item(HomeText.title) { home() }
+            item.identifier = DockPlusID.home
+            item.image = glyph(HomeGlyph.draw, color: tokens.soft.color())
+            menu.addItem(item)
+        }
+        if let data {
+            let item = DockMenuAction.item("Data") { data() }
+            item.identifier = DockPlusID.data
+            item.image = glyph(DockGlyph.database.draw, color: tokens.soft.color())
             menu.addItem(item)
         }
 
@@ -182,7 +196,7 @@ enum DockPlusMenu {
 
     /// Card A955. A line icon of the tabs, 16 points square, drawn now into a
     /// bitmap (a drawing handler could run off the main thread).
-    private static func glyph(_ glyph: DockGlyph, color: NSColor) -> NSImage {
+    private static func glyph(_ draw: (CGRect, CGFloat, NSColor) -> Void, color: NSColor) -> NSImage {
         let side = 16
         let scale = 2
         guard
@@ -197,7 +211,7 @@ enum DockPlusMenu {
         cg.translateBy(x: 0, y: CGFloat(side * scale))
         cg.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
         NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
-        glyph.draw(in: CGRect(x: 0, y: 0, width: side, height: side), size: 14, color: color)
+        draw(CGRect(x: 0, y: 0, width: side, height: side), 14, color)
         NSGraphicsContext.restoreGraphicsState()
         rep.size = NSSize(width: side, height: side)
         let image = NSImage(size: rep.size)

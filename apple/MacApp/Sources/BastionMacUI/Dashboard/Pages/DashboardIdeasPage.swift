@@ -188,6 +188,11 @@ private struct DashboardIdeasBody: View {
         .onAppear { refresh() }
         .onChange(of: model.forward) { _, _ in refresh() }
         .onChange(of: model.appGeneration) { _, _ in refresh() }
+        .sheet(item: Binding(get: { ideas.newIdea }, set: { value in
+            if value == nil, let draft = ideas.newIdea { ideas.cancelNewIdea(draft) }
+        })) { draft in
+            DashboardNewIdeaSheet(model: model, ideas: ideas, draft: draft)
+        }
     }
 
     /// Refresh (`again`) also asks again for the pictures that could not be read.
@@ -242,8 +247,19 @@ private struct IdeasTop: View {
 
     var body: some View {
         let look = model.look
-        let refreshButton = DashboardRefreshButton(
-            look: look, isLoading: ideas.lists.isLoading || x.isLoading, id: DashboardIdeasID.refresh, action: refresh)
+        let actions = HStack(spacing: 10) {
+            Button { ideas.beginNewIdea() } label: {
+                Label("New idea", systemImage: "plus")
+                    .font(look.ui(DashboardMetrics.bodyFont, .medium))
+            }
+            .buttonStyle(.bordered)
+            .disabled(!ideas.canBeginNewIdea)
+            .accessibilityIdentifier("ideas.new")
+            .help(ideas.canBeginNewIdea ? "Write a new idea" : "Connect a Mac to save an idea")
+            DashboardRefreshButton(
+                look: look, isLoading: ideas.lists.isLoading || x.isLoading, id: DashboardIdeasID.refresh, action: refresh)
+        }
+        .fixedSize()
         VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
@@ -251,21 +267,21 @@ private struct IdeasTop: View {
                     postFilters(look)
                     Spacer(minLength: 12)
                     DashboardIdeasSearch(ideas: ideas, look: look).frame(width: 230)
-                    refreshButton
+                    actions
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         kinds(look)
                         postFilters(look)
                         Spacer(minLength: 12)
-                        refreshButton
+                        actions
                     }
                     DashboardIdeasSearch(ideas: ideas, look: look)
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Spacer(minLength: 0)
-                        refreshButton
+                        actions
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
@@ -274,6 +290,16 @@ private struct IdeasTop: View {
                         }
                     }
                     DashboardIdeasSearch(ideas: ideas, look: look)
+                }
+            }
+            if ideas.kind == .x {
+                ForEach(x.order, id: \.self) { host in
+                    if let account = x.hosts[host]?.account, let words = DashboardXWords.bookmarks(account, in: model) {
+                        let name = x.manyMacs ? x.names[host] ?? "A Mac" : nil
+                        Text(verbatim: [name, words].compactMap { $0 }.joined(separator: " · "))
+                            .font(look.ui(12.5)).foregroundStyle(look.soft).padding(.leading, 4)
+                            .accessibilityIdentifier("ideas.bookmarks.\(host)")
+                    }
                 }
             }
             // The setup in the pane says it all: no line pointing to the Vault over it.
@@ -580,7 +606,7 @@ private struct IdeaFront: View {
                 // Card A1802. How and when it came, and Build it at the right.
                 DashboardItemBar(look: look) {
                     Image(systemName: source.glyph).font(.system(size: 11, weight: .semibold))
-                    Text("\(DashboardIdeasWords.came(row)), \(DashboardDates.long(row.idea.createdMs, in: model))")
+                    Text("\(row.idea.source == "typed" ? "Typed" : DashboardIdeasWords.came(row)), \(DashboardDates.long(row.idea.createdMs, in: model))")
                         .lineLimit(1).truncationMode(.tail)
                     // Card A1503. When the owner last changed it on the phone.
                     if let edited = DashboardIdeasWords.edited(idea.editedMs, in: model) {

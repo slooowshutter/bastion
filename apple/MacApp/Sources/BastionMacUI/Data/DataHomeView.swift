@@ -1,0 +1,299 @@
+import BastionKit
+import SwiftUI
+
+struct DataHomeView: View {
+    @ObservedObject var model: DataModel
+    @ObservedObject var appearance = AppearanceSettings.current
+    @State private var hovered: String?
+    @State private var sort: Int?
+    @State private var descending = false
+    @State private var inspecting = false
+    @FocusState private var gridFocus: Bool
+
+    private let columns = ["Name", "Kind", "Tag", "State", "Holds", "Found in"]
+    private let tags: [BNDataTag] = [.unspecified, .local, .remote, .production]
+
+    var body: some View {
+        let rows = connections
+        let current = rows.first(where: { $0.connectionID == model.selectedID }) ?? rows.first
+        GeometryReader { box in
+            let compactWidth: CGFloat = 660
+            let compact = box.size.width < compactWidth
+            let inspectorWidth: CGFloat = box.size.width >= 1280 ? 348 : 312
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    toolbar(compact: compact, stacked: box.size.width - inspectorWidth < compactWidth, current: current)
+                    if let error = model.error, error != current.flatMap({ model.failures[$0.connectionID] }) {
+                        Text(verbatim: error).foregroundStyle(DataLook.mute).textSelection(.enabled).padding()
+                    }
+                    GeometryReader { area in
+                        grid(rows, current: current, size: area.size)
+                    }
+                }
+                if !compact, let current {
+                    inspector(current).frame(width: inspectorWidth)
+                        .padding([.vertical, .trailing], 8)
+                }
+            }
+        }
+        .accessibilityIdentifier("data.home")
+    }
+
+    private func toolbar(compact: Bool, stacked: Bool, current: BNDataConnection?) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                DataSearchField(prompt: "Filter", text: $model.search, connectionLayout: appearance.layout)
+                    .onSubmit { if let current { open(current) } }
+                if stacked { Spacer(minLength: 0) } else { connectionFilters }
+                if compact, let current {
+                    Button { inspecting.toggle() } label: { Image(systemName: "sidebar.right") }
+                        .accessibilityLabel("Show connection")
+                        .popover(isPresented: $inspecting) { inspector(current).frame(width: 312, height: 460) }
+                }
+                if model.busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button { model.refresh() } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .help("Refresh").accessibilityLabel("Refresh")
+                }
+            }.frame(height: 32)
+            if stacked { connectionFilters.frame(height: 32) }
+        }
+        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+    }
+
+    private var connectionFilters: some View {
+        let matches = model.connections.filter { model.matches($0, tag: .unspecified) }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    ForEach(tags, id: \.rawValue) { tag in
+                        let count = tag == .unspecified ? matches.count : matches.count { $0.tag == tag }
+                        DataSegment(title: "\(DataTagMark.name(tag)) \(count)", selected: tag == model.tag, height: 28) {
+                            model.tag = tag
+                        }
+                    }
+                }
+                .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+                Menu {
+                    Button("Every kind") { model.kind = "" }
+                    ForEach(Set(model.connections.map { model.kindName($0) }).sorted(), id: \.self) { kind in
+                        Button(kind) { model.kind = kind }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(model.kind.isEmpty ? "Every kind" : model.kind)
+                        Image(systemName: "chevron.down").font(.system(size: 9))
+                    }
+                    .foregroundStyle(DataLook.soft).padding(.horizontal, 10)
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("Kind")
+            }
+        }
+    }
+
+    private func open(_ connection: BNDataConnection) {
+        guard !model.busy, !model.browsing, model.visibleConnections.contains(connection) else { return }
+        model.open(connection.connectionID)
+    }
+
+    private func grid(_ rows: [BNDataConnection], current: BNDataConnection?, size: CGSize) -> some View {
+        ScrollViewReader { reader in
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        ForEach(rows, id: \.connectionID) { connection in
+                            let id = connection.connectionID
+                            let selected = id == current?.connectionID
+                            row(connection)
+                                .background(selected ? DataLook.selected : hovered == id ? DataLook.wash : .clear)
+                                .contentShape(Rectangle())
+                                .onHover { hovered = $0 ? id : nil }
+                                .gesture(TapGesture(count: 2).onEnded { open(connection) }
+                                    .simultaneously(with: TapGesture().onEnded {
+                                        gridFocus = true
+                                        model.select(id)
+                                    }))
+                                .accessibilityElement(children: .combine)
+                                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction { open(connection) }
+                        }
+                        footer(empty: rows.isEmpty)
+                    } header: {
+                        HStack(spacing: 0) {
+                            ForEach(columns.indices, id: \.self) { i in
+                                Button {
+                                    if sort == i && descending { sort = nil }
+                                    else { descending = sort == i; sort = i }
+                                } label: {
+                                    HStack {
+                                        Text(columns[i]).font(DataLook.ui(12.5, .medium))
+                                        if sort == i { Image(systemName: descending ? "arrow.down" : "arrow.up") }
+                                    }
+                                    .homeColumn(i).frame(height: 40).contentShape(Rectangle())
+                                }
+                            }
+                        }
+                        .background(DataLook.work)
+                    }
+                }
+                .padding(.leading, 8)
+                .frame(minWidth: size.width, minHeight: size.height, alignment: .topLeading)
+            }
+            .defaultScrollAnchor(.topLeading)
+            .focusable().focused($gridFocus)
+            .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                guard let index = rows.firstIndex(where: { $0.connectionID == current?.connectionID }) else { return .ignored }
+                let next = index + (key.key == .upArrow ? -1 : 1)
+                if rows.indices.contains(next) {
+                    let id = rows[next].connectionID
+                    model.select(id)
+                    reader.scrollTo(id)
+                }
+                return .handled
+            }
+            .onKeyPress(.return) {
+                guard let current else { return .ignored }
+                open(current)
+                return .handled
+            }
+        }
+    }
+
+    private func row(_ c: BNDataConnection) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
+                glyph(size: 20)
+                Text(verbatim: c.name).font(DataLook.ui(12.5, .medium))
+            }.homeColumn(0)
+            Text(model.kindName(c)).foregroundStyle(DataLook.soft).homeColumn(1)
+            DataTagMark(tag: c.tag).homeColumn(2)
+            HStack(spacing: 8) {
+                if model.failures[c.connectionID] != nil {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(DataLook.red)
+                    Text(state(c))
+                } else {
+                    Text(state(c)).foregroundStyle(DataLook.mute)
+                }
+            }.homeColumn(3)
+            Text(holds(c)).foregroundStyle(DataLook.soft).homeColumn(4)
+            HStack { DataSourceLabel(connection: c) }.homeColumn(5)
+        }
+        .lineLimit(1).frame(height: DataLook.row)
+        .overlay(alignment: .bottom) { DataLook.line.opacity(0.5).frame(height: 1) }
+    }
+
+    private func footer(empty: Bool) -> some View {
+        let files = Set(model.connections.flatMap { $0.sources.map(\.path) }).count
+        return HStack(spacing: 5) {
+            if empty {
+                Text(model.emptyConnectionsMessage)
+            } else {
+                Text("Found in \(files) \(files == 1 ? "file" : "files") of this workspace on")
+                Label(model.hostName, systemImage: "desktopcomputer").font(DataLook.ui(12))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 6))
+                if model.cut { Text("Some connections aren’t shown.") }
+            }
+        }
+        .foregroundStyle(DataLook.mute).padding(12)
+    }
+
+    func inspector(_ c: BNDataConnection) -> some View {
+        let failure = model.failures[c.connectionID]
+        let radius: CGFloat = 12
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 12) {
+                    glyph(size: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: c.name).font(DataLook.ui(15, .semibold))
+                        Text(model.kindName(c)).foregroundStyle(DataLook.mute)
+                    }
+                }
+                if let failure {
+                    Text(verbatim: failure).foregroundStyle(DataLook.mute).textSelection(.enabled)
+                }
+                Button { open(c) } label: {
+                    Text(failure == nil ? "Open its tables" : "Try again")
+                        .font(DataLook.ui(13, .medium)).foregroundStyle(DataLook.work)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .disabled(model.busy).keyboardShortcut(.return, modifiers: [])
+                .accessibilityIdentifier("data.open")
+                VStack(alignment: .leading, spacing: 12) {
+                    fact("Holds", holds(c))
+                    fact("Server", model.schemas[c.connectionID]?.server ?? "")
+                    fact("Found in", c.sources.map { DataSourceLabel.source($0) }.joined(separator: "\n"), code: true)
+                    fact("Address", c.address, code: true)
+                    fact("Runs on", model.hostName)
+                    fact("Edits", "Off: read only for now")
+                }
+                .padding(.top, 4)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Tag, for this project").foregroundStyle(DataLook.mute)
+                    DataTagMark(tag: c.tag).padding(.horizontal, 10).frame(height: 28)
+                        .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .padding(.top, 8)
+            }
+            .padding(20)
+        }
+        .background(DataLook.text.opacity(0.032), in: RoundedRectangle(cornerRadius: radius))
+        .dataProductionFrame(c.tag, cornerRadius: radius)
+    }
+
+    private func fact(_ title: String, _ value: String, code: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Text(title).foregroundStyle(DataLook.mute).frame(width: 88, alignment: .leading)
+            Text(verbatim: value).textSelection(.enabled)
+                .font(code ? DataLook.mono() : DataLook.ui(13))
+                .foregroundStyle(code ? DataLook.soft : DataLook.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func glyph(size: CGFloat) -> some View {
+        Image(systemName: "cylinder").font(.system(size: size * 0.44)).foregroundStyle(DataLook.soft)
+            .frame(width: size, height: size)
+            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: size * 0.25))
+    }
+
+    private var connections: [BNDataConnection] {
+        let rows = model.visibleConnections
+        guard let sort else { return rows }
+        func value(_ c: BNDataConnection) -> String {
+            switch sort {
+            case 0: c.name
+            case 1: model.kindName(c)
+            case 2: String(c.tag.rawValue)
+            case 3: state(c)
+            case 4: holds(c)
+            default: c.sources.first?.path ?? ""
+            }
+        }
+        return rows.sorted { value($0).localizedStandardCompare(value($1)) == (descending ? .orderedDescending : .orderedAscending) }
+    }
+
+    private func state(_ c: BNDataConnection) -> String {
+        if model.failures[c.connectionID] != nil { return "Could not connect" }
+        return model.schemas[c.connectionID] == nil ? "Not opened" : "Open"
+    }
+
+    private func holds(_ c: BNDataConnection) -> String {
+        guard let schema = model.schemas[c.connectionID] else { return "" }
+        let objects = schema.namespaces.flatMap(\.objects)
+        let views = objects.filter { $0.kind == .view || $0.kind == .materializedView }.count
+        let tables = objects.count - views
+        return "\(tables) \(tables == 1 ? "table" : "tables"), \(views) \(views == 1 ? "view" : "views")"
+    }
+}
+
+private extension View {
+    func homeColumn(_ index: Int) -> some View {
+        padding(.horizontal, 10).frame(width: DataLook.homeColumns[index], alignment: .leading)
+    }
+}

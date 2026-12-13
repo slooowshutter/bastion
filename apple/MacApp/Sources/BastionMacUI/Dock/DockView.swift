@@ -65,8 +65,13 @@ public final class DockView: NSView {
     /// Card A979b. The scroll of each group's strip, kept while this dock lives.
     let strips = DockStripMemory()
     private let overlay = DockDropOverlay()
+    private var emptyLayout: DialogButton?
+    private var emptyNote: NSTextField?
     private var drag: TabDrag?
     private var sashDrag: (sash: DockSash, start: DockLayout, from: CGPoint)?
+    // Temporary visibility is per window and never alters the saved layout.
+    private var hiddenGroups: Set<String> = []
+    private var revealedBesideMax: Set<String> = []
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. A tab whose panel is not in `panels` is closed.
@@ -118,6 +123,62 @@ public final class DockView: NSView {
     /// Where the dragged tab would land now.
     public var dropTarget: DockDropTarget? { drag?.target }
 
+    private func visiblePlacement() -> DockPlacement {
+        var layout = model
+        if !revealedBesideMax.isEmpty { layout.restore() }
+        return layout.placement(in: rootRect, gap: tokens.groupGap, hidingGroups: hiddenGroups)
+    }
+
+    @discardableResult
+    func setSidebarVisible(_ visible: Bool) -> Bool {
+        setGroup(holding: DockWorkShell.panelID, visible: visible)
+    }
+
+    @discardableResult
+    func toggleGroup(holding panel: String) -> Bool {
+        guard let group = model.group(holding: panel) else { return false }
+        return setGroup(holding: panel, visible: placement.rect(of: group.id) == nil)
+    }
+
+    /// Keep every tab in the model. In particular a terminal must never see
+    /// its tab close just because the person hid the group.
+    @discardableResult
+    func setGroup(holding panel: String, visible: Bool) -> Bool {
+        guard drag == nil, sashDrag == nil, renameField == nil,
+            let group = model.group(holding: panel), model.groups.count > 1,
+            (placement.rect(of: group.id) != nil) != visible
+        else { return false }
+        let previous = (hiddenGroups, revealedBesideMax)
+        if visible {
+            hiddenGroups.remove(group.id)
+            if let maximized = model.maximized, group.id != maximized {
+                revealedBesideMax.insert(group.id)
+            }
+        } else {
+            revealedBesideMax.remove(group.id)
+            hiddenGroups.insert(group.id)
+        }
+        let proposed = visiblePlacement()
+        guard !proposed.groups.isEmpty else {
+            (hiddenGroups, revealedBesideMax) = previous
+            return false
+        }
+        if let window, let focused = window.firstResponder as? NSView,
+            let group = groupViews.first(where: { focused.isDescendant(of: $0.value) }),
+            proposed.rect(of: group.key) == nil, !window.makeFirstResponder(nil)
+        {
+            (hiddenGroups, revealedBesideMax) = previous
+            return false
+        }
+        place()
+        return true
+    }
+
+    private func clearVisibility() {
+        hiddenGroups.removeAll()
+        revealedBesideMax.removeAll()
+    }
+
     // MARK: Changes
 
     /// Applies one operation of the model, then draws and reports the result.
@@ -125,6 +186,18 @@ public final class DockView: NSView {
         var next = model
         body(&next)
         guard next != model else { return }
+        if !hiddenGroups.isEmpty || !revealedBesideMax.isEmpty {
+            hiddenGroups = hiddenGroups.filter { id in
+                guard let before = model.group(id), let after = next.group(id) else { return false }
+                return before.active == after.active && before.tabs == after.tabs && next.maximized != id
+            }
+            if next.maximized != model.maximized {
+                revealedBesideMax.removeAll()
+            } else {
+                revealedBesideMax = revealedBesideMax.filter { next.group($0) != nil }
+            }
+            if next.groups.count <= hiddenGroups.count { clearVisibility() }
+        }
         model = next
         place()
         onChange?(model)
@@ -235,6 +308,7 @@ public final class DockView: NSView {
     public func use(_ layout: DockLayout) {
         let known = DockView.known(layout, in: byID)
         guard !known.groups.isEmpty else { return }
+        clearVisibility()
         model = known
         place()
     }
@@ -242,12 +316,17 @@ public final class DockView: NSView {
     /// Goes back to the layout given at the start.
     public func reset() {
         cancelDrag()
+        clearVisibility()
+        if model == standard { return place() }
         change { $0 = standard }
     }
 
     func toggleMaximize(_ group: String) {
+        let maximize = model.maximized == nil || !revealedBesideMax.isEmpty || model.maximized.map(hiddenGroups.contains) == true
+        revealedBesideMax.removeAll()
+        if maximize, model.maximized == group { return place() }
         change { layout in
-            if layout.maximized == nil { layout.maximize(group) } else { layout.restore() }
+            if maximize { layout.maximize(group) } else { layout.restore() }
         }
     }
 
@@ -327,8 +406,48 @@ public final class DockView: NSView {
         place()
     }
 
+    /// An empty dock has no tab bar, so it has lost its last plus menu too.
+    private func placeEmptyLayout() {
+        guard model.root == nil, !Self.known(standard, in: byID).groups.isEmpty else {
+            emptyNote?.removeFromSuperview()
+            emptyLayout?.removeFromSuperview()
+            emptyNote = nil
+            emptyLayout = nil
+            return
+        }
+        let title = "Open the usual layout"
+        let button = emptyLayout ?? DialogButton()
+        let text = emptyNote ?? shellLabel("Every tab is closed.", font: .systemFont(ofSize: DockMetrics.windowTitle), color: tokens.soft.color())
+        if emptyLayout == nil {
+            text.identifier = NSUserInterfaceItemIdentifier("dock.empty")
+            button.identifier = NSUserInterfaceItemIdentifier("dock.empty.restore")
+            button.setAccessibilityLabel(title)
+            button.onPress = { [weak self, weak button] in
+                guard let self, let button, emptyLayout === button, model.root == nil,
+                    window?.attachedSheet == nil, (window?.contentView as? DockRootView)?.hasSheet != true else { return }
+                let layout = Self.known(standard, in: byID)
+                guard !layout.groups.isEmpty else { return }
+                if layout == standard { reset() }
+                else { change { $0 = layout } }
+            }
+            emptyNote = text
+            emptyLayout = button
+            addSubview(text, positioned: .below, relativeTo: overlay)
+            addSubview(button, positioned: .below, relativeTo: overlay)
+        }
+        text.textColor = tokens.soft.color()
+        button.show(title: title, style: .normal, enabled: true)
+        let note = fittedSize(text)
+        let width = min(rootRect.width, DialogButton.width(of: title))
+        let top = (rootRect.midY - (note.height + DockMetrics.titleSpacing + SettingsMetrics.buttonHeight) / 2).rounded()
+        text.frame = CGRect(x: (rootRect.midX - note.width / 2).rounded(), y: top, width: note.width, height: note.height)
+        button.frame = CGRect(
+            x: (rootRect.midX - width / 2).rounded(), y: text.frame.maxY + DockMetrics.titleSpacing,
+            width: width, height: SettingsMetrics.buttonHeight)
+    }
+
     private func place() {
-        placement = model.placement(in: rootRect, gap: tokens.groupGap)
+        placement = visiblePlacement()
         let shown = Set(placement.groups.map(\.id))
         for (id, view) in groupViews where !shown.contains(id) {
             // A field that leaves the window ends its editing: it keeps nothing then.
@@ -351,6 +470,7 @@ public final class DockView: NSView {
             view.frame = placed.rect
             view.update(group, tokens: tokens, front: byID[group.active]?.view)
         }
+        placeEmptyLayout()
         overlay.frame = bounds
         overlay.tokens = tokens
         overlay.needsDisplay = true
@@ -424,12 +544,8 @@ public final class DockView: NSView {
     override public func mouseDragged(with event: NSEvent) {
         guard let (sash, start, from) = sashDrag else { return }
         let point = convert(event.locationInWindow, from: nil)
-        var next = start
-        // The room lets two shares move too: without it they cannot become points.
-        next.resize(
-            at: sash.path, sash: sash.index, by: sash.axis == .row ? point.x - from.x : point.y - from.y, minimum: DockLayout.minimumGroup,
-            room: sash.length)
-        model = next
+        let delta = sash.axis == .row ? point.x - from.x : point.y - from.y
+        model = start.resized(sash, by: delta, hidingGroups: hiddenGroups)
         place()
     }
 

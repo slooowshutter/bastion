@@ -1,0 +1,135 @@
+import BastionKit
+import SwiftUI
+
+private typealias C = PhoneTheme.Color
+private typealias H = PhoneTheme.Home
+
+extension PhoneHomeValues {
+    var currentRecordIDs: Set<String> {
+        Set(machines.compactMap { machine in
+            machine.link == .connected && (syncedRecordIDs?.contains(machine.recordID) ?? (waiting?.stale != true))
+                ? machine.recordID : nil
+        })
+    }
+
+    struct Continuation: Identifiable {
+        let row: PhoneDrawerRow
+        let chat: PhoneDrawerChat
+        let touched: UInt64
+        var id: String { row.id }
+    }
+
+    func continuations(at now: Date) -> [Continuation] {
+        let current = currentRecordIDs
+        let end = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
+        var latest: [PhoneGitKey: Continuation] = [:]
+        for row in rows where current.contains(row.recordID) && !row.recordID.isEmpty && !row.workspace.id.isEmpty {
+            let state = row.workspace.state
+            guard state != .needsYou, state != .failed, row.stage != .merged else { continue }
+            var newest: PhoneDrawerChat?
+            var matching: PhoneDrawerChat?
+            for chat in row.chats where !chat.id.isEmpty && chat.activeMs > 0 && chat.activeMs <= end {
+                if chat.activeMs > (newest?.activeMs ?? 0) { newest = chat }
+                if chat.state == state, chat.activeMs > (matching?.activeMs ?? 0) { matching = chat }
+            }
+            guard let newest else { continue }
+            let key = PhoneGitKey(recordID: row.recordID, workspaceID: row.workspace.id)
+            guard newest.activeMs > (latest[key]?.touched ?? 0) else { continue }
+            latest[key] = Continuation(row: row, chat: matching ?? newest, touched: newest.activeMs)
+        }
+        let sorted = latest.values.sorted {
+            $0.touched != $1.touched ? $0.touched > $1.touched : $0.id < $1.id
+        }
+        return Array(sorted.prefix(H.continueCount))
+    }
+}
+
+struct PhoneHomeContinue: View {
+    let cards: [PhoneHomeValues.Continuation]
+    let now: Date
+    let shown: Bool
+    let open: @MainActor (PhoneDrawerRow, String?) -> Bool
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.phoneDrawerHold) private var holdDrawer
+    @GestureState private var touching = false
+    @Environment(\.phoneStillPicture) private var still
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var unavailable = false
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: H.gap) {
+                ForEach(cards) { card in
+                    Button {
+                        if !open(card.row, card.chat.id) { unavailable = true }
+                    } label: {
+                        label(card)
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityHint("Opens this chat")
+                    .accessibilityIdentifier("home.continue.\(card.id).\(card.chat.id)")
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        // A right swipe here scrolls back to earlier cards. Hold the outer drawer
+        // through its own lift, including when a system gesture cancels the scroll.
+        .simultaneousGesture(DragGesture(minimumDistance: 0).updating($touching) { _, down, _ in down = true })
+        .onChange(of: touching) { _, down in
+            if down { holdDrawer?(true) }
+            else { Task { @MainActor in holdDrawer?(false) } }
+        }
+        .onDisappear { if touching { holdDrawer?(false) } }
+        .alert("This workspace or chat is no longer available.", isPresented: $unavailable) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func label(_ card: PhoneHomeValues.Continuation) -> some View {
+        let space = card.row.workspace
+        let age = PhoneFormat.age(seconds: Int(max(0, now.timeIntervalSince1970 - Double(card.touched) / 1000)))
+        let large = size >= .xxLarge
+        let header = large ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        let pulse = shown && space.state == .working && !reduceMotion && !still
+        return VStack(alignment: .leading, spacing: H.gap) {
+            header {
+                PhoneProjectBadge(face: card.row.face, size: H.project, state: space.state)
+                Text(verbatim: card.chat.title)
+                    .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                    .lineLimit(large ? nil : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(verbatim: age).monospacedDigit().phoneFont(H.detailSize).foregroundStyle(C.soft).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                Text(verbatim: space.name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+                    .lineLimit(large ? nil : 1)
+                let detail = Text(verbatim: space.detail).phoneFont(H.detailSize)
+                Group {
+                    if large { detail } else { detail.lineLimit(2, reservesSpace: true) }
+                }
+                .modifier(ContinueDetail(pulse: pulse))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(H.gap)
+        .frame(width: H.continueWidth, alignment: .leading)
+        .background(C.surface, in: RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(space.name), \(card.chat.title), \(space.machine.name), \(space.state.spoken), \(age), \(space.detail)")
+    }
+}
+
+private struct ContinueDetail: ViewModifier {
+    let pulse: Bool
+
+    func body(content: Content) -> some View {
+        if pulse {
+            content.phaseAnimator([false, true]) { text, lit in
+                text.foregroundStyle(lit ? C.text : C.soft)
+            } animation: { _ in .easeInOut(duration: PhoneTheme.Share.spinnerTurn) }
+        } else {
+            content.foregroundStyle(C.soft)
+        }
+    }
+}

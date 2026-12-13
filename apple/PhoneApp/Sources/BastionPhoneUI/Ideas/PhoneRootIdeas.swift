@@ -26,15 +26,16 @@ extension PhoneRoot {
         xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
     ) -> (IdeasStore, VoiceTalk) {
         let host = IdeasHost.firstRecord(of: model)
-        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: XStore(host: host, fetch: xFetch))
+        let x = XStore(host: host, fetch: xFetch)
+        x.selectHost(model.hosts.first?.id)
+        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: x)
         ideas.takeShared()
-        if let hosts = shared?.hosts {
-            model.recordsChanged = { records in
-                do {
-                    try hosts.write(records)
-                } catch {
-                    ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
-                }
+        model.recordsChanged = { [weak x, hosts = shared?.hosts] records in
+            x?.selectHost(records.first?.id)
+            do {
+                try hosts?.write(records)
+            } catch {
+                ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
             }
         }
         let talk = VoiceTalk(store: ideas)
@@ -76,6 +77,11 @@ extension PhoneRoot {
             talksNote: IdeasScreen.note(list: ideas.talksList, hostReady: ready, hostName: ideas.hostName),
             stale: !ready && (ideas.list == .loaded || ideas.talksList == .loaded))
         ideas.x.fill(&values, now: now)
+        if first?.state != .ready || first?.catchingUp == true || values.hostMuted || values.stale {
+            values.bookmarks = nil
+            values.ideaBuildVersion = nil
+        }
+        values.askRetries = ideas.x.retries
         return values
     }
 
@@ -135,6 +141,15 @@ extension PhoneRoot {
             compose: compose,
             loadPhoto: loadPhoto, openPost: openPost, openAsk: openAsk)
         ideas.x.fill(&actions)
+        actions.canBuildIdea = { [ideas] target, request in ideas.canBuildIdea(target, request: request) }
+        let x = ideas.x
+        let owner = x.hostVersion
+        actions.retryDraft = { id in owner == x.hostVersion ? x.retryDraft(id) : nil }
+        actions.startRetry = { draft, request, askID in try await x.startRetry(draft, request: request, askID: askID) }
+        actions.resendRetry = { id in
+            guard owner == x.hostVersion else { return }
+            await x.resendRetry(id)
+        }
         return actions
     }
 

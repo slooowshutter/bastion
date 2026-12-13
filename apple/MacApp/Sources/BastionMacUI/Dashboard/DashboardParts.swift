@@ -125,6 +125,7 @@ struct DashboardGlyph: View {
 
 /// The agent's face: its own 3 by 3 pixel mark, made from its id, on a tile (affectUI's `Avatar kind="agent"`).
 struct DashboardAgentMark: View {
+    static let large: CGFloat = 32
     let id: String
     let look: DashboardLook
     var size: CGFloat = DashboardMetrics.tile

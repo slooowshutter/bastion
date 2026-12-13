@@ -528,6 +528,13 @@ public final class ComposerView: NSView {
     /// Every click, every change of the text and every paste of files.
     public var onAction: (@MainActor (ComposerAction) -> Void)?
 
+    var acceptsStarter: Bool {
+        storedModel.isEnabled && !storedModel.isRunning && storedModel.workspaceStep == nil
+            && storedModel.draft.isEmpty && storedModel.attachments.isEmpty && storedModel.queue.isEmpty
+            && storedModel.dictation == nil && storedModel.dictationError == nil && webMenu == nil
+            && textView.isEditable && textView.string.isEmpty && !textView.hasMarkedText() && !isRendering
+    }
+
     /// Where a paste reads from. A test gives its own.
     public var pasteboard: NSPasteboard = .general
 

@@ -11,6 +11,13 @@
 //! A value is a `Secret` in memory: never logged, never in an error, never
 //! in an answer, which holds its masked text only.
 
+mod original;
+mod pools;
+
+pub(crate) use pools::{
+    check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys,
+};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -52,6 +59,8 @@ static ONE: Mutex<()> = Mutex::new(());
 #[derive(Default, Serialize, Deserialize)]
 struct VaultFile {
     keys: Vec<StoredKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pools: Vec<pools::Pool>,
 }
 
 /// One key of `vault.json`: X's Client ID, or a key of the owner's.
@@ -124,7 +133,7 @@ async fn blocking<T: Send + 'static>(what: &str, work: impl FnOnce() -> Result<T
         .map_err(|error| EngineError::internal(what, error))?
 }
 
-fn lock() -> MutexGuard<'static, ()> {
+pub(crate) fn lock() -> MutexGuard<'static, ()> {
     // A panic of another call holds no state to fear: each call reads the file again.
     ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -156,7 +165,10 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
         if !voice::is_token(value) {
             return Err(EngineError::invalid(BAD_CHARACTER));
         }
-        voice::set_key_from_vault(paths, Some(value))?;
+        {
+            let _guard = guard_primary(paths, ELEVENLABS, "", value)?;
+            voice::set_key_from_vault(paths, Some(value))?;
+        }
         return Ok((listed(paths)?, false));
     }
     let _one = lock();
@@ -170,7 +182,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
         }
         "" => {
             let name = checked_name(&vault, &set.name, "")?;
-            if vault.keys.iter().filter(|key| is_owners(key)).count() >= VAULT_KEYS_MAX {
+            if pools::stored_count(&vault) >= VAULT_KEYS_MAX {
                 return Err(EngineError::new(ErrorCode::LimitExceeded, FULL));
             }
             vault.keys.push(stored(&new_id(), name, value));
@@ -183,7 +195,10 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
                 "" => vault.keys[index].name.clone(),
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
             };
-            vault.keys[index] = stored(key_id, &name, value);
+            pools::check_primary(&vault, key_id, "", value)?;
+            let mut next = stored(key_id, &name, value);
+            next.set_ms = next.set_ms.max(vault.keys[index].set_ms.saturating_add(1));
+            vault.keys[index] = next;
         }
     }
     write(paths, &vault)?;
@@ -195,7 +210,10 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
 fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineError> {
     // Voice goes off first: a `vault.json` that cannot be read never keeps it on.
     if key_id == ELEVENLABS {
-        voice::set_key_from_vault(paths, None)?;
+        {
+            let _guard = lock();
+            voice::set_key_from_vault(paths, None)?;
+        }
         return Ok((listed(paths)?, false));
     }
     let _one = lock();
@@ -207,7 +225,15 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
         }
         return Err(EngineError::not_found(NOT_IN_VAULT));
     };
+    // A caller of the original single-key command cannot confirm unseen alternatives.
+    if pools::has_backups(&vault, key_id) {
+        return Err(EngineError::new(
+            ErrorCode::FailedPrecondition,
+            "This key has alternatives. Refresh the Vault in an updated Mac app and confirm the entire list.",
+        ));
+    }
     vault.keys.remove(index);
+    vault.pools.retain(|pool| pool.provider_id != key_id);
     write(paths, &vault)?;
     Ok((answer(paths, &vault)?, key_id == X))
 }
@@ -261,8 +287,8 @@ fn listed(paths: &Paths) -> Result<pb::Vault, EngineError> {
 /// order they were added.
 fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
     let x = vault.keys.iter().find(|key| key.key_id == X).map(|key| (&key.value, key.set_ms));
-    let voice = voice::vault_view(paths)?;
-    let voice = voice.as_ref().map(|(value, set_ms)| (value, *set_ms));
+    let current = pools::Primaries::read(paths, vault);
+    let voice = current.original(ELEVENLABS, "").map(|key| (&key.value, key.set_ms));
     let mut keys = vec![
         row(X, X_NAME, "Bookmarks from X", x, true),
         row(ELEVENLABS, ELEVENLABS_NAME, "Talk, the voice agent", voice, true),
@@ -274,7 +300,12 @@ fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
             .filter(|key| is_owners(key))
             .map(|key| row(&key.key_id, &key.name, "Added by you", Some((&key.value, key.set_ms)), false)),
     );
-    Ok(pb::Vault { keys })
+    let (pools, inactive_pools) = current.listed(vault);
+    Ok(pb::Vault {
+        keys,
+        pools,
+        inactive_pools,
+    })
 }
 
 fn row(key_id: &str, name: &str, use_: &str, value: Option<(&Secret, i64)>, builtin: bool) -> pb::VaultKey {
@@ -308,20 +339,24 @@ fn masked(value: &Secret) -> String {
     }
 }
 
-/// The keys of `vault.json`, none with no file. A file that does not parse
-/// is moved aside (`aside_path`), named in the log (never a byte of it),
-/// and the Vault starts empty (2.1).
-fn read(paths: &Paths) -> Result<VaultFile, EngineError> {
+/// A broken Vault must not pass a check for the absence of saved alternatives.
+fn parsed(paths: &Paths) -> Result<Option<VaultFile>, EngineError> {
     let file = paths.vault_file();
     let bytes = match std::fs::read(&file) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(VaultFile::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(VaultFile::default())),
         Err(error) => return Err(EngineError::internal(&format!("cannot read {}", file.display()), error)),
     };
     // The error of serde may quote what it read: it is dropped.
-    if let Ok(vault) = serde_json::from_slice(&bytes) {
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+/// Move an unreadable format aside without printing its contents (2.1).
+fn read(paths: &Paths) -> Result<VaultFile, EngineError> {
+    if let Some(vault) = parsed(paths)? {
         return Ok(vault);
     }
+    let file = paths.vault_file();
     let aside = aside_path(&paths.state(), now_ms());
     std::fs::rename(&file, &aside).map_err(|error| EngineError::internal(&format!("cannot move {} aside", file.display()), error))?;
     tracing::error!(

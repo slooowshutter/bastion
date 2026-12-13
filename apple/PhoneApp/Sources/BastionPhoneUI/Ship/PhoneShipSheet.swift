@@ -47,10 +47,20 @@ struct PhoneShipSheet: View {
     /// The pictures: what `read_pull_request` gave, drawn with no ask, at `now`.
     var details: BNPullRequestDetails?
     var now: Date?
+    var archive: (@MainActor (BNPullRequest) -> PhoneArchiveTarget?)?
 
+    @Environment(\.phoneShipRoute) private var shipRoute
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+
+    var reviewSource: PhoneReviewSource?
+    @Environment(\.phoneReviewRoute) private var reviewRoute
+    @State private var reviewSend = PhoneReviewSend()
+    @State private var reviewChoice: PhoneReviewChoice?
+    @State private var reviewTask: Task<Void, Never>?
+    private let changes: PhoneChangesEntry?
+    @State private var shownChanges: PhoneChangesEntry?
 
     @State private var read: BNPullRequestDetails?
     @State private var reading = false
@@ -72,11 +82,18 @@ struct PhoneShipSheet: View {
     @State private var draft: PhoneShipDraft
 
     /// `formOpen`: the pictures, with the form of a new PR open.
-    init(values: PhoneShipValues, actions: PhoneShipActions = PhoneShipActions(), details: BNPullRequestDetails? = nil, now: Date? = nil, formOpen: Bool = false) {
+    init(
+        values: PhoneShipValues, actions: PhoneShipActions = PhoneShipActions(), details: BNPullRequestDetails? = nil,
+        now: Date? = nil, formOpen: Bool = false, archive: (@MainActor (BNPullRequest) -> PhoneArchiveTarget?)? = nil,
+        reviewSource: PhoneReviewSource? = nil, changes: PhoneChangesEntry? = nil
+    ) {
         self.values = values
         self.actions = actions
         self.details = details
         self.now = now
+        self.archive = archive
+        self.reviewSource = reviewSource
+        self.changes = changes
         _formOpen = State(initialValue: formOpen)
         _draft = State(initialValue: PhoneShipSheet.draft(values))
     }
@@ -89,7 +106,7 @@ struct PhoneShipSheet: View {
     private var pullRequest: BNPullRequest? { PhoneShip.pullRequest(git: values.git, details: shown) }
     private var step: PhoneShip.Step { PhoneShip.step(pullRequest, git: values.git, base: values.base) }
     private var git: BNGitState? { values.git }
-    private var busy: Bool { merging || pushing }
+    private var busy: Bool { merging || pushing || reviewSend.busy }
 
     /// Passing checks start collapsed; failed or running checks start expanded inline (GitHub iOS).
     private func isChecksOpen(_ pullRequest: BNPullRequest) -> Bool {
@@ -128,13 +145,21 @@ struct PhoneShipSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.ship")
         .task(id: values.workspace.id) { if details == nil { await reload() } }
+        .onDisappear { reviewTask?.cancel() }
         // 5.7.3: the app comes to the front, GitHub is asked now.
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                reviewChoice = nil
+                reviewTask?.cancel()
+            }
             if phase == .active, details == nil { Task { await reload() } }
         }
         // A sheet opened while the host was away reads once it is back.
         .onChange(of: values.connected) { _, connected in
             if connected, details == nil { Task { await reload() } }
+        }
+        .sheet(item: $shownChanges) { entry in
+            PhoneChangesSheet(entry: entry, title: "Workspace changes")
         }
         .sheet(isPresented: $showingMethods) {
             PhoneShipMethodsSheet(selected: method, base: values.base) { picked in
@@ -214,10 +239,12 @@ struct PhoneShipSheet: View {
             note("Pull requests need a GitHub origin for this project, and a GitHub login for its organization. Add them on your Mac, in the project's settings.")
                 .accessibilityIdentifier("ship.noGitHub")
         } else {
+            let track = reading || busy || readFailure != nil ? nil : PhoneShipTrack(values, details: shown, method: method)
+            if let track { PhoneShipTrackView(track: track) }
             if step == .merged, let pullRequest { mergedBanner(pullRequest) }
-            if hasStatusRows { statusCard }
-            if case .nothingYet = step, git != nil {
-                note("No commits to propose yet. Once the agent commits on this branch, Create pull request appears here.")
+            statusCard(changes: track?.changes)
+            if let next = track?.next {
+                note(next).accessibilityIdentifier("ship.next")
             }
             if !values.connected {
                 note("Waiting for \(PhoneCreateError.hostName(values.workspace.machine.name)) to connect.")
@@ -231,7 +258,7 @@ struct PhoneShipSheet: View {
         }
     }
 
-    /// Eyebrow (workspace + diff counts), full PR title in hero size, state pill + branch direction pill.
+    /// Eyebrow (workspace and PR number), full PR title, state and branch direction.
     private var hero: some View {
         let prTitle = (shown?.title.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         return VStack(alignment: .leading, spacing: 10) {
@@ -247,13 +274,6 @@ struct PhoneShipSheet: View {
                         .foregroundStyle(C.faint)
                 }
                 Spacer(minLength: 0)
-                if values.workspace.added > 0 || values.workspace.removed > 0 {
-                    HStack(spacing: 5) {
-                        Text("+\(PhoneFormat.count(values.workspace.added))").foregroundStyle(S.pine)
-                        Text("−\(PhoneFormat.count(values.workspace.removed))").foregroundStyle(C.del)
-                    }
-                    .phoneFont(S.branchSize, .medium, mono: true)
-                }
             }
             Text(verbatim: prTitle ?? values.workspace.name)
                 .phoneFont(S.heroSize, .bold)
@@ -312,7 +332,7 @@ struct PhoneShipSheet: View {
         .accessibilityIdentifier("ship.state")
     }
 
-    private func mergedBanner(_ pullRequest: BNPullRequest) -> some View {
+    @ViewBuilder private func mergedBanner(_ pullRequest: BNPullRequest) -> some View {
         HStack(spacing: S.gap) {
             Image(systemName: "arrow.triangle.merge")
                 .font(.system(size: 14, weight: .semibold))
@@ -324,11 +344,13 @@ struct PhoneShipSheet: View {
                 Text("Merged into \(values.base)")
                     .phoneFont(S.rowSize, .semibold)
                     .foregroundStyle(C.text)
-                Text("The workspace stays until you archive it on your Mac.")
+                Text("The workspace stays until you archive it.")
                     .phoneFont(S.captionSize)
                     .foregroundStyle(C.soft)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("ship.merged")
             Spacer(minLength: 0)
         }
         .padding(.horizontal, S.gap + 2)
@@ -336,33 +358,73 @@ struct PhoneShipSheet: View {
         .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.accentSoft))
         .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.accent.opacity(0.28)))
         .padding(.top, 16)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("ship.merged")
+        if let shipRoute, let archive, values.connected, values.gitEnded == nil,
+            !reading, !busy, readFailure == nil, shown?.pullRequest.state == .merged, shown?.pullRequest.number == pullRequest.number,
+            let target = archive(pullRequest), target.id.workspaceID == values.workspace.id, target.projectID == values.projectID,
+            target.branch == values.workspace.branch {
+            Button("Archive workspace") {
+                guard archive(pullRequest) == target else { return }
+                shipRoute(.archive(target))
+            }
+            .buttonStyle(PhonePlainStyle())
+            .phoneFont(S.rowSize, .semibold)
+            .foregroundStyle(C.accent)
+            .frame(minHeight: PhoneTheme.Metric.tap)
+            .accessibilityHint("Review what will be archived before confirming")
+            .accessibilityIdentifier("ship.archive")
+        }
     }
 
     // MARK: Status card (Reviews, collapsible Checks, branch state)
 
-    private var hasStatusRows: Bool {
-        if let pullRequest, PhoneShip.isOpen(pullRequest) || pullRequest.state == .closed {
-            if PhoneShip.checksSummary(pullRequest) != nil || PhoneShip.reviewWord(pullRequest.reviewDecision) != nil || pullRequest.conflicts {
-                return true
+    @ViewBuilder private func statusCard(changes: PhoneShipTrack.Changes?) -> some View {
+        let rows = statusItems
+        if changes != nil || !rows.isEmpty {
+            VStack(spacing: 0) {
+                if let changes { changesRow(changes) }
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
+                    if changes != nil || index > 0 { hairline }
+                    item
+                }
             }
+            .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
+            .padding(.top, S.side)
         }
-        guard let git else { return false }
-        return (pullRequest == nil && step != .merged) || git.uncommitted > 0 || (git.unpushed > 0 && step != .merged) || (git.behind > 0 && step != .merged)
     }
 
-    private var statusCard: some View {
-        let rows = statusItems
-        return VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                if index > 0 { hairline }
-                item
+    private func changesRow(_ totals: PhoneShipTrack.Changes) -> some View {
+        let available = changes?.id.workspaceID == values.workspace.id && changes?.source()?.key == changes?.id
+        let counts = HStack(spacing: S.gap / 2) {
+            Text("+\(PhoneFormat.count(totals.added))").foregroundStyle(S.pine)
+            Text("−\(PhoneFormat.count(totals.removed))").foregroundStyle(C.del)
+            if available {
+                Image(systemName: "chevron.right").foregroundStyle(C.soft)
             }
         }
-        .background(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).fill(C.surface))
-        .overlay(RoundedRectangle(cornerRadius: S.cardRadius, style: .continuous).stroke(C.line))
-        .padding(.top, 16)
+        .phoneFont(S.detailSize, .medium, mono: true)
+        .monospacedDigit()
+        return Button {
+            guard !busy, !reading, !formOpen, shownChanges == nil, let changes,
+                  changes.id.workspaceID == values.workspace.id, changes.source()?.key == changes.id else { return }
+            shownChanges = changes
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                row(icon: "doc.badge.plus", iconColor: C.soft, title: "Changes") { counts }
+                VStack(alignment: .leading, spacing: S.gap / 2) {
+                    Text("Changes").phoneFont(S.rowSize, .medium).foregroundStyle(C.text)
+                    counts
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(S.gap)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(!available)
+        .accessibilityLabel(Text(verbatim: totals.spoken))
+        .accessibilityHint(available ? "Shows the files changed in this workspace" : "")
+        .accessibilityIdentifier("ship.changes")
     }
 
     private var statusItems: [AnyView] {
@@ -550,6 +612,15 @@ struct PhoneShipSheet: View {
                     .foregroundStyle(C.faint)
                     .padding(.bottom, 10)
             }
+            if let message = reviewSend.message {
+                failureLine(message, id: "ship.review.error")
+            } else if reviewSend.busy {
+                ProgressView("Asking the agent…")
+            } else if let source = reviewSource, let route = reviewRoute,
+                      !reading, !busy, !reviewSend.attempted, route.showing(source.key),
+                      let offer = source.offer(shown) {
+                askForReply(PhoneReviewChoice(offer: offer, details: shown), source: source, route: route)
+            }
             if thread.isEmpty {
                 Text("No comments or reviews yet.").phoneFont(S.detailSize).foregroundStyle(C.faint)
             } else {
@@ -560,6 +631,32 @@ struct PhoneShipSheet: View {
                 }
             }
         }
+    }
+
+    private func askForReply(_ choice: PhoneReviewChoice, source: PhoneReviewSource, route: PhoneReviewRoute) -> some View {
+        Button("Ask the agent to answer the review") { reviewChoice = choice }
+            .buttonStyle(.bordered)
+            .foregroundStyle(C.accent)
+            .accessibilityIdentifier("ship.review.ask")
+            .confirmationDialog("Send this prompt to a chat?", isPresented: Binding(
+                get: { reviewChoice != nil }, set: { if !$0 { reviewChoice = nil } }),
+                titleVisibility: .visible, presenting: reviewChoice
+            ) { selected in
+                ForEach(selected.offer.chats, id: \.chatID) { chat in
+                    Button {
+                        guard !reviewSend.busy, !reviewSend.attempted, scenePhase == .active else { return }
+                        reviewTask = Task {
+                            await reviewSend.send(chat, offer: selected.offer, details: selected.details, source: source,
+                                active: { scenePhase == .active && !merging && !pushing && !reading && route.showing(source.key) },
+                                open: route.open)
+                        }
+                    } label: { Text(verbatim: "Send to " + PhoneReviewOffer.chatName(chat)) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { selected in
+                let target = selected.offer.workspace
+                Text(verbatim: target.machine + " · " + target.name + "\n\n" + selected.offer.prompt)
+            }
     }
 
     private func heading(_ title: String) -> some View {
@@ -827,12 +924,12 @@ private struct PhoneShipMethodsSheet: View {
 
 // MARK: A check
 
-private struct PhoneShipCheckRow: View {
+struct PhoneShipCheckRow: View {
     var check: BNCheck
     var open: () -> Void
 
-    private var look: (icon: String, color: Color, word: String) {
-        switch check.state {
+    static func look(for state: BNCheckState) -> (icon: String, color: Color, word: String) {
+        switch state {
         case .passed: ("checkmark.circle.fill", S.pine, "Passed")
         case .failed: ("xmark.circle.fill", C.del, "Failed")
         case .pending: ("clock.fill", C.amber, "Running")
@@ -843,7 +940,7 @@ private struct PhoneShipCheckRow: View {
     }
 
     var body: some View {
-        let look = look
+        let look = Self.look(for: check.state)
         let opens = check.url.hasPrefix("https://")
         Button(action: open) {
             HStack(spacing: S.gap) {

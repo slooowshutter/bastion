@@ -152,6 +152,7 @@ struct NeedsYouAsk: Identifiable, Equatable, Sendable {
     /// How long it has waited: "now", "12m", "2h".
     var age: String
     var machine: PhoneMachine
+    var stoppedAtLimit: BNChat?
 
     var id: String { recordID + "/" + chatID }
 }
@@ -262,11 +263,13 @@ struct NeedsYouValues: Equatable, Sendable {
     var asks: [NeedsYouAsk] = []
     var tests: [NeedsYouTest] = []
     var setups: [NeedsYouSetup] = []
+    var merges: [NeedsYouMerge] = []
+    var projects: [PhoneGitKey: PhoneProject] = [:]
 
     /// The red count of the tab: Chief's items (CONTRACTS-30.md 10.4 rule
     /// 1) and the items that stop an agent.
     var count: Int { chief.count + asks.count }
-    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty }
+    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && merges.isEmpty }
 
     /// The line under the title: "2 things from Chief · 1 agent is stopped
     /// on you · 3 more things can wait".
@@ -286,7 +289,7 @@ struct NeedsYouValues: Equatable, Sendable {
         } else if chief.isEmpty {
             parts.append(NeedsYouSummaryPart(text: "No agent is stopped on you", tone: .quiet))
         }
-        let rest = tests.count + setups.count
+        let rest = tests.count + setups.count + merges.count
         guard rest > 0 else { return parts }
         let more = parts.first?.tone == .quiet ? "" : " more"
         parts.append(NeedsYouSummaryPart(text: rest == 1 ? "1\(more) thing can wait" : "\(rest)\(more) things can wait", tone: .quiet))
@@ -305,12 +308,19 @@ struct NeedsYouValues: Equatable, Sendable {
         var asks: [(since: UInt64, ask: NeedsYouAsk)] = []
         var tests: [(created: UInt64, place: Int, test: NeedsYouTest)] = []
         var setups: [(created: UInt64, setup: NeedsYouSetup)] = []
+        var assignments: [PhoneGitKey: PhoneProject] = [:]
         for host in hosts {
             let machine = PhoneRoot.machine(of: host.record)
-            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let projects = Dictionary(host.work.projects.map { ($0.projectID, $0) }, uniquingKeysWith: { first, _ in first })
             for space in host.work.workspaces where PhoneRoot.isListed(space) {
                 let name = space.label
-                let project = projects[space.projectID] ?? ""
+                let project = projects[space.projectID]?.name ?? ""
+                if !host.id.isEmpty, !space.workspaceID.isEmpty, !space.projectID.isEmpty, !project.isEmpty {
+                    assignments[PhoneGitKey(recordID: host.id, workspaceID: space.workspaceID)] =
+                        PhoneProject(
+                            recordID: host.id, projectID: space.projectID, name: project, machine: machine,
+                            face: ProjectFace.of(projects[space.projectID]))
+                }
                 if WorkspaceList.status(space.state) == .failed {
                     let step = WorkspaceList.stepText(space.step)
                     let cause = space.error.message.isEmpty ? step : step + ": " + space.error.message
@@ -324,7 +334,8 @@ struct NeedsYouValues: Equatable, Sendable {
                         let ask = NeedsYouAsk(
                             recordID: host.id, workspaceID: space.workspaceID, chatID: chat.chatID, workspace: name,
                             chat: chat.title == name ? "" : chat.title, line: line(of: chat, tool: facts[chat.chatID]?.approvalTool ?? ""),
-                            age: age(since: chat.activeMs), machine: machine)
+                            age: age(since: chat.activeMs), machine: machine,
+                            stoppedAtLimit: chat.state == .limitWait && chat.pendingApprovals == 0 ? chat : nil)
                         asks.append((chat.activeMs, ask))
                     }
                 }
@@ -344,13 +355,14 @@ struct NeedsYouValues: Equatable, Sendable {
         asks.sort { ($0.since, $0.ask.id) < ($1.since, $1.ask.id) }
         tests.sort { ($0.created, $0.test.recordID, $0.test.workspaceID, $0.place) < ($1.created, $1.test.recordID, $1.test.workspaceID, $1.place) }
         setups.sort { ($0.created, $0.setup.id) < ($1.created, $1.setup.id) }
+        let merges = hosts.flatMap(NeedsYouMerge.rows)
         let first = hosts.first
         let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs)
-        let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
+        let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID)).union(merges.map(\.id.recordID))
         return NeedsYouValues(
             host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
             hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
-            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup))
+            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup), merges: merges, projects: assignments)
     }
 
     /// The agent of `chat` waits on the owner: the "needs you" of its dot
@@ -480,6 +492,8 @@ struct NeedsYouActions: Sendable {
     /// Mac. Nil: the item names it, and nothing opens.
     var openWorkspace: (@MainActor @Sendable (_ recordID: String, _ workspaceID: String) -> Void)?
 
+    var showShip: (@MainActor @Sendable (NeedsYouMerge) -> Void)?
+
     static let none = NeedsYouActions(openChat: { _ in }, openSetup: { _ in }, answer: { _, _, _ in })
 }
 
@@ -499,24 +513,93 @@ private enum NeedsYouNoting: Identifiable {
     }
 }
 
+struct NeedsYouResponse: View {
+    @Binding var response: String?
+
+    var body: some View {
+        if let response {
+            Button { self.response = nil } label: {
+                HStack(spacing: N.buttonGap) {
+                    Text(verbatim: response).phoneFont(N.stepSize).foregroundStyle(C.text)
+                    Spacer(minLength: 0)
+                    Image(systemName: "xmark").foregroundStyle(C.soft)
+                }
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .background(C.surface)
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Dismiss")
+            .accessibilityIdentifier("needsYou.response")
+        }
+    }
+}
+
+struct NeedsYouChatActions: View {
+    let ask: NeedsYouAsk
+    let source: LocalNotifier?
+    let open: @MainActor () -> Void
+    let report: @MainActor (String) -> Void
+    var review: NeedsYouSteps.Review?
+
+    var body: some View {
+        if let chat = ask.stoppedAtLimit {
+            NeedsYouLimitCard(ask: ask, chat: chat, model: source?.model, open: open, report: report)
+        } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model) {
+            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review)
+                .id(target)
+        }
+    }
+}
+
 struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
+    var approvalSource: LocalNotifier?
+    var review: NeedsYouSteps.Review?
+
+    @Environment(\.scenePhase) private var phase
+    @State private var response: String?
 
     @State private var moved = false
     @State private var noting: NeedsYouNoting?
+    @State private var filter = NeedsYouFilter()
     @Environment(\.phoneChief) private var phoneChief
 
     private static let space = "needs-you.list"
 
     var body: some View {
+        let matches = filter.apply(to: values)
+        let source = phase == .active && noting == nil ? approvalSource : nil
+        let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
             NeedsYouHead(values: values)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
+            NeedsYouResponse(response: $response)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if values.isEmpty { NothingWaits() }
-                    groups
+                    if let stopped, stopped.matches(filter), let source, let review {
+                        VStack(alignment: .leading, spacing: N.buttonGap) {
+                            Text(verbatim: stopped.context)
+                                .phoneFont(N.stepSize, .medium)
+                                .foregroundStyle(C.text)
+                            NeedsYouStepsView(run: stopped) {
+                                guard phase == .active, noting == nil, stopped.matches(filter) else { return }
+                                stopped.open(in: source.model, review: review)
+                            }
+                        }
+                        .padding(PhoneTheme.Metric.side)
+                    } else if values.isEmpty {
+                        NothingWaits()
+                    } else if matches.visible.isEmpty {
+                        Text("No items match these filters.")
+                            .phoneFont(N.emptyTitleSize, .semibold)
+                            .foregroundStyle(C.text)
+                            .padding(.horizontal, PhoneTheme.Metric.side)
+                            .padding(.top, N.emptyTop)
+                            .accessibilityIdentifier("needsYou.filteredEmpty")
+                    }
+                    groups(matches.visible)
                 }
                 .animation(.snappy, value: values.chief.map(\.id))
                 .animation(.snappy, value: values.tests.map(\.id))
@@ -530,6 +613,9 @@ struct NeedsYouScreen: View {
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
+            if !values.isEmpty || filter.isActive {
+                NeedsYouFilterBar(filter: $filter, matches: matches)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
@@ -547,7 +633,7 @@ struct NeedsYouScreen: View {
         .accessibilityIdentifier("screen.needsYou")
     }
 
-    @ViewBuilder private var groups: some View {
+    @ViewBuilder private func groups(_ values: NeedsYouValues) -> some View {
         let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty]
         let chief = !values.chief.isEmpty
         if chief {
@@ -567,19 +653,32 @@ struct NeedsYouScreen: View {
         if heads[0] {
             WorkspaceGroupHead(title: "Stops an agent", count: values.asks.count, first: !chief)
             ForEach(Array(values.asks.enumerated()), id: \.element.id) { place, ask in
-                Button { actions.openChat(ask) } label: { NeedsYouAskRow(ask: ask, manyMachines: values.manyMachines) }
-                    .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap))
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { actions.openChat(ask) } label: {
+                        NeedsYouAskRow(ask: ask, manyMachines: values.manyMachines)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
                     .accessibilityLabel(NeedsYouAskRow.spoken(ask, manyMachines: values.manyMachines))
                     .accessibilityHint("Opens the chat")
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
+                    NeedsYouChatActions(
+                        ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
+                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review)
+                }
+                .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }
         }
         if heads[1] {
             WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0])
             VStack(spacing: N.cardGap) {
                 ForEach(values.tests) { test in
-                    TestCard(test: test, manyMachines: values.manyMachines, answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) })
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                    TestCard(
+                        test: test, project: values.projects[PhoneGitKey(recordID: test.recordID, workspaceID: test.workspaceID)],
+                        openWorkspace: opener(test), answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
         }
@@ -593,10 +692,30 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.setup.\(setup.recordID).\(setup.workspaceID)")
             }
         }
+        if !values.merges.isEmpty {
+            WorkspaceGroupHead(title: "Ready to merge", count: values.merges.count, first: !chief && !heads.contains(true))
+            ForEach(Array(values.merges.enumerated()), id: \.element.id) { index, row in
+                Button { actions.showShip?(row) } label: { NeedsYouMergeRow(row: row) }
+                    .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == values.merges.count - 1))
+                    .disabled(actions.showShip == nil)
+                    .accessibilityHint("Opens the review sheet before merging")
+                    .accessibilityIdentifier("needsYou.merge.\(row.id.recordID).\(row.id.workspaceID)")
+            }
+        }
     }
 }
 
 extension NeedsYouScreen {
+    fileprivate func opener(_ test: NeedsYouTest) -> (@MainActor () -> Void)? {
+        guard phase == .active, noting == nil, let model = approvalSource?.model,
+            let open = actions.openWorkspace, let target = NeedsYouTestDestination.current(test, model: model)
+        else { return nil }
+        return {
+            guard NeedsYouTestDestination.current(test, model: model) == target else { return }
+            open(test.recordID, test.workspaceID)
+        }
+    }
+
     /// Card A3012. Opens the workspace that `item` names, when the root can.
     fileprivate func opener(_ item: NeedsYouChief) -> (@MainActor () -> Void)? {
         guard let open = actions.openWorkspace else { return nil }
@@ -615,15 +734,17 @@ private struct NeedsYouHead: View {
         let factor = PhoneTheme.factor(setting)
         HStack(spacing: 0) {
             PhoneDrawerMenuButton(id: "needsYou.menu")
-            RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
-                .fill(C.accent)
-                .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
-                .overlay {
-                    Image(systemName: "hand.raised.fill")
-                        .phoneFont(N.headIcon, .semibold)
-                        .foregroundStyle(C.bg)
-                }
-                .accessibilityHidden(true)
+            if !setting.isAccessibilitySize {
+                RoundedRectangle(cornerRadius: W.orgRadius * factor, style: .continuous)
+                    .fill(C.accent)
+                    .frame(width: W.orgSquare * factor, height: W.orgSquare * factor)
+                    .overlay {
+                        Image(systemName: "hand.raised.fill")
+                            .phoneFont(N.headIcon, .semibold)
+                            .foregroundStyle(C.bg)
+                    }
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text("Needs you")
                     .phoneFont(W.orgNameSize, .semibold)
@@ -787,7 +908,8 @@ private struct SetupRow: View {
 
 private struct TestCard: View {
     var test: NeedsYouTest
-    var manyMachines: Bool
+    var project: PhoneProject?
+    var openWorkspace: (@MainActor () -> Void)?
     var answer: @MainActor (BNTestAnswer) -> Void
     var note: @MainActor () -> Void
 
@@ -801,9 +923,11 @@ private struct TestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: W.detailGap) {
-                metaLine([test.workspace, test.project, manyMachines ? test.machine.name : ""])
+                NeedsYouProjectHeader(test: test, project: project, openWorkspace: openWorkspace)
+                    .accessibilityIdentifier(ids + ".workspace")
                 Spacer(minLength: 0)
                 LaterButton(sending: test.sending == .later, off: sending) { answer(.later) }
+                    .fixedSize()
                     .accessibilityIdentifier(ids + ".later")
             }
             opener
@@ -1377,6 +1501,10 @@ enum NeedsYouFixture {
         progress.tests = tests
         progress.idleSinceMs = idleSinceMs
         progress.updatedMs = updatedMs
+        if workspaceID == FixtureChanges.id {
+            progress.linesAdded = UInt32(FixtureChanges.summary.added)
+            progress.linesRemoved = UInt32(FixtureChanges.summary.removed)
+        }
         return progress
     }
 

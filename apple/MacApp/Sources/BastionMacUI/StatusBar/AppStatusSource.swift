@@ -108,6 +108,9 @@ struct AppStatusState: Equatable {
     var unpushed = 0
     /// `nil`: no pull request, or one with no check.
     var checks: Checks?
+    var stage: BNWorkspaceProgress?
+    var retry: StatusRetry?
+    var tabSize: Int?
     var ports: [Port] = []
     /// `nil` until the review read the diff of the workspace.
     var diff: Diff?
@@ -151,6 +154,9 @@ struct AppStatusActions {
     var restartNow: @MainActor () -> Void = {}
     var restartWhenIdle: @MainActor () -> Void = {}
 
+    var openTabSize: @MainActor () -> Void = {}
+    var showRetry: @MainActor (ShownChat) -> Void = { _ in }
+
     /// Actions that do nothing, for a bar that only shows.
     static let none = AppStatusActions(
         showDrawer: { _ in }, openPort: { _ in }, showChat: { _, _ in }, showTerminal: { _ in }, openModelMenu: {}, openUsage: {}, nextUnread: {}, goToLine: {},
@@ -161,8 +167,9 @@ struct AppStatusActions {
 @MainActor
 enum AppStatusWords {
     static func items(_ state: AppStatusState, actions: AppStatusActions) -> [StatusBarItem] {
-        [host(state, actions), branch(state, actions), changes(state, actions), checks(state, actions), servers(state, actions),
-            terminals(state, actions), needsYou(state, actions), working(state, actions), cursor(state, actions), encoding(state),
+        [host(state, actions), branch(state, actions), changes(state, actions), checks(state, actions), stage(state), servers(state, actions),
+            terminals(state, actions), needsYou(state, actions), working(state, actions), retry(state, actions),
+            cursor(state, actions), indent(state, actions), encoding(state),
             language(state), model(state, actions), usage(state, actions), reset(state), update(state, actions), notifications(state, actions)]
             .compactMap { $0 }
     }
@@ -485,6 +492,7 @@ final class AppStatusSource: NSObject, StatusBarSource {
         let source = AppStatusSource(settings: settings, actions: reader.actions(style: style), updates: app.updates) { reader.read() }
         app.followChanges { [weak source] in source?.refresh() }
         NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: NSTextView.didChangeSelectionNotification, object: nil)
+        NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: EditorSettings.didChange, object: EditorSettings.shared)
         return source
     }
 }
@@ -533,12 +541,16 @@ final class AppStatusReader {
             state.machines.append(AppStatusState.Machine(id: record.id, name: record.name, isLocal: record.isLocal, state: .waitingForKeychain))
         }
         let dots = app.chat.railDots()
-        Self.addWork(to: &state.machines, hosts: app.work.hosts(), dots: dots, address: { app.hostRecord($0)?.endpoint })
+        let hosts = app.work.hosts()
+        Self.addWork(to: &state.machines, hosts: hosts, dots: dots, address: { app.hostRecord($0)?.endpoint })
         let selection = app.work.selected
         state.hostID = selection?.hostID ?? app.work.currentHostID ?? state.machines.first?.id
         if let selection {
             let workspaceID = selection.workspace.workspaceID
             state.workspaceID = workspaceID
+            if let work = hosts.first(where: { $0.chip.id == selection.hostID })?.work, !work.isChiefWorkspace(workspaceID) {
+                state.stage = WorkspaceStages.progress(ofWorkspace: workspaceID, in: work)
+            }
             let key = ReviewController.Key(hostID: selection.hostID, workspaceID: workspaceID)
             let git = app.review.key == key ? app.review.git : nil
             let branch = git?.branch ?? ""
@@ -575,6 +587,7 @@ final class AppStatusReader {
         }
         state.unread = NextUnread.count(rail: dots)
         state.frontChatID = app.chat.shown?.chatID
+        state.retry = StatusRetry.current(hosts: hosts, front: app.chat.shown, held: app.chat.heldState(ofChat:onHost:))
         if let slot = app.chat.frontSlot {
             let composer = slot.pane.composer.model
             var name = composer.modelLabel
@@ -591,6 +604,7 @@ final class AppStatusReader {
             }
             state.language = AppStatusWords.language(ofFile: file.path)
             state.lineEnds = lastFile?.ends
+            state.tabSize = EditorSettings.shared.tabSize
         }
         return state
     }
@@ -683,7 +697,10 @@ final class AppStatusReader {
             self?.app?.showChat(chatID, inWorkspace: workspaceID)
         }
         let showTerminal: @MainActor (String) -> Void = { [weak self] terminalID in
-            self?.dock?.controller.dock.change { $0.add(DockAppHost.terminalPanelID(terminalID)) }
+            guard let dock = self?.dock?.controller.dock else { return }
+            let panel = DockAppHost.terminalPanelID(terminalID)
+            dock.setGroup(holding: panel, visible: true)
+            dock.change { $0.add(panel) }
         }
         let openUsage: @MainActor () -> Void = { [weak self] in
             if SettingsPage.usage.isBuilt {
@@ -701,14 +718,24 @@ final class AppStatusReader {
             openUsage: openUsage, nextUnread: { [weak self] in self?.app?.showNextUnread() },
             goToLine: { [weak self] in self?.dock?.controller.openPalette(":") }, openMachines: openMachines,
             connectAgain: { [weak self] in self?.app?.connectAgain($0) }, restartNow: { [weak self] in self?.app?.updates.restartNow() },
-            restartWhenIdle: { [weak self] in self?.app?.updates.restartWhenIdle() })
+            restartWhenIdle: { [weak self] in self?.app?.updates.restartWhenIdle() },
+            openTabSize: { SettingsWindowController.open(page: .editor, row: EditorSetting.tabSize.id, style: style) },
+            showRetry: { [weak self] target in
+                guard let app = self?.app, app.chat.hostID(ofWorkspace: target.workspaceID) == target.hostID,
+                    let work = app.work.hosts().first(where: { $0.chip.id == target.hostID })?.work,
+                    work.chats.contains(where: { $0.workspaceID == target.workspaceID && $0.chatID == target.chatID })
+                else { return }
+                app.showChat(target.chatID, inWorkspace: target.workspaceID)
+            })
     }
 
     /// The composer's model menu of the chat in front, as a click on its
     /// model opens it: its tab comes forward first.
     private func openModelMenu() {
         guard let app, let dock, let shown = app.chat.shown else { return }
-        dock.controller.dock.change { $0.activate(DockChatHost.panelID(shown.chatID)) }
+        let panel = DockChatHost.panelID(shown.chatID)
+        dock.controller.dock.setGroup(holding: panel, visible: true)
+        dock.controller.dock.change { $0.activate(panel) }
         dock.controller.root.layoutSubtreeIfNeeded()
         guard let composer = app.chat.frontSlot?.pane.composer, let pill = Self.view(in: composer, id: ComposerID.model), let window = pill.window,
             let event = NSEvent.mouseEvent(

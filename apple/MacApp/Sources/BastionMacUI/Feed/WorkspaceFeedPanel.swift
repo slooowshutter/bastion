@@ -1,0 +1,282 @@
+import AppKit
+import BastionKit
+import SwiftUI
+
+@MainActor
+final class WorkspaceFeedPanel: NSObject, ObservableObject {
+    nonisolated static let id = "workspace.feed"
+    private weak var owner: DockWindowController?
+    @Published private(set) var feed: WorkspaceFeed?
+    @Published private(set) var visible = false
+
+    init(owner: DockWindowController) {
+        self.owner = owner
+        super.init()
+        for name in [NSWindow.didChangeOcclusionStateNotification, HomeEvents.didChange, ChiefEvents.didChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: owner.window)
+        }
+        owner.dock.onPlace.append { [weak self] in
+            guard let self, let dock = self.owner?.dock else { return }
+            self.visibilityChanged()
+            guard dock.model.group(holding: Self.id) == nil else { return }
+            dock.forget(Self.id)
+            self.feed = nil
+        }
+    }
+
+    @objc private func visibilityChanged(_ note: Notification? = nil) {
+        guard let owner else { return }
+        let window = owner.dock.panel(Self.id)?.view.window
+        let shown = window?.occlusionState.contains(.visible) == true && !owner.root.isHome && owner.root.chiefHost == nil
+        if visible != shown { visible = shown }
+    }
+
+    private func snapshot() -> WorkspaceFeed? {
+        guard let work = owner?.work, let selection = work.selected else { return nil }
+        let hosts = work.hosts()
+        let agents = DashboardState.make(hosts: hosts, dots: owner?.chat?.railDots() ?? []).all
+        return WorkspaceFeed(selection: selection, hosts: hosts, agents: agents)
+    }
+
+    func follow() {
+        guard owner?.dock.model.group(holding: Self.id) != nil else { return }
+        let next = snapshot()
+        if feed != next { feed = next }
+    }
+
+    func open() {
+        guard let owner, !owner.root.hasSheet else { return }
+        owner.home.leave()
+        owner.chief.leave()
+        let dock = owner.dock
+        if let group = dock.model.group(holding: Self.id) {
+            dock.setGroup(holding: Self.id, visible: true)
+            dock.change {
+                if let maximized = $0.maximized, maximized != group.id { $0.restore() }
+                $0.activate(Self.id)
+            }
+        } else {
+            let view = NSHostingView(rootView: WorkspaceFeedView(panel: self))
+            view.sizingOptions = []
+            view.identifier = NSUserInterfaceItemIdentifier(Self.id)
+            let panel = DockPanel(id: Self.id, title: "Feed", isWork: true, view: view)
+            let tools = dock.model.group(holding: SearchController.panelID)?.id
+            let chats = dock.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }?.id
+            dock.open(panel, in: dock.model.maximized ?? tools ?? chats)
+        }
+        follow()
+    }
+
+    func show(_ agent: DashboardAgent) {
+        follow()
+        guard feed?.contains(agent) == true else { return }
+        DashboardController.openChat(agent, in: owner)
+    }
+
+    func needsYou(_ event: WorkspaceFeed.Event, in key: ReviewController.Key) {
+        follow()
+        guard event.filter == .checks, feed?.key == key, feed?.waiting.contains(event) == true else { return }
+        owner?.showNeedsYou(nil)
+    }
+}
+
+private struct WorkspaceFeedView: View {
+    @ObservedObject var panel: WorkspaceFeedPanel
+
+    var body: some View {
+        Group {
+            if let feed = panel.feed {
+                WorkspaceTimeline(feed: feed, show: panel.show, openTest: { panel.needsYou($0, in: feed.key) }, live: panel.visible)
+                    .id(feed.key)
+            } else {
+                Text("Choose a ready workspace to see its feed.")
+                    .foregroundStyle(Color(Theme.style.soft))
+                    .padding()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(Theme.style.sheet))
+    }
+}
+
+struct WorkspaceTimeline: View {
+    let feed: WorkspaceFeed
+    let show: (DashboardAgent) -> Void
+    let openTest: (WorkspaceFeed.Event) -> Void
+    let live: Bool
+    @State private var filter: WorkspaceFeed.Filter
+    @State private var layout: WorkspaceFeed.Layout
+
+    init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
+         live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all) {
+        self.feed = feed
+        self.show = show
+        self.openTest = openTest
+        self.live = live
+        _layout = State(initialValue: layout)
+        _filter = State(initialValue: filter)
+    }
+
+    init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, needsYou: @escaping () -> Void) {
+        self.init(feed: feed, show: show, openTest: { _ in needsYou() }, live: false)
+    }
+
+    private var look: DashboardLook { DashboardLook(Theme.style) }
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                if live {
+                    TimelineView(.everyMinute) { tick in content(now: tick.date, reader: reader) }
+                } else {
+                    content(now: .now, reader: reader)
+                }
+            }
+        }
+        .font(look.ui(13))
+        .foregroundStyle(look.strong)
+        .background(Color(Theme.style.sheet))
+    }
+
+    private func content(now: Date, reader: ScrollViewProxy) -> some View {
+        LazyVStack(alignment: .leading, spacing: 12) {
+            header(now: now)
+            ViewThatFits(in: .horizontal) {
+                filters.pickerStyle(.segmented).fixedSize()
+                filters.pickerStyle(.menu)
+            }
+            if layout == .lanes, feed.count(.all) > 0 {
+                FeedLanes(days: feed.laneDays(), filter: $filter, look: look, reader: reader, show: show, openTest: openTest)
+            } else if feed.count(filter) == 0 {
+                Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
+            } else if layout == .byChat {
+                ForEach(feed.groups(filter)) { group in
+                    FeedOutline(group: group, look: look, now: now, show: show, openTest: openTest)
+                }
+            } else {
+                let waits = feed.waiting.filter(filter.includes)
+                if !waits.isEmpty {
+                    FeedWaits(events: waits, look: look, now: now, show: show, openTest: openTest)
+                }
+                ForEach(feed.days(filter)) { day in
+                    FeedDay(day: day, layout: layout, look: look, show: show)
+                }
+            }
+            Text("Shows chat starts and the latest reported activity for each chat, workspace and test.")
+                .foregroundStyle(look.soft).font(look.ui(11))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+    }
+
+    private var filters: some View {
+        Picker("Activity", selection: $filter) {
+            ForEach(WorkspaceFeed.Filter.allCases, id: \.self) { kind in
+                Text("\(kind.rawValue)  \(feed.count(kind))").tag(kind)
+            }
+        }
+        .controlSize(.small).labelsHidden()
+        .accessibilityLabel("Activity filter")
+        .accessibilityIdentifier("feed.filter")
+    }
+
+    private func header(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text(feed.context)
+                    .font(look.ui(12)).foregroundStyle(look.soft)
+                    .lineLimit(2).truncationMode(.middle).help(feed.context)
+                Spacer(minLength: 0)
+                Picker("Feed view", selection: $layout) {
+                    ForEach(WorkspaceFeed.Layout.allCases, id: \.self) { view in
+                        Text(view.rawValue).tag(view)
+                    }
+                }
+                .pickerStyle(.menu).controlSize(.small).labelsHidden().fixedSize()
+                .accessibilityLabel("Feed view")
+                .accessibilityIdentifier("feed.view")
+            }
+            Text(feed.name).font(look.ui(20, .semibold)).lineLimit(2).help(feed.name)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(feed.ageLine(now: now)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Text("\(now.formatted(date: .omitted, time: .shortened)) local")
+                    .monospacedDigit().fixedSize()
+            }
+            .font(look.ui(11)).foregroundStyle(look.soft)
+            if let progress = feed.progress, !feed.stage.isEmpty {
+                let stage = NeedsYouStageWords.name(progress.stage)
+                let left = NeedsYouStageWords.left(progress)
+                let waits = NeedsYouStageWords.waits(progress, nowMs: WorkspaceStages.ms(now))
+                let tone = progress.stage == .readyToMerge ? look.green : look.accent
+                let badge = HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Circle().fill(tone).frame(width: 6, height: 6)
+                        Text(stage).font(look.ui(12, .medium))
+                    }
+                    .foregroundStyle(tone)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tone.opacity(0.45)))
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("feed.stage")
+                    if left > 0 { Text("\(left) left") }
+                }
+                let waiting = Text(waits).font(look.ui(12, .medium))
+                    .foregroundStyle(progress.waitsOn == .you || NeedsYouStageWords.isLate(progress, nowMs: WorkspaceStages.ms(now)) ? look.amber : look.body)
+                    .accessibilityIdentifier("feed.waits")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        badge
+                        if !waits.isEmpty { waiting }
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 5) {
+                        badge
+                        if !waits.isEmpty { waiting }
+                    }
+                }
+                .font(look.ui(12)).foregroundStyle(look.soft)
+                if let next = Self.guidance(progress.next, look: look) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("Next").font(look.ui(12, .semibold)).foregroundStyle(look.soft)
+                        Text(next).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("feed.next")
+                }
+            }
+            if layout == .report || layout == .lanes {
+                let totals = WorkspaceFeed.summary(feed.history + feed.waiting)
+                let changes = feed.history.first { $0.id == "progress" }?.detail ?? ""
+                let facts = [totals, "\(feed.waiting.count) open", changes]
+                Text(facts.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("feed.summary")
+            }
+        }
+    }
+
+    /// Ask the chat parser which spans are code, but never import Markdown links
+    /// or discard the literal text around a command supplied by a host.
+    static func guidance(_ raw: String, look: DashboardLook) -> AttributedString? {
+        let text = raw.hasPrefix("next: ") ? String(raw.dropFirst("next: ".count)) : raw
+        guard !text.allSatisfy(\.isWhitespace) else { return nil }
+        guard text.contains("`"), case .paragraph(let runs)? = ChatMarkdown.blocks(text).first else {
+            return AttributedString(text)
+        }
+        var rest = text[...]
+        var result = AttributedString()
+        for run in runs where run.style.contains(.code) {
+            guard let span = rest.range(of: "`\(run.text)`", options: .literal) else { continue }
+            result += AttributedString(rest[..<span.lowerBound])
+            var code = AttributedString(run.text)
+            code.font = look.mono(12)
+            code.backgroundColor = look.control
+            result += code
+            rest = rest[span.upperBound...]
+        }
+        result += AttributedString(rest)
+        return result
+    }
+}

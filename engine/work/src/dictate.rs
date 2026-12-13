@@ -17,7 +17,7 @@ use bastion_core::limits::{
     DICTATION_BATCH_WAIT, DICTATION_DONE_WAIT, DICTATION_MAX_BYTES, TALK_NO_AUDIO_END, VOICE_AZURE_WAIT, VOICE_EARS_REOPENS,
 };
 use bastion_net::azure_speech::{Ears, Heard};
-use bastion_net::mcp_http::{self, HttpWaits};
+use bastion_net::mcp_http::HttpWaits;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
 use bastion_protocol::pb::TalkEndReason;
@@ -29,6 +29,7 @@ use tokio::time::Instant;
 
 use crate::engine::{Engine, now_ms};
 use crate::voice_local::EarsSetup;
+use crate::voice_providers::requests::{self, Keys};
 
 /// How one dictation turns his words into text.
 pub(crate) enum DictationSetup {
@@ -77,10 +78,11 @@ impl Engine {
     /// connection checked the device and the version.
     pub(crate) fn dictate(&self, id: String, input: TalkInput) -> TalkEvents {
         let (phone, events) = talk_channel();
-        let setup = self.dictation_setup();
+        let engine = self.clone();
         tokio::spawn(async move {
-            match setup {
-                Ok((choice, setup)) => run(id, choice, setup, input, phone).await,
+            match crate::helpers::blocking(move || engine.dictation_setup()).await {
+                Ok((choice, setup, keys)) if keys.is_single() => run(id, choice, setup, input, phone).await,
+                Ok((choice, setup, keys)) => run_with_keys(id, choice, setup, keys, input, phone).await,
                 Err(error) => phone.send(TalkOut::Refused(error)),
             }
         });
@@ -90,6 +92,10 @@ impl Engine {
 
 /// One dictation from its start to its end.
 pub(crate) async fn run(id: String, choice: String, setup: DictationSetup, input: TalkInput, phone: TalkSender) {
+    run_with_keys(id, choice, setup, Keys::default(), input, phone).await
+}
+
+async fn run_with_keys(id: String, choice: String, setup: DictationSetup, keys: Keys, input: TalkInput, phone: TalkSender) {
     tracing::info!(dictation = %id, %choice, "a dictation starts");
     let listening = pb::TalkReset {
         talk_id: id.clone(),
@@ -97,8 +103,8 @@ pub(crate) async fn run(id: String, choice: String, setup: DictationSetup, input
         part: 1,
     };
     let end = match setup {
-        DictationSetup::Live(ears) => live(&ears, listening, input, &phone).await,
-        DictationSetup::Batch(batch) => when_done(&batch, listening, input, &phone).await,
+        DictationSetup::Live(ears) => live(&ears, &keys, listening, input, &phone).await,
+        DictationSetup::Batch(batch) => when_done(&batch, &keys, listening, input, &phone).await,
     };
     match end {
         End::Ended(reason, message) => {
@@ -164,10 +170,10 @@ enum Step {
 }
 
 /// 3.1: Azure Speech, the words as he speaks.
-async fn live(setup: &EarsSetup, listening: pb::TalkReset, input: TalkInput, phone: &TalkSender) -> End {
+async fn live(setup: &EarsSetup, keys: &Keys, listening: pb::TalkReset, input: TalkInput, phone: &TalkSender) -> End {
     let TalkInput { mut mic, mut let_go } = input;
     let opened = tokio::select! {
-        opened = setup.open() => opened,
+        opened = setup.open(keys) => opened,
         _ = &mut let_go => return End::Dropped,
     };
     let mut ears = match opened {
@@ -238,7 +244,7 @@ async fn live(setup: &EarsSetup, listening: pb::TalkReset, input: TalkInput, pho
                 tracing::warn!(%cause, "the ears of a dictation were lost");
                 // The words of the ears that went never end now.
                 lines.keep_partial();
-                match reopen(setup, &mut reopens).await {
+                match reopen(setup, keys, &mut reopens).await {
                     Some(again) => ears = again,
                     None => return End::Ended(TalkEndReason::Failed, AZURE_LOST.to_string()),
                 }
@@ -252,10 +258,10 @@ async fn live(setup: &EarsSetup, listening: pb::TalkReset, input: TalkInput, pho
 }
 
 /// The ears again, at most `VOICE_EARS_REOPENS` times in a dictation.
-async fn reopen(setup: &EarsSetup, reopens: &mut u32) -> Option<Ears> {
+async fn reopen(setup: &EarsSetup, keys: &Keys, reopens: &mut u32) -> Option<Ears> {
     while *reopens < VOICE_EARS_REOPENS {
         *reopens += 1;
-        match setup.open().await {
+        match setup.open(keys).await {
             Ok(ears) => return Some(ears),
             Err(error) => {
                 tracing::warn!(%error, "the ears of a dictation did not open again");
@@ -274,7 +280,7 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 /// 3.2: the audio is kept, and written once he is done.
-async fn when_done(setup: &BatchSetup, listening: pb::TalkReset, input: TalkInput, phone: &TalkSender) -> End {
+async fn when_done(setup: &BatchSetup, keys: &Keys, listening: pb::TalkReset, input: TalkInput, phone: &TalkSender) -> End {
     let TalkInput { mut mic, mut let_go } = input;
     phone.send(TalkOut::Reset(listening));
     let mut pcm = Vec::new();
@@ -302,7 +308,7 @@ async fn when_done(setup: &BatchSetup, listening: pb::TalkReset, input: TalkInpu
     }
     let written = tokio::select! {
         _ = &mut let_go => return End::Dropped,
-        written = transcribe(setup, &pcm) => written,
+        written = transcribe(setup, keys, &pcm) => written,
     };
     match written {
         Ok(text) => {
@@ -321,23 +327,33 @@ async fn when_done(setup: &BatchSetup, listening: pb::TalkReset, input: TalkInpu
 }
 
 /// The words of `pcm` (16 kHz 16-bit mono), or the line for the owner.
-async fn transcribe(setup: &BatchSetup, pcm: &[u8]) -> Result<String, String> {
+async fn transcribe(setup: &BatchSetup, keys: &Keys, pcm: &[u8]) -> Result<String, String> {
     let boundary = format!("bastion-{}", bastion_protocol::ids::new_id());
     let body = multipart(&boundary, &setup.model, &wav(pcm));
     let kind = format!("multipart/form-data; boundary={boundary}");
-    let headers = [(setup.auth.0.as_str(), setup.auth.1.as_str()), ("content-type", kind.as_str())];
     let waits = HttpWaits {
         connect: VOICE_AZURE_WAIT,
         answer: DICTATION_BATCH_WAIT,
     };
     let provider = setup.provider;
-    let answer = mcp_http::request("POST", &setup.url, &headers, Some(body), 1_000_000, waits, setup.loopback)
-        .await
-        .map_err(|error| {
-            tracing::warn!(provider, ?error, "the speech to text of a dictation could not be reached");
-            format!("{provider} could not be reached.")
-        })?;
-    words(provider, answer.status, &answer.body)
+    let original = setup.auth.1.strip_prefix("Bearer ").unwrap_or(&setup.auth.1);
+    let mut body = Some(body);
+    let kind = kind.as_str();
+    keys.attempt(original, |key| {
+        let payload = if keys.is_single() { body.take() } else { body.clone() };
+        async move {
+            let auth = format!("Bearer {key}");
+            let headers = [(setup.auth.0.as_str(), auth.as_str()), ("content-type", kind)];
+            let answer = requests::request("POST", &setup.url, &headers, payload, 1_000_000, waits, setup.loopback)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(provider, %error, "the speech to text of a dictation could not be reached");
+                    (None, format!("{provider} could not be reached."))
+                })?;
+            words(provider, answer.status, &answer.body).map_err(|why| (Some(answer.status), why))
+        }
+    })
+    .await
 }
 
 /// The words of an answer of `/audio/transcriptions`, or the line for the owner.
@@ -407,6 +423,36 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{mpsc, oneshot};
+
+    #[tokio::test]
+    async fn e3508_batch_dictation_rotates_only_after_a_decisive_refusal() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::voice_providers::requests::e3508::{Reply, pair, serve};
+        use bastion_protocol::ids::new_id;
+
+        let (first, second) = (new_id(), new_id());
+        let keys = pair(&first, &second);
+        let original = format!("Bearer {first}");
+        let backup = format!("Bearer {second}");
+        let run = async |url| {
+            let setup = BatchSetup {
+                url,
+                auth: ("authorization".into(), original.clone()),
+                model: "test".into(),
+                provider: "OpenRouter",
+                loopback: true,
+            };
+            transcribe(&setup, &keys, &[0, 0]).await
+        };
+        let replies = [
+            (original.as_str(), Reply::Held(402)),
+            (backup.as_str(), Reply::Complete(200, r#"{"text":"Received"}"#)),
+        ];
+        assert_eq!(serve("authorization", &replies, &run).await??, "Received");
+        for reply in [Reply::Complete(503, "{}"), Reply::Partial, Reply::Lost] {
+            assert!(serve("authorization", &[(&original, reply)], &run).await?.is_err());
+        }
+        Ok(())
+    }
 
     const PATIENCE: Duration = Duration::from_secs(10);
 

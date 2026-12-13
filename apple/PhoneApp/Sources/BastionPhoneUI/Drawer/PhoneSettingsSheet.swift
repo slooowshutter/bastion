@@ -7,19 +7,35 @@ import SwiftUI
 private typealias C = PhoneTheme.Color
 
 struct PhoneSettingsSheet<Voice: View>: View {
-    var accountName: String
-    var accountDetail: String
-    var usage: Double?
     var machines: [PhoneMachineRow]
     var actions: WorkspacesActions
+    var usageSource: @MainActor (String) -> PhoneUsageSource?
+    var limitsSource: @MainActor (String) -> PhoneUsageSource?
+    var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
+    var shown = true
+    @State var selectedID: String? = nil
     @ViewBuilder var voice: () -> Voice
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showing: Shown?
 
     private enum Shown: String, Identifiable {
-        case voice, machines, network
+        case usage, tools, voice, machines, network
         var id: String { rawValue }
+    }
+
+    private var selected: PhoneMachineRow? {
+        if let selectedID { return machines.first { $0.id == selectedID } }
+        return machines.first { $0.link == .connected } ?? machines.first
+    }
+
+    private var machineCount: String { machines.count == 1 ? "1 Mac" : "\(machines.count) Macs" }
+
+    private var networkCount: String? {
+        guard let machine = selected, machine.link == .connected, let entry = actions.network?.entry(machine.id),
+            !entry.reading, entry.error == nil, let count = entry.tailnet?.devices.count else { return nil }
+        return count == 1 ? "1 device" : "\(count) devices"
     }
 
     var body: some View {
@@ -36,38 +52,29 @@ struct PhoneSettingsSheet<Voice: View>: View {
             }
             .padding(.top, 24)
             .padding(.bottom, 20)
-            HStack(spacing: 12) {
-                Text(String(accountName.first.map(String.init) ?? "B").uppercased())
-                    .phoneFont(20, .semibold)
-                    .foregroundStyle(.white)
-                    .frame(width: 48, height: 48)
-                    .background(Circle().fill(C.accent))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(accountName.isEmpty ? "Bastion" : accountName).phoneFont(17, .semibold).foregroundStyle(C.text)
-                    if !accountDetail.isEmpty { Text(accountDetail).phoneFont(13.5).foregroundStyle(C.soft) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: PhoneTheme.Home.sectionTop) {
+                    profile
+                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil, source: limitsSource, settings: nil)
+                        .environment(\.phoneUsageMachine, $selectedID)
+                    VStack(spacing: 0) {
+                        row("Usage", symbol: "chart.bar", id: "usage") { showing = .usage }
+                        if tools != nil {
+                            row("Tools", symbol: "wrench.and.screwdriver", id: "tools") { showing = .tools }
+                        }
+                        row("Voice", symbol: "waveform", id: "voice") { showing = .voice }
+                        row("Machines", symbol: "desktopcomputer", id: "machines", detail: machineCount) { showing = .machines }
+                        if actions.network != nil {
+                            row("Network", symbol: "wifi", id: "network", detail: networkCount) { showing = .network }
+                        }
+                        appearance
+                        row("Notifications", symbol: "bell", id: "notifications", last: true, outside: true) { PhoneRoot.openSettings() }
+                    }
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(C.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(C.line))
                 }
-                Spacer(minLength: 0)
-                if let usage { PhoneUsageRing(used: usage) }
+                .padding(.bottom, PhoneTheme.Home.sectionTop)
             }
-            .padding(.bottom, 24)
-            VStack(spacing: 0) {
-                row("Voice", symbol: "waveform", id: "voice") { showing = .voice }
-                row("Machines", symbol: "desktopcomputer", id: "machines", detail: machines.count == 1 ? "1 Mac" : "\(machines.count) Macs") {
-                    showing = .machines
-                }
-                if actions.network != nil {
-                    row("Network", symbol: "wifi", id: "network") { showing = .network }
-                }
-                row("Notifications", symbol: "bell", id: "notifications", last: true, outside: true) { PhoneRoot.openSettings() }
-            }
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(C.surface))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(C.line))
-            Text("Light or dark follows the iPhone's setting.")
-                .phoneFont(13)
-                .foregroundStyle(C.faint)
-                .padding(.top, 12)
-                .padding(.horizontal, 4)
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, PhoneTheme.Metric.side + 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -77,6 +84,9 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .presentationBackground(C.bg)
         .sheet(item: $showing) { shown in
             switch shown {
+            case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID)
+            case .tools:
+                if let tools { PhoneToolsSheet(machines: machines, source: tools, selectedID: selected?.id) }
             case .voice: voice()
             case .machines: MachinesSheet(machines: machines, actions: actions)
             case .network:
@@ -85,6 +95,45 @@ struct PhoneSettingsSheet<Voice: View>: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.settings")
+    }
+
+    private var profile: some View {
+        let name = selected?.machine.name ?? "Bastion"
+        return HStack(spacing: 12) {
+            Text(verbatim: String(name.prefix(1)).uppercased())
+                .phoneFont(20, .semibold)
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .background(Circle().fill(C.accent))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name).phoneFont(17, .semibold).foregroundStyle(C.text)
+                Text(verbatim: machineCount + " · this iPhone").phoneFont(13.5).foregroundStyle(C.soft)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var appearance: some View {
+        let dark = colorScheme == .dark
+        return HStack(spacing: 12) {
+            Image(systemName: dark ? "moon" : "sun.max").phoneFont(16).foregroundStyle(C.soft)
+                .frame(width: 24).accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack { appearanceText(dark: dark) }
+                VStack(alignment: .leading) { appearanceText(dark: dark) }
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+        .overlay(alignment: .bottom) { Rectangle().fill(C.line).frame(height: 1).padding(.leading, 50) }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings.appearance")
+    }
+
+    @ViewBuilder private func appearanceText(dark: Bool) -> some View {
+        Text("Appearance").phoneFont(16).foregroundStyle(C.text)
+        Text(dark ? "Dark · follows iPhone" : "Light · follows iPhone").phoneFont(14.5).foregroundStyle(C.soft)
     }
 
     private func row(
@@ -96,7 +145,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
                 Image(systemName: symbol).phoneFont(16).foregroundStyle(C.soft).frame(width: 24)
                 Text(title).phoneFont(16).foregroundStyle(C.text)
                 Spacer(minLength: 0)
-                if let detail { Text(detail).phoneFont(14.5).foregroundStyle(C.soft) }
+                if let detail { Text(verbatim: detail).phoneFont(14.5).foregroundStyle(C.soft) }
                 Image(systemName: outside ? "arrow.up.right" : "chevron.right").phoneFont(12.5, .semibold).foregroundStyle(C.faint)
             }
             .padding(.horizontal, 14)

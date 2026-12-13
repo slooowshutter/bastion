@@ -25,6 +25,7 @@ public struct EditorModel: Equatable, Sendable {
 
     /// The file as it was read or last saved. `nil`: not read yet.
     public var document: EditorDocument?
+    var fileState: EditorFileState?
     /// The poll of the revision saw that the file changed on disk
     /// (CONTRACTS-6.md 3.5 and 3.6). The text of the owner is not replaced.
     public var diskChanged = false
@@ -219,6 +220,14 @@ public final class EditorView: NSView {
 
     public var onAction: (@MainActor (EditorAction) -> Void)?
 
+    func bindImports(files: @escaping @MainActor () -> ChatFileListing?,
+                     search: @escaping @MainActor (String, String) async -> CodeWorkspaceDefinition?,
+                     open: @escaping @MainActor (ChatFileReference) -> Void) {
+        codeView.importFiles = files
+        codeView.searchDefinition = search
+        codeView.onImport = open
+    }
+
     /// Card A936. The store of the Editor page of Settings that this editor follows.
     let settings: EditorSettings
 
@@ -236,6 +245,7 @@ public final class EditorView: NSView {
         applySettings()
         apply(model)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: EditorSettings.didChange, object: settings)
+        NotificationCenter.default.addObserver(self, selector: #selector(fileLayoutChanged), name: AppearanceSettings.layoutDidChange, object: nil)
     }
 
     deinit {
@@ -300,6 +310,17 @@ public final class EditorView: NSView {
     private var hasAppliedDocument = false
     private var lastDirty = false
 
+    private let backButton = NSButton()
+    var onBack: (@MainActor () -> Void)? {
+        didSet {
+            backButton.isHidden = onBack == nil
+            needsLayout = true
+        }
+    }
+    var backEnabled: Bool {
+        get { backButton.isEnabled }
+        set { backButton.isEnabled = newValue }
+    }
     private let pathLabel = NSTextField(labelWithString: "")
     /// Card A936. "Hold ⌘ and click a name to open its definition".
     private let hintLabel = NSTextField(labelWithString: CodeLook.hint)
@@ -313,6 +334,7 @@ public final class EditorView: NSView {
     private let reloadButton = NSButton()
     private let saveAsNewButton = NSButton()
     private let noticeCloseButton = NSButton()
+    private let fileMessage = NSTextField(wrappingLabelWithString: "")
 
     private let codeView = CodeView()
 
@@ -355,6 +377,7 @@ public final class EditorView: NSView {
     /// undo stack, his cursor and his scroll place stay when the text is the
     /// same.
     private func applyDocument(_ document: EditorDocument?) {
+        codeView.definitionPath = document.flatMap { EnvFile.isEnvFile($0.path) ? nil : $0.path }
         codeView.text = document?.text ?? ""
         codeView.language = CodeLanguage.of(path: document?.path ?? "")
         codeView.isEditable = document != nil && document?.readOnly == nil
@@ -418,6 +441,15 @@ public final class EditorView: NSView {
         hintLabel.font = Theme.Font.ui(CodeLook.hintSize)
         hintLabel.lineBreakMode = .byClipping
 
+        backButton.identifier = NSUserInterfaceItemIdentifier("editor.back")
+        backButton.isBordered = false
+        backButton.image = NSImage(systemSymbolName: "arrow.left", accessibilityDescription: "Go back")
+        backButton.toolTip = "Go back to the previous file (⌃-)"
+        backButton.target = self
+        backButton.action = #selector(backPressed)
+        backButton.isHidden = true
+        backButton.isEnabled = false
+
         closeButton.identifier = NSUserInterfaceItemIdentifier(EditorID.close)
         closeButton.isBordered = false
         closeButton.bezelStyle = .regularSquare
@@ -429,6 +461,11 @@ public final class EditorView: NSView {
         noticeView.wantsLayer = true
         noticeLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.notice)
         noticeLabel.font = Theme.Font.ui(Theme.Code.noticeSize)
+        noticeLabel.lineBreakMode = .byTruncatingTail
+        noticeLabel.cell?.isScrollable = false
+        fileMessage.identifier = NSUserInterfaceItemIdentifier("editor.fileState")
+        fileMessage.maximumNumberOfLines = 0
+        addSubview(fileMessage)
         noticeRule.wantsLayer = true
         configureChipButton(reloadButton, id: EditorID.reload, action: #selector(reloadPressed))
         configureChipButton(saveAsNewButton, id: EditorID.saveAsNew, action: #selector(saveAsNewPressed))
@@ -478,7 +515,7 @@ public final class EditorView: NSView {
         noticeView.addSubview(noticeRule)
 
         // The web's path line has no glyph and no line under it; its foot no line above.
-        for view in [pathLabel, hintLabel, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
+        for view in [pathLabel, hintLabel, backButton, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
             addSubview(view)
         }
         conflictView.isHidden = true
@@ -557,14 +594,16 @@ public final class EditorView: NSView {
     }
 
     private func updateHead() {
-        pathLabel.attributedStringValue = Self.webPath(storedModel.document?.path ?? "")
+        var path = storedModel.document?.path ?? ""
+        if case .deleted(let missing, _) = storedModel.fileState, AppearanceSettings.current.layout == .notion { path = missing }
+        pathLabel.attributedStringValue = Self.webPath(path)
         updateHint()
     }
 
     /// Card A936. The hint shows while the setting is on and a file is open
     /// (the width is `layout`'s to judge).
     private func updateHint() {
-        hintLabel.isHidden = !settings.hint || storedModel.document == nil
+        hintLabel.isHidden = !settings.hint || storedModel.document == nil || storedModel.fileState != nil
     }
 
     /// Card A916. The web's path (819 to 834): each folder in `mute`, a
@@ -633,7 +672,42 @@ public final class EditorView: NSView {
         }
         let hasNotice = model.deleted || !model.error.isEmpty || (model.diskChanged && model.conflict == nil) || model.document?.readOnly != nil
         noticeView.isHidden = !hasNotice || model.conflict != nil
-        codeView.isHidden = model.conflict != nil
+        noticeLabel.toolTip = noticeLabel.stringValue.isEmpty ? nil : noticeLabel.stringValue
+        updateFileMessage()
+    }
+
+    @objc private func fileLayoutChanged() {
+        guard storedModel.fileState != nil else { return }
+        updateHead()
+        updateFileMessage()
+        updateFoot()
+        needsLayout = true
+    }
+
+    private func updateFileMessage() {
+        let notion = AppearanceSettings.current.layout == .notion
+        let message = storedModel.fileState?.text(notion: notion)
+        fileMessage.isHidden = message == nil || storedModel.conflict != nil
+        codeView.isHidden = storedModel.conflict != nil || !fileMessage.isHidden
+        guard let message else {
+            if !fileMessage.stringValue.isEmpty {
+                fileMessage.stringValue = ""
+                fileMessage.setAccessibilityLabel(nil)
+            }
+            return
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.paragraphSpacing = Theme.Review.quietGap
+        let copy = NSMutableAttributedString(string: message, attributes: [
+            .font: Theme.Font.ui(notion ? Theme.Review.quietDetailSize : Theme.Review.noteSize),
+            .foregroundColor: notion ? Theme.Color.soft : Theme.Review.mute, .paragraphStyle: paragraph,
+        ])
+        if notion {
+            let title = NSRange(location: 0, length: message.prefix { $0 != "\n" }.utf16.count)
+            copy.addAttributes([.font: Theme.Font.ui(Theme.Review.quietTitleSize), .foregroundColor: Theme.Color.text], range: title)
+        }
+        fileMessage.attributedStringValue = copy
+        fileMessage.setAccessibilityLabel(message)
     }
 
     private func updateConflict() {
@@ -689,7 +763,7 @@ public final class EditorView: NSView {
             stateLabel.stringValue = "Saving…"
         } else if isDirty {
             stateLabel.stringValue = "Edited"
-        } else if model.document?.readOnly != nil {
+        } else if model.document?.readOnly != nil || !fileMessage.isHidden {
             stateLabel.stringValue = model.hostName
         } else {
             stateLabel.stringValue = model.hostName.isEmpty ? "Saved" : "Saved on \(model.hostName)"
@@ -735,6 +809,12 @@ public final class EditorView: NSView {
             hintLabel.frame = .zero
         }
         let pathSize = pathLabel.fittingSize
+        let fitsBack = onBack != nil && pathMaxX > look.headPaddingX + side + look.saveGap
+        backButton.isHidden = !fitsBack
+        if fitsBack {
+            backButton.frame = NSRect(x: pathMaxX - side, y: closeButton.frame.minY, width: side, height: side)
+            pathMaxX = backButton.frame.minX - look.saveGap
+        }
         pathLabel.frame = NSRect(
             x: look.headPaddingX, y: (height - (headHeight - pathSize.height) / 2 - pathSize.height).rounded(),
             width: max(0, pathMaxX - look.headPaddingX), height: pathSize.height)
@@ -742,6 +822,13 @@ public final class EditorView: NSView {
         layoutNotice(width: width, height: height, headHeight: headHeight)
         let codeTop = noticeView.isHidden ? headHeight : headHeight + Theme.Code.noticeHeight
         codeView.frame = NSRect(x: 0, y: footHeight, width: width, height: max(0, height - footHeight - codeTop))
+        if !fileMessage.isHidden {
+            let room = max(0, width - 2 * look.headPaddingX)
+            let box = NSRect(x: 0, y: 0, width: room, height: .greatestFiniteMagnitude)
+            let h = min(codeView.frame.height, ceil(fileMessage.cell?.cellSize(forBounds: box).height ?? Theme.Review.lineHeight))
+            let y = max(footHeight, codeView.frame.maxY - look.headPaddingX - h)
+            fileMessage.frame = NSRect(x: look.headPaddingX, y: y, width: room, height: h)
+        }
         layoutConflict(width: width, height: height, headHeight: headHeight, footHeight: footHeight)
 
         var x = look.headPaddingX
@@ -764,14 +851,17 @@ public final class EditorView: NSView {
         let h = Theme.Code.noticeHeight
         noticeView.frame = NSRect(x: 0, y: height - headHeight - h, width: width, height: h)
         let labelSize = noticeLabel.fittingSize
+        let buttons = [reloadButton, saveAsNewButton, noticeCloseButton].filter { !$0.isHidden }
+        let font = Theme.Font.ui(Theme.Review.chipSize, .medium)
+        let widths = buttons.map { chipWidth($0.title, font: font, padding: Theme.Review.chipPaddingX) }
+        let gaps = buttons.isEmpty ? 0 : Theme.Code.noticeGap + CGFloat(buttons.count - 1) * Theme.Review.chipGap
+        let room = max(0, width - 2 * noticePaddingX - widths.reduce(0, +) - gaps)
         noticeLabel.frame = NSRect(
-            x: noticePaddingX, y: (h - labelSize.height) / 2, width: ceil(labelSize.width), height: labelSize.height)
+            x: noticePaddingX, y: (h - labelSize.height) / 2, width: min(room, ceil(labelSize.width)), height: labelSize.height)
         noticeRule.frame = NSRect(x: 0, y: 0, width: width, height: 1)
         let chipH = Theme.Review.chipHeight
-        let font = Theme.Font.ui(Theme.Review.chipSize, .medium)
         var x = noticeLabel.frame.maxX + Theme.Code.noticeGap
-        for button in [reloadButton, saveAsNewButton, noticeCloseButton] where !button.isHidden {
-            let wide = chipWidth(button.title, font: font, padding: Theme.Review.chipPaddingX)
+        for (button, wide) in zip(buttons, widths) {
             button.frame = NSRect(x: x, y: (h - chipH) / 2, width: wide, height: chipH)
             x += wide + Theme.Review.chipGap
         }
@@ -811,6 +901,10 @@ public final class EditorView: NSView {
     }
 
     // MARK: - The actions
+
+    @objc private func backPressed() {
+        if backEnabled { onBack?() }
+    }
 
     @objc private func closePressed() {
         onAction?(.close)

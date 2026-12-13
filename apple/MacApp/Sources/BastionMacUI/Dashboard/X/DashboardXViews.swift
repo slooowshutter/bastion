@@ -466,9 +466,28 @@ struct DashboardXFront: View {
                 if let quoted = values.quoted {
                     DashboardXQuoted(media: media, row: row, values: quoted, look: look) { openURL(quoted.link) }.padding(.top, 14)
                 }
-                if !values.posted.isEmpty {
-                    Text(values.posted).font(look.ui(13)).monospacedDigit().foregroundStyle(look.soft).padding(.top, 14)
+                HStack(spacing: 14) {
+                    if !values.posted.isEmpty {
+                        Link(values.posted, destination: values.link)
+                            .monospacedDigit().help("Open this post on X")
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "bookmark.fill").foregroundStyle(look.accent)
+                        .accessibilityLabel("Bookmarked")
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        if !NSPasteboard.general.setString(values.link.absoluteString, forType: .string) {
+                            NSSound.beep()
+                        }
+                    } label: {
+                        Image(systemName: "link")
+                    }
+                    .help("Copy Link").accessibilityLabel("Copy Link").accessibilityIdentifier("ideas.post.copyLink")
+                    ShareLink(item: values.link) { Image(systemName: "square.and.arrow.up") }
+                        .help("Share").accessibilityLabel("Share").accessibilityIdentifier("ideas.post.share")
                 }
+                .buttonStyle(.plain)
+                .font(look.ui(13)).foregroundStyle(look.soft).padding(.top, 14)
                 DashboardXCounts(counts: values.counts, look: look)
                     .padding(.vertical, 11)
                     .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }

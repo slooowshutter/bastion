@@ -9,21 +9,23 @@ import BastionKit
 // windows, their resets and the line of the week) and `UsageLedger` (the limit history and the other views).
 //
 // It asks once when the page shows and again each time its window becomes key, never on a clock: the limit samples
-// of the last 7 days (the accounts and the history), and the day's tokens by workspace and by chat. With no app
+// of the last 7 days (the accounts and the history), and the selected period's tokens by workspace and by chat. With no app
 // (`BastionApp --fixture`) it shows `UsageFixture` and the sample of `DashboardUsageSample`, and asks nothing.
 
-/// Where the day's tokens of one workspace or one chat went: a row of the page.
+/// One workspace or chat in a single report.
 struct DashboardUsageShare: Equatable, Identifiable {
     /// The workspace's or the chat's ID.
     let id: String
     let title: String
     /// Under the title: a chat's workspace. Empty for a workspace.
     var detail = ""
-    let tokens: UInt64
+    let tokens: UInt64?
     /// Its share of the day's tokens, in whole percents.
-    let share: Int
+    let share: Int?
     /// The app knows it: a click opens it. A row of a workspace or a chat that is gone opens nothing.
     var opens = true
+    let hostID: String
+    let value: UsageRowValue
 }
 
 /// Everything the page draws.
@@ -32,15 +34,19 @@ struct DashboardUsageData: Equatable {
     var summary = UsageSummary()
     /// The Claude accounts of the app's organizations, in their order.
     var accounts: [UsageAccount] = []
-    /// The rows of `usage_query` for today, by workspace and by chat (`UsageRowValue.keys` holds the ID).
-    var byWorkspace: [UsageRowValue] = []
-    var byChat: [UsageRowValue] = []
+    var period = DashboardUsagePeriod.today
+    var workspaces = DashboardUsageBreakdown()
+    var chats = DashboardUsageBreakdown()
+    var byWorkspace: [UsageRowValue] { workspaces.rows }
+    var byChat: [UsageRowValue] { chats.rows }
     /// The host that answered: a workspace row opens on it.
     var hostID = ""
     var now = Date(timeIntervalSince1970: 0)
     var timeZone = TimeZone.current
     /// An answer is on its way.
-    var isLoading = false
+    var loadingLimits = false
+    var loadingRows = false
+    var isLoading: Bool { loadingLimits || loadingRows }
     /// Why the day's tokens could not be read ("No host is connected.", or what the host refused). The limits'
     /// own refusal is the summary's `error`.
     var dayError = ""
@@ -52,28 +58,15 @@ struct DashboardUsageData: Equatable {
     var sections: [UsageAccountSection] { summary.sections(accounts: accounts, now: now, timeZone: timeZone) }
     var weekLine: String { summary.weekLine(accounts: accounts, now: now, timeZone: timeZone) }
 
-    /// The day's tokens, by workspace or by chat: the most first, each with its share of the day, at most `limit`.
-    /// A row whose tokens no agent reported is left out; a total of nothing has no rows.
-    static func shares(_ rows: [UsageRowValue], limit: Int = 6, make: (_ id: String) -> (title: String, detail: String, opens: Bool)) -> [DashboardUsageShare] {
-        let counted = rows.compactMap { row -> (id: String, tokens: UInt64)? in
-            guard let id = row.keys.first, let tokens = row.tokens, tokens > 0 else { return nil }
-            return (id, tokens)
-        }
-        let total = Double(counted.reduce(0) { $0 + $1.tokens })
-        guard total > 0 else { return [] }
-        return counted.sorted { ($0.tokens, $1.id) > ($1.tokens, $0.id) }.prefix(limit).map { row in
-            let made = make(row.id)
-            return DashboardUsageShare(
-                id: row.id, title: made.title, detail: made.detail, tokens: row.tokens, share: Int((Double(row.tokens) / total * 100).rounded()),
-                opens: made.opens)
-        }
+    /// A968's token preview. Rows without tokens can still have turns or reported cost in the full breakdown.
+    static func preview(_ rows: [DashboardUsageShare], limit: Int = 6) -> [DashboardUsageShare] {
+        Array(rows.lazy.filter { ($0.tokens ?? 0) > 0 }.prefix(limit))
     }
 
-    /// The day's tokens in all, of every row reported: `nil` when none was.
-    var dayTokens: UInt64? {
-        let counted = byWorkspace.compactMap(\.tokens)
-        return counted.isEmpty ? nil : counted.reduce(0, +)
-    }
+    var reportInterval: Range<UInt64>?
+    var spend: WorkspaceSpend { WorkspaceSpend(rows: workspaces.rows, cut: workspaces.cut) }
+
+    var dayTokens: UInt64? { workspaces.total }
 }
 
 /// The page's data and its asks, kept with the Dashboard's model while it lives: a page that shows again asks again.
@@ -108,6 +101,15 @@ final class DashboardUsage: ObservableObject {
     /// Grows with each ask: an older answer changes nothing.
     private var asks = 0
     private var ledgerAsks = 0
+    private var reportAsks = 0
+    private weak var connection: Connection?
+
+    /// A reconnect can replace the connection without changing the machine's ID.
+    var hostChanged: Bool {
+        guard let usage = usage() else { return connection != nil }
+        guard let host = usage.host() else { return !data.hostID.isEmpty }
+        return data.hostID != host.id || connection !== host.connection
+    }
 
     private static let kept = NSMapTable<DashboardModel, DashboardUsage>.weakToStrongObjects()
 
@@ -140,12 +142,19 @@ final class DashboardUsage: ObservableObject {
 
     // MARK: Asking
 
-    /// The page shows, or its window became key: one ask for the limits of the week and for the day's tokens by
-    /// workspace and by chat. An ask on its way is not asked again. With no app, the fixture's numbers.
+    /// The limits and the breakdown have independent lifetimes. Switching period never asks for limits.
     func show() {
-        guard !data.isLoading else { return }
-        guard let usage = usage() else {
-            // Card A974: the sample only for the fixture's model; with no app, nothing made up.
+        let controller = usage()
+        let host = controller?.host()
+        let changed = host?.id != data.hostID || connection !== host?.connection
+        guard changed || !data.isLoading else { return }
+        asks += 1
+        reportAsks += 1
+        let mine = asks
+        connection = host?.connection
+        if changed { ledgerAsks += 1 }
+        let historyAsk = ledgerAsks
+        guard let usage = controller else {
             if dashboard?.isFixture == true {
                 showSample()
             } else {
@@ -154,65 +163,106 @@ final class DashboardUsage: ObservableObject {
             }
             return
         }
-        asks += 1
-        let mine = asks
-        var next = DashboardUsageData(accounts: accounts(), now: usage.now(), timeZone: usage.timeZone, isLoading: true, asked: true)
-        guard let host = usage.host() else {
-            next.isLoading = false
+        var next = DashboardUsageData(accounts: accounts(), period: data.period, now: usage.now(), timeZone: usage.timeZone, asked: true)
+        guard let host else {
             next.summary = UsageSummary(error: "No host is connected.")
-            next.dayError = "No host is connected."
+            next.dayError = next.summary.error
             data = next
             ledger = Self.history(of: next)
             return
         }
         next.hostID = host.id
-        next.summary = UsageSummary(points: data.hostID == host.id ? data.summary.points : [], names: usage.names(host.id))
+        next.loadingLimits = true
+        next.summary = UsageSummary(points: changed ? [] : data.summary.points, names: usage.names(host.id))
         data = next
+        if changed { ledger = Self.history(of: next) }
         let known = usage.chatsAndAgents(host.id)
         let shows = UsageController.showsLimits(chats: known.chats, agents: known.agents)
         let kindNames = UsageBoard.kindNames(agents: known.agents)
-        let connection = host.connection
         let toMs = UInt64(max(0, next.now.timeIntervalSince1970 * 1000))
         let fromMs = toMs > UsageSummary.span ? toMs - UsageSummary.span : 0
-        let dayFromMs = Self.startOfDay(next.now, timeZone: next.timeZone)
-        let offset = next.timeZone.secondsFromGMT(for: next.now) / 60
         Task {
-            var answer = next
+            var summary = next.summary
             do {
-                let samples = try await connection.limitHistory(fromMs: fromMs, toMs: toMs)
-                answer.summary.points = samples.samples.filter { shows($0.agent, $0.account) }.map(LimitPoint.init)
+                let samples = try await host.connection.limitHistory(fromMs: fromMs, toMs: toMs)
+                summary.points = samples.samples.filter { shows($0.agent, $0.account) }.map(LimitPoint.init)
             } catch {
-                answer.summary.points = []
-                answer.summary.error = "The limits could not be read: \(AppModel.text(of: error))."
+                summary.points = []
+                summary.error = "The limits could not be read: \(AppModel.text(of: error))."
             }
-            do {
-                let workspaces = try await connection.usageQuery(fromMs: dayFromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
-                let chats = try await connection.usageQuery(fromMs: dayFromMs, toMs: toMs, groupBy: [.chat], utcOffsetMinutes: offset)
-                answer.byWorkspace = workspaces.rows.map(UsageRowValue.init)
-                answer.byChat = chats.rows.map(UsageRowValue.init)
-            } catch {
-                answer.dayError = "The day’s tokens could not be read: \(AppModel.text(of: error))."
-            }
-            answer.isLoading = false
             guard mine == self.asks else { return }
-            self.data = answer
-            // The history is the week's limits as they came, unless the owner chose another view meanwhile.
-            if self.ledger.view == .limits, self.ledger.range == .week {
-                var history = Self.history(of: answer)
+            guard !self.hostChanged else { self.show(); return }
+            self.data.summary = summary
+            self.data.loadingLimits = false
+            if historyAsk == self.ledgerAsks, self.ledger.view == .limits, self.ledger.range == .week {
+                var history = Self.history(of: self.data)
                 history.kindNames = kindNames
                 self.ledger = history
             }
+        }
+        loadRows(on: host.connection, now: next.now, timeZone: next.timeZone)
+    }
+
+    func selectPeriod(_ period: DashboardUsagePeriod) {
+        guard period != data.period else { return }
+        data.period = period
+        guard !hostChanged, let connection, let usage = usage() else {
+            show()
+            return
+        }
+        loadRows(on: connection, now: usage.now(), timeZone: usage.timeZone)
+    }
+
+    /// Both groupings use one time span and one connection. Publish both together or neither.
+    private func loadRows(on connection: Connection, now: Date, timeZone: TimeZone) {
+        reportAsks += 1
+        let mine = reportAsks
+        var loading = data
+        loading.loadingRows = true
+        loading.dayError = ""
+        loading.reportInterval = nil
+        loading.workspaces = DashboardUsageBreakdown()
+        loading.chats = DashboardUsageBreakdown()
+        data = loading
+        let toMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        let fromMs = data.period.fromMs(now: now, timeZone: timeZone, toMs: toMs)
+        let offset = timeZone.secondsFromGMT(for: now) / 60
+        Task {
+            let reports: (BNUsageReport, BNUsageReport)
+            do {
+                let workspaces = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
+                guard mine == self.reportAsks else { return }
+                guard !self.hostChanged else { self.show(); return }
+                let chats = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.chat], utcOffsetMinutes: offset)
+                reports = (workspaces, chats)
+            } catch {
+                guard mine == self.reportAsks else { return }
+                guard !self.hostChanged else { self.show(); return }
+                self.data.dayError = "Usage could not be read: \(AppModel.text(of: error))."
+                self.data.loadingRows = false
+                return
+            }
+            guard mine == self.reportAsks else { return }
+            guard !self.hostChanged else { self.show(); return }
+            var result = self.data
+            result.reportInterval = fromMs..<toMs
+            result.now = now
+            result.timeZone = timeZone
+            result.workspaces = DashboardUsageBreakdown(reports.0)
+            result.chats = DashboardUsageBreakdown(reports.1)
+            result.loadingRows = false
+            self.data = result
         }
     }
 
     /// The fixture's usage (`UsageFixture`, as A928's page shows it with no app) and the day of the sample.
     private func showSample() {
         var next = DashboardUsageData(
-            summary: UsageFixture.summary, accounts: UsageFixture.accounts, now: UsageFixture.now, timeZone: UsageFixture.timeZone, asked: true)
+            summary: UsageFixture.summary, accounts: UsageFixture.accounts, period: data.period, now: UsageFixture.now, timeZone: UsageFixture.timeZone, asked: true)
         next.summary.workspaces = []
-        let day = DashboardUsageSample.day(state: dashboard?.state ?? DashboardState())
-        next.byWorkspace = day.workspaces
-        next.byChat = day.chats
+        let day = DashboardUsageSample.day(state: dashboard?.state ?? DashboardState(), period: data.period)
+        next.workspaces = DashboardUsageBreakdown(rows: day.workspaces)
+        next.chats = DashboardUsageBreakdown(rows: day.chats)
         next.summary.names.merge(day.names) { kept, _ in kept }
         next.hostID = day.hostID
         data = next
@@ -229,7 +279,7 @@ final class DashboardUsage: ObservableObject {
         model.utcOffsetMinutes = data.timeZone.secondsFromGMT(for: data.now) / 60
         model.points = data.summary.points
         model.names = data.summary.names
-        model.isLoading = data.isLoading
+        model.isLoading = data.loadingLimits
         model.error = data.summary.error
         return model
     }
@@ -246,6 +296,7 @@ final class DashboardUsage: ObservableObject {
     /// A tab or a picker of the history: that view asked of the host (A928's loading), or the fixture's; a turn of
     /// the view "Turns" opens its chat.
     func send(_ action: UsageSheetAction) {
+        guard !hostChanged else { show(); return }
         var next = ledger
         switch action {
         case .selectView(let view): next.view = view
@@ -282,6 +333,7 @@ final class DashboardUsage: ObservableObject {
             var answer = await UsageController.load(next, now: now, timeZone: timeZone, names: names, connection: host.connection, showsLimits: shows)
             answer.kindNames = UsageBoard.kindNames(agents: known.agents)
             guard mine == self.ledgerAsks else { return }
+            guard !self.hostChanged else { self.show(); return }
             answer.gridSource = self.ledger.gridSource
             self.ledger = answer
         }
@@ -289,7 +341,7 @@ final class DashboardUsage: ObservableObject {
 
     /// A row of the day: its workspace, or its chat, in the window. A row of something that is gone opens nothing.
     func open(_ row: DashboardUsageShare, isChat: Bool) {
-        guard row.opens else { return }
+        guard row.opens, row.hostID == data.hostID, !hostChanged else { return }
         if isChat {
             openChat(row.id)
         } else {
@@ -299,10 +351,52 @@ final class DashboardUsage: ObservableObject {
 
     /// A chat row, or a turn of the history: the chat shows in its workspace, as a click on it in the list does.
     func openChat(_ chatID: String) {
-        if let dashboard, let agent = dashboard.state.all.first(where: { $0.id == chatID }) {
+        if let dashboard, let agent = dashboard.state.all.first(where: { $0.id == chatID && $0.hostID == data.hostID }) {
             dashboard.openChat(agent)
         } else {
             usage()?.openChat(chatID)
+        }
+    }
+
+    /// Classic Overview reads the cached report. Only an explicit request asks for a comparison.
+    struct SpendRequest: Equatable {
+        let host: String
+        let connection: ObjectIdentifier
+        let period: DashboardUsagePeriod
+        let interval: Range<UInt64>
+        let timeZone: TimeZone
+        let revision: Int
+    }
+
+    var spendRequest: SpendRequest? {
+        guard !data.loadingRows, !hostChanged, let connection, let interval = data.reportInterval,
+              data.dayError.isEmpty, !data.hostID.isEmpty else { return nil }
+        return SpendRequest(host: data.hostID, connection: ObjectIdentifier(connection), period: data.period,
+                            interval: interval, timeZone: data.timeZone, revision: reportAsks)
+    }
+
+    enum Comparison: Equatable {
+        case change(Double)
+        case failed(String)
+    }
+
+    func compare(_ request: SpendRequest) async -> Comparison? {
+        guard request == spendRequest, let connection, !Task.isCancelled,
+              let range = WorkspaceSpend.previous(request.interval, relativeTo: request.period == .today ? .previousDay : .rolling,
+                                                  in: request.timeZone) else { return nil }
+        let current = data.spend
+        guard current.total != nil, !current.partial else { return nil }
+        let end = Date(timeIntervalSince1970: Double(range.upperBound) / 1000)
+        let offset = request.timeZone.secondsFromGMT(for: end) / 60
+        do {
+            let previous = try await connection.usageQuery(fromMs: range.lowerBound, toMs: range.upperBound,
+                                                           groupBy: [.workspace], utcOffsetMinutes: offset)
+            guard request == spendRequest, !Task.isCancelled,
+                  let fraction = current.change(from: WorkspaceSpend(previous)) else { return nil }
+            return .change(fraction)
+        } catch {
+            guard request == spendRequest, !Task.isCancelled else { return nil }
+            return .failed("Comparison unavailable. \(AppModel.text(of: error))")
         }
     }
 
@@ -310,9 +404,10 @@ final class DashboardUsage: ObservableObject {
 
     /// The day's workspaces: the app's name of each, "Unknown workspace" for tokens of no workspace the engine
     /// knows, "Deleted workspace" for one that is gone (A928's words).
-    var workspaceRows: [DashboardUsageShare] {
+    var workspaceRows: [DashboardUsageShare] { DashboardUsageData.preview(allWorkspaceRows) }
+    var allWorkspaceRows: [DashboardUsageShare] {
         let names = data.summary.names
-        return DashboardUsageData.shares(data.byWorkspace) { id in
+        return data.workspaces.ranked(hostID: data.hostID) { id in
             if id.isEmpty || id == "unknown" { return ("Unknown workspace", "", false) }
             guard let name = names[id] else { return ("Deleted workspace", "", false) }
             return (name, "", true)
@@ -320,10 +415,11 @@ final class DashboardUsage: ObservableObject {
     }
 
     /// The day's chats: the chat's title and its workspace; a chat that is gone says so and opens nothing.
-    var chatRows: [DashboardUsageShare] {
+    var chatRows: [DashboardUsageShare] { DashboardUsageData.preview(allChatRows) }
+    var allChatRows: [DashboardUsageShare] {
         let names = data.summary.names
-        let agents = Dictionary((dashboard?.state.all ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return DashboardUsageData.shares(data.byChat) { id in
+        let agents = Dictionary((dashboard?.state.all ?? []).filter { $0.hostID == data.hostID }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return data.chats.ranked(hostID: data.hostID) { id in
             if let agent = agents[id] {
                 let title = names[id] ?? agent.task
                 let workspace = names[agent.workspaceID] ?? agent.name

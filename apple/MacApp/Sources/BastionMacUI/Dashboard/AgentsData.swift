@@ -222,6 +222,43 @@ struct AgentsDetail: Equatable, Sendable {
 }
 
 enum AgentsData {
+    struct TreeRow: Identifiable {
+        var id: String { agent.id }
+        let agent: DashboardAgent
+        let childCount: Int
+        /// At each depth, does the line continue to a later sibling?
+        let branches: [Bool]
+    }
+
+    static func tree(_ state: DashboardState, folded: Set<String>) -> [TreeRow] {
+        var rows: [TreeRow] = []
+        for lead in state.leads {
+            let children = Dictionary(grouping: lead.children) { $0.parentID ?? lead.id }
+            var stack: [(DashboardAgent, [Bool])] = [(lead, [])]
+            while let (agent, branches) = stack.popLast() {
+                let next = children[agent.id] ?? []
+                rows.append(TreeRow(agent: agent, childCount: next.count, branches: branches))
+                if folded.contains(agent.id) { continue }
+                for index in next.indices.reversed() {
+                    stack.append((next[index], branches + [index < next.count - 1]))
+                }
+            }
+        }
+        return rows
+    }
+
+    static func revealing(_ id: String, in state: DashboardState, folded: Set<String>) -> Set<String> {
+        guard let lead = lead(of: id, in: state), id != lead.id else { return folded }
+        let parents = Dictionary(uniqueKeysWithValues: lead.children.map { ($0.id, $0.parentID ?? lead.id) })
+        var next = folded
+        var current = id
+        while let parent = parents[current] {
+            next.remove(parent)
+            current = parent
+        }
+        return next
+    }
+
     /// How many of the last calls the block lists.
     static let stepCount = 6
 
@@ -329,6 +366,10 @@ final class AgentsLink: ObservableObject {
     }
     /// The agent in front: pinned when first drawn, or by a click.
     private(set) var pinned: String?
+    private var pinnedChat: ShownChat?
+    /// A one-time reveal when opening this page from a Needs you card.
+    var runToReveal: ShownChat?
+    private(set) var projectID: AgentsProject.ID?
     /// The owner put `pinned` in front: kept while its chat is gone for a moment.
     private var pinnedByOwner = false
     /// Since when the owner's pinned agent has been gone; after `ownerAbsence`, what shows is pinned instead.
@@ -347,6 +388,8 @@ final class AgentsLink: ObservableObject {
     private var sending: Set<String> = []
     /// The last answer that failed: its request's key, and the words of the failure.
     private var failure: (key: String, text: String)?
+    /// State of a turn command follows the chat if the owner switches agents while it is in flight.
+    @Published var turnCalls: [ChatKey: AgentsCall] = [:]
     /// The block of the agent in front, kept while its chat does not change.
     private var kept: (agent: String, stamp: Stamp, detail: AgentsDetail)?
 
@@ -380,10 +423,42 @@ final class AgentsLink: ObservableObject {
 
     // MARK: - The agent in front
 
+    func focus(_ id: AgentsProject.ID?) {
+        guard id != projectID else { return }
+        objectWillChange.send()
+        projectID = id
+        pinnedByOwner = false
+        ownerGoneSince = nil
+        front = nil
+        arming.restart()
+    }
+
+    /// Descendants always share the lead's workspace. Only this page sees the filtered list.
+    func visible(in state: DashboardState) -> DashboardState {
+        guard let projectID else { return state }
+        let leads = state.leads.filter { $0.project?.id == projectID }
+        if !leads.isEmpty { return DashboardState(leads: leads) }
+        // The last lead left the selected project. Fall back to All without carrying over an armed answer.
+        self.projectID = nil
+        front = nil
+        arming.restart()
+        return state
+    }
+
     /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on. One the owner
     /// pinned stays pinned while its chat is gone for a moment (a reconnect): it comes back in front with it.
     func front(in state: DashboardState) -> DashboardAgent? {
-        if let agent = AgentsData.agent(pinned, in: state) {
+        let current = selection(in: state)
+        if let front, current.map({ Self.key(front.request.requestID, of: $0) }) != front.key {
+            self.front = nil
+            arming.restart()
+        }
+        return current
+    }
+
+    private func selection(in state: DashboardState) -> DashboardAgent? {
+        if let agent = AgentsData.agent(pinned, in: state), pinnedChat == nil || pinnedChat == Self.shown(agent) {
+            pinnedChat = Self.shown(agent)
             ownerGoneSince = nil
             return agent
         }
@@ -398,14 +473,27 @@ final class AgentsLink: ObservableObject {
             }
         }
         // Drawn now: no other drawing to ask for.
-        if !pinnedByOwner { pinned = first?.id }
+        if !pinnedByOwner {
+            pinned = first?.id
+            pinnedChat = first.map { Self.shown($0) }
+        }
         return first
+    }
+
+    /// A menu may have been open while the list changed or a chat moved to another host.
+    func pin(_ agent: DashboardAgent, in state: DashboardState) -> Bool {
+        guard let live = AgentsData.agent(agent.id, in: visible(in: state)),
+              Self.shown(live) == Self.shown(agent), live.project?.id == agent.project?.id else { return false }
+        pin(agent.id)
+        pinnedChat = Self.shown(agent)
+        return true
     }
 
     /// Puts an agent in front, the one in front too: its request waits its delay again (a double click that put it
     /// there, and scrolled to it, answers nothing).
     func pin(_ id: String) {
         pinned = id
+        pinnedChat = nil
         pinnedByOwner = true
         ownerGoneSince = nil
         arming.restart()
@@ -454,9 +542,9 @@ final class AgentsLink: ObservableObject {
         ShownChat(hostID: agent.hostID, workspaceID: agent.workspaceID, chatID: agent.id)
     }
 
-    /// A request by its host, its chat and its id.
+    /// A request by its host, workspace, chat and id.
     static func key(_ requestID: String, of agent: DashboardAgent) -> String {
-        "\(agent.hostID)/\(agent.id)/\(requestID)"
+        "\(agent.hostID)/\(agent.workspaceID)/\(agent.id)/\(requestID)"
     }
 
     /// The state of `agent`'s chat that the app holds: a chat of the fixture, or a chat with a pane that shows that
@@ -466,6 +554,37 @@ final class AgentsLink: ObservableObject {
         guard let slot = chat.slots[agent.id], slot.chat == Self.shown(agent), let state = slot.model?.state, state.chat.chatID == agent.id
         else { return nil }
         return state
+    }
+
+    /// Only read the transcript of this exact chat. A fixture is keyed by chat ID alone, so a
+    /// moved chat on two machines cannot be disambiguated there.
+    func toolSource(_ agent: DashboardAgent) -> AgentsToolSource? {
+        guard let chat, let state = held(agent, in: chat), !agent.id.isEmpty, !agent.workspaceID.isEmpty,
+              chat.isReady(agent.hostID), !chat.isBehind(ofChat: agent.id, onHost: agent.hostID),
+              chat.movedReason(of: Self.shown(agent)) == nil else { return nil }
+        let hosts = chat.hosts()
+        let records = hosts.filter { $0.chip.id == agent.hostID }.flatMap { $0.work.chats }.filter { $0.chatID == agent.id }
+        guard records.count == 1, let record = records.first, record.workspaceID == agent.workspaceID,
+              record.parentChatID == (agent.parentID ?? ""), record.chatID == state.chat.chatID,
+              record.workspaceID == state.chat.workspaceID, record.parentChatID == state.chat.parentChatID,
+              record.agent == state.chat.agent, record.createdMs == state.chat.createdMs,
+              record.nativeSessionID == state.chat.nativeSessionID else { return nil }
+        let link = chat.connection(agent.hostID)
+        if chat.sampleState(agent.id) != nil {
+            guard hosts.count(where: { $0.work.chats.contains { $0.chatID == agent.id } }) == 1 else { return nil }
+        } else if link == nil {
+            return nil
+        }
+        return AgentsToolSource(id: .init(owner: ObjectIdentifier(chat), link: link.map(ObjectIdentifier.init),
+                                         host: agent.hostID, workspace: agent.workspaceID, project: agent.project?.id,
+                                         filter: projectID, chat: record.chatID, parent: record.parentChatID, agent: record.agent,
+                                         session: record.nativeSessionID, created: record.createdMs), state: state)
+    }
+
+    func showsTools(_ id: AgentsToolSource.ID, in model: DashboardModel) -> Bool {
+        guard model.page == .agents, projectID == id.filter, let agent = front(in: visible(in: model.state))
+        else { return false }
+        return toolSource(agent)?.id == id
     }
 
     /// What says that the block of a chat is still the one kept: its last event, its entries, its requests, and

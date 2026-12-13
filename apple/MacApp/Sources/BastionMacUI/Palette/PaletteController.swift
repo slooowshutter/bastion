@@ -49,19 +49,19 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     static let commandsKey = "bastion.palette.recentCommands"
     static let filesKey = "bastion.palette.recentFiles"
     static let orderKey = "bastion.palette.recentWorkspaces"
-    /// The theme in front before a preview: it comes back unless a choice is made.
-    var themeBefore: String?
     /// The rows asked the review for the list of the files: they are made again when it comes.
     var waitingForFiles = false
-    /// The files of the last list, read once for the search.
-    private var files: (listing: FileListing, files: [PaletteFile])?
+    /// Each Files read has its own identity, even when Swift considers two Unicode paths equal.
+    private var files: (listing: ChatFileListing, files: [PaletteFile])?
+    var fileWorkspace: ReviewController.Key?
+    private(set) var rowGeneration = 0
     /// The row last shown live, and the step it was in.
     private var focused: (key: String, step: Int)?
     private var stepNumber = 0
     /// What had the keyboard before the bar opened.
     private weak var before: NSResponder?
     /// The watch on the clicks while the bar is open (an `NSEvent` monitor).
-    nonisolated(unsafe) private var watcher: Any?
+    private var watcher: Any?
     /// The bar on the screen; nil while it is closed.
     private(set) var card: PaletteCardView?
     private var toast: PaletteToastView?
@@ -87,8 +87,9 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         super.init()
     }
 
-    deinit {
-        if let watcher { NSEvent.removeMonitor(watcher) }
+    isolated deinit {
+        stopWatching()
+        endPreview()
     }
 
     /// True while the bar is on the screen.
@@ -141,6 +142,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         stopWatching()
         let window = card.window
         self.card = nil
+        card.field.setAccessibilityExpanded(false)
         card.removeFromSuperview()
         step = .root
         text = ""
@@ -149,6 +151,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         index = 0
         focused = nil
         waitingForFiles = false
+        fileWorkspace = nil
         action?()
         if focusEditor, owner?.review?.focusEditor() == true { return }
         if let view = before as? NSView, view.window === window { window?.makeFirstResponder(view) }
@@ -162,6 +165,8 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// A click anywhere but on the bar closes it, and does what it does there too (the web's `useDismiss`).
     private func watchClicks() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowClosing(_:)), name: NSWindow.willCloseNotification, object: owner?.window)
         watcher = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             MainActor.assumeIsolated { self?.clicked(event) }
             return event
@@ -169,8 +174,13 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     }
 
     private func stopWatching() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
         if let watcher { NSEvent.removeMonitor(watcher) }
         watcher = nil
+    }
+
+    @objc private func windowClosing(_ note: Notification) {
+        close()
     }
 
     func clicked(_ event: NSEvent) {
@@ -179,10 +189,19 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         close()
     }
 
-    /// ⌘P opens the bar on the files, ⇧⌘P on the commands, ⌃G on a line and ⇧⌘O on a symbol. False for any other key.
+    /// ⌘P opens the bar on the files, ⇧⌘P or F1 on the commands, ⌃G on a line and ⇧⌘O on a symbol.
     func keyEquivalent(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, owner?.root.hasSheet == false, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.specialKey == .f1 {
+            // A terminal needs its function keys. F1 belongs to this dock only,
+            // even if another window asks the app to look for an equivalent.
+            guard flags.isEmpty, let window = owner?.window, window === event.window,
+                window.attachedSheet == nil, !Self.terminalHasKeyboard(window)
+            else { return false }
+            open(">")
+            return true
+        }
         let text: String
         switch (key, flags) {
         case ("p", .command): text = ""
@@ -217,6 +236,9 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// Makes the rows again for the step and the text, and shows the selected one live.
     func update(scrollToTop: Bool = false) {
+        rowGeneration += 1
+        waitingForFiles = false
+        fileWorkspace = nil
         (items, note) = makeItems()
         card?.reload(scrollToTop: scrollToTop)
         focusSelected()
@@ -242,6 +264,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// Goes to another step with this text in the field, at the row `start`.
     func enter(_ next: PaletteStep, text value: String, index start: Int = 0) {
+        endPreview()
         step = next
         stepNumber += 1
         text = value
@@ -254,8 +277,11 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// ⌫ in an empty field of a second step: back to the commands.
     func back() {
-        if case .pick(let pick) = step { pick.onLeave?() }
         enter(.root, text: ">")
+    }
+
+    private func endPreview() {
+        if case .pick(let pick) = step { pick.onLeave?() }
     }
 
     /// The arrows: the row below (1) or above (-1), round the ends.
@@ -296,25 +322,34 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     func fileShown(_ path: String) {
         guard let key = owner?.review?.key else { return }
         recordShown(path, workspace: Self.recentKey(key))
+        if isOpen, fileWorkspace == key, !waitingForFiles, text.trimmingCharacters(in: .whitespaces).isEmpty {
+            update()
+        }
     }
 
     func recordShown(_ path: String, workspace id: String) {
-        recentFiles[id] = Array(([path] + (recentFiles[id] ?? []).filter { $0 != path }).prefix(Self.recentFilesPerWorkspace))
+        let older = (recentFiles[id] ?? []).filter { !$0.utf8.elementsEqual(path.utf8) }
+        recentFiles[id] = Array(([path] + older).prefix(Self.recentFilesPerWorkspace))
         workspaceOrder = Array(([id] + workspaceOrder.filter { $0 != id }).prefix(Self.recentWorkspaces))
         for gone in recentFiles.keys where !workspaceOrder.contains(gone) { recentFiles[gone] = nil }
     }
 
     /// The review drew again: the list of the files the bar waited for may be there.
     func reviewChanged() {
-        guard isOpen, waitingForFiles, owner?.review?.listing != nil else { return }
-        update()
+        guard isOpen, let fileWorkspace else { return }
+        guard let review = owner?.review, review.key == fileWorkspace else { close(); return }
+        guard let current = review.chatFiles(for: fileWorkspace), review.movedReason(fileWorkspace) == nil else {
+            if !waitingForFiles { close() }
+            return
+        }
+        if waitingForFiles || files?.listing !== current { update() }
     }
 
     /// The files of `listing`, read once while it stays the same.
-    func fileIndex(_ listing: FileListing) -> [PaletteFile] {
-        if let files, files.listing == listing { return files.files }
-        let made = listing.items.map { PaletteFile($0.path) }
-        files = (listing, made)
+    func fileIndex(_ listing: FileListing, verifiedBy current: ChatFileListing) -> [PaletteFile] {
+        if let files, files.listing === current { return files.files }
+        let made = Self.repositoryFiles(listing)
+        files = (current, made)
         return made
     }
 
@@ -325,6 +360,20 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         NSAccessibility.post(
             element: element, notification: .announcementRequested,
             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// Only feedback from a palette choice is a live status message. Generic
+    /// toasts stay quiet and app problems keep their own immediate alert.
+    var announceConfirmation: @MainActor (String, NSObject) -> Void = { text, element in
+        NSAccessibility.post(
+            element: element, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.low.rawValue])
+    }
+
+    func confirm(_ text: String, announcement: String? = nil) {
+        guard let root = owner?.root else { return }
+        say(text)
+        announceConfirmation(announcement ?? text, root.window ?? root)
     }
 
     /// The web's `say`: a line at the foot of the window for a moment. A
@@ -375,8 +424,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
             guard text.isEmpty, !step.isRoot else { return false }
             back()
         case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
-            // The keyboard stays in the bar.
-            break
+            if let card, !card.ideaButton.isHidden { card.window?.makeFirstResponder(card.ideaButton) }
         default:
             return false
         }

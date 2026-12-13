@@ -12,6 +12,7 @@ struct PaletteItem {
         /// The web's `FileMark`, for this path.
         case file(String)
         case hash, at
+        case content(PaletteContentKind)
         /// A mode of `?`: its sign in the code face, "…" for files.
         case mode(String)
     }
@@ -44,6 +45,8 @@ struct PaletteItem {
     var run: @MainActor () -> Void
     /// Called when the row becomes the selected one: a live preview.
     var focus: (@MainActor () -> Void)?
+    /// A result from a loaded list can disappear without another keystroke.
+    var contentAvailable: (@MainActor () -> Bool)?
 }
 
 /// A second step of the bar: a list to choose from, or a value to type.
@@ -154,7 +157,8 @@ extension PaletteController {
         if text.hasPrefix(":") { return lineItems() }
         if text.hasPrefix("@") { return symbolItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)) }
         if text.hasPrefix("?") { return (modeItems(), nil) }
-        return fileItems(text.trimmingCharacters(in: .whitespaces))
+        let query = text.trimmingCharacters(in: .whitespaces)
+        return addingContent(to: fileItems(query), query: query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: Files
@@ -163,26 +167,25 @@ extension PaletteController {
         guard let review = owner?.review, let key = review.key else {
             return ([], "No workspace is open. Type > to run a command.")
         }
+        fileWorkspace = key
         guard let listing = review.listing else {
             // The Files tab's own reading of the list, which comes back to `refreshFiles`.
             waitingForFiles = true
             review.loadFiles()
             return ([], "The files of \(workspaceName) are not listed yet.")
         }
-        waitingForFiles = false
-        let files = fileIndex(listing)
+        guard let current = review.chatFiles(for: key), review.movedReason(key) == nil else {
+            waitingForFiles = true
+            return ([], "The files of \(workspaceName) are not available.")
+        }
+        let files = fileIndex(listing, verifiedBy: current)
         func row(_ file: PaletteFile, group: String?, nameHits: [Int] = [], dirHits: [Int] = []) -> PaletteItem {
             PaletteItem(
                 key: file.path, label: file.name, hits: nameHits, detail: file.folder.isEmpty ? nil : file.folder, detailHits: dirHits,
-                group: group, glyph: .file(file.path), run: { [weak self] in self?.openFile(file.path, line: nil) })
+                group: group, glyph: .file(file.path), run: fileAction(file.path, listing: current))
         }
         guard !query.isEmpty else {
-            let known = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-            let id = Self.recentKey(key)
-            // A file the listing does not have is not shown; it stays in the list (the listing may be stale or cut) and ages out.
-            let recent = (recentFiles[id] ?? []).compactMap { known[$0] }
-            let shown = Set(recent.map(\.path))
-            let rest = files.filter { !shown.contains($0.path) }.sorted { $0.path.localizedCompare($1.path) == .orderedAscending }
+            let (recent, rest) = orderedFiles(files, in: key)
             return (recent.map { row($0, group: "Recently opened") } + rest.map { row($0, group: "Files") }, nil)
         }
         let words = Self.words(query)
@@ -231,9 +234,13 @@ extension PaletteController {
         var all: [(item: PaletteItem, score: Double, order: Int)] = []
         let commands = commands()
         for command in commands {
-            guard let match = PaletteMatch.fuzzy(query, command.title) else { continue }
+            // Keep the native Usage command and its rank for existing queries.
+            // The palette spells out whose usage the command shows.
+            let label = command.id == "usage.open" ? "\(command.title) of each account" : command.title
+            let match = PaletteMatch.fuzzy(query, command.title) ?? (label == command.title ? nil : PaletteMatch.fuzzy(query, label))
+            guard let match else { continue }
             let item = PaletteItem(
-                key: command.id, label: command.title, hits: match.hits, keys: command.keys,
+                key: command.id, label: label, hits: match.hits, keys: command.keys,
                 run: { [weak self] in
                     guard let self else { return }
                     self.remember(command.id)
@@ -250,7 +257,7 @@ extension PaletteController {
             guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let item = PaletteItem(
                 key: "set:\(row.id)", label: title, hits: match.hits, aside: Self.aside(of: row, value: values.value(of: row.field)),
-                gear: { [weak self] in self?.openInSettings(row) }, run: { [weak self] in self?.choose(row) })
+                gear: { [weak self] in self?.openInSettings(.theme, row: row.id) }, run: { [weak self] in self?.choose(row) })
             all.append((item, match.score, all.count))
         }
         // Card A956. Every other built page's rows, as the web lists its settings; a row that is also a command
@@ -306,9 +313,30 @@ extension PaletteController {
         if owner.review?.key != nil {
             list.append(PaletteCommand(id: "go.file", title: "Go to file", keys: ["⌘", "P"], keepOpen: true) { [weak self] in self?.setText("") })
         }
+        if let review = owner.review, review.canGoBack, let key = review.key {
+            list.append(PaletteCommand(id: "editor.back", title: "Editor: Go back", keys: ["⌃", "-"]) { [weak review] in
+                if review?.key == key { review?.goBack() }
+            })
+        }
         if owner.review?.fileInFront != nil {
             list.append(PaletteCommand(id: "go.line", title: "Go to line", keys: ["⌃", "G"], keepOpen: true) { [weak self] in self?.setText(":") })
             list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keys: ["⇧", "⌘", "O"], keepOpen: true) { [weak self] in self?.setText("@") })
+        }
+        if let selection = owner.work?.selected, selection.workspace.state == .ready,
+           selection.project?.chief != true {
+            list.append(PaletteCommand(id: "feed.open", title: "Workspace: Show activity feed") { [weak owner] in owner?.feed.open() })
+        }
+        if let data = owner.data, let key = owner.search?.key {
+            let current = { [weak owner, weak data, weak model = data.model] () -> DataController? in
+                guard let owner, let data, let model, owner.data === data, owner.search?.key == key,
+                    data.model === model, owner.window?.attachedSheet == nil
+                else { return nil }
+                return data
+            }
+            list.append(PaletteCommand(id: "data.open", title: "Data: Open the databases") { current()?.open() })
+            if !data.model.connections.isEmpty && !data.model.isRunning {
+                list.append(PaletteCommand(id: "data.connections", title: "Data: Show every connection") { current()?.showConnections() })
+            }
         }
         // Card A923. The web's `search.files`, with a workspace to search.
         if owner.search?.key != nil {
@@ -317,6 +345,10 @@ extension PaletteController {
         list.append(
             PaletteCommand(id: "prefs.open", title: "Preferences: Open settings", keys: ["⌘", ","]) { [style] in
                 SettingsWindowController.show(style: style)
+            })
+        list.append(
+            PaletteCommand(id: "prefs.keys", title: "Preferences: Keyboard shortcuts") { [weak self] in
+                self?.openInSettings(.shortcuts)
             })
         if let plus, plus.agents() != nil {
             list.append(PaletteCommand(id: "chat.new", title: "Chat: New chat", keys: ["⌘", "N"]) { plus.newChat(nil) })
@@ -334,8 +366,26 @@ extension PaletteController {
         if owner.dock.panel(DockWorkShell.panelID) != nil {
             list.append(
                 PaletteCommand(id: "view.workspaces", title: "View: Show or hide the workspaces", keys: ["⇧", "⌘", "L"]) { [weak owner] in
-                    owner?.dock.change { $0.add(DockWorkShell.panelID) }
+                    guard let dock = owner?.dock else { return }
+                    if dock.model.group(holding: DockWorkShell.panelID) == nil {
+                        dock.change { $0.add(DockWorkShell.panelID) }
+                    } else {
+                        dock.toggleGroup(holding: DockWorkShell.panelID)
+                    }
                 })
+        }
+        if owner.toolsPanel != nil {
+            list.append(PaletteCommand(id: "view.tools", title: "View: Show or hide the tools", keys: ["⌥", "⌘", "B"]) { [weak owner] in
+                guard let owner, let panel = owner.toolsPanel else { return }
+                owner.dock.toggleGroup(holding: panel)
+            })
+        }
+        if owner.terminalPanel != nil {
+            let keys = Shortcut.all(in: NSApp?.mainMenu).first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
+            list.append(PaletteCommand(id: "view.terminal", title: "View: Show or hide the terminal", keys: keys) { [weak owner] in
+                guard let owner, let panel = owner.terminalPanel else { return }
+                owner.dock.toggleGroup(holding: panel)
+            })
         }
         list.append(PaletteCommand(id: "view.reset", title: "View: Reset the layout") { [weak owner] in owner?.resetLayout() })
         // Part 22, card A2206. Home, as the house of the title bar and ⇧⌘H: on, or off again; and Home on "Needs you".
@@ -351,6 +401,18 @@ extension PaletteController {
         // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
         if owner.dashboard != nil {
             list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
+            if let action = newIdeaAction() {
+                list.append(PaletteCommand(id: "idea.new", title: "New idea", keepOpen: true, run: action))
+            }
+            list.append(PaletteCommand(id: "bookmarks.open", title: "Bookmarks: Open saved posts from X") { [weak owner] in
+                guard let owner, let dashboard = owner.dashboard else { return }
+                owner.chief.leave()
+                let ideas = DashboardIdeas.of(dashboard.model)
+                ideas.search("")
+                ideas.show(kind: .x)
+                ideas.x?.clearFiltersForBookmarks()
+                if owner.home.isOn { owner.home.show(page: .ideas) } else { owner.openDashboard(page: .ideas) }
+            })
             for page in DashboardPage.shown {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in
@@ -439,6 +501,8 @@ extension PaletteController {
 
     /// What a setting does when it is chosen: a switch flips, a choice opens its list, a color asks for its value.
     func choose(_ row: ThemeRow) {
+        let previews = row.field == .preset || row.field == .codePreset
+        let preview = previews ? style.beginPreview() : nil
         let now = settings.value(of: row.field)
         switch row.control {
         case .toggle:
@@ -446,12 +510,11 @@ extension PaletteController {
         case .color:
             enter(.input(row), text: now)
         case .themes, .segmented, .slider, .menu:
-            let previews = row.field == .preset
             let items: @MainActor (String) -> [PaletteItem] = { [weak self] query in
-                self?.optionItems(row, query: query, now: now, previews: previews) ?? []
+                self?.optionItems(row, query: query, now: now, preview: preview) ?? []
             }
             var onLeave: (@MainActor () -> Void)?
-            if previews { onLeave = { [weak self] in self?.endPreview() } }
+            if let preview { onLeave = { [style] in style.endPreview(preview) } }
             let pick = PalettePick(
                 title: "\(Self.settingsCategory): \(row.label)",
                 placeholder: previews ? "\(row.label): the arrow keys show each one" : "Choose the \(row.label.lowercased())",
@@ -460,16 +523,22 @@ extension PaletteController {
         }
     }
 
-    /// The choices of a row that fit `query`, the one it has now checked. A theme shows itself live when selected.
-    private func optionItems(_ row: ThemeRow, query: String, now: String, previews: Bool) -> [PaletteItem] {
+    /// Keep the checkmark on the saved choice as the highlight moves.
+    private func optionItems(_ row: ThemeRow, query: String, now: String, preview: UUID?) -> [PaletteItem] {
         var found: [PaletteItem] = []
         for option in row.choices {
             guard let match = PaletteMatch.fuzzy(query, option.label) else { continue }
             let value = option.value
             var item = PaletteItem(
                 key: value, label: option.label, hits: match.hits, detail: option.note, checked: value == now,
-                run: { [weak self] in self?.commit(row, value) })
-            if previews { item.focus = { [weak self] in self?.preview(theme: value) } }
+                run: { [weak self] in
+                    guard let self, preview == nil || self.style.previewID == preview else { return }
+                    self.commit(row, value)
+                })
+            if let preview {
+                item.focus = { [style] in style.preview(row.field, value: value, id: preview) }
+                item.contentAvailable = { [style] in style.previewID == preview }
+            }
             found.append(item)
         }
         return found
@@ -477,18 +546,18 @@ extension PaletteController {
 
     /// Sets a row, closes the bar and says so. A theme shown while the arrows moved stays in front.
     func commit(_ row: ThemeRow, _ value: String) {
-        themeBefore = nil
         settings.set(row.field, to: value)
         remember("set:\(row.id)")
         close()
-        say(said(row))
+        confirm(said(row))
     }
 
     /// Return in the step of a color: `#rgb`, `#rrggbb`, or nothing for the theme's own.
     func commitInput(_ row: ThemeRow) {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard typed.isEmpty || SettingsModel.color(typed) != nil else {
-            say("“\(typed)” is not a color. Try #7AA2F7 or #7AF.")
+            let hint = "Try #7AA2F7 or #7AF."
+            confirm("“\(typed)” is not a color. \(hint)", announcement: "Invalid color. \(hint)")
             return
         }
         commit(row, typed)
@@ -543,41 +612,13 @@ extension PaletteController {
 
     /// Card A956. Opens the Settings window at the row's page, and closes the bar. Card A960: the page brings the
     /// row into view and washes it, as the web's palette does.
-    func openInSettings(_ page: SettingsPageID, row: String) {
+    func openInSettings(_ page: SettingsPageID, row: String? = nil) {
         close()
         if let openSettingsPage {
-            openSettingsPage(page, row)
+            openSettingsPage(page, row ?? "")
         } else {
             SettingsWindowController.open(page: page, row: row, style: style)
         }
-    }
-
-    /// The gear of a row: the Settings window, searching for this row.
-    private func openInSettings(_ row: ThemeRow) {
-        close()
-        SettingsWindowController.show(style: style)
-        SettingsWindowController.shared(style: style).model.query = row.label
-    }
-
-    /// Shows a theme in front while the arrows move through the list; `endPreview` puts the first one back.
-    func preview(theme id: String) {
-        if themeBefore == nil { themeBefore = style.settings.themeID }
-        showTheme(id)
-    }
-
-    func endPreview() {
-        guard let before = themeBefore else { return }
-        themeBefore = nil
-        showTheme(before)
-    }
-
-    /// Part 22, card A2206 (follow-up 2 of A2202). A theme shown while the arrows move, not picked: the Notion theme's
-    /// preset (its layout, in `StyleModel.select`) runs only on the pick (Return or a click, `commit`), as on the web.
-    /// The layout is set back in the same turn, so nothing draws the other one in between.
-    private func showTheme(_ id: String) {
-        let layout = AppearanceSettings.current.layout
-        style.select(id)
-        AppearanceSettings.current.layout = layout
     }
 
     // MARK: Workspaces and machines
@@ -679,7 +720,7 @@ extension PaletteController {
         let target = min(max(line, 1), count)
         let item = PaletteItem(
             key: "line", label: "Go to line \(target)", detail: name, glyph: .hash,
-            run: { [weak self] in self?.openFile(file.path, line: target) })
+            run: fileAction(file.path, line: target))
         return ([item], nil)
     }
 
@@ -699,7 +740,7 @@ extension PaletteController {
             found.map { symbol, match, _ in
                 PaletteItem(
                     key: "\(symbol.name):\(symbol.line)", label: symbol.name, hits: match.hits, detail: symbol.kind, glyph: .at, aside: .line(symbol.line),
-                    run: { [weak self] in self?.openFile(file.path, line: symbol.line) })
+                    run: fileAction(file.path, line: symbol.line))
             }, nil
         )
     }

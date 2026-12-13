@@ -8,7 +8,7 @@ import SwiftUI
 // what needs an answer (a click opens that chat). Under it, the lanes of the
 // last three hours (agent-lanes-clean.tsx) with what the app knows of time:
 // when each chat last changed, not when each turn ran, and the page says so.
-// The day's spend is left out, named: the app keeps no cost of a turn.
+// Spend shows only the costs agents reported, and compares periods on request.
 
 extension DashboardPage {
     static let overview = DashboardPage(id: .overview, title: "Overview") { model in AnyView(DashboardOverviewPage(model: model)) }
@@ -27,14 +27,14 @@ enum DashboardOverviewID {
 struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
 
-    /// Why "Spend by workspace" shows no number.
+    /// Explanation for hosts without per-turn reports.
     static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
     /// What the lanes say of the time they know.
     static let lanesNote = "Bastion knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
 
     var body: some View {
         // Part 22, card A2207: Home's Overview while the layout is Notion (CONTRACTS-22.md 7); in Classic, this page.
-        if model.layout() == .notion {
+        if model.layout() == .notion || model.titleProject != nil {
             HomeOverview(model: model)
         } else {
             classic
@@ -60,11 +60,11 @@ struct DashboardOverviewPage: View {
                     if proxy.size.width >= DashboardMetrics.lanesFrom {
                         HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                             Timeline(model: model, width: inner - DashboardMetrics.spendWidth - DashboardMetrics.gap)
-                            Spend(model: model).frame(width: DashboardMetrics.spendWidth)
+                            DashboardSpend(model: model, usage: DashboardUsage.of(model)).frame(width: DashboardMetrics.spendWidth)
                         }
                     } else {
                         Timeline(model: model, width: inner)
-                        Spend(model: model)
+                        DashboardSpend(model: model, usage: DashboardUsage.of(model))
                     }
                 }
                 .frame(width: max(0, inner), alignment: .leading)
@@ -882,29 +882,5 @@ private struct LaneRow: View {
             case .idle, .running: "Last change \(time)"
             }
         return (x, label, x > lane * 0.6)
-    }
-}
-
-// MARK: - Spend
-
-/// "Spend by workspace" is left out, and says why: the app keeps no cost of a turn.
-private struct Spend: View {
-    @ObservedObject var model: DashboardModel
-
-    var body: some View {
-        let look = model.look
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Spend by workspace").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong)
-            Text(DashboardOverviewPage.spendLeftOut)
-                .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            if let openUsage = model.openUsage {
-                DashboardSmallButton(title: "Show the usage", look: look) { openUsage() }.padding(.top, 6)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dashboardCard(look)
-        .accessibilityIdentifier(DashboardOverviewID.spend)
     }
 }

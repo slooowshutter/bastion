@@ -10,7 +10,11 @@ enum SidebarMetrics {
 
     /// Notion's colors of a page icon (grey, brown, orange, yellow, green, blue, purple, pink, red): Notion's own,
     /// the same in every theme, as the contract keeps Notion's tones.
-    static let iconColors: [UInt32] = [0x9B9B9B, 0xBA856F, 0xE99A5C, 0xCA9849, 0x64B886, 0x5E9BDD, 0xA57BD9, 0xD46A9F, 0xE0675F]
+    static let namedColors: [(name: String, hex: UInt32)] = [
+        ("Grey", 0x9B9B9B), ("Brown", 0xBA856F), ("Orange", 0xE99A5C), ("Yellow", 0xCA9849), ("Green", 0x64B886),
+        ("Blue", 0x5E9BDD), ("Purple", 0xA57BD9), ("Pink", 0xD46A9F), ("Red", 0xE0675F),
+    ]
+    static let iconColors = namedColors.map(\.hex)
 
     /// One of `iconColors` as a color.
     static func iconColor(_ hex: UInt32) -> NSColor { NSColor(srgbHex: hex) }
@@ -45,6 +49,13 @@ enum SidebarMetrics {
     static let listTop: CGFloat = 12
     static let listBottom: CGFloat = 12
     static let groupGap: CGFloat = 12
+
+    /// The workspace drag and drop zone in v11-sidebar.tsx.
+    /// The line above or below the destination group (v11-sidebar.tsx).
+    static let insertionLine: CGFloat = 2
+    static let draggedAlpha: CGFloat = 0.4
+    static let dropFill: CGFloat = 0.09
+    static let dropRing: CGFloat = 0.5
 
     /// A group's heading (256): `h-[26px] gap-1.5 px-2 text-[12px] font-medium`, its chevron 13 with a line of 2.
     static let headingHeight: CGFloat = 26

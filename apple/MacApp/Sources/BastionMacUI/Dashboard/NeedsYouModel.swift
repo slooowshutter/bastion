@@ -90,6 +90,9 @@ final class NeedsYouModel {
 
     /// The item in front: the one the owner picked, or the one drawn in front first.
     var picked: String?
+    var projectID: AgentsProject.ID?
+    var sidebarProjectID: AgentsProject.ID?
+    var sidebar: @MainActor () -> SidebarView? = { nil }
     /// The items set aside for now, the last one last: each goes to the end of the list.
     var later: [String] = []
     /// Each card (a request or a notice) in front: what it shows, since when.
@@ -202,7 +205,7 @@ extension DashboardModel {
         // Card A959g: and only while its request box and its buttons are wholly in view.
         guard !needsYou.windowHidden, !needsYou.cover.covered, needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
-        if needsYouAnswer(key).sending { return false }
+        if needsYouAnswer(key).sending || !needsYouProjectAllows(key) { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
         return needsYou.uptime() - shown.since + 1e-6 >= NeedsYouModel.armDelay
     }
@@ -214,7 +217,7 @@ extension DashboardModel {
     }
 
     /// The item drawn in front stays there (no redraw: it is already in front).
-    func pinNeedsYou(_ id: String) {
+    func pinNeedsYou(_ id: String?) {
         if needsYou.picked != id { needsYou.picked = id }
     }
 
@@ -345,6 +348,7 @@ extension DashboardModel {
     /// "Later": the item goes to the end of the list, and the next one comes in front.
     func setAside(_ item: NeedsYouItem) {
         let next = nextNeedsYou(after: item.id)
+        guard needsYou.projectID == nil || next != nil else { return }
         objectWillChange.send()
         needsYou.later.removeAll { $0 == item.id }
         needsYou.later.append(item.id)
@@ -354,7 +358,13 @@ extension DashboardModel {
 
     /// The item after `id` in the list, else the one before: what comes in front once `id` leaves.
     func nextNeedsYou(after id: String) -> String? {
-        let items = needsYouItems
+        var items = needsYouItems
+        if let scope = needsYou.projectID {
+            guard let work = NeedsYouWork.of(self) else { return nil }
+            let projects = NeedsYouProjects(work.source.hosts())
+            items = items.filter { projects.project(of: .agent($0)) == scope }
+            guard items.contains(where: { $0.id == id }) else { return nil }
+        }
         guard let at = items.firstIndex(where: { $0.id == id }) else { return items.first?.id }
         if at + 1 < items.count { return items[at + 1].id }
         return at > 0 ? items[at - 1].id : nil

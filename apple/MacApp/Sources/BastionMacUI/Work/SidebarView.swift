@@ -4,7 +4,7 @@ import BastionKit
 // Part 22, card A2205 (CONTRACTS-22.md 5). The web's Sidebar (`testing-ui/app/variants/v11-sidebar.tsx`,
 // `design/reference/part21/web-workspace.png`) in the dock's tab while the layout is Notion: the search, Home and
 // Needs you, New workspace, then every workspace of the host picked by status, with its project's icon, the
-// agent's state on the icon's corner (no count of lines: the owner's ask, 5 Dec 2026), and the footer with the organization and the
+// agent's state on the icon's corner (line counts in My groups only), and the footer with the organization and the
 // 5-hour window. It changes nothing itself: a row sends the old list's `WorkspaceListAction`s, Home and Needs you
 // ask the window through the responder chain (`HomeActions`), and the window says when Home is on
 // (`HomeEvents.didChange`). Part 30, card A3001: the row "Chief" between Home and Needs you asks for Chief's place
@@ -26,6 +26,9 @@ enum SidebarID {
     static func rowIcon(_ workspaceID: String) -> String { "sidebar.rowIcon.\(workspaceID)" }
     static func rowName(_ workspaceID: String) -> String { "sidebar.rowName.\(workspaceID)" }
     static func rowDetail(_ workspaceID: String) -> String { "sidebar.rowDetail.\(workspaceID)" }
+    static func rowAdded(_ workspaceID: String) -> String { "sidebar.rowAdded.\(workspaceID)" }
+    static func rowRemoved(_ workspaceID: String) -> String { "sidebar.rowRemoved.\(workspaceID)" }
+    static func rowReview(_ workspaceID: String) -> String { "sidebar.rowReview.\(workspaceID)" }
     static func rowRetrying(_ workspaceID: String) -> String { "sidebar.rowRetrying.\(workspaceID)" }
     static func retry(_ workspaceID: String) -> String { "sidebar.retry.\(workspaceID)" }
     static func discard(_ workspaceID: String) -> String { "sidebar.discard.\(workspaceID)" }
@@ -35,6 +38,7 @@ enum SidebarID {
     static func restore(_ workspaceID: String) -> String { "sidebar.restore.\(workspaceID)" }
     static func delete(_ workspaceID: String) -> String { "sidebar.delete.\(workspaceID)" }
     static let footer = "sidebar.footer"
+    static let footerProject = "sidebar.footerProject"
     static let footerName = "sidebar.footerName"
     static let footerUsage = "sidebar.footerUsage"
     /// The items of the menu of New workspace, and of a row's menu.
@@ -49,12 +53,156 @@ private typealias M = SidebarMetrics
 /// layout, and only while it shows.
 @MainActor
 final class SidebarView: FlippedView {
+    var hostID: String? {
+        didSet {
+            guard hostID != oldValue else { return }
+            projectID = nil
+            foldedGroups.removeAll()
+            createdWorkspaceID = nil
+            revealingCreation = nil
+            createdGroupID = nil
+            creatingGroupID = nil
+            progress = [:]
+            ownerForm = nil
+            ownerError = nil
+            invalidate()
+        }
+    }
+
+    /// Only the Sidebar's list is filtered. The host's workspace selection stays as it was.
+    var onProjectChange: (() -> Void)?
+    private(set) var projectID: String? {
+        didSet {
+            guard projectID != oldValue else { return }
+            if ownerForm?.creationSource != nil { ownerForm = nil }
+            createdGroupID = nil
+            creatingGroupID = nil
+            invalidate()
+            onProjectChange?()
+            if let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.page == .overview {
+                model.objectWillChange.send()
+            }
+        }
+    }
+
+    var owner = SidebarOwnerGroups() {
+        didSet {
+            guard owner != oldValue else { return }
+            if let source = ownerForm?.creationSource, !source.permitsCreation(now: owner, projectID: projectID) {
+                ownerForm = nil
+                ownerError = "Groups or workspace changed. Open the menu again."
+            } else if ownerForm?.rename != nil, owner.groups != oldValue.groups || owner.hostID != oldValue.hostID {
+                ownerForm = nil
+                ownerError = "Groups changed. Open the menu again."
+            }
+            if let id = creatingGroupID, oldValue.groups.contains(where: { $0.groupID == id }),
+               !owner.groups.contains(where: { $0.groupID == id }) { creatingGroupID = nil }
+            foldedGroups.formIntersection(owner.groups.map(\.groupID) + [""])
+            invalidate()
+        }
+    }
+    private var foldedGroups = Set<String>()
+    var creatingGroupID: String?
+    var createdGroupID: String? {
+        didSet {
+            revealGroup = createdGroupID != nil
+            needsLayout = true
+        }
+    }
+    private var revealGroup = false
+
+    func foldOwner(_ id: String) {
+        guard byOwner, ownerForm == nil, !ownerBusy else { return }
+        if !foldedGroups.insert(id).inserted { foldedGroups.remove(id) }
+        invalidate()
+    }
+
+    var byOwner = false {
+        didSet {
+            guard byOwner != oldValue else { return }
+            ownerForm = nil
+            ownerError = nil
+            createdGroupID = nil
+            creatingGroupID = nil
+            onGrouping?(byOwner)
+            invalidate()
+        }
+    }
+    var onGrouping: ((Bool) -> Void)?
+    var onOwnerChange: ((SidebarOwnerGroups, BNCommand.OneOf_Body) -> Void)?
+    var workspacePress: SidebarWorkspacePress? {
+        didSet {
+            if workspacePress == nil {
+                content.dropFrame = nil
+                content.insertion = nil
+                needsLayout = true
+            }
+        }
+    }
+    var ownerBusy = false {
+        didSet {
+            if ownerBusy {
+                cancelWorkspacePress()
+                if ownerForm?.rename != nil { ownerForm = nil }
+            }
+            if ownerBusy != oldValue { needsLayout = true }
+        }
+    }
+    var ownerForm: SidebarOwnerForm? {
+        didSet {
+            if ownerForm != nil { cancelWorkspacePress() }
+            oldValue?.rename?.detach()
+            oldValue?.removeFromSuperview()
+            if let ownerForm {
+                if ownerForm.rename != nil { content.addSubview(ownerForm) }
+                else { addSubview(ownerForm) }
+            }
+            needsLayout = true
+        }
+    }
+    var ownerError: String? {
+        didSet {
+            ownerMessage.stringValue = ownerError ?? ""
+            ownerMessage.toolTip = ownerError
+            ownerMessage.isHidden = ownerError == nil
+            needsLayout = true
+        }
+    }
+    private let grouping = SidebarOwnerHeading()
+    private let ownerMessage = shellLabel("", font: SidebarColors.font(M.headingSize), color: SidebarColors.red)
+
     /// The workspaces of the host picked, as the old list has them, and the one selected.
     var sections: [OrganizationSection] = [] {
-        didSet { if sections != oldValue { invalidate() } }
+        didSet {
+            guard sections != oldValue || faces != shownFaces else { return }
+            if projectID != nil, project == nil { projectID = nil }
+            invalidate()
+        }
     }
+    /// The command's reply and the host snapshot can arrive in either order.
+    var createdWorkspaceID: String? {
+        didSet { needsLayout = true }
+    }
+    private var revealingCreation: String?
+
+    /// Show the new row without changing a saved fold. The host can publish it after the command returns.
+    func showCreated(_ id: String) {
+        createdWorkspaceID = id
+        revealingCreation = id
+        foldedGroups.remove("")
+        invalidate()
+    }
+
     var selectedWorkspaceID: String? {
-        didSet { if selectedWorkspaceID != oldValue { invalidate() } }
+        didSet {
+            guard selectedWorkspaceID != oldValue else { return }
+            if revealingCreation != selectedWorkspaceID { revealingCreation = nil }
+            if selectedWorkspaceID != createdWorkspaceID {
+                createdWorkspaceID = nil
+                if let selectedWorkspaceID { reveal(selectedWorkspaceID) }
+            }
+            invalidate()
+        }
     }
     /// The progress of the workspaces that show a stage (`WorkspaceStages.shown`): their group and their lines.
     var progress: [String: BNWorkspaceProgress] = [:] {
@@ -127,9 +275,12 @@ final class SidebarView: FlippedView {
     let footer = SidebarFooter()
     private let scroll = NSScrollView()
     private let content = SidebarListView()
+    private var dropSections: [String: CGRect] = [:]
     /// The views of the list from the top, with their key (to keep the hover across a build), height and gap above.
     private var blocks: [(view: SidebarButton, key: String, height: CGFloat, gap: CGFloat)] = []
     private var needsRebuild = true
+    /// The faces of the projects as the rows were made.
+    private var shownFaces: [String: ProjectFace] = [:]
     /// The key of the row under the pointer, so a row made again under it keeps its hover.
     private(set) var hoveredKey: String?
     /// The menu of New workspace while it is open: a menu keeps its targets weakly.
@@ -154,6 +305,10 @@ final class SidebarView: FlippedView {
         needsYouRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showNeedsYou(_:))) }
         newRow.onClick = { [weak self] in self?.showNewWorkspaceMenu() }
         newRow.toolTip = "New workspace in a project"
+        footer.onClick = { [weak self] in self?.showProjectMenu() }
+        grouping.contextMenu = { [weak self] in self?.groupingMenu() }
+        ownerMessage.identifier = NSUserInterfaceItemIdentifier("sidebar.owner.error")
+        ownerMessage.isHidden = true
 
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -164,7 +319,7 @@ final class SidebarView: FlippedView {
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
         content.onLeave = { [weak self] in self?.hover(nil) }
-        [searchRow, homeRow, chiefRow, needsYouRow, newRow, scroll, footer].forEach(addSubview)
+        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -175,15 +330,36 @@ final class SidebarView: FlippedView {
 
     // MARK: What it shows
 
-    /// The organization of the selected workspace, else the first one with a project, else the first: the footer
-    /// names it, and New workspace lists its projects.
+    /// The footer names the filtered project's organization. In All, follow the selected workspace as before.
     var organization: OrganizationSection? {
-        sections.first { section in section.projects.contains { project in project.rows.contains { $0.id == selectedWorkspaceID } } }
+        if let projectID { return sections.first { $0.projects.contains { $0.id == projectID } } }
+        return sections.first { section in section.projects.contains { project in project.rows.contains { $0.id == selectedWorkspaceID } } }
             ?? sections.first { !$0.projects.isEmpty } ?? sections.first
+    }
+
+    private var project: ProjectSection? {
+        guard let projectID else { return nil }
+        return organization?.projects.first { $0.id == projectID }
+    }
+
+    private func reveal(_ workspaceID: String) {
+        if let project, !project.rows.contains(where: { $0.id == workspaceID }) {
+            projectID = nil
+        }
+    }
+
+    /// The faces of the projects of the list and of the archived rows, now.
+    private var faces: [String: ProjectFace] {
+        var faces: [String: ProjectFace] = [:]
+        for id in sections.flatMap(\.projects).map(\.id) + archivedProjects.values {
+            faces[id] = ProjectFaces.face(of: id)
+        }
+        return faces
     }
 
     /// The views are made again at the next layout.
     private func invalidate() {
+        if let workspacePress, !canContinue(workspacePress) { cancelWorkspacePress() }
         needsRebuild = true
         needsLayout = true
     }
@@ -191,7 +367,8 @@ final class SidebarView: FlippedView {
     /// The colors of the theme in front, after the window changed it.
     func applyColors() {
         layer?.backgroundColor = SidebarColors.frame.cgColor
-        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, footer] as [SidebarButton] {
+        ownerMessage.textColor = SidebarColors.red
+        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, footer] as [SidebarButton] {
             part.changed(animated: false)
         }
         invalidate()
@@ -199,11 +376,21 @@ final class SidebarView: FlippedView {
 
     // MARK: Home (CONTRACTS-22.md 6.1)
 
+    @objc private func closeOwnerRename(_ note: Notification) {
+        creatingGroupID = nil
+        if ownerForm?.rename != nil { ownerForm = nil }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        cancelWorkspacePress()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: HomeEvents.didChange, object: nil)
         NotificationCenter.default.removeObserver(self, name: ChiefEvents.didChange, object: nil)
         guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(closeOwnerRename(_:)), name: NSWindow.willCloseNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelWorkspacePress(_:)), name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(homeChanged(_:)), name: HomeEvents.didChange, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(chiefChanged(_:)), name: ChiefEvents.didChange, object: window)
     }
@@ -241,23 +428,113 @@ final class SidebarView: FlippedView {
         (window?.windowController as? DockWindowController)?.showSearch()
     }
 
+    // MARK: Project switcher
+
+    /// The host can change while a menu is open. An ID on another host is another project.
+    private struct ProjectChoice {
+        let hostID: String?
+        let projectID: String?
+    }
+
+    func projectMenu() -> NSMenu {
+        let menu = NSMenu()
+        let archivedCounts = Dictionary(grouping: archived.compactMap { archivedProjects[$0.id] }, by: { $0 })
+        let projects = sections.flatMap(\.projects)
+        let total = projects.reduce(archived.count) { $0 + $1.rows.count }
+        func add(_ name: String, count: Int, id: String?) {
+            let item = NSMenuItem(title: "\(name) (\(count))", action: #selector(filterProject(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = ProjectChoice(hostID: hostID, projectID: id)
+            item.state = projectID == id ? .on : .off
+            item.image = id.map { ProjectIconRender.image(of: ProjectFaces.face(of: $0) ?? ProjectFace.letter(of: name), side: M.glyph) }
+                ?? NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        add("All projects", count: total, id: nil)
+        if !projects.isEmpty { menu.addItem(.separator()) }
+        for section in sections {
+            for project in section.projects {
+                let name = project.name.isEmpty ? project.id : project.name
+                let label = section.name.isEmpty ? name : "\(name) · \(section.name)"
+                let count = project.rows.count + (archivedCounts[project.id]?.count ?? 0)
+                add(label, count: count, id: project.id)
+            }
+        }
+        return menu
+    }
+
+    private func showProjectMenu() {
+        let menu = projectMenu()
+        shownMenu = menu
+        menu.popUp(positioning: nil, at: NSPoint(x: M.rowPaddingX, y: -menu.size.height), in: footer)
+        shownMenu = nil
+    }
+
+    @objc private func filterProject(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? ProjectChoice else { return }
+        if choice.hostID == hostID, choice.projectID == projectID { onProjectChange?() }
+        filterProject(choice.projectID, on: choice.hostID)
+    }
+
+    func filterProject(_ id: String?, on host: String?) {
+        guard host == hostID else { return }
+        if let id, !sections.contains(where: { $0.projects.contains { $0.id == id } }) { return }
+        projectID = id
+    }
+
     // MARK: New workspace
 
-    /// The menu of New workspace: the git projects of `organization`, each with its icon, then "Add a project…".
+    /// The project ID belongs to the item. The Mac that offered it belongs to the menu.
+    private final class NewWorkspaceMenu: NSMenu {
+        var hostID: String?
+    }
+
+    var newWorkspaceProjects: [ProjectSection] {
+        if let project { return project.isGit ? [project] : [] }
+        return organization?.projects.filter(\.isGit) ?? []
+    }
+
+    /// The menu of New workspace: the git projects of `organization`, each with its face, then "Add a project…".
     /// A pick sends what the old list's "+" and "Add a project" send.
-    func newWorkspaceMenu() -> NSMenu {
-        let menu = NSMenu()
-        for project in organization?.projects.filter(\.isGit) ?? [] {
-            let item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = project.id
-            item.image = ProjectIcon.of(projectID: project.id).image()
+    func newWorkspaceMenu(in group: BNWorkspaceGroup? = nil) -> NSMenu {
+        let menu = NewWorkspaceMenu()
+        menu.hostID = hostID
+        if let group {
+            menu.autoenablesItems = false
+            menu.title = "New workspace in " + group.name
+            menu.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        for project in newWorkspaceProjects {
+            let item: NSMenuItem
+            if let group {
+                item = DockMenuAction.item(project.name) { [weak self, projectID, owner, id = project.id] in
+                    guard let self, byOwner, self.projectID == projectID, owner.groups.contains(group),
+                          newWorkspaceProjects.contains(where: { $0.id == id }) else { return }
+                    sendGroup(.createWorkspace(.with {
+                        $0.projectID = id
+                        $0.groupID = group.groupID
+                    }), in: owner)
+                }
+                item.isEnabled = !ownerBusy && owner.groups.contains(group)
+            } else {
+                item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = project.id
+            }
+            item.image = ProjectIconRender.image(of: ProjectFaces.face(of: project.id) ?? ProjectFace.letter(of: project.name), side: M.glyph)
             item.identifier = NSUserInterfaceItemIdentifier(SidebarID.newWorkspaceItem(project.id))
             menu.addItem(item)
+        }
+        if group != nil {
+            if newWorkspaceProjects.isEmpty {
+                menu.addItem(withTitle: "No repositories", action: nil, keyEquivalent: "").isEnabled = false
+            }
+            return menu
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         let add = NSMenuItem(title: "Add a project…", action: #selector(addProject(_:)), keyEquivalent: "")
         add.target = self
+        add.representedObject = hostID
         add.identifier = NSUserInterfaceItemIdentifier(SidebarID.addProjectItem)
         menu.addItem(add)
         return menu
@@ -271,11 +548,13 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func pickProject(_ item: NSMenuItem) {
-        guard let projectID = item.representedObject as? String else { return }
+        guard let menu = item.menu as? NewWorkspaceMenu, menu.hostID == hostID,
+              let projectID = item.representedObject as? String, newWorkspaceProjects.contains(where: { $0.id == projectID }) else { return }
         onAction?(.newWorkspace(projectID: projectID))
     }
 
     @objc private func addProject(_ item: NSMenuItem) {
+        guard item.representedObject as? String == hostID else { return }
         onAction?(.addProject)
     }
 
@@ -284,9 +563,10 @@ final class SidebarView: FlippedView {
     func menu(forRow item: SidebarRow) -> NSMenu {
         let menu = rowMenu?(item.row.id) ?? NSMenu()
         if !menu.items.isEmpty { menu.addItem(.separator()) }
+        addGroupMenu(to: menu, workspaceID: item.row.id, projectID: item.projectID)
         let settings = NSMenuItem(title: "Project settings…", action: #selector(projectSettings(_:)), keyEquivalent: "")
         settings.target = self
-        settings.representedObject = item.projectID
+        settings.representedObject = ProjectChoice(hostID: hostID, projectID: item.projectID)
         settings.identifier = NSUserInterfaceItemIdentifier(SidebarID.projectSettingsItem)
         settings.isEnabled = true
         menu.addItem(settings)
@@ -294,7 +574,8 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func projectSettings(_ item: NSMenuItem) {
-        guard let projectID = item.representedObject as? String else { return }
+        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID,
+              let projectID = choice.projectID else { return }
         onAction?(.projectSettings(projectID: projectID))
     }
 
@@ -302,44 +583,85 @@ final class SidebarView: FlippedView {
 
     /// The list made again: the groups that have a row, each under its heading, its rows unless it is folded.
     private func rebuild() {
+        shownFaces = faces
         for block in blocks {
             block.view.removeFromSuperview()
         }
         blocks = []
-        let groups = SidebarGroup.rows(sections, progress: progress)
+        if byOwner {
+            let rows = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
+            let buckets = Dictionary(grouping: rows) { owner.members[$0.row.id]?.groupID ?? "" }
+            func addGroup(_ group: BNWorkspaceGroup?) {
+                let id = group?.groupID ?? ""
+                let items = buckets[id] ?? []
+                let open = !foldedGroups.contains(id)
+                let header = ownerHeading(group, count: items.count, open: open)
+                add(header, key: "owner:" + id, height: header.height, gap: blocks.isEmpty ? 0 : M.groupGap)
+                guard open else { return }
+                let stages = Dictionary(grouping: items) { SidebarGroup.of($0.progress?.stage) }
+                for stage in SidebarGroup.allCases {
+                    for item in stages[stage] ?? [] { addRow(item, group: group?.name ?? "No group") }
+                }
+            }
+            for group in owner.groups { addGroup(group) }
+            let create = SidebarNavRow(symbol: "plus", title: "New group", id: "sidebar.group.new")
+            create.onClick = { [weak self, owner, projectID] in
+                guard let self, byOwner else { return }
+                newOwnerGroup(in: owner, projectID: projectID)
+            }
+            add(create, key: "newGroup", height: M.rowHeight, gap: blocks.isEmpty ? 0 : M.rowGap)
+            if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
+        }
+        let groups = byOwner ? [:] : SidebarGroup.rows(sections, progress: progress, projectID: projectID)
+        let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
         let folds = SidebarFolds.current
         for group in SidebarGroup.allCases {
-            let count = group == .archived ? archived.count : groups[group]?.count ?? 0
+            let count = group == .archived ? visibleArchive.count : groups[group]?.count ?? 0
             guard count > 0 else { continue }
-            let open = !folds.isFolded(group)
+            let open = !folds.isFolded(group) || groups[group]?.contains(where: { $0.row.id == revealingCreation }) == true
             let heading = SidebarHeading(group: group, count: count, open: open)
             heading.onClick = { [weak self] in self?.fold(group) }
             add(heading, key: "g:" + group.rawValue, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
             guard open else { continue }
             if group == .archived {
-                for row in archived {
+                for row in visibleArchive {
                     let view = SidebarArchivedRow(row: row, projectID: archivedProjects[row.id])
                     view.onRestore = { [weak self] in self?.onArchivedAction?(.restore(row.id)) }
                     view.onDelete = { [weak self] in self?.onArchivedAction?(.delete(row.id)) }
+                    view.contextMenu = { [weak self, hostID] in
+                        guard let self, self.hostID == hostID else { return nil }
+                        let menu = NSMenu()
+                        self.addGroupMenu(to: menu, workspaceID: row.id, projectID: self.archivedProjects[row.id])
+                        return menu.items.isEmpty ? nil : menu
+                    }
                     add(view, key: "a:" + row.id, height: SidebarArchivedRow.height(row), gap: M.rowGap)
                 }
                 continue
             }
-            for item in groups[group] ?? [] {
-                let id = item.row.id
-                let moving = moveStates[id]
-                let view = SidebarWorkspaceRow(
-                    item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn || isChiefOn,
-                    mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
-                    retrying: retrying.contains(id), level: levels[id])
-                view.onClick = { [weak self] in self?.pick(id) }
-                view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
-                view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
-                view.contextMenu = { [weak self] in self?.menu(forRow: item) }
-                add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
-            }
+            for item in groups[group] ?? [] { addRow(item) }
         }
         if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
+    }
+
+    private func addRow(_ item: SidebarRow, group: String? = nil) {
+        let id = item.row.id
+        let moving = moveStates[id]
+        let view = SidebarWorkspaceRow(
+            item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn || isChiefOn,
+            mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
+            retrying: retrying.contains(id), level: levels[id], byOwner: byOwner)
+        view.onClick = { [weak self] in self?.pick(id) }
+        if let group {
+            view.dragSidebar = self
+            view.toolTip = [view.toolTip, group].compactMap { $0 }.joined(separator: " · ")
+        }
+        view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
+        view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
+        view.contextMenu = { [weak self, hostID] in
+            guard let self, self.hostID == hostID else { return nil }
+            return self.menu(forRow: item)
+        }
+        add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
     }
 
     private func add(_ view: SidebarButton, key: String, height: CGFloat, gap: CGFloat) {
@@ -362,6 +684,10 @@ final class SidebarView: FlippedView {
     }
 
     private func fold(_ group: SidebarGroup) {
+        if let id = revealingCreation, SidebarGroup.of(progress[id]?.stage) == group {
+            revealingCreation = nil
+            if SidebarFolds.current.isFolded(group) { invalidate(); return }
+        }
         SidebarFolds.current.toggle(group)
         invalidate()
     }
@@ -382,11 +708,14 @@ final class SidebarView: FlippedView {
 
     override func layout() {
         super.layout()
-        if needsRebuild, !isHiddenOrHasHiddenAncestor {
+        // A live update to a mark or a count must not take away the view
+        // AppKit is sending the drag to. Structural changes cancel the press.
+        if needsRebuild, workspacePress == nil, !isHiddenOrHasHiddenAncestor {
             needsRebuild = false
             rebuild()
         }
         footer.name = organization?.name
+        footer.project = project.map { $0.name.isEmpty ? $0.id : $0.name } ?? "All projects"
         let inner = max(0, bounds.width - 2 * M.inset)
         var y = M.top
         searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
@@ -396,6 +725,17 @@ final class SidebarView: FlippedView {
             y += M.rowHeight + M.rowGap
         }
         y += M.listTop - M.rowGap
+        grouping.showGrouping(byOwner: byOwner, busy: ownerBusy)
+        grouping.frame = NSRect(x: M.inset, y: y, width: inner, height: M.headingHeight)
+        y += M.headingHeight
+        if let ownerForm, ownerForm.rename == nil {
+            ownerForm.frame = NSRect(x: M.inset, y: y, width: inner, height: ownerForm.height)
+            y += ownerForm.height
+        }
+        if !ownerMessage.isHidden {
+            ownerMessage.frame = NSRect(x: M.inset, y: y, width: inner, height: fittedSize(ownerMessage).height)
+            y += M.headingHeight
+        }
         footer.isHidden = footer.name == nil
         let footTop = footer.isHidden ? bounds.height : bounds.height - M.inset - M.footerHeight
         footer.frame = NSRect(x: M.inset, y: footTop, width: inner, height: M.footerHeight)
@@ -407,18 +747,89 @@ final class SidebarView: FlippedView {
     private func placeList() {
         let width = scroll.contentSize.width
         var y: CGFloat = 0
+        let dragging = workspacePress?.dragging == true
+        let movingRow = dragging && workspacePress?.row is SidebarWorkspaceRow
+        dropSections.removeAll(keepingCapacity: true)
+        var group: String?
         for block in blocks {
+            if let heading = block.view as? SidebarOwnerHeading {
+                let naming = ownerForm?.renameID == heading.groupID
+                heading.isHidden = heading.count == 0 && !movingRow && !naming && heading.groupID != createdGroupID
+                    && (heading.groupID.isEmpty || projectID != nil)
+                if heading.isHidden { continue }
+                heading.showDropHint(movingRow)
+                group = heading.groupID
+            } else if !(block.view is SidebarWorkspaceRow) {
+                group = nil
+            }
             y += block.gap
             block.view.frame = NSRect(x: M.inset, y: y, width: max(0, width - 2 * M.inset), height: block.height)
+            if block.key == "newGroup" {
+                block.view.isEnabled = !ownerBusy && owner.hostID != nil
+                block.view.isHidden = ownerForm?.creationSource != nil
+                if block.view.isHidden { ownerForm?.frame = block.view.frame }
+            }
+            if let heading = block.view as? SidebarOwnerHeading, let form = ownerForm, heading.groupID == form.renameID {
+                heading.isHidden = true
+                heading.frame.size.height = M.headingHeight
+                form.frame = heading.frame
+            }
+            if dragging, let group {
+                dropSections[group] = (dropSections[group] ?? .null).union(block.view.frame)
+            }
             y += block.height
         }
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(y + M.listBottom, scroll.contentSize.height))
         content.layoutSubtreeIfNeeded()
+        if revealGroup, let id = createdGroupID, let heading = block("owner:" + id) {
+            revealGroup = false
+            heading.scrollToVisible(heading.bounds)
+        }
+        if let id = createdWorkspaceID, id == selectedWorkspaceID, let row = block("r:" + id) {
+            createdWorkspaceID = nil
+            row.scrollToVisible(row.bounds)
+        }
         renamer.place(in: self)
+    }
+
+    func previewDrop(_ press: SidebarWorkspacePress, event: NSEvent) -> BNCommand.OneOf_Body? {
+        content.dropFrame = nil
+        content.insertion = nil
+        if event.type == .leftMouseDragged { content.autoscroll(with: event) }
+        guard let window, event.window === window,
+            let hit = window.contentView?.superview?.hitTest(event.locationInWindow), hit.isDescendant(of: content)
+        else { return nil }
+        if let row = hit as? SidebarWorkspaceRow {
+            guard SidebarGroup.of(progress[row.item.row.id]?.stage) != .done else { return nil }
+        } else if !(hit is SidebarOwnerHeading) && hit !== content {
+            return nil
+        }
+        let point = content.convert(event.locationInWindow, from: nil)
+        guard let (id, frame) = dropSections.first(where: { $0.value.contains(point) }) else { return nil }
+        if let source = press.row as? SidebarOwnerHeading {
+            let original = press.owner.groups.map(\.groupID)
+            guard id != source.groupID else { return nil }
+            var ids = original.filter { $0 != source.groupID }
+            let after = !id.isEmpty && point.y > frame.minY + min(frame.height / 2, M.headingHeight)
+            guard let index = id.isEmpty ? ids.endIndex : ids.firstIndex(of: id) else { return nil }
+            ids.insert(source.groupID, at: after ? index + 1 : index)
+            guard ids != original else { return nil }
+            let top = after ? frame.maxY : frame.minY - M.insertionLine
+            content.insertion = NSRect(x: frame.minX, y: max(0, top), width: frame.width, height: M.insertionLine)
+            return .reorderWorkspaceGroups(.with { $0.groupIds = ids })
+        }
+        guard let row = press.row as? SidebarWorkspaceRow, press.owner.members[row.item.row.id]?.groupID != id else { return nil }
+        content.dropFrame = frame
+        return .setWorkspaceGroup(.with {
+            $0.workspaceID = row.item.row.id
+            $0.groupID = id
+        })
     }
 
     /// CONTRACTS-2.md 6.7: the field over the name of `workspaceID`'s row, with `title` selected.
     func beginRename(_ workspaceID: String, title: String) {
+        cancelWorkspacePress()
+        reveal(workspaceID)
         layoutSubtreeIfNeeded()
         renamer.begin(workspaceID, title: title, nameID: SidebarID.rowName(workspaceID), in: self)
     }
@@ -428,6 +839,25 @@ final class SidebarView: FlippedView {
 @MainActor
 final class SidebarListView: FlippedView {
     var onLeave: (() -> Void)?
+    var insertion: NSRect? { didSet { if insertion != oldValue { needsDisplay = true } } }
+    var dropFrame: NSRect? { didSet { if dropFrame != oldValue { needsDisplay = true } } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if let insertion {
+            Theme.style.accent.color().setFill()
+            insertion.fill()
+        }
+        guard let dropFrame else { return }
+        let radius = SidebarColors.corner(M.rowHeight)
+        let rect = dropFrame.insetBy(dx: M.ring / 2, dy: M.ring / 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        Theme.style.accent.color(M.dropFill).setFill()
+        path.fill()
+        Theme.style.accent.color(M.dropRing).setStroke()
+        path.lineWidth = M.ring
+        path.stroke()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

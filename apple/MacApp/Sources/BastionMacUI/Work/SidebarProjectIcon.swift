@@ -1,11 +1,9 @@
 import AppKit
 import BastionKit
 
-// Part 22, card A2205 (CONTRACTS-22.md 5.2). A project's icon, as a Notion page has one: a glyph in one of Notion's
-// colors. No project has an icon of its own yet (`docs/TODO.md` 50.1), so it is chosen from the project's ID and
-// never changes between runs. The glyphs are the web's `iconGlyphs` (v11-sidebar.tsx 61-64) in SF Symbols that look
-// the same; the colors are Notion's of a page icon, the web's `iconColors` (66). Card A2207 shows the same icon on
-// Home's Overview: `ProjectIcon.of(projectID:)` for the glyph and its color, or `ProjectIconView` with the mark.
+// Part 22, card A2205 (CONTRACTS-22.md 5.2), and card A3202 (CONTRACTS-32.md 6 and 8). A project's icon, as a
+// Notion page has one: the project's face, its image or its letter tile (`ProjectFaces`). Card A2207 shows the same
+// icon on Home's Overview: `ProjectIconView` with the mark.
 
 /// The colors the Sidebar draws with, by the web's names (v11-sidebar.tsx 55-66), each from the theme in front.
 @MainActor
@@ -44,74 +42,40 @@ enum SidebarColors {
     }
 }
 
-/// A project's icon: an SF Symbol and its color.
-struct ProjectIcon: Equatable {
-    let symbol: String
-    let color: NSColor
-
-    /// The web's 30 glyphs, in its order: Trophy, Castle, AudioLines, Gauge, Blend, Rocket, Code, Terminal, Globe,
-    /// Smartphone, Database, Cloud, Cpu, Bot, Brain, Layers, Box, Zap, Flame, Leaf, Star, Heart, Music, Camera,
-    /// Palette, Gamepad2, Dumbbell, ShoppingCart, BookOpen, Map. SF Symbols has no castle, rocket or robot: the
-    /// columns of a stately building, the paper plane and a head in profile stand in.
-    static let symbols = [
-        "trophy", "building.columns", "waveform", "gauge.with.needle", "camera.filters", "paperplane",
-        "chevron.left.forwardslash.chevron.right", "terminal", "globe", "iphone", "cylinder.split.1x2", "cloud", "cpu",
-        "brain.head.profile", "brain", "square.3.layers.3d", "shippingbox", "bolt", "flame", "leaf", "star", "heart",
-        "music.note", "camera", "paintpalette", "gamecontroller", "dumbbell", "cart", "book", "map",
-    ]
-
-    /// Notion's colors of a page icon (`SidebarMetrics.iconColors`).
-    static let colors = SidebarMetrics.iconColors
-
-    /// The icon of the project `projectID`. FNV-1a over its bytes picks the glyph, and what is left of it the color:
-    /// Swift's own hash changes at each run, this one never.
-    static func of(projectID: String) -> ProjectIcon {
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in projectID.utf8 {
-            hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
-        }
-        let glyphs = UInt64(symbols.count)
-        let symbol = symbols[Int(hash % glyphs)]
-        let color = colors[Int((hash / glyphs) % UInt64(colors.count))]
-        return ProjectIcon(symbol: symbol, color: SidebarMetrics.iconColor(color))
-    }
-
-    /// A workspace whose project the app does not know: a page in the soft text, as the web's `FileText`.
-    @MainActor static var unknown: ProjectIcon { ProjectIcon(symbol: "doc.text", color: SidebarColors.soft) }
-
-    /// The glyph as an image in its color, at `point` (a menu's item).
-    func image(point: CGFloat = ProjectIconView.point) -> NSImage? {
-        let configuration = NSImage.SymbolConfiguration(pointSize: point, weight: .regular)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
-        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
-    }
-}
-
-/// A project's icon in its box of 20 (`SidebarMetrics.iconBox`), with the state of its agent on the lower right
-/// corner, as a presence dot sits on an avatar (the web's `ProjectIcon`, 139): nothing when idle, the turning arc
-/// while it works, else a dot in apricot (needs the owner), red (error) or the text color (unread). The mark stands
-/// past the box, on a disc of the panel's color.
+/// A project's icon in its box of 20 (`SidebarMetrics.iconBox`): its face at 16 (`SidebarMetrics.glyph`), centered,
+/// with the state of its agent on the lower right corner, as a presence dot sits on an avatar (the web's
+/// `ProjectIcon`, 139): nothing when idle, the turning arc while it works, else a dot in apricot (needs the owner),
+/// red (error) or the text color (unread). The mark stands past the box, on a disc of the panel's color.
 @MainActor
 final class ProjectIconView: NSView {
     /// The SF Symbol's size that draws as large as the web's Lucide glyph of 16 (it fills 20 of its 24).
     nonisolated static let point: CGFloat = 13.5
 
-    let icon: ProjectIcon
+    /// Card A3202 (CONTRACTS-32.md section 8): the face it shows, the project's (`ProjectFaces`). nil: the project
+    /// is not known, and the view shows the page glyph in the soft text.
+    var face: ProjectFace? { shown }
     var state: AgentDot {
         didSet { if state != oldValue { showMark() } }
     }
+    /// The face at init: a new face comes with a new view, as the Sidebar makes its rows again at each render.
+    private let shown: ProjectFace?
     private let glyph = NSImageView()
     private(set) var mark: SidebarMarkView?
 
     /// `projectID` nil: the project is not known.
     init(projectID: String?, state: AgentDot = .idle) {
-        icon = projectID.map { ProjectIcon.of(projectID: $0) } ?? .unknown
+        shown = ProjectFaces.face(of: projectID)
         self.state = state
         super.init(frame: NSRect(x: 0, y: 0, width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox))
         wantsLayer = true
-        glyph.image = NSImage(systemSymbolName: icon.symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Self.point, weight: .regular))
-        glyph.contentTintColor = icon.color
+        if let shown {
+            glyph.image = ProjectIconRender.image(of: shown, side: SidebarMetrics.glyph)
+        } else {
+            // A workspace whose project the app does not know: a page in the soft text, as the web's `FileText`.
+            glyph.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Self.point, weight: .regular))
+            glyph.contentTintColor = SidebarColors.soft
+        }
         glyph.imageScaling = .scaleNone
         glyph.imageAlignment = .alignCenter
         addSubview(glyph)

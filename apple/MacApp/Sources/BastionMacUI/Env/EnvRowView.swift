@@ -317,12 +317,17 @@ final class EnvRowView: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false }
 
     /// The row lights up and fades out over `flashTime` (the web's `ide-flash`): a key just added, a line opened.
-    func flash() {
-        flashStart = Date()
-        flashStep(flashStart)
+    func flash(start: Date = Date()) {
+        flashStart = start
+        flashStep(start)
     }
 
-    private var flashStart: Date?
+    private(set) var flashStart: Date?
+
+    func stopFlash() {
+        flashStart = nil
+        needsDisplay = true
+    }
 
     /// Draws the flash again until it faded; a newer flash ends the steps of the one before.
     private func flashStep(_ start: Date?) {

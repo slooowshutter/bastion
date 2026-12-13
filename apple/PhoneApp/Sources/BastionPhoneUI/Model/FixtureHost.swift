@@ -292,6 +292,8 @@ actor FixtureWorld {
     /// The Ship sheet: the branch of each workspace and the words of its pull request, as the host and GitHub keep
     /// them (`PhoneShipSample`), and the pull requests made here.
     private var gits: [String: BNGitState] = [:]
+    private var archiveCheckpoints: [String: FixtureArchive] = [:]
+    private var lastArchiveMs: [String: UInt64] = [:]
     private var pullWords: [String: BNPullRequestDetails] = [:]
     private var pullsMade: UInt32 = 0
     private var gitSeq: UInt64 = 0
@@ -300,6 +302,7 @@ actor FixtureWorld {
     /// The failed action of the sample was told, after the first snapshot.
     private var chiefFailedTold = false
     private let terminalSample: Result<Data, any Error>
+    let usage: FixtureUsage?
     /// Set when the sample cannot be built: the dial fails with it.
     let failure: FixtureError?
 
@@ -316,6 +319,7 @@ actor FixtureWorld {
         xMarks = FixtureContent.xMarks(now: now)
         do {
             let content = try FixtureContent.make(now: now)
+            usage = FixtureUsage(content)
             base = content.snapshot
             chats = content.snapshot.chats
             terminals = content.snapshot.terminals
@@ -339,6 +343,10 @@ actor FixtureWorld {
             for space in base.workspaces {
                 var git = PhoneShipSample.git(of: space.workspaceID)
                 git.branch = space.branch
+                if space.workspaceID == FixtureChanges.id {
+                    git.linesAdded = UInt32(FixtureChanges.summary.added)
+                    git.linesRemoved = UInt32(FixtureChanges.summary.removed)
+                }
                 gits[space.workspaceID] = git
                 pullWords[space.workspaceID] = PhoneShipSample.details(of: space.workspaceID, now: now)
             }
@@ -351,6 +359,7 @@ actor FixtureWorld {
             }
             failure = nil
         } catch {
+            usage = nil
             base = BNHostSnapshot()
             chats = []
             terminals = []
@@ -446,16 +455,43 @@ actor FixtureWorld {
         return (terminals[index], .success(extra))
     }
 
-    func answerApproval(chat id: String, request: String, now: Date) -> FixtureChange? {
-        guard let approval = pendingApprovals(chat: id).first(where: { $0.approvalRequested.requestID == request }) else { return nil }
+    func answerApproval(_ answer: BNAnswerApproval, now: Date) throws(FixtureRefusal) -> FixtureChange {
+        let pending = pendingApprovals(chat: answer.chatID)
+        let missing = FixtureRefusal(code: .notFound, message: "The fixture host holds no such request.")
+        guard let approval = pending.first(where: { $0.approvalRequested.requestID == answer.requestID }) else { throw missing }
         var resolved = BNApprovalResolved()
-        resolved.requestID = request
-        resolved.outcome = .allowOnce
+        resolved.requestID = answer.requestID
+        resolved.outcome = try Self.outcome(answer, for: approval.approvalRequested)
         resolved.by = .user
         var state = BNSessionStateChanged()
-        state.state = .idle
-        return append(
-            chat: id, [(.approvalResolved(resolved), approval.itemID), (.sessionState(state), "")], turn: approval.turnID, now: now, state: .idle)
+        state.state = pending.count == 1 ? .idle : .requiresAction
+        guard let change = append(
+            chat: answer.chatID, [(.approvalResolved(resolved), approval.itemID), (.sessionState(state), "")],
+            turn: approval.turnID, now: now, state: state.state)
+        else { throw missing }
+        return change
+    }
+
+    static func outcome(_ answer: BNAnswerApproval, for request: BNApprovalRequested) throws(FixtureRefusal) -> BNApprovalOutcome {
+        let invalid = FixtureRefusal(code: .invalidArgument, message: "That answer was not offered for this request.")
+        let decision: BNApprovalOption
+        if !answer.choiceID.isEmpty {
+            let selected = request.choices.filter { $0.id == answer.choiceID }
+            guard selected.count == 1, let choice = selected.first else { throw invalid }
+            decision = choice.kind
+        } else {
+            decision = answer.decision
+            guard request.choices.isEmpty ? request.options.contains(decision) : request.choices.contains(where: { $0.kind == decision })
+            else { throw invalid }
+        }
+        switch decision {
+        case .allowOnce: return .allowOnce
+        case .allowSession: return .allowSession
+        case .allowAlways where !request.server.isEmpty: return .allowAlways
+        case .deny: return .deny
+        case .denyAndStop: return .denyAndStop
+        default: throw invalid
+        }
     }
 
     func prompt(chat id: String, promptID: String, blocks: [BNPromptBlock], now: Date) -> FixtureChange? {
@@ -794,6 +830,52 @@ actor FixtureWorld {
         ask.state = "starting"
         asks.insert(ask, at: 0)
         return .success(ask)
+    }
+
+    func changes(_ id: String) throws(FixtureRefusal) -> BNWorkspaceDiff {
+        guard id == FixtureChanges.id else {
+            throw FixtureRefusal(code: .notFound, message: "Only Admin charts has a sample diff.")
+        }
+        // The archive preview validates the workspace and branch without mutating either.
+        _ = try archiveReview(id)
+        return FixtureChanges.summary
+    }
+
+    func archiveReview(_ id: String, restoring: Bool = false) throws(FixtureRefusal) -> FixtureArchive {
+        try FixtureArchive(id, snapshot: hostState().snapshot, git: gits[id], generation: lastArchiveMs[id] ?? 0, restoring: restoring)
+    }
+
+    typealias ArchiveChange = (workspace: BNWorkspace, events: [ChiefEvent])
+
+    func archive(_ request: BNArchiveWorkspace, reviewed: FixtureArchive?, now: Date) throws(FixtureRefusal) -> ArchiveChange {
+        let id = request.workspaceID
+        var current = try archiveReview(id)
+        try current.validate(request.choices, reviewed: reviewed)
+        var started = current.workspace
+        started.state = .archiving
+        started.step = .archive
+        // A second archive in the same millisecond must invalidate the first Undo.
+        current.generation = max(Self.ms(now), current.generation + 1)
+        current.workspace.archivedMs = current.generation
+        current.workspace.state = .archived
+        lastArchiveMs[id] = current.generation
+        archiveCheckpoints[id] = current
+        return (current.workspace, [started, current.workspace].map { told(.workspaceUpserted($0)) })
+    }
+
+    func restore(_ id: String) throws(FixtureRefusal) -> ArchiveChange {
+        let current = try archiveReview(id, restoring: true)
+        guard current == archiveCheckpoints[id] else {
+            throw FixtureRefusal(code: .failedPrecondition, message: "The workspace changed since its fixture archive.")
+        }
+        var started = current.workspace
+        started.state = .restoring
+        started.step = .restore
+        var ready = current.workspace
+        ready.state = .ready
+        ready.archivedMs = 0
+        archiveCheckpoints[id] = nil
+        return (ready, [started, ready].map { told(.workspaceUpserted($0)) })
     }
 
     // MARK: Pull requests (CONTRACTS-6.md 5.2, 5.3, 5.7), with the host's refusals
@@ -1170,8 +1252,10 @@ enum FixtureContent {
                 let age = UInt64(max(0, sample.ageSeconds)) * 1000 + UInt64(index)
                 let events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
                 stored[tab.id] = events
-                snapshot.chats.append(
-                    chat(id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events))
+                var record = chat(
+                    id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
+                record.account = account.name
+                snapshot.chats.append(record)
             }
         }
         for tab in PhoneTerminalSample.tabs {
@@ -1351,6 +1435,14 @@ enum FixtureContent {
         log.add(completed(owner), item: owner.itemID)
         log.add(state(.running))
         log.tsMs += 4_000
+        if ProcessInfo.processInfo.arguments.contains("--fixture-before-request") {
+            var read = item("fixture-read", .toolCall)
+            read.name = "Read"
+            read.toolKind = .read
+            read.status = .completed
+            read.output = "First fixture line\nSecond fixture line"
+            log.add(completed(read), item: read.itemID)
+        }
         var plan = item("text-2", .assistantText)
         plan.model = FixtureHost.itemModel
         plan.text = markdown(ask)
@@ -1412,6 +1504,7 @@ actor FixtureTransport: Transport {
     private var phase = Phase.start
     private var closeAfterAnswer = false
     private var streams: [UInt32: String] = [:]
+    private var archiveReviews: [String: FixtureArchive] = [:]
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
@@ -1586,6 +1679,59 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .diffWorkspace(let request):
+            do {
+                reply.commandResult.diff = try await world.changes(request.workspaceID)
+                return [.message(reply)]
+            } catch {
+                return failed(command, error.code, error.message)
+            }
+        case .diffFile(let request):
+            do {
+                _ = try await world.changes(request.workspaceID)
+                reply.commandResult.fileDiff = try FixtureChanges.file(request)
+                return [.message(reply)]
+            } catch {
+                return failed(command, error.code, error.message)
+            }
+        case .previewArchive(let request):
+            do {
+                let review = try await world.archiveReview(request.workspaceID)
+                archiveReviews[request.workspaceID] = review
+                reply.commandResult.archivePreview = review.preview
+                return [.message(reply)]
+            } catch {
+                archiveReviews[request.workspaceID] = nil
+                return failed(command, error.code, error.message)
+            }
+        case .archiveWorkspace(let request):
+            do {
+                let review = archiveReviews.removeValue(forKey: request.workspaceID)
+                let change = try await world.archive(request, reviewed: review, now: Date())
+                reply.commandResult.workspace = change.workspace
+                return [.message(reply)] + hostEvents(change.events)
+            } catch {
+                return failed(command, error.code, error.message)
+            }
+        case .restoreWorkspace(let request):
+            do {
+                let change = try await world.restore(request.workspaceID)
+                reply.commandResult.workspace = change.workspace
+                return [.message(reply)] + hostEvents(change.events)
+            } catch {
+                return failed(command, error.code, error.message)
+            }
+        case .limitHistory(let query):
+            guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
+            reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .usageQuery(let query):
+            guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
+            switch usage.report(query) {
+            case .success(let report): reply.commandResult.usageReport = report
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)]
         case .sendPrompt(let send):
             guard let change = await world.prompt(chat: send.chatID, promptID: send.promptID, blocks: send.blocks, now: Date()) else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
@@ -1594,11 +1740,13 @@ actor FixtureTransport: Transport {
             reply.commandResult.prompt.state = .accepted
             return [.message(reply)] + told(change)
         case .answerApproval(let answer):
-            guard let change = await world.answerApproval(chat: answer.chatID, request: answer.requestID, now: Date()) else {
-                return failed(command, .notFound, "The fixture host holds no such request.")
+            do {
+                let change = try await world.answerApproval(answer, now: Date())
+                reply.commandResult.done = BNDone()
+                return [.message(reply)] + told(change)
+            } catch {
+                return failed(command, error.code, error.message)
             }
-            reply.commandResult.done = BNDone()
-            return [.message(reply)] + told(change)
         case .resizeTerminal(let resize):
             guard let change = await world.resize(terminal: resize.terminalID, cols: resize.cols, rows: resize.rows) else {
                 return failed(command, .notFound, "The fixture host holds no such terminal.")

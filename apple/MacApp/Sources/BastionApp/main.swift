@@ -548,6 +548,10 @@ MainActor.assumeIsolated {
             if arguments.contains("--machines-menu") { dock.showMachinesMenu() }
             // Card A940. The onboarding's tab, alone in the window.
             if arguments.contains("--get-started") { dock.showGetStartedSample(choice(after: "--get-started")) }
+            if arguments.contains("--data") {
+                dock.window?.setContentSize(size)
+                dock.showDataSample(choice(after: "--data"))
+            }
             // Card A955. The Dashboard's tab, in every fixture window; with `--dashboard`, in front and alone.
             dock.attachDashboardSample()
             // Card A3000. `--chief`: the fixture's Home Mac knows Chief (the sample of `ChiefSamples`), also for the

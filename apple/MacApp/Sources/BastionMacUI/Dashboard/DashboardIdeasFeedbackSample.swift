@@ -33,6 +33,23 @@ final class DashboardSampleHost {
     /// The answer of an engine to `command` on `hostID`.
     func answer(_ command: BNCommand.OneOf_Body, onHost hostID: String) -> DashboardCommands.Answer {
         switch command {
+        case .saveIdea(let request):
+            if let saved = ideas[hostID]?.first(where: { $0.ideaID == request.ideaID }) { return .success(.idea(saved)) }
+            guard request.source == "typed", !request.title.isEmpty,
+                  request.title.utf8.count <= Limits.ideaTitleMaxBytes, request.body.utf8.count <= Limits.ideaTextMaxBytes,
+                  BastionID.isValid(request.ideaID), request.createdMs > 0 else {
+                return .failure(DashboardCommandFailure("Invalid typed idea."))
+            }
+            let idea = BNIdea.with {
+                $0.ideaID = request.ideaID
+                $0.title = request.title
+                $0.body = request.body
+                $0.source = request.source
+                $0.createdMs = request.createdMs
+                $0.deviceID = "fixture"
+            }
+            ideas[hostID, default: []].append(idea)
+            return .success(.idea(idea))
         case .listIdeas:
             var list = BNIdeaList()
             list.ideas = (ideas[hostID] ?? []).sorted { ($0.createdMs, $0.ideaID) > ($1.createdMs, $1.ideaID) }.map { idea in
