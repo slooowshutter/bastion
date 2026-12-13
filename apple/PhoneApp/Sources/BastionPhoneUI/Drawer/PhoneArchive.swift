@@ -216,7 +216,10 @@ final class PhoneArchiveFlow {
         }
     }
 
-    func confirm(_ review: PhoneArchiveReview, actions: PhoneArchiveActions) async {
+    func confirm(
+        _ review: PhoneArchiveReview, actions: PhoneArchiveActions,
+        completed: (@MainActor (PhoneArchiveTarget, PhoneArchiveConnection) -> Void)? = nil
+    ) async {
         guard step == .review(review), !Task.isCancelled else { return }
         let target = review.target
         message = nil
@@ -235,7 +238,9 @@ final class PhoneArchiveFlow {
             }
             step = .archiving
             let reply = try await source.archive(review.plan.choices)
-            step = .archived(try target.confirmed(reply, state: .archived))
+            let saved = try target.confirmed(reply, state: .archived)
+            step = .archived(saved)
+            completed?(saved, source)
         } catch {
             guard step != .cancelled else { return }
             failed(error, on: target)
@@ -246,7 +251,7 @@ final class PhoneArchiveFlow {
         }
     }
 
-    func restore(_ target: PhoneArchiveTarget, actions: PhoneArchiveActions) async {
+    func restore(_ target: PhoneArchiveTarget, actions: PhoneArchiveActions, connectionID: ObjectIdentifier? = nil) async {
         switch step {
         case .idle: break
         case .archived(let last) where last == target: break
@@ -259,6 +264,9 @@ final class PhoneArchiveFlow {
         step = .restoring(target)
         do {
             let source = try actions.current(target, restoring: true)
+            if let connectionID, source.id != connectionID {
+                throw PhoneCreateError(message: "The connection changed. Check Archived before restoring.")
+            }
             let reply = try await source.restore()
             _ = try target.confirmed(reply, state: .ready)
             step = .restored(target)

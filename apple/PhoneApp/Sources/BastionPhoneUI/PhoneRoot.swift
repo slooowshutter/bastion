@@ -676,6 +676,7 @@ struct PhoneLiveRoot: View {
     /// The drawer of the Drawer design, and the sheets it opens.
     @State private var drawerOpen = false
     @State private var showing: PhoneRootSheet?
+    @State private var archiveUndo = PhoneArchiveUndo()
     @State private var usageMachineID: String?
     @State private var pins = PhonePins()
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
@@ -686,15 +687,22 @@ struct PhoneLiveRoot: View {
     /// Card A3011. The threads made on this phone in this run: their composer takes the keyboard when they open.
     @State private var threadsMadeHere: Set<String> = []
 
-    var body: some View {
+    private var liveContent: some View {
         let screen = PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen)
-        Group {
+        return Group {
             if !loaded {
                 PhoneTheme.Color.bg.ignoresSafeArea()
             } else if screen == .pairing {
                 PairingScreen(flow: flow)
             } else {
-                stack
+                VStack(spacing: 0) {
+                    stack
+                    PhoneArchiveUndoBar(undo: archiveUndo, actions: .live(model)) {
+                        guard showing == nil else { return }
+                        drawerOpen = false
+                        showing = .archive(nil)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -710,6 +718,7 @@ struct PhoneLiveRoot: View {
             await AppLife(model: model, talk: PhoneMicUses([talk, dictation])).run()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
+            archiveUndo.active = phase == .active
             PhoneRoot.scenePhaseChanged(phase, life: life)
             notifier.sceneChanged(active: phase == .active)
         }
@@ -732,6 +741,10 @@ struct PhoneLiveRoot: View {
         .onChange(of: loaded && screen == .workspaces, initial: true) { _, shown in
             if shown { Task { await notifier.workspacesShown() } }
         }
+    }
+
+    private var liveRoutes: some View {
+        liveContent
         .onChange(of: model.chat?.chatID) { _, chatID in
             PhoneRoot.presenceFollows(model: model, phase: scenePhase, chatID: chatID)
         }
@@ -778,10 +791,17 @@ struct PhoneLiveRoot: View {
             // Detail IDs are local to the Mac selected when the row was opened.
             ideaPath = []
         }
-        .onChange(of: PhoneRoot.pruned(path, hosts: model.hosts)) { _, kept in
+    }
+
+    var body: some View {
+        liveRoutes
+        .onChange(of: showing) { _, sheet in
+            if sheet != nil { archiveUndo.clear() }
+        }
+        .onChange(of: PhoneArchiveTarget.pruned(path, hosts: model.hosts, sheet: showing)) { _, kept in
             if kept != path { path = kept }
         }
-        .onChange(of: PhoneRoot.pruned(needsPath, hosts: model.hosts)) { _, kept in
+        .onChange(of: PhoneArchiveTarget.pruned(needsPath, hosts: model.hosts, sheet: showing)) { _, kept in
             if kept != needsPath { needsPath = kept }
         }
         .onOpenURL { PhoneRoot.open($0, flow: flow) }
@@ -972,7 +992,7 @@ struct PhoneLiveRoot: View {
             case .ship(let key):
                 PhoneShipLive(model: model, key: key)
             case .archive(let target):
-                PhoneArchiveSheet(target: target, actions: .live(model))
+                archiveSheet(target)
             case .settings:
                 PhoneSettingsSheet(
                     machines: values.machines, actions: actions,
@@ -985,6 +1005,24 @@ struct PhoneLiveRoot: View {
             }
         }
         .environment(\.phoneShipRoute, { [$showing] sheet in $showing.wrappedValue = sheet })
+    }
+
+    private func archiveSheet(_ target: PhoneArchiveTarget?) -> some View {
+        PhoneArchiveSheet(target: target, actions: .live(model), completed: { saved, source in
+            guard let target, showing == .archive(target) else { return }
+            showing = nil
+            guard target.accepts(saved, from: source, actions: .live(model)) else {
+                archiveUndo.failure = "The Mac or workspace changed. Check Archived on the Mac that confirmed the archive."
+                return
+            }
+            if saved.returnsHome(tab: tab, path: path, needsPath: needsPath) {
+                path = []
+                needsPath = []
+                tab = .workspaces
+            }
+            if lastChat == saved.id.recordID + "\n" + saved.id.workspaceID { lastChat = "" }
+            archiveUndo.show(saved, source: source)
+        }, restoring: archiveUndo.restoring)
     }
 
     /// Card A3000. What the screens ask of the root about Chief: its place comes forward, with a thread or a plan
