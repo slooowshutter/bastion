@@ -1,6 +1,28 @@
 import Foundation
 import os
 
+extension BNPreferClaudeAccount {
+    /// Keep every other agent's position and the order of the remaining Claude accounts.
+    public var preferredOrder: [BNAgentAccount]? {
+        guard BastionID.isValid(organizationID), !organizationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              BastionID.isValid(accountID) else { return nil }
+        var ids = Set<String>(), names = Set<String>()
+        var positions = [Int]()
+        for (index, account) in expectedAccounts.enumerated() {
+            guard BastionID.isValid(account.accountID), ids.insert(account.accountID).inserted else { return nil }
+            if account.agent == AgentKinds.claude.id {
+                let name = account.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !name.isEmpty, names.insert(name).inserted else { return nil }
+                positions.append(index)
+            }
+        }
+        guard let chosen = positions.firstIndex(where: { expectedAccounts[$0].accountID == accountID }) else { return nil }
+        var order = expectedAccounts
+        for index in (0..<chosen).reversed() { order.swapAt(positions[index], positions[index + 1]) }
+        return order
+    }
+}
+
 // Card A4 (lead). One connection to one host, on any transport: the
 // handshake, the pings, the positions, resume and the "catching up" mark.
 // CONTRACTS.md sections 4, 6.3 and 12.
@@ -601,6 +623,26 @@ public actor Connection {
 
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
+
+    public func preferClaudeAccount(_ request: BNPreferClaudeAccount, generation: Int) async throws -> BNOrganization {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "Update Bastion on the Mac to choose an account.")
+        }
+        guard let expected = request.preferredOrder else {
+            throw CommandError(code: .invalidArgument, message: "Choose an account from the current list.")
+        }
+        let reply = try await enqueue(.preferClaudeAccount(request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the account change. Check the latest list.")
+        }
+        guard case .organization(let updated) = reply.result, updated.organizationID == request.organizationID,
+              updated.name.utf8.elementsEqual(request.organizationName.utf8), updated.accounts == expected else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested order. Check the latest list.")
+        }
+        return updated
+    }
 
     /// Data consent expires on disconnect, including for a part awaiting its acknowledgement.
     public func uploadDataAttachment(_ part: BNUploadAttachment, generation: Int) async throws -> BNUploadStatus {
