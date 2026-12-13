@@ -90,10 +90,7 @@ extension SidebarView {
         func add(_ group: BNWorkspaceGroup?) {
             let target = group?.groupID ?? ""
             let item = DockMenuAction.item(group?.name ?? "No group") { [weak self, owner] in
-                self?.sendGroup(.setWorkspaceGroup(.with {
-                    $0.workspaceID = workspaceID
-                    $0.groupID = target
-                }), in: owner)
+                self?.moveWorkspace(workspaceID, to: target, in: owner)
             }
             item.image = group?.sidebarImage
             item.state = member.groupID == target ? .on : .off
@@ -103,6 +100,14 @@ extension SidebarView {
         for group in owner.groups { add(group) }
         add(nil)
         menu.addItem(withTitle: "Move to group", action: nil, keyEquivalent: "").submenu = choices
+    }
+
+    func moveWorkspace(_ id: String, to target: String, in source: SidebarOwnerGroups) {
+        guard source.members[id]?.groupID != target else { return }
+        sendGroup(.setWorkspaceGroup(.with {
+            $0.workspaceID = id
+            $0.groupID = target
+        }), in: source)
     }
 
     private func ownerMenu(_ group: BNWorkspaceGroup, in source: SidebarOwnerGroups) -> NSMenu? {

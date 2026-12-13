@@ -83,11 +83,23 @@ final class SidebarView: FlippedView {
     }
     var onGrouping: ((Bool) -> Void)?
     var onOwnerChange: ((SidebarOwnerGroups, BNCommand.OneOf_Body) -> Void)?
+    var workspacePress: SidebarWorkspacePress? {
+        didSet {
+            if workspacePress == nil {
+                content.dropFrame = nil
+                needsLayout = true
+            }
+        }
+    }
     var ownerBusy = false {
-        didSet { if ownerBusy != oldValue { needsLayout = true } }
+        didSet {
+            if ownerBusy { cancelWorkspacePress() }
+            if ownerBusy != oldValue { needsLayout = true }
+        }
     }
     var ownerForm: SidebarOwnerForm? {
         didSet {
+            if ownerForm != nil { cancelWorkspacePress() }
             oldValue?.removeFromSuperview()
             if let ownerForm { addSubview(ownerForm) }
             needsLayout = true
@@ -190,6 +202,7 @@ final class SidebarView: FlippedView {
     let footer = SidebarFooter()
     private let scroll = NSScrollView()
     private let content = SidebarListView()
+    private var dropSections: [String: CGRect] = [:]
     /// The views of the list from the top, with their key (to keep the hover across a build), height and gap above.
     private var blocks: [(view: SidebarButton, key: String, height: CGFloat, gap: CGFloat)] = []
     private var needsRebuild = true
@@ -262,6 +275,7 @@ final class SidebarView: FlippedView {
 
     /// The views are made again at the next layout.
     private func invalidate() {
+        if let workspacePress, !canContinue(workspacePress) { cancelWorkspacePress() }
         needsRebuild = true
         needsLayout = true
     }
@@ -280,9 +294,12 @@ final class SidebarView: FlippedView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        cancelWorkspacePress()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: HomeEvents.didChange, object: nil)
         NotificationCenter.default.removeObserver(self, name: ChiefEvents.didChange, object: nil)
         guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelWorkspacePress(_:)), name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(homeChanged(_:)), name: HomeEvents.didChange, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(chiefChanged(_:)), name: ChiefEvents.didChange, object: window)
     }
@@ -454,7 +471,7 @@ final class SidebarView: FlippedView {
                 for item in items { addRow(item) }
             }
             for group in owner.groups { addGroup(group) }
-            if buckets[""] != nil { addGroup(nil) }
+            if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
         }
         let groups = byOwner ? [:] : SidebarGroup.rows(sections, progress: progress, projectID: projectID)
         let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
@@ -495,6 +512,7 @@ final class SidebarView: FlippedView {
             mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
             retrying: retrying.contains(id), level: levels[id], byOwner: byOwner)
         view.onClick = { [weak self] in self?.pick(id) }
+        if byOwner { view.dragSidebar = self }
         view.onRetry = { [weak self] in self?.onAction?(.retry(workspaceID: id)) }
         view.onDiscard = { [weak self] in self?.onAction?(.discard(workspaceID: id)) }
         view.contextMenu = { [weak self, hostID] in
@@ -544,7 +562,9 @@ final class SidebarView: FlippedView {
 
     override func layout() {
         super.layout()
-        if needsRebuild, !isHiddenOrHasHiddenAncestor {
+        // A live update to a mark or a count must not take away the view
+        // AppKit is sending the drag to. Structural changes cancel the press.
+        if needsRebuild, workspacePress == nil, !isHiddenOrHasHiddenAncestor {
             needsRebuild = false
             rebuild()
         }
@@ -581,9 +601,23 @@ final class SidebarView: FlippedView {
     private func placeList() {
         let width = scroll.contentSize.width
         var y: CGFloat = 0
+        let dragging = workspacePress?.dragging == true
+        dropSections.removeAll(keepingCapacity: true)
+        var group: String?
         for block in blocks {
+            if let heading = block.view as? SidebarOwnerHeading {
+                heading.isHidden = heading.groupID.isEmpty && heading.count == 0 && !dragging
+                if heading.isHidden { continue }
+                heading.showDropHint(dragging)
+                group = heading.groupID
+            } else if !(block.view is SidebarWorkspaceRow) {
+                group = nil
+            }
             y += block.gap
             block.view.frame = NSRect(x: M.inset, y: y, width: max(0, width - 2 * M.inset), height: block.height)
+            if dragging, let group {
+                dropSections[group] = (dropSections[group] ?? .null).union(block.view.frame)
+            }
             y += block.height
         }
         content.frame = NSRect(x: 0, y: 0, width: width, height: max(y + M.listBottom, scroll.contentSize.height))
@@ -591,8 +625,26 @@ final class SidebarView: FlippedView {
         renamer.place(in: self)
     }
 
+    func showWorkspaceDrop(for event: NSEvent, from group: String) -> String? {
+        content.dropFrame = nil
+        if event.type == .leftMouseDragged { content.autoscroll(with: event) }
+        guard let window, event.window === window,
+            let hit = window.contentView?.superview?.hitTest(event.locationInWindow), hit.isDescendant(of: content)
+        else { return nil }
+        if let row = hit as? SidebarWorkspaceRow {
+            guard SidebarGroup.of(progress[row.item.row.id]?.stage) != .done else { return nil }
+        } else if !(hit is SidebarOwnerHeading) && hit !== content {
+            return nil
+        }
+        let point = content.convert(event.locationInWindow, from: nil)
+        guard let (id, frame) = dropSections.first(where: { $0.value.contains(point) }), id != group else { return nil }
+        content.dropFrame = frame
+        return id
+    }
+
     /// CONTRACTS-2.md 6.7: the field over the name of `workspaceID`'s row, with `title` selected.
     func beginRename(_ workspaceID: String, title: String) {
+        cancelWorkspacePress()
         reveal(workspaceID)
         layoutSubtreeIfNeeded()
         renamer.begin(workspaceID, title: title, nameID: SidebarID.rowName(workspaceID), in: self)
@@ -603,6 +655,20 @@ final class SidebarView: FlippedView {
 @MainActor
 final class SidebarListView: FlippedView {
     var onLeave: (() -> Void)?
+    var dropFrame: NSRect? { didSet { if dropFrame != oldValue { needsDisplay = true } } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let dropFrame else { return }
+        let radius = SidebarColors.corner(M.rowHeight)
+        let rect = dropFrame.insetBy(dx: M.ring / 2, dy: M.ring / 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        Theme.style.accent.color(M.dropFill).setFill()
+        path.fill()
+        Theme.style.accent.color(M.dropRing).setStroke()
+        path.lineWidth = M.ring
+        path.stroke()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

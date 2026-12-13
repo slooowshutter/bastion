@@ -19,7 +19,9 @@ class SidebarButton: ShellButton {
     /// The menu while it is open: a menu keeps its targets weakly.
     private var shownMenu: NSMenu?
     private(set) var isHovered = false
-    private(set) var isPressed = false
+    var isPressed = false {
+        didSet { if oldValue != isPressed { changed(animated: true) } }
+    }
 
     init() {
         super.init(frame: .zero)
@@ -56,10 +58,8 @@ class SidebarButton: ShellButton {
     /// Pressed while the button tracks the mouse: AppKit's tracking runs inside `super`, the click fires there.
     override func mouseDown(with event: NSEvent) {
         isPressed = true
-        changed(animated: true)
         super.mouseDown(with: event)
         isPressed = false
-        changed(animated: true)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -320,6 +320,24 @@ private final class SidebarReviewMark: FlippedView {
 /// that moves or moved has its name in `faint`.
 @MainActor
 final class SidebarWorkspaceRow: SidebarButton {
+    weak var dragSidebar: SidebarView?
+
+    // NSButton tracks an entire click inside mouseDown. Let the Sidebar
+    // track a potential move instead, and leave all other clicks to AppKit.
+    override func mouseDown(with event: NSEvent) {
+        if dragSidebar?.beginWorkspacePress(self, event: event) != true { super.mouseDown(with: event) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragSidebar else { return super.mouseDragged(with: event) }
+        dragSidebar.trackWorkspacePress(self, event: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let dragSidebar else { return super.mouseUp(with: event) }
+        dragSidebar.endWorkspacePress(self, event: event)
+    }
+
     static func height(_ row: WorkspaceRow) -> CGFloat {
         row.detail.isEmpty ? M.rowHeight : M.detailHeight
     }

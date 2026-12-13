@@ -11,9 +11,13 @@ final class SidebarOwnerHeading: SidebarButton {
     private let countField: NSTextField
     private let more = NSImageView()
     private let picker: Bool
+    let groupID: String
+    let count: Int?
 
     init(name: String = "Workspaces", count: Int? = nil, icon: NSImage? = nil, id: String = "") {
         picker = count == nil
+        groupID = id
+        self.count = count
         label = shellLabel(name, font: SidebarColors.font(M.headingSize, .medium), color: SidebarColors.mute)
         countField = shellLabel(count.map(String.init) ?? "", font: SidebarColors.digits(M.headingSize, .medium), color: SidebarColors.faint)
         super.init()
@@ -44,6 +48,14 @@ final class SidebarOwnerHeading: SidebarButton {
         countField.stringValue = detail
         toolTip = "Group workspaces by status or my groups"
         setAccessibilityLabel("Group workspaces, \(detail)")
+        needsLayout = true
+    }
+
+    func showDropHint(_ show: Bool) {
+        guard count == 0 else { return }
+        let value = show ? "Drop here" : "0"
+        guard countField.stringValue != value else { return }
+        countField.stringValue = value
         needsLayout = true
     }
 

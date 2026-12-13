@@ -50,6 +50,11 @@ enum SidebarMetrics {
     static let listBottom: CGFloat = 12
     static let groupGap: CGFloat = 12
 
+    /// The workspace drag and drop zone in v11-sidebar.tsx.
+    static let draggedAlpha: CGFloat = 0.4
+    static let dropFill: CGFloat = 0.09
+    static let dropRing: CGFloat = 0.5
+
     /// A group's heading (256): `h-[26px] gap-1.5 px-2 text-[12px] font-medium`, its chevron 13 with a line of 2.
     static let headingHeight: CGFloat = 26
     static let headingPaddingX: CGFloat = 8
