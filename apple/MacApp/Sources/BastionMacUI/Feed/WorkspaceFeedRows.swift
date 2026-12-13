@@ -1,0 +1,199 @@
+import SwiftUI
+
+struct FeedWaits: View {
+    let events: [WorkspaceFeed.Event]
+    let look: DashboardLook
+    let now: Date
+    let show: (DashboardAgent) -> Void
+    let openTest: (WorkspaceFeed.Event) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Needs you · \(events.count)").font(look.ui(12, .semibold)).foregroundStyle(look.amber)
+            ForEach(events) { event in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: event.symbol).foregroundStyle(look.amber)
+                        .frame(width: 16).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(event.title).lineLimit(2).help(event.title)
+                        let age = event.date.flatMap { $0 <= now ? NeedsYouWords.span(now.timeIntervalSince($0)) : nil }
+                        Text([event.detail, age].compactMap { $0 }.joined(separator: " · "))
+                            .foregroundStyle(look.body).font(look.ui(11))
+                    }
+                    Spacer(minLength: 0)
+                    if let agent = event.agent {
+                        Button("Open chat") { show(agent) }
+                            .foregroundStyle(look.accent)
+                            .accessibilityIdentifier("feed.open." + event.id)
+                    } else {
+                        Button("Needs you") { openTest(event) }
+                            .foregroundStyle(look.accent)
+                            .accessibilityIdentifier("feed.check." + event.id)
+                    }
+                }
+                .buttonStyle(.link)
+            }
+        }
+        .padding(11)
+        .background(look.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: look.innerRadius))
+        .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.amber.opacity(0.3)))
+    }
+}
+
+struct FeedOutline: View {
+    let group: WorkspaceFeed.Group
+    let look: DashboardLook
+    let now: Date
+    let show: (DashboardAgent) -> Void
+    let openTest: (WorkspaceFeed.Event) -> Void
+    @State private var expanded = true
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 9) {
+                if !group.waiting.isEmpty {
+                    FeedWaits(events: group.waiting, look: look, now: now, show: show, openTest: openTest)
+                }
+                ForEach(group.days) { day in
+                    FeedDay(day: day, layout: .byChat, look: look, show: show)
+                }
+            }
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: group.id == nil ? "folder" : "bubble.left").foregroundStyle(look.soft)
+                Text(group.title).font(look.ui(13, .semibold)).lineLimit(2).help(group.title)
+                Spacer(minLength: 0)
+                if let status = group.status {
+                    Text(status.word).font(look.ui(11)).foregroundStyle(look.tone(status).text).fixedSize()
+                }
+            }
+        }
+        .padding(11)
+        .background(look.well, in: RoundedRectangle(cornerRadius: look.innerRadius))
+        .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
+    }
+}
+
+struct FeedDay: View {
+    let day: WorkspaceFeed.Day
+    let layout: WorkspaceFeed.Layout
+    let look: DashboardLook
+    let show: (DashboardAgent) -> Void
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: layout == .cards ? 8 : 0) {
+            HStack(spacing: 8) {
+                Text(day.id?.formatted(date: .complete, time: .omitted) ?? "Time unknown")
+                    .font(look.ui(12, .semibold)).layoutPriority(1)
+                Rectangle().fill(look.line).frame(height: 1)
+                Text("\(day.events.count)").font(look.mono(11))
+            }
+            .foregroundStyle(look.soft).padding(.vertical, 4)
+            ForEach(day.events) { event in
+                row(event)
+            }
+        }
+    }
+
+    private func time(_ event: WorkspaceFeed.Event) -> some View {
+        Text(event.date?.formatted(date: .omitted, time: .shortened) ?? "—")
+            .font(look.mono(11)).monospacedDigit().foregroundStyle(look.soft)
+            .fixedSize()
+    }
+
+    private func mark(_ event: WorkspaceFeed.Event) -> some View {
+        Image(systemName: event.symbol).font(look.ui(12))
+            .foregroundStyle(event.filter == .agents ? look.accent : look.soft)
+            .frame(width: 18).accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func action(_ event: WorkspaceFeed.Event) -> some View {
+        if let agent = event.agent {
+            Button { show(agent) } label: {
+                if layout == .log {
+                    Image(systemName: "arrow.up.right").frame(width: 18, height: 20)
+                } else {
+                    Text("Open chat").font(look.ui(12))
+                }
+            }
+            .buttonStyle(.link).foregroundStyle(look.accent).fixedSize()
+            .help("Open chat").accessibilityLabel("Open chat")
+            .accessibilityIdentifier("feed.open." + event.id)
+        }
+    }
+
+    @ViewBuilder private func row(_ event: WorkspaceFeed.Event) -> some View {
+        switch layout {
+        case .timeline:
+            HStack(alignment: .top, spacing: 10) {
+                mark(event).frame(width: 26, height: 26)
+                    .background(look.control, in: Circle())
+                    .overlay(Circle().strokeBorder(look.hairline))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        title(event)
+                        Spacer(minLength: 0)
+                        time(event)
+                    }
+                    HStack(alignment: .firstTextBaseline) {
+                        detail(event)
+                        Spacer(minLength: 0)
+                        action(event)
+                    }
+                }
+                .padding(.top, 4).padding(.bottom, 14)
+            }
+            .background(alignment: .leading) {
+                if event.id != day.events.last?.id {
+                    Rectangle().fill(look.hairlineStrong).frame(width: 1).padding(.leading, 13).padding(.top, 26)
+                }
+            }
+        case .cards:
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    mark(event)
+                    Text(event.filter.rawValue).font(look.ui(11, .medium)).foregroundStyle(look.soft)
+                    Spacer()
+                    time(event)
+                }
+                title(event)
+                HStack(alignment: .firstTextBaseline) {
+                    detail(event)
+                    Spacer(minLength: 0)
+                    action(event)
+                }
+            }
+            .padding(11)
+            .background(look.card, in: RoundedRectangle(cornerRadius: look.innerRadius))
+            .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
+        case .log, .byChat:
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                time(event).frame(minWidth: 59, alignment: .leading)
+                mark(event)
+                if layout == .byChat && event.chatID != nil {
+                    Text(event.detail).font(look.ui(12))
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { title(event); detail(event) }.fixedSize()
+                        VStack(alignment: .leading, spacing: 2) { title(event); detail(event) }
+                    }
+                }
+                Spacer(minLength: 0)
+                action(event)
+            }
+            .padding(.vertical, 5)
+            .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 1) }
+        }
+    }
+
+    private func title(_ event: WorkspaceFeed.Event) -> some View {
+        Text(event.title).font(look.ui(13, .medium)).lineLimit(2).help(event.title)
+    }
+
+    @ViewBuilder private func detail(_ event: WorkspaceFeed.Event) -> some View {
+        if !event.detail.isEmpty {
+            Text(event.detail).font(look.ui(11)).foregroundStyle(look.soft)
+        }
+    }
+}

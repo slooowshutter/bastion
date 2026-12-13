@@ -3,8 +3,14 @@ import Foundation
 
 /// A snapshot, not an audit log. A host keeps a chat's start and most recent activity.
 struct WorkspaceFeed: Equatable {
+    enum Layout: String, CaseIterable {
+        case timeline = "Timeline", log = "Log", cards = "Cards", byChat = "By chat"
+    }
+
     enum Filter: String, CaseIterable {
         case all = "All", agents = "Agents", code = "Code", checks = "Checks"
+
+        func includes(_ event: Event) -> Bool { self == .all || event.filter == self }
     }
 
     struct Event: Identifiable, Equatable {
@@ -15,6 +21,7 @@ struct WorkspaceFeed: Equatable {
         let title: String
         var detail = ""
         var agent: DashboardAgent?
+        var chatID: String?
 
         var date: Date? {
             guard ms >= DashboardState.knownFrom else { return nil }
@@ -27,10 +34,20 @@ struct WorkspaceFeed: Equatable {
         let events: [Event]
     }
 
+    struct Group: Identifiable {
+        let id: String?
+        let title: String
+        let status: DashboardAgent.Status?
+        let waiting: [Event]
+        let days: [Day]
+    }
+
     let key: ReviewController.Key
     let name: String
     let context: String
-    let stage: String
+    let progress: BNWorkspaceProgress?
+    let createdMs: UInt64
+    var stage: String { progress.map(WorkspaceStages.line) ?? "" }
     var waiting: [Event] = []
     var history: [Event] = []
 
@@ -41,9 +58,10 @@ struct WorkspaceFeed: Equatable {
         let workspaceID = space.workspaceID
         key = ReviewController.Key(hostID: host.chip.id, workspaceID: workspaceID)
         name = WorkspaceHeader.title(space)
-        context = [selection.project?.name ?? "", host.chip.name, space.branch].filter { !$0.isEmpty }.joined(separator: " · ")
-        let progress = WorkspaceStages.progress(ofWorkspace: workspaceID, in: host.work)
-        stage = progress.map(WorkspaceStages.line) ?? ""
+        let project = host.work.projects.first { $0.projectID == space.projectID }
+        context = [project?.name ?? "", host.chip.name, space.branch].filter { !$0.isEmpty }.joined(separator: " · ")
+        progress = WorkspaceStages.progress(ofWorkspace: workspaceID, in: host.work)
+        createdMs = space.createdMs
         history.append(Event(id: "created", ms: space.createdMs, filter: .code, symbol: "folder.badge.plus", title: "Workspace created"))
 
         let targets = Dictionary(agents.filter { $0.hostID == host.chip.id && $0.workspaceID == workspaceID }
@@ -52,16 +70,18 @@ struct WorkspaceFeed: Equatable {
             let agent = targets[chat.chatID]
             let title = chat.title.isEmpty ? "New chat" : chat.title
             let kind = AgentKinds.name(ofAgent: chat.agent, in: host.work.agents)
+            let start = ["Chat started", kind, chat.activeMs > chat.createdMs ? "" : agent?.status.word ?? ""]
             history.append(Event(id: "start/" + chat.chatID, ms: chat.createdMs, filter: .agents,
-                                 symbol: "bubble.left", title: title, detail: "Chat started · " + kind, agent: agent))
+                                 symbol: "bubble.left", title: title, detail: start.filter { !$0.isEmpty }.joined(separator: " · "),
+                                 agent: agent, chatID: chat.chatID))
             if let agent, agent.status.needsOwner {
                 waiting.append(Event(id: "wait/" + chat.chatID, ms: agent.waitsSinceMs ?? 0, filter: .agents,
-                                     symbol: "hand.raised", title: title, detail: agent.status.word, agent: agent))
+                                     symbol: "hand.raised", title: title, detail: agent.status.word, agent: agent, chatID: chat.chatID))
             }
             if chat.activeMs > chat.createdMs {
                 let detail = ["Latest activity", kind, agent?.status.word ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
                 history.append(Event(id: "activity/" + chat.chatID, ms: chat.activeMs, filter: .agents,
-                                     symbol: "waveform.path", title: title, detail: detail, agent: agent))
+                                     symbol: "waveform.path", title: title, detail: detail, agent: agent, chatID: chat.chatID))
             }
         }
 
@@ -75,7 +95,7 @@ struct WorkspaceFeed: Equatable {
             }
             for (index, test) in progress.tests.enumerated() {
                 let title = test.title.isEmpty ? "Workspace test" : test.title
-                var event = Event(id: "test/\(index)", ms: test.answeredMs, filter: .checks, symbol: "checklist", title: title)
+                var event = Event(id: "test/\(index)/\(test.id)", ms: test.answeredMs, filter: .checks, symbol: "checklist", title: title)
                 if NeedsYouTest.isOpen(test) {
                     event.detail = "Ready to test"
                     waiting.append(event)
@@ -93,11 +113,48 @@ struct WorkspaceFeed: Equatable {
         history.sort { $0.ms == $1.ms ? $0.id < $1.id : $0.ms > $1.ms }
     }
 
+    func count(_ filter: Filter) -> Int {
+        history.count(where: filter.includes) + waiting.count(where: filter.includes)
+    }
+
+    func ageLine(now: Date) -> String {
+        var words: [String] = []
+        let nowMs = WorkspaceStages.ms(now)
+        if createdMs >= DashboardState.knownFrom, createdMs <= nowMs {
+            words.append("Started \(NeedsYouWords.span(now.timeIntervalSince1970 - Double(createdMs) / 1000)) ago")
+        }
+        if let latest = history.first, latest.ms > createdMs, latest.ms <= nowMs, let date = latest.date {
+            words.append("Updated \(NeedsYouWords.span(now.timeIntervalSince(date))) ago")
+        }
+        return words.joined(separator: " · ")
+    }
+
     func days(_ filter: Filter, calendar: Calendar = .current) -> [Day] {
-        let events = history.filter { filter == .all || $0.filter == filter }
-        return Dictionary(grouping: events) { $0.date.map { calendar.startOfDay(for: $0) } }
+        Self.days(history.filter(filter.includes), calendar: calendar)
+    }
+
+    private static func days(_ events: [Event], calendar: Calendar) -> [Day] {
+        Dictionary(grouping: events) { $0.date.map { calendar.startOfDay(for: $0) } }
             .map { Day(id: $0.key, events: $0.value) }
             .sorted { ($0.id ?? .distantPast) > ($1.id ?? .distantPast) }
+    }
+
+    /// Keep chats with the same title distinct even when their rail dots have not arrived.
+    func groups(_ filter: Filter, calendar: Calendar = .current) -> [Group] {
+        let events = Dictionary(grouping: history.filter(filter.includes), by: \.chatID)
+        let waits = Dictionary(grouping: waiting.filter(filter.includes), by: \.chatID)
+        let ids = Set(events.keys).union(waits.keys).sorted { lhs, rhs in
+            guard let lhs else { return rhs != nil }
+            guard let rhs else { return false }
+            let first = events[lhs]?.last?.ms ?? 0
+            let second = events[rhs]?.last?.ms ?? 0
+            return first == second ? lhs < rhs : first < second
+        }
+        return ids.map { id in
+            let rows = events[id] ?? []
+            return Group(id: id, title: id == nil ? "Workspace" : rows.first?.title ?? "New chat",
+                         status: rows.first?.agent?.status, waiting: waits[id] ?? [], days: Self.days(rows, calendar: calendar))
+        }
     }
 
     func contains(_ agent: DashboardAgent) -> Bool {

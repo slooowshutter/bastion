@@ -3,18 +3,32 @@ import BastionKit
 import SwiftUI
 
 @MainActor
-final class WorkspaceFeedPanel: ObservableObject {
+final class WorkspaceFeedPanel: NSObject, ObservableObject {
     nonisolated static let id = "workspace.feed"
     private weak var owner: DockWindowController?
     @Published private(set) var feed: WorkspaceFeed?
+    @Published private(set) var visible = false
 
     init(owner: DockWindowController) {
         self.owner = owner
+        super.init()
+        for name in [NSWindow.didChangeOcclusionStateNotification, HomeEvents.didChange, ChiefEvents.didChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: owner.window)
+        }
         owner.dock.onPlace.append { [weak self] in
-            guard let self, let dock = self.owner?.dock, dock.model.group(holding: Self.id) == nil else { return }
+            guard let self, let dock = self.owner?.dock else { return }
+            self.visibilityChanged()
+            guard dock.model.group(holding: Self.id) == nil else { return }
             dock.forget(Self.id)
             self.feed = nil
         }
+    }
+
+    @objc private func visibilityChanged(_ note: Notification? = nil) {
+        guard let owner else { return }
+        let window = owner.dock.panel(Self.id)?.view.window
+        let shown = window?.occlusionState.contains(.visible) == true && !owner.root.isHome && owner.root.chiefHost == nil
+        if visible != shown { visible = shown }
     }
 
     private func snapshot() -> WorkspaceFeed? {
@@ -58,7 +72,11 @@ final class WorkspaceFeedPanel: ObservableObject {
         DashboardController.openChat(agent, in: owner)
     }
 
-    func needsYou() { owner?.showNeedsYou(nil) }
+    func needsYou(_ event: WorkspaceFeed.Event, in key: ReviewController.Key) {
+        follow()
+        guard event.filter == .checks, feed?.key == key, feed?.waiting.contains(event) == true else { return }
+        owner?.showNeedsYou(nil)
+    }
 }
 
 private struct WorkspaceFeedView: View {
@@ -67,7 +85,7 @@ private struct WorkspaceFeedView: View {
     var body: some View {
         Group {
             if let feed = panel.feed {
-                WorkspaceTimeline(feed: feed, show: panel.show, needsYou: panel.needsYou)
+                WorkspaceTimeline(feed: feed, show: panel.show, openTest: { panel.needsYou($0, in: feed.key) }, live: panel.visible)
                     .id(feed.key)
             } else {
                 Text("Choose a ready workspace to see its feed.")
@@ -83,70 +101,130 @@ private struct WorkspaceFeedView: View {
 struct WorkspaceTimeline: View {
     let feed: WorkspaceFeed
     let show: (DashboardAgent) -> Void
-    let needsYou: () -> Void
-    @State private var filter = WorkspaceFeed.Filter.all
+    let openTest: (WorkspaceFeed.Event) -> Void
+    let live: Bool
+    @State private var filter: WorkspaceFeed.Filter
+    @State private var layout: WorkspaceFeed.Layout
+
+    init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
+         live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all) {
+        self.feed = feed
+        self.show = show
+        self.openTest = openTest
+        self.live = live
+        _layout = State(initialValue: layout)
+        _filter = State(initialValue: filter)
+    }
+
+    init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, needsYou: @escaping () -> Void) {
+        self.init(feed: feed, show: show, openTest: { _ in needsYou() }, live: false)
+    }
+
+    private var look: DashboardLook { DashboardLook(Theme.style) }
 
     var body: some View {
-        let days = feed.days(filter)
-        let waiting = feed.waiting.filter { filter == .all || filter == $0.filter }
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                Text(feed.context).font(.caption).foregroundStyle(Color(Theme.style.soft))
-                Text(feed.name).font(Theme.style.ui(19, .semibold))
-                if !feed.stage.isEmpty { Text(feed.stage).fixedSize(horizontal: false, vertical: true) }
-                Picker("Activity", selection: $filter) {
-                    ForEach(WorkspaceFeed.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("feed.filter")
-                if !waiting.isEmpty {
-                    Text("Needs you").font(.headline)
-                    ForEach(waiting) { event in row(event, waiting: true) }
-                }
-                if days.isEmpty && waiting.isEmpty {
-                    Text("No matching activity").foregroundStyle(Color(Theme.style.soft))
-                }
-                ForEach(days) { day in
-                    Divider()
-                    Text(day.id?.formatted(date: .complete, time: .omitted) ?? "Time unknown")
-                        .font(.headline)
-                    ForEach(day.events) { event in row(event, waiting: false) }
-                }
-                Text("Shows chat starts and the latest reported activity for each chat, workspace and test.")
-                    .foregroundStyle(Color(Theme.style.soft)).font(.caption)
+            if live {
+                TimelineView(.everyMinute) { tick in content(now: tick.date) }
+            } else {
+                content(now: .now)
             }
-            .padding()
         }
-        .font(Theme.style.ui(13))
-        .foregroundStyle(Color(Theme.style.text))
+        .font(look.ui(13))
+        .foregroundStyle(look.strong)
         .background(Color(Theme.style.sheet))
     }
 
-    private func row(_ event: WorkspaceFeed.Event, waiting: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: event.symbol)
-                .frame(width: 20)
-                .foregroundStyle(waiting ? Color(DashboardLook.amber) : Color(Theme.style.soft))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(event.title).lineLimit(2)
-                if !event.detail.isEmpty {
-                    Text(event.detail).font(.caption).foregroundStyle(Color(Theme.style.soft))
+    private func content(now: Date) -> some View {
+        LazyVStack(alignment: .leading, spacing: 12) {
+            header(now: now)
+            ViewThatFits(in: .horizontal) {
+                filters.pickerStyle(.segmented).fixedSize()
+                filters.pickerStyle(.menu)
+            }
+            if feed.count(filter) == 0 {
+                Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
+            } else if layout == .byChat {
+                ForEach(feed.groups(filter)) { group in
+                    FeedOutline(group: group, look: look, now: now, show: show, openTest: openTest)
+                }
+            } else {
+                let waits = feed.waiting.filter(filter.includes)
+                if !waits.isEmpty {
+                    FeedWaits(events: waits, look: look, now: now, show: show, openTest: openTest)
+                }
+                ForEach(feed.days(filter)) { day in
+                    FeedDay(day: day, layout: layout, look: look, show: show)
                 }
             }
-            Spacer(minLength: 0)
-            if let agent = event.agent {
-                Button("Open chat") { show(agent) }
-                    .accessibilityIdentifier("feed.open." + event.id)
-            } else if waiting {
-                Button("Needs you", action: needsYou)
-            }
-            if !waiting, let date = event.date {
-                Text(date, style: .time)
-                    .monospacedDigit().font(.caption).foregroundStyle(Color(Theme.style.soft))
+            Text("Shows chat starts and the latest reported activity for each chat, workspace and test.")
+                .foregroundStyle(look.soft).font(look.ui(11))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+    }
+
+    private var filters: some View {
+        Picker("Activity", selection: $filter) {
+            ForEach(WorkspaceFeed.Filter.allCases, id: \.self) { kind in
+                Text("\(kind.rawValue)  \(feed.count(kind))").tag(kind)
             }
         }
-        .buttonStyle(.link)
+        .controlSize(.small).labelsHidden()
+        .accessibilityLabel("Activity filter")
+        .accessibilityIdentifier("feed.filter")
+    }
+
+    private func header(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text(feed.context)
+                    .font(look.ui(12)).foregroundStyle(look.soft)
+                    .lineLimit(2).truncationMode(.middle).help(feed.context)
+                Spacer(minLength: 0)
+                Picker("Feed view", selection: $layout) {
+                    ForEach(WorkspaceFeed.Layout.allCases, id: \.self) { view in
+                        Text(view.rawValue).tag(view)
+                    }
+                }
+                .pickerStyle(.menu).controlSize(.small).labelsHidden().fixedSize()
+                .accessibilityLabel("Feed view")
+                .accessibilityIdentifier("feed.view")
+            }
+            Text(feed.name).font(look.ui(20, .semibold)).lineLimit(2).help(feed.name)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(feed.ageLine(now: now)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Text("\(now.formatted(date: .omitted, time: .shortened)) local")
+                    .monospacedDigit().fixedSize()
+            }
+            .font(look.ui(11)).foregroundStyle(look.soft)
+            if let progress = feed.progress, !feed.stage.isEmpty {
+                let stage = NeedsYouStageWords.name(progress.stage)
+                let left = NeedsYouStageWords.left(progress)
+                let waits = NeedsYouStageWords.waits(progress, nowMs: WorkspaceStages.ms(now))
+                let tone = progress.stage == .readyToMerge ? look.green : look.accent
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Circle().fill(tone).frame(width: 6, height: 6)
+                        Text(stage).font(look.ui(12, .medium))
+                    }
+                    .foregroundStyle(tone)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tone.opacity(0.45)))
+                    .fixedSize()
+                    if left > 0 { Text("\(left) left") }
+                    if !waits.isEmpty { Text(waits).foregroundStyle(progress.waitsOn == .you ? look.amber : look.soft) }
+                }
+                .font(look.ui(12)).foregroundStyle(look.soft)
+                if !progress.next.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("Next").font(look.ui(12, .medium)).foregroundStyle(look.soft)
+                        Text(progress.next.hasPrefix("next: ") ? String(progress.next.dropFirst("next: ".count)) : progress.next)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
     }
 }
