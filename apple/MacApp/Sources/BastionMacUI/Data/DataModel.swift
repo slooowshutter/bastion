@@ -14,11 +14,12 @@ final class DataModel: ObservableObject {
     var hostName: String
     var workspaceID: String { didSet { if workspaceID != oldValue { clearSelection() } } }
     let history: DataHistory
-    var request: Request
+    var request: Request { didSet { structureCode.cancel() } }
     var onCount: ((Int) -> Void)?
 
     @Published var connections: [BNDataConnection] = [] {
         didSet {
+            structureCode.cancel()
             exportID = UUID()
             onCount?(connections.count)
         }
@@ -48,7 +49,11 @@ final class DataModel: ObservableObject {
     @Published private(set) var selectedRows = IndexSet()
     private(set) var gridID = UUID()
     @Published private var expandedCell: BNDataCell?
-    @Published var structure: BNDataStructure?
+    let structureCode = DataStructureCode()
+    var codeSource: () -> DataStructureCode.Source? = { nil } {
+        didSet { structureCode.cancel() }
+    }
+    @Published var structure: BNDataStructure? { didSet { structureCode.cancel() } }
     private(set) var exportID = UUID()
     @Published var sql = "" { didSet { if page == .console { exportID = UUID() } } }
     @Published var console: BNDataResult? { didSet { exportID = UUID() } }
@@ -362,6 +367,7 @@ final class DataModel: ObservableObject {
     }
 
     private func clearSelection() {
+        structureCode.cancel()
         gridID = UUID()
         exportID = UUID()
         if rowIndex != nil { rowIndex = nil }

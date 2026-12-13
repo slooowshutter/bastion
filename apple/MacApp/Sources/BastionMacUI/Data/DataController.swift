@@ -107,6 +107,8 @@ final class DataController {
             case .listDataConnections(let read): return .dataConnections(try await connection.listDataConnections(read))
             case .readDataSchema(let read): return .dataSchema(try await connection.readDataSchema(read))
             case .readDataStructure(let read): return .dataStructure(try await connection.readDataStructure(read))
+            case .searchFiles(let search):
+                return .searchResults(try await connection.searchFiles(workspaceID: search.workspaceID, query: search.query))
             case .readDataRows(let read): return .dataResult(try await connection.readDataRows(read))
             case .runDataQuery(let query): return .dataResult(try await connection.runDataQuery(query))
             case .readDataCell(let read): return .dataResult(try await connection.readDataCell(read))
@@ -122,6 +124,18 @@ final class DataController {
         model.onCount = nil
         model.home()
         model = next
+        model.codeSource = { [weak self, weak next] in
+            guard let self, let next, model === next, let owner, owner.data === self,
+                  let window = owner.window, window.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
+                  let group = owner.dock.model.group(holding: Self.panelID), group.active == Self.panelID,
+                  owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id,
+                  let key, let selection = owner.work?.selected, selection.workspace.state == .ready,
+                  selection.hostID == key.hostID, selection.workspace.workspaceID == key.workspaceID,
+                  let review = owner.review, review.key == key, review.movedReason(key) == nil,
+                  let currentConnection, review.connection(key.hostID) === currentConnection, review.isReady(key.hostID)
+            else { return nil }
+            return DataStructureCode.Source(key: key, listing: review.chatFiles(for: key), open: review.openChatFile)
+        }
         model.onCount = { [weak self] count in self?.setCount(count) }
         setCount(model.connections.count)
         applyColors()
@@ -179,8 +193,9 @@ final class DataController {
         guard let dock = owner?.dock else { return }
         let group = dock.model.group(holding: Self.panelID)
         if group == nil { dock.forget(Self.panelID) }
-        if model.isRunning, group?.active != Self.panelID || (dock.model.maximized != nil && dock.model.maximized != group?.id) {
-            model.stop()
+        if group?.active != Self.panelID || (dock.model.maximized != nil && dock.model.maximized != group?.id) {
+            model.structureCode.cancel()
+            if model.isRunning { model.stop() }
         }
     }
 }

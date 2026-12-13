@@ -72,6 +72,9 @@ private struct DataStructureDocument: View {
                     ScrollView([.horizontal, .vertical]) {
                         VStack(alignment: .leading, spacing: 40) {
                             header(definitionWidth: min(width, available))
+                            DataStructureCodeView(model: model, search: model.structureCode,
+                                                  name: table.object.name, revision: model.gridID)
+                                .frame(width: min(width, available), alignment: .leading)
                             VStack(alignment: .leading, spacing: 40) {
                                 ForEach(parts, id: \.self) { part in
                                     VStack(alignment: .leading, spacing: 14) {
