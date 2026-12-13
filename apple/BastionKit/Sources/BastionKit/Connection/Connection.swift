@@ -330,12 +330,23 @@ public actor Connection {
         var mic: AsyncStream<Data>.Continuation
     }
 
+    private enum VaultWriteError: Error, CustomStringConvertible {
+        case offline, unconfirmed
+
+        var description: String {
+            switch self {
+            case .offline: "The machine is offline. Reconnect and refresh the Vault before making changes."
+            case .unconfirmed: "The connection closed before the machine confirmed the change. Refresh the Vault to see whether it was saved."
+            }
+        }
+    }
+
     private struct PendingCommand {
         /// Its place among all commands of this connection object. Commands
         /// that wait are sent again in this order (CONTRACTS.md section 8.1).
         var number: UInt64
-        /// The frame of the command, made once: it is the same at each send.
-        var frame: Data
+        /// Vault writes have no stored result on the host. Keep only their waiter once sent.
+        var replayFrame: Data?
         var waiter: CheckedContinuation<BNCommandResult, any Error>
     }
 
@@ -582,8 +593,9 @@ public actor Connection {
         }
     }
 
-    /// Sends a command and waits for its result. It keeps the command ID
-    /// over a reconnect, so the host runs it one time. A command whose frame
+    /// Sends a command and waits for its result. Replayable commands keep
+    /// their ID over a reconnect. Vault writes require a ready connection
+    /// and fail if it drops before the reply. A command whose frame
     /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
     /// once, and nothing of it is sent or kept. With
     /// `Limits.commandsWaitingMax` commands waiting already it throws
@@ -593,6 +605,10 @@ public actor Connection {
     /// `command_id`: a caller that follows the command's live steps (part 17,
     /// `HostState.commandSteps`) makes it first.
     public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
+        let vaultWrite: Bool = switch command {
+        case .setVaultKey, .removeVaultKey, .changeVaultPool, .setVoiceProvider, .removeVoiceProvider: true
+        default: false
+        }
         var message = BNClientMessage()
         message.command.commandID = id
         message.command.body = command
@@ -608,8 +624,9 @@ public actor Connection {
             try await withCheckedThrowingContinuation { waiter in
                 // Cancelled before it could wait: nothing is kept.
                 guard !Task.isCancelled else { return waiter.resume(throwing: CancellationError()) }
-                commands[id] = PendingCommand(number: number, frame: frame, waiter: waiter)
-                if state == .ready { sendCommand(id) }
+                if vaultWrite && state != .ready { return waiter.resume(throwing: VaultWriteError.offline) }
+                commands[id] = PendingCommand(number: number, replayFrame: vaultWrite ? nil : frame, waiter: waiter)
+                if state == .ready { send(frame) }
             }
         } onCancel: {
             Task { await self.dropCommand(id) }
@@ -804,6 +821,9 @@ public actor Connection {
                 return
             }
             endConnection()
+            for (id, command) in commands where command.replayFrame == nil {
+                commands.removeValue(forKey: id)?.waiter.resume(throwing: VaultWriteError.unconfirmed)
+            }
             if let stop = refusal.map(ConnectionState.rejected) ?? stopIn {
                 set(stop)
                 failCommands()
@@ -986,7 +1006,9 @@ public actor Connection {
         for workspaceID in gits.keys.sorted() { subscribeGit(workspaceID) }
         // At most `Limits.commandsWaitingMax`: `run` keeps no more, so the
         // host never gets more than its queue holds.
-        for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
+        for pending in commands.values.sorted(by: { $0.number < $1.number }) {
+            if let frame = pending.replayFrame { send(frame) }
+        }
         syncDevice()
         syncPhone()
     }
@@ -1375,11 +1397,6 @@ public actor Connection {
         if let last { watch.emit.yield(last) }
         watch.emit.finish()
         watch.mic.finish()
-    }
-
-    private func sendCommand(_ id: String) {
-        guard let pending = commands[id] else { return }
-        send(pending.frame)
     }
 
     /// Part 20 (CONTRACTS-8.md 20.3): the host times these to measure the link. At once, and never more than
