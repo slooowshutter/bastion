@@ -143,7 +143,7 @@ swift_test() {
                 python3 scripts/mac-test-batches.py "$BASTION_MAC_TEST_BATCH_SIZE"
                 return $?
                 ;;
-            apple/BastionKit) set -- "$@" --no-parallel ;;
+            apple/BastionKit|apple/PhoneApp) set -- "$@" --no-parallel ;;
         esac
     fi
     local out; out="$(mktemp)"
