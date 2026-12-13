@@ -359,6 +359,7 @@ private struct DashboardToolsAgents: View {
                 }
                 .padding(.horizontal, 4)
             }
+            DashboardToolsAccounts(accounts: DashboardGitAccounts(host.work), look: look)
         }
     }
 }
