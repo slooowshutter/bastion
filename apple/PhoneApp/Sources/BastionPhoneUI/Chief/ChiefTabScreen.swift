@@ -508,6 +508,17 @@ private struct NewThreadFoot: View {
 
 // MARK: A thread
 
+private struct ChiefStripClockKey: EnvironmentKey {
+    static let defaultValue: PhoneModel.HostClock? = nil
+}
+
+extension EnvironmentValues {
+    var chiefStripClock: PhoneModel.HostClock? {
+        get { self[ChiefStripClockKey.self] }
+        set { self[ChiefStripClockKey.self] = newValue }
+    }
+}
+
 /// A thread of Chief, over the Chief tab: a chat of Chief's workspace, with
 /// the head of a thread and the strip above its message box.
 struct ChiefThreadScreen: View {
@@ -578,10 +589,10 @@ struct PhoneChiefThreadLive: View {
 
     var body: some View {
         Group {
-            if let values = PhoneRoot.chiefThreadValues(of: model, recordID: recordID, now: model.hostNow(of: recordID)) {
-                ChiefThreadScreen(
-                    values: values, actions: actions, focusOnOpen: focusOnOpen,
-                    stripNow: { [model, recordID] in model.hostNow(of: recordID) })
+            let clock = model.hostClock(of: recordID)
+            if let values = PhoneRoot.chiefThreadValues(of: model, recordID: recordID, now: clock.now()) {
+                ChiefThreadScreen(values: values, actions: actions, focusOnOpen: focusOnOpen)
+                    .environment(\.chiefStripClock, clock)
             } else if opened, PhoneRoot.chiefThreadIsGone(model: model, recordID: recordID, chatID: chatID) {
                 PhoneNothingToShow(text: "This thread is not on \(ChatScreen.hostName(PhoneRoot.hostName(of: model, recordID: recordID))) any more.", back: back)
             } else {

@@ -1165,6 +1165,7 @@ private struct Composer: View {
     /// height of the screen, of which it takes a share at most.
     var strip: [ChiefStripRow] = []
     var stripNow: @Sendable () -> Date = { Date() }
+    @Environment(\.chiefStripClock) private var stripClock
     var height: CGFloat = 0
 
     init(
@@ -1333,8 +1334,11 @@ private struct Composer: View {
             }
             if !strip.isEmpty {
                 ChiefStripView(
-                    rows: strip, editing: editing?.actionID, states: composer.stripStates(strip), now: stripNow, height: height,
-                    tap: { tap($0, $1) })
+                    rows: strip, editing: editing?.actionID, states: composer.stripStates(strip),
+                    now: { [stripClock, stripNow] in stripClock?.now() ?? stripNow() },
+                    height: height, tap: { tap($0, $1) })
+                    // The expiry task can keep the same row IDs across a new welcome.
+                    .id(stripClock)
             }
             box
         }

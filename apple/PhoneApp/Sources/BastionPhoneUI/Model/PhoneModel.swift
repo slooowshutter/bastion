@@ -392,7 +392,20 @@ public final class PhoneModel {
     /// ends with its socket, so each new socket is told again.
     @ObservationIgnored var presence = PhonePresence(active: false, chatID: nil)
     /// Host clock minus phone clock in seconds from each host's `.welcome`, for Chief hold rings and failed expiry.
-    @ObservationIgnored private var clockOffsets: [String: TimeInterval] = [:]
+    private var clockOffsets: [String: TimeInterval] = [:]
+
+    /// The strip reads time on every frame. Send just the selected Mac's
+    /// offset to its timer, and observe a new offset on reconnect.
+    struct HostClock: Hashable, Sendable {
+        let recordID: String
+        let offset: TimeInterval
+
+        func now(at date: Date = Date()) -> Date { date.addingTimeInterval(offset) }
+    }
+
+    func hostClock(of recordID: String) -> HostClock {
+        HostClock(recordID: recordID, offset: clockOffsets[recordID] ?? 0)
+    }
 
     /// Host clock minus local clock in seconds; ignores missing timestamps or skew > 1 day so ring math never traps.
     nonisolated static func hostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval {
@@ -403,7 +416,7 @@ public final class PhoneModel {
 
     /// `date` shifted onto `recordID`'s clock using the offset from its last welcome.
     func hostNow(of recordID: String, at date: Date = Date()) -> Date {
-        date.addingTimeInterval(clockOffsets[recordID] ?? 0)
+        hostClock(of: recordID).now(at: date)
     }
 
     @ObservationIgnored let records: HostRecordFile
