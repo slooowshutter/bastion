@@ -174,8 +174,13 @@ struct PhoneHomeScreen: View {
                                     .padding(.top, H.sectionTop)
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
-                            PhoneActivityCard(activity: PhoneActivity(home: values, now: now), toolHosts: hosts) {
+                            let activity = PhoneActivity(home: values, now: now)
+                            PhoneActivityCard(activity: activity, toolHosts: hosts) {
                                 showingActivity = true
+                            }
+                            if activity.count > 0 {
+                                heading("Recent")
+                                PhoneRecent(updates: activity.recent, now: now, open: actions.openAgent)
                             }
                         }
                     }
@@ -370,11 +375,15 @@ struct PhoneHomeScreen: View {
                     ForEach(values.machines) { row in
                         HStack(spacing: H.gap) {
                             Circle().fill(row.link == .connected ? row.machine.color : C.faint).frame(width: 8, height: 8)
-                            Text(row.machine.name).phoneFont(H.rowSize).foregroundStyle(C.text)
-                            Spacer(minLength: 0)
-                            Text(row.workspaces == 1 ? "1 workspace" : "\(row.workspaces) workspaces")
-                                .phoneFont(H.detailSize)
-                                .foregroundStyle(C.soft)
+                            VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                                Text(verbatim: row.machine.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+                                Text(verbatim: values.machineSummary(row))
+                                    .phoneFont(H.detailSize)
+                                    .foregroundStyle(C.soft)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, H.gap)
                         }
                         .padding(.horizontal, H.gap + 2)
                         .frame(minHeight: 48)
