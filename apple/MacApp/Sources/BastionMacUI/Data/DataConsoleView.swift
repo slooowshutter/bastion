@@ -309,6 +309,7 @@ struct DataConsoleView: View {
                     error(result.error)
                 } else if !result.columns.isEmpty {
                     DataResultGrid(result: result)
+                    DataExportBar(model: model, result: result)
                 }
             } else if !showingHistory, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
                 Text("Nothing has run yet")

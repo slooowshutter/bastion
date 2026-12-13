@@ -18,7 +18,10 @@ final class DataModel: ObservableObject {
     var onCount: ((Int) -> Void)?
 
     @Published var connections: [BNDataConnection] = [] {
-        didSet { onCount?(connections.count) }
+        didSet {
+            exportID = UUID()
+            onCount?(connections.count)
+        }
     }
     @Published var cut = false
     @Published var schemas: [String: BNDataSchema] = [:]
@@ -35,8 +38,8 @@ final class DataModel: ObservableObject {
     @Published var object: BNDataObject? { didSet { clearSelection() } }
     @Published var page: DataPage = .rows { didSet { if page != oldValue { clearSelection() } } }
     @Published var rows: BNDataResult? { didSet { clearSelection() } }
-    @Published var sortColumn = ""
-    @Published var descending = false
+    @Published var sortColumn = "" { didSet { if sortColumn != oldValue { exportID = UUID() } } }
+    @Published var descending = false { didSet { if descending != oldValue { exportID = UUID() } } }
     @Published var filters: [BNDataFilter] = [] { didSet { if filters != oldValue { clearSelection() } } }
     @Published var filterOpen = false
     @Published var count: String?
@@ -46,11 +49,12 @@ final class DataModel: ObservableObject {
     private(set) var gridID = UUID()
     @Published private var expandedCell: BNDataCell?
     @Published var structure: BNDataStructure?
-    @Published var sql = ""
-    @Published var console: BNDataResult?
+    private(set) var exportID = UUID()
+    @Published var sql = "" { didSet { if page == .console { exportID = UUID() } } }
+    @Published var console: BNDataResult? { didSet { exportID = UUID() } }
     @Published private(set) var consoleRun: DataConsoleRun?
     @Published private(set) var stoppedQuery: DataConsoleRun.Stop?
-    var consoleStatement: DataStatement?
+    var consoleStatement: DataStatement? { didSet { exportID = UUID() } }
 
     private var pending: Task<Void, Never>?
     private var drafts: [String: String] = [:]
@@ -359,6 +363,7 @@ final class DataModel: ObservableObject {
 
     private func clearSelection() {
         gridID = UUID()
+        exportID = UUID()
         if rowIndex != nil { rowIndex = nil }
         if columnIndex != nil { columnIndex = nil }
         if !selectedRows.isEmpty { selectedRows.removeAll() }
