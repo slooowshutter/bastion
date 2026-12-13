@@ -30,11 +30,15 @@ extension PhoneUsageSource {
         if let agent = work.agents.first(where: { $0.agentID == id }) {
             guard agent.kind == .claude, !agent.hasModelProvider else { return nil }
         } else if id != AgentKinds.claude.builtInID { return nil }
+        return uniquelyOwnedClaude(chat.account, in: work, organization: project.organizationID) ? chat.account : nil
+    }
+
+    static func uniquelyOwnedClaude(_ name: String, in work: WorkState, organization: String) -> Bool {
         let owners = work.organizations.flatMap { org in
-            org.accounts.filter { AgentKinds.orClaude($0.agent) == AgentKinds.claude.id && $0.name == chat.account }
+            org.accounts.filter { AgentKinds.orClaude($0.agent) == AgentKinds.claude.id && $0.name == name }
                 .map { _ in org.organizationID }
         }
-        return owners == [project.organizationID] ? chat.account : nil
+        return owners == [organization]
     }
 }
 

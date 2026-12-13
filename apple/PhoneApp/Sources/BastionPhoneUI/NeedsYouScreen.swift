@@ -152,6 +152,7 @@ struct NeedsYouAsk: Identifiable, Equatable, Sendable {
     /// How long it has waited: "now", "12m", "2h".
     var age: String
     var machine: PhoneMachine
+    var stoppedAtLimit: BNChat?
 
     var id: String { recordID + "/" + chatID }
 }
@@ -325,7 +326,8 @@ struct NeedsYouValues: Equatable, Sendable {
                         let ask = NeedsYouAsk(
                             recordID: host.id, workspaceID: space.workspaceID, chatID: chat.chatID, workspace: name,
                             chat: chat.title == name ? "" : chat.title, line: line(of: chat, tool: facts[chat.chatID]?.approvalTool ?? ""),
-                            age: age(since: chat.activeMs), machine: machine)
+                            age: age(since: chat.activeMs), machine: machine,
+                            stoppedAtLimit: chat.state == .limitWait && chat.pendingApprovals == 0 ? chat : nil)
                         asks.append((chat.activeMs, ask))
                     }
                 }
@@ -614,6 +616,11 @@ struct NeedsYouScreen: View {
                     .accessibilityLabel(NeedsYouAskRow.spoken(ask, manyMachines: values.manyMachines))
                     .accessibilityHint("Opens the chat")
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
+                    if let chat = ask.stoppedAtLimit {
+                        NeedsYouLimitCard(
+                            ask: ask, chat: chat, model: phase == .active && noting == nil ? approvalSource?.model : nil,
+                            open: { actions.openChat(ask) }, report: { response = $0 })
+                    }
                     if phase == .active, noting == nil, let source = approvalSource,
                         let target = NeedsYouCommandTarget.current(ask, model: source.model) {
                         NeedsYouCommandCard(source: source, ask: ask, target: target) { response = $0 }
