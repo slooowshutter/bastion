@@ -262,6 +262,10 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
     public var name: String
     /// True for the kinds `read` and `edit`: the name is a file.
     public var isPath: Bool
+    /// An explicit relative path from the completed tool title, never a fallback name.
+    public var fileReference: String? { fileBytes.map { String(decoding: $0, as: UTF8.self) } }
+    // Row equality must distinguish canonically equivalent names in the host's listing.
+    fileprivate var fileBytes: Data?
     /// From `status` of the item: `pending` and `running` are `.running`,
     /// `completed` `.done`, `failed` `.failed`, `declined` `.declined`,
     /// `cancelled` `.cancelled`, `awaitingApproval` `.waiting`, every other
@@ -698,7 +702,14 @@ public enum ChatRows {
                         flush()
                         rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
                     } else {
-                        group.append((item, toolLine(item)))
+                        var line = toolLine(item)
+                        // Some agents send only the basename. A title cut at the host's
+                        // limit could also happen to name a different file.
+                        if fileReferences, line.isPath, line.status == .done, item.title.contains("/"),
+                           item.title.unicodeScalars.count < Limits.toolTitleMax, relativeFile(item.title) != nil {
+                            line.fileBytes = Data(item.title.utf8)
+                        }
+                        group.append((item, line))
                     }
                 case .userMessage:
                     flush()
@@ -710,7 +721,7 @@ public enum ChatRows {
                                           time: formatTime(entry.tsMs), fileReferences: fileReferences)))
                     }
                 case .assistantText:
-                    let blocks = parsed(item.text, key: item.itemID, fileReferences: fileReferences)
+                    let blocks = parsed(item.text, key: item.itemID, fileReferences: fileReferences, assistant: true)
                     if !blocks.isEmpty {
                         flush()
                         for (k, block) in blocks.enumerated() {
@@ -848,15 +859,16 @@ public enum ChatRows {
     private struct ParseKey: Hashable {
         let id: String
         let fileReferences: Bool
+        let assistant: Bool
     }
     private static let parsedItems = OSAllocatedUnfairLock(initialState: [ParseKey: (text: String, blocks: [ChatTextBlock])]())
 
     /// `ChatMarkdown.blocks(text)`, parsed again only when the text of `key`
     /// changed since the last call.
-    private static func parsed(_ text: String, key id: String, fileReferences: Bool = false) -> [ChatTextBlock] {
-        let key = ParseKey(id: id, fileReferences: fileReferences)
+    private static func parsed(_ text: String, key id: String, fileReferences: Bool = false, assistant: Bool = false) -> [ChatTextBlock] {
+        let key = ParseKey(id: id, fileReferences: fileReferences, assistant: assistant)
         if let known = parsedItems.withLock({ $0[key] }), known.text.utf8.elementsEqual(text.utf8) { return known.blocks }
-        let blocks = ChatMarkdown.blocks(text, fileReferences: fileReferences)
+        let blocks = ChatMarkdown.blocks(text, fileReferences: fileReferences, assistant: assistant)
         parsedItems.withLock { cache in
             if cache.count >= Limits.parsedChatItemsMax { cache.removeAll(keepingCapacity: true) }
             cache[key] = (text, blocks)
@@ -1009,6 +1021,25 @@ public enum ChatRows {
 
     private static func restoredText(_ checkpoint: BNCheckpointEvent) -> String {
         "Files restored to checkpoint \(checkpoint.n). What was there before is checkpoint \(checkpoint.savedAs)."
+    }
+
+    /// Parse the literal path and optional line. Only the current workspace listing
+    /// can establish whether it names an ordinary file.
+    public static func relativeFile(_ text: String) -> (path: String, line: Int?)? {
+        let parts = text.unicodeScalars.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let path = parts.first, !path.isEmpty, path.first != "~",
+              !path.contains(where: { "\\%?#".unicodeScalars.contains($0) || CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        for part in path.split(separator: "/", omittingEmptySubsequences: false) {
+            let component = String(part)
+            guard !component.isEmpty, component != ".", component != "..", component.lowercased() != ".git" else { return nil }
+        }
+        var line: Int?
+        if parts.count == 2 {
+            let digits = String(parts[1])
+            guard digits.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(digits), number > 0 else { return nil }
+            line = number
+        }
+        return (String(path), line)
     }
 
     private static func toolLine(_ item: BNItem) -> ToolLine {
@@ -1312,8 +1343,9 @@ public struct InlineRun: Equatable, Sendable {
     /// The target of a link, as text: an `http`, `https` or `mailto` URL.
     /// `nil`: no link.
     public var link: String?
-    /// A literal, relative Markdown destination. It has no authority to open anything.
-    public fileprivate(set) var fileReference: String?
+    /// A literal Markdown destination or bracket reference. It has no authority to open anything.
+    public var fileReference: String? { fileBytes.map { String(decoding: $0, as: UTF8.self) } }
+    fileprivate var fileBytes: Data?
 
     public init(_ text: String, style: InlineStyle = [], link: String? = nil) {
         self.text = text
@@ -1398,22 +1430,23 @@ public enum ChatMarkdown {
         blocks(text, fileReferences: false)
     }
 
-    fileprivate static func blocks(_ text: String, fileReferences: Bool) -> [ChatTextBlock] {
+    fileprivate static func blocks(_ text: String, fileReferences: Bool, assistant: Bool = false) -> [ChatTextBlock] {
         if text.allSatisfy(\.isWhitespace) { return [] }
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .full
         options.failurePolicy = .returnPartiallyParsedIfPossible
-        let keepPositions = fileReferences && text.contains("](")
+        let brackets = fileReferences && assistant && text.contains("[[")
+        let keepPositions = brackets || (fileReferences && text.contains("]("))
         options.appliesSourcePositionAttributes = keepPositions
         guard let attributed = try? AttributedString(markdown: text, options: options) else {
             return [.paragraph([InlineRun(text)])]
         }
-        let blocks = buildBlocks(attributed, source: keepPositions ? text : nil)
+        let blocks = buildBlocks(attributed, source: keepPositions ? text : nil, brackets: brackets)
         if blocks.isEmpty { return [.paragraph([InlineRun(text)])] }
         return blocks
     }
 
-    private static func buildBlocks(_ attributed: AttributedString, source: String?) -> [ChatTextBlock] {
+    private static func buildBlocks(_ attributed: AttributedString, source: String?, brackets: Bool) -> [ChatTextBlock] {
         var groups: [[MarkdownRun]] = []
         var currentKey: Int?
         var syntheticKey = 0
@@ -1428,6 +1461,10 @@ public enum ChatMarkdown {
                let position = run.markdownSourcePosition, let range = Range(position, in: source),
                source[range.upperBound...].utf8.starts(with: "](\(link.relativeString))".utf8) {
                 info.fileReference = link.relativeString
+            } else if brackets, run.link == nil, run.imageURL == nil, !info.style.contains(.code),
+                      let source, rawText.contains("[["), let position = run.markdownSourcePosition,
+                      let range = Range(position, in: source), source[range].utf8.elementsEqual(rawText.utf8) {
+                info.literalBrackets = true
             }
             if currentKey != info.key {
                 groups.append([])
@@ -1526,7 +1563,26 @@ public enum ChatMarkdown {
                 if lastParagraph != Int.min { append(&out, "\n", [], nil) }
                 lastParagraph = run.paragraphID
             }
-            append(&out, run.text, run.style, run.link, run.fileReference)
+            if run.literalBrackets {
+                var rest = run.text[...]
+                while let start = rest.range(of: "[["), let end = rest[start.upperBound...].range(of: "]]") {
+                    let target = String(rest[start.upperBound..<end.lowerBound])
+                    // Foundation leaves some URL schemes in plain text. A bracket
+                    // inside such a token is not a separate prose reference.
+                    let before = rest[..<start.lowerBound]
+                    let separate = before.last.map { $0.isWhitespace || "({\"'“‘—".contains($0) } ?? true
+                    if separate, !target.contains("[["), ChatRows.relativeFile(target) != nil {
+                        append(&out, String(before), run.style, nil)
+                        append(&out, (target as NSString).lastPathComponent, run.style, nil, target)
+                    } else {
+                        append(&out, String(rest[..<end.upperBound]), run.style, nil)
+                    }
+                    rest = rest[end.upperBound...]
+                }
+                append(&out, String(rest), run.style, nil)
+            } else {
+                append(&out, run.text, run.style, run.link, run.fileReference)
+            }
         }
         return out
     }
@@ -1561,12 +1617,13 @@ public enum ChatMarkdown {
 
     private static func append(_ runs: inout [InlineRun], _ text: String, _ style: InlineStyle, _ link: String?, _ file: String? = nil) {
         guard !text.isEmpty else { return }
-        if var last = runs.last, last.style == style, last.link == link, last.fileReference == file {
+        let bytes = file.map { Data($0.utf8) }
+        if var last = runs.last, last.style == style, last.link == link, last.fileBytes == bytes {
             last.text += text
             runs[runs.count - 1] = last
         } else {
             var run = InlineRun(text, style: style, link: link)
-            run.fileReference = file
+            run.fileBytes = bytes
             runs.append(run)
         }
     }
@@ -1608,6 +1665,7 @@ private struct MarkdownRun {
     var style: InlineStyle
     var link: String?
     var fileReference: String?
+    var literalBrackets = false
     var columns: Int
     var isHeaderCell: Bool
     var rowIndex: Int

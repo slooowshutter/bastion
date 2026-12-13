@@ -1422,7 +1422,13 @@ public final class ChatListView: NSView {
         switch row {
         case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
-        case .reasoning, .tools, .approval:
+        case .tools(let tools):
+            return ChatBlockViews.makeTools(
+                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, fileView: stepFileView
+            ) { [weak self] action in
+                self?.send(action)
+            }
+        case .reasoning, .approval:
             return ChatBlockViews.makeView(
                 for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
             ) { [weak self] action in
@@ -2271,7 +2277,18 @@ public final class ChatListView: NSView {
 
     // MARK: - Text views
 
-    private func makeTextView(_ attr: NSAttributedString, width: CGFloat, height: CGFloat, wrap: Bool) -> NSTextView {
+    private func stepFileView(_ source: String, name: NSTextField) -> NSView {
+        let attr = NSMutableAttributedString(attributedString: name.attributedStringValue)
+        attr.addAttribute(.chatFileSource, value: source, range: NSRange(location: 0, length: attr.length))
+        let view = makeTextView(attr, width: min(name.frame.width, name.fittingSize.width), height: name.frame.height, wrap: true)
+        view.textContainer?.maximumNumberOfLines = 1
+        view.textContainer?.lineBreakMode = .byTruncatingTail
+        view.toolTip = source
+        view.isStepName = true
+        return view
+    }
+
+    private func makeTextView(_ attr: NSAttributedString, width: CGFloat, height: CGFloat, wrap: Bool) -> ChatTextView {
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: NSSize(width: wrap ? max(width, 1) : CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
@@ -2465,7 +2482,7 @@ extension ChatListView: NSTableViewDataSource, NSTableViewDelegate {
 
 extension ChatListView: NSTextViewDelegate {
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        if let file = link as? ChatFileReference, file.workspace == fileListing?.workspace,
+        if let file = link as? ChatFileReference, file.workspace == fileListing?.workspace, textView.isDescendant(of: self),
            let storage = textView.textStorage, (0..<storage.length).contains(charIndex),
            storage.attribute(.link, at: charIndex, effectiveRange: nil) as? ChatFileReference === file {
             onFileReference?(file)
@@ -2649,6 +2666,15 @@ private final class ListButton: NSButton {
 /// the taller line fragment, and pads it with `codePaddingX` and
 /// `codePaddingY`.
 final class ChatTextView: NSTextView {
+    var isStepName = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // A step without a verified file keeps the whole row for disclosure.
+        if isStepName, let storage = textStorage, storage.length > 0,
+           storage.attribute(.link, at: 0, effectiveRange: nil) == nil { return nil }
+        return super.hitTest(point)
+    }
+
     override func drawBackground(in rect: NSRect) {
         Theme.Chat.codeBackground.setFill()
         for box in inlineCodeBoxes() {

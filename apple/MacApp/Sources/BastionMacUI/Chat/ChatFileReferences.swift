@@ -26,20 +26,9 @@ final class ChatFileListing {
     }
 
     func reference(_ text: String) -> ChatFileReference? {
-        let parts = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        guard let path = parts.first, !path.isEmpty, entries[Data(path.utf8)] == true else { return nil }
-        var line: Int?
-        if parts.count == 2 {
-            let digits = parts[1]
-            guard digits.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(digits), number > 0 else { return nil }
-            line = number
-        }
-        let name = String(path)
-        guard !name.hasPrefix("~"), !name.contains(where: { "\\%?#".contains($0) }),
-              name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        guard let (name, line) = ChatRows.relativeFile(text), entries[Data(name.utf8)] == true else { return nil }
         var prefix = ""
         for part in name.components(separatedBy: "/") {
-            guard !part.isEmpty, part != ".", part != "..", part.lowercased() != ".git" else { return nil }
             if !prefix.isEmpty {
                 // A listed link or submodule cannot also be a directory leading into this file.
                 guard entries[Data(prefix.utf8)] == nil else { return nil }

@@ -65,6 +65,8 @@ public enum Limits {
     /// `TOOL_OUTPUT_EVENT_MAX_BYTES` of CONTRACTS-3.md section 12). The
     /// start is kept.
     public static let toolOutputEventMaxBytes = 262_144
+    /// A tool call title in Unicode scalars (`TOOL_TITLE_MAX`, CONTRACTS-3.md section 12).
+    public static let toolTitleMax = 80
     /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
     /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
     public static let fileReadMaxBytes = 524_288

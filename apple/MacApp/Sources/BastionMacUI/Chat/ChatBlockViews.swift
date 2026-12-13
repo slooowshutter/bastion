@@ -347,8 +347,9 @@ public enum ChatBlockViews {
         return height
     }
 
-    private static func makeTools(
-        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void
+    static func makeTools(
+        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat,
+        fileView: ((String, NSTextField) -> NSView)? = nil, onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
         let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
         let open = expanded.contains(tools.id)
@@ -380,9 +381,17 @@ public enum ChatBlockViews {
         let column = verbColumn(tools.lines)
         var y = linesTop
         for line in tools.lines {
-            let row = makeToolLine(line, column: column, width: lineWidth, onAction: onAction)
+            let (row, name) = makeToolLine(line, column: column, width: lineWidth, onAction: onAction)
             row.frame.origin = NSPoint(x: lineX, y: y)
             view.addSubview(row)
+            // The name is a sibling of the disclosure button so it works even
+            // on a step without output, where the disclosure is disabled.
+            if let source = line.fileReference, let fileView {
+                let link = fileView(source, name)
+                link.frame.origin = NSPoint(x: lineX + name.frame.minX, y: y + name.frame.minY)
+                name.removeFromSuperview()
+                view.addSubview(link)
+            }
             y += Theme.Chat.toolLineHeight
             if isLineOpen(line, expanded) {
                 let detail = makeToolDetail(line, width: lineWidth, expanded: expanded, onAction: onAction)
@@ -485,7 +494,7 @@ public enum ChatBlockViews {
         return max(Theme.Chat.toolVerbWidth, widest)
     }
 
-    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) -> (NSView, NSTextField) {
         let height = Theme.Chat.toolLineHeight
         let control = BlockControl(id: ChatBlockID.toolLine(line.id))
         control.isEnabled = hasDetail(line)
@@ -516,7 +525,7 @@ public enum ChatBlockViews {
             status.frame.origin = NSPoint(x: width - status.frame.width, y: (height - status.frame.height) / 2)
             control.addSubview(status)
         }
-        return control
+        return (control, name)
     }
 
     private static func lineStatus(_ line: ToolLine) -> NSView? {
