@@ -96,17 +96,20 @@ struct PhoneXCategory: Identifiable, Equatable, Sendable {
 /// The filters that the host applies to the list of posts (11.2), sent with
 /// every page.
 struct XPostFilter: Equatable, Sendable {
+    /// Empty selects all bookmark folders on this host.
+    var folderID = ""
     /// Empty: every post; else this category, its case ignored.
     var category = ""
     /// Only the posts not read.
     var unread = false
 
-    var isOn: Bool { unread || !category.isEmpty }
+    var isOn: Bool { !folderID.isEmpty || unread || !category.isEmpty }
 
     /// True when the marks of `post` still match the filter: a list read again
     /// keeps only these from the older pages read before.
     func keeps(_ post: PhoneXPost) -> Bool {
-        (!unread || !post.isRead) && (category.isEmpty || XCategoryName.same(post.category, category))
+        (folderID.isEmpty || post.folderIDs.contains(folderID))
+            && (!unread || !post.isRead) && (category.isEmpty || XCategoryName.same(post.category, category))
     }
 }
 
@@ -207,6 +210,15 @@ struct XPostRow: Identifiable, Equatable, Sendable {
 
     /// Who wrote it, for a line: "Sam Rivera (@samrivera)".
     var author: String { name.isEmpty ? "@\(username)" : "\(name) (@\(username))" }
+
+    /// Search only the loaded posts, independently of what the host filters.
+    func matches(_ query: String) -> Bool {
+        guard !query.isEmpty else { return true }
+        let handle = query.hasPrefix("@") ? String(query.dropFirst()) : query
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        return text.range(of: query, options: options) != nil || name.range(of: query, options: options) != nil
+            || (!handle.isEmpty && username.range(of: handle, options: options) != nil)
+    }
 }
 
 /// One item of the merged list.

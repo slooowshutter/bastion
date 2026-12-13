@@ -85,9 +85,12 @@ final class XStore {
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let fetch: @Sendable (URL) async throws -> Data
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var listing = false
+    @ObservationIgnored private var recordID: String?
+    private(set) var hostVersion = 0
+    @ObservationIgnored private var listVersion = 0
+    private(set) var listing = false
     @ObservationIgnored private var listingAsks = false
-    @ObservationIgnored private var loadingMore = false
+    private(set) var loadingMore = false
     /// The `seq` of the last post of the last page the host gave: the next
     /// page starts below it, whether that post read as a post or not.
     @ObservationIgnored private var cursor: Int64 = 0
@@ -143,13 +146,34 @@ final class XStore {
         olderHost = false
     }
 
+    /// The first paired Mac owns the entire list, including its cursor and
+    /// folder IDs. Reconnecting to the same record keeps the selection.
+    func selectHost(_ id: String?) {
+        guard id != recordID else { return }
+        recordID = id
+        hostVersion += 1
+        resetPosts(to: XPostFilter())
+        folders = []
+        categories = []
+        unread = 0
+        account = nil
+        olderHost = false
+        syncing = false
+        syncFailure = nil
+        markFlights = [:]
+        asks = []
+        asksList = .notLoaded
+        listingAsks = false
+    }
+
     // MARK: The list and the sync (4.1, 4.6)
 
     /// What the tab asks each time it comes forward and on pull to refresh:
     /// the posts the host has, then the asks and a sync of X at once.
     func refresh() async {
+        let owner = hostVersion
         await refreshPosts()
-        guard !olderHost, list == .loaded else { return }
+        guard owner == hostVersion, !olderHost, list == .loaded else { return }
         async let asks: Void = refreshAsks()
         await sync()
         await asks
@@ -157,42 +181,42 @@ final class XStore {
 
     /// The newest posts of the host (`list_x_posts` from the top), with the
     /// folders and the account. While the host is not ready, the last list
-    /// stays. Card A1805: with the filters; when they change on the way, the
-    /// answer is dropped and the list is read again with them.
+    /// stays. A revision distinguishes even a fast switch back to the same
+    /// folder from a response to the original request.
     func refreshPosts() async {
         guard !listing else { return }
         guard host.isReady() else {
             if list == .loading { list = .notLoaded }
             return
         }
+        listVersion += 1
+        let version = listVersion
         listing = true
-        defer { listing = false }
+        loadingMore = false
+        defer { if listVersion == version { listing = false } }
         if list != .loaded { list = .loading }
-        while true {
-            let asked = filter
-            do {
-                let result = try await host.run(.listXPosts(listCommand(before: 0, asked)))
-                if asked != filter { continue }
-                switch result.result {
-                case .xPosts(let page)?:
-                    olderHost = false
-                    take(page, after: nil)
-                    markFailures = [:]
-                    list = .loaded
-                case .error(let error)?:
-                    ideasLog.error("list_x_posts failed: \(error.message, privacy: .public)")
-                    olderHost = IdeasStore.isOlderHost(error)
-                    list = .failed(error.message)
-                default:
-                    ideasLog.error("list_x_posts got another result")
-                    list = .failed(IdeasError.unexpected.description)
-                }
-            } catch {
-                if asked != filter, host.isReady() { continue }
-                ideasLog.error("list_x_posts failed: \(String(describing: error), privacy: .public)")
-                list = .failed(IdeasStore.reason(error, host: host.name()))
+        do {
+            let result = try await host.run(.listXPosts(listCommand(before: 0)))
+            guard version == listVersion else { return }
+            switch result.result {
+            case .xPosts(let page)?:
+                olderHost = false
+                take(page, after: nil)
+                moreFailure = nil
+                markFailures = [:]
+                list = .loaded
+            case .error(let error)?:
+                ideasLog.error("list_x_posts failed: \(error.message, privacy: .public)")
+                olderHost = IdeasStore.isOlderHost(error)
+                list = .failed(error.message)
+            default:
+                ideasLog.error("list_x_posts got another result")
+                list = .failed(IdeasError.unexpected.description)
             }
-            return
+        } catch {
+            guard version == listVersion else { return }
+            ideasLog.error("list_x_posts failed: \(String(describing: error), privacy: .public)")
+            list = .failed(IdeasStore.reason(error, host: host.name()))
         }
     }
 
@@ -200,20 +224,28 @@ final class XStore {
     /// from the top. The posts of the other filters go at once.
     func setFilter(_ next: XPostFilter) async {
         guard next != filter else { return }
+        resetPosts(to: next)
+        await refreshPosts()
+    }
+
+    private func resetPosts(to next: XPostFilter) {
+        listVersion += 1
+        listing = false
+        loadingMore = false
         filter = next
         posts = []
         more = false
         moreFailure = nil
         cursor = 0
         markFailures = [:]
-        list = .loading
-        await refreshPosts()
+        list = .notLoaded
     }
 
     /// `list_x_posts` below `seq` (0: from the top) with `filter`.
-    private func listCommand(before seq: Int64, _ filter: XPostFilter) -> BNListXPosts {
+    private func listCommand(before seq: Int64) -> BNListXPosts {
         var command = BNListXPosts()
         command.beforeSeq = seq
+        command.folderID = filter.folderID
         command.category = filter.category
         command.unread = filter.unread
         return command
@@ -223,18 +255,16 @@ final class XStore {
     /// that adds no post that reads (none does, or all were listed) is
     /// followed by the next, so the end of the list never waits for nothing.
     func loadMore() async {
-        guard more, !loadingMore, host.isReady() else { return }
+        guard more, !listing, !loadingMore, host.isReady() else { return }
+        let version = listVersion
         loadingMore = true
-        defer { loadingMore = false }
+        defer { if listVersion == version { loadingMore = false } }
         while more {
             let before = posts.count
-            let asked = filter
-            let command = listCommand(before: cursor, asked)
+            let command = listCommand(before: cursor)
             do {
                 let result = try await host.run(.listXPosts(command))
-                // The list was read again with other filters: this page is of
-                // none, and the next one is of the new list, if it holds more.
-                guard asked == filter else { continue }
+                guard version == listVersion else { return }
                 switch result.result {
                 case .xPosts(let page)?:
                     take(page, after: cursor)
@@ -248,7 +278,8 @@ final class XStore {
                     return
                 }
             } catch {
-                if asked != filter { continue }
+                // Typing in search removes the automatic older-page task.
+                guard version == listVersion, !Task.isCancelled else { return }
                 moreFailure = IdeasStore.reason(error, host: host.name())
                 return
             }
@@ -258,7 +289,7 @@ final class XStore {
 
     /// One page of the host: from the top (`after` nil) it takes the place
     /// of the newest posts, and the older pages read before stay (a post
-    /// may be on screen); else it goes at the end.
+    /// may be on screen). Later pages can fill a gap above those older posts.
     private func take(_ page: BNXPosts, after seq: Int64?) {
         let read = page.posts.compactMap(PhoneXPost.init)
         if read.count < page.posts.count {
@@ -269,17 +300,20 @@ final class XStore {
         if seq == nil {
             // Posts are never changed on the host (4.1): the older ones read before still hold,
             // except those whose marks took them out of the filter (11.5).
+            let disjoint = if let end, let newest = posts.first { end > newest.seq } else { false }
             let kept = page.more ? posts.filter { $0.seq < (end ?? .max) && filter.keeps($0) } : []
             posts = read + kept
-            if kept.isEmpty {
+            if kept.isEmpty || disjoint {
                 more = page.more && end != nil
                 cursor = end ?? 0
             }
         } else {
-            let known = Set(posts.map(\.id))
-            posts += read.filter { !known.contains($0.id) }
+            let fillingGap = posts.last.map { $0.seq < cursor } ?? false
+            var known = Set(posts.map(\.id))
+            posts += read.filter { known.insert($0.id).inserted }
+            if fillingGap { posts.sort { $0.seq > $1.seq } }
             // An empty page ends the list: nothing to read below it.
-            more = page.more && end != nil
+            more = page.more && (end ?? cursor) < cursor
             cursor = end ?? cursor
         }
         takeCounts(page)
@@ -298,10 +332,12 @@ final class XStore {
     /// when some came. One at a time; nothing while the host holds no token.
     func sync() async {
         guard !syncing, !olderHost, host.isReady(), account?.signedIn != false else { return }
+        let owner = hostVersion
         syncing = true
-        defer { syncing = false }
+        defer { if owner == hostVersion { syncing = false } }
         do {
             let result = try await host.run(.syncX(BNSyncX()))
+            guard owner == hostVersion else { return }
             switch result.result {
             case .xSync(let sync)?:
                 syncFailure = nil
@@ -337,6 +373,7 @@ final class XStore {
     /// by its mark stays in the list until the list is read again.
     func mark(_ postID: String, _ asked: XMark) async {
         guard let before = post(postID) else { return }
+        let owner = hostVersion
         var mark = asked
         if case .category(let name) = asked {
             let name = XCategoryName.trimmed(name)
@@ -379,6 +416,7 @@ final class XStore {
         let reason: String
         do {
             let result = try await host.run(.markXPost(command))
+            guard owner == hostVersion else { return }
             switch result.result {
             case .xPosts(let answer)?:
                 var flight = markFlights[postID] ?? MarkFlight()
@@ -431,6 +469,7 @@ final class XStore {
             ideasLog.error("mark_x_post \(postID, privacy: .public) failed: \(String(describing: error), privacy: .public)")
             reason = IdeasStore.reason(error, host: host.name())
         }
+        guard owner == hostVersion else { return }
         var done = markFlights[postID] ?? MarkFlight()
         let isLatest = finish(&done, isRead: isRead, fieldTurn: fieldTurn)
         if isLatest {
@@ -495,11 +534,13 @@ final class XStore {
             if asksList == .loading { asksList = .notLoaded }
             return
         }
+        let owner = hostVersion
         listingAsks = true
-        defer { listingAsks = false }
+        defer { if owner == hostVersion { listingAsks = false } }
         if asksList != .loaded { asksList = .loading }
         do {
             let result = try await host.run(.listAsks(BNListAsks()))
+            guard owner == hostVersion else { return }
             switch result.result {
             case .asks(let list)?:
                 olderHost = false
@@ -513,6 +554,7 @@ final class XStore {
                 asksList = .failed(IdeasError.unexpected.description)
             }
         } catch {
+            guard owner == hostVersion else { return }
             ideasLog.error("list_asks failed: \(String(describing: error), privacy: .public)")
             asksList = .failed(IdeasStore.reason(error, host: host.name()))
         }
@@ -525,12 +567,15 @@ final class XStore {
 
     // MARK: Build it (5.1)
 
+    static let hostChanged = IdeasError.refused("The Mac for Ideas changed.")
+
     /// `start_build`. The ask answered goes first in the list, and the project
     /// and the agent are picked first next time. A retry of the same
     /// `askID` gets the stored ask.
     @discardableResult
     func startBuild(_ request: BuildRequest, askID: String) async throws -> BNAsk {
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
+        let owner = hostVersion
         var start = BNStartBuild()
         start.askID = askID
         switch request.source {
@@ -541,6 +586,7 @@ final class XStore {
         start.agent = request.agent
         start.note = request.note
         let result = try await host.run(.startBuild(start))
+        guard owner == hostVersion else { throw Self.hostChanged }
         switch result.result {
         case .ask(let ask)?:
             asks.removeAll { $0.askID == ask.askID }

@@ -277,23 +277,31 @@ extension ChatScreen {
     /// more than white space, the chat does not catch up, the row of a host
     /// does not show, and the chat does not run. Card A318: a chat that runs
     /// and has `steer` takes it too, into the turn that runs.
-    static func canSend(_ text: String, values: ChatValues) -> Bool {
-        !isWaiting(values) && (!values.running || values.steers) && !text.allSatisfy(\.isWhitespace)
+    /// A ready file also counts. A pending or failed chip holds the entire prompt.
+    static func canSend(_ text: String, values: ChatValues, files: [BNAttachment]? = []) -> Bool {
+        guard let files, !isWaiting(values), !values.running || values.steers else { return false }
+        return !files.isEmpty || !text.allSatisfy(\.isWhitespace)
     }
 
     /// The stop button shows in place of Send: the chat runs, and it cannot
     /// steer or the box is empty (card A318, as the Mac's composer).
-    static func showsStop(_ text: String, values: ChatValues) -> Bool {
-        values.running && (!values.steers || text.allSatisfy(\.isWhitespace))
+    static func showsStop(_ text: String, values: ChatValues, hasFiles: Bool = false) -> Bool {
+        values.running && (!values.steers || (!hasFiles && text.allSatisfy(\.isWhitespace)))
     }
 
     /// Send of the composer with `text`: when `canSend`, calls
     /// `actions.send(text)` once and answers true (the composer then empties
     /// itself; a throw leaves the text and shows the error); else calls
     /// nothing and answers false.
-    static func send(_ text: String, values: ChatValues, actions: ChatActions) async throws -> Bool {
-        guard canSend(text, values: values) else { return false }
-        try await actions.send(text)
+    static func send(_ text: String, values: ChatValues, actions: ChatActions, files: [BNAttachment] = []) async throws -> Bool {
+        guard canSend(text, values: values, files: files) else { return false }
+        if files.isEmpty {
+            try await actions.send(text)
+        } else {
+            guard let target = actions.attachmentTarget, target.route.chatID == values.chatID,
+                  target.route.workspaceID == values.workspace.id else { return false }
+            try await target.send(text, files)
+        }
         return true
     }
 
@@ -344,6 +352,7 @@ extension ChatScreen {
 struct ChatComposer {
     private var drafts: [String: String] = [:]
     private var failed: Set<String> = []
+    private var refusals: [String: String] = [:]
     private var sending: Set<String> = []
     private var stopAsked: Set<String> = []
     private var stopFailed: Set<String> = []
@@ -359,6 +368,7 @@ struct ChatComposer {
 
     func text(of chat: String) -> String { drafts[chat] ?? "" }
     func showsError(chat: String) -> Bool { failed.contains(chat) }
+    func refusal(chat: String) -> String? { refusals[chat] }
     func isSending(chat: String) -> Bool { sending.contains(chat) }
     func stopWasAsked(chat: String) -> Bool { stopAsked.contains(chat) }
     /// Stop was tapped while the host was not connected: `stopFailedLine` shows.
@@ -369,6 +379,7 @@ struct ChatComposer {
     mutating func edit(_ text: String, chat: String) {
         drafts[chat] = text.isEmpty ? nil : text
         failed.remove(chat)
+        refusals[chat] = nil
         dictationFailures[chat] = nil
     }
 
@@ -395,14 +406,14 @@ struct ChatComposer {
 
     /// Send is on for `chat`: `ChatScreen.canSend`, and no send of this chat
     /// is on its way.
-    func canSend(chat: String, values: ChatValues) -> Bool {
-        !sending.contains(chat) && ChatScreen.canSend(text(of: chat), values: values)
+    func canSend(chat: String, values: ChatValues, files: [BNAttachment]? = []) -> Bool {
+        !sending.contains(chat) && ChatScreen.canSend(text(of: chat), values: values, files: files)
     }
 
     /// A tap on Send: the text to send, and the chat is sending; or nil
     /// (nothing to send, or a send is on its way: a second tap sends nothing).
-    mutating func begin(chat: String, values: ChatValues) -> String? {
-        guard canSend(chat: chat, values: values) else { return nil }
+    mutating func begin(chat: String, values: ChatValues, files: [BNAttachment]? = []) -> String? {
+        guard canSend(chat: chat, values: values, files: files) else { return nil }
         sending.insert(chat)
         return text(of: chat)
     }
@@ -410,8 +421,9 @@ struct ChatComposer {
     /// The send of `sent` ended. Delivered: the field empties, unless the
     /// owner typed on meanwhile. Not delivered: the text stays, the line
     /// shows, and Send is on again.
-    mutating func finish(chat: String, sent: String, delivered: Bool) {
+    mutating func finish(chat: String, sent: String, delivered: Bool, refusal: String? = nil) {
         sending.remove(chat)
+        refusals[chat] = delivered ? nil : refusal
         if delivered {
             failed.remove(chat)
             if drafts[chat] == sent { drafts[chat] = nil }
@@ -701,7 +713,8 @@ private struct ChatList: View {
         ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
             BlockRow(
                 id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
-                answer: live?.actions.answer, live: live != nil, openSteps: openSteps
+                answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
+                attachmentNames: live?.values.attachmentNames[entry.id] ?? []
             )
             .equatable()
             .padding(.top, gap(before: index))
@@ -788,10 +801,11 @@ private struct BlockRow: View, Equatable {
     var answer: (@MainActor @Sendable (String, String, BNApprovalOption, String) -> Void)?
     var live: Bool
     var openSteps: Set<String> = []
+    var attachmentNames: [String]
 
     nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
         left.id == right.id && left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
-            && left.openSteps == right.openSteps
+            && left.openSteps == right.openSteps && left.attachmentNames == right.attachmentNames
     }
 
     var body: some View {
@@ -825,7 +839,7 @@ private struct BlockRow: View, Equatable {
         case .turnEnd(let parts):
             TurnEnd(parts: parts)
         case .owner(let time, let text):
-            OwnerMessage(time: time, text: text)
+            OwnerMessage(time: time, text: text, attachmentNames: attachmentNames)
         case .authored(let prompt):
             AuthoredMessage(prompt: prompt)
         case .approval(let approval):
@@ -874,20 +888,35 @@ private struct TurnEnd: View {
     }
 }
 
-private struct OwnerMessage: View {
+struct OwnerMessage: View {
     var time: String
     var text: String
+    var attachmentNames: [String]
+
+    var spoken: String {
+        let files = attachmentNames.map { "Attachment, \($0)" }
+        return (["You", time] + (text.isEmpty ? [] : [text]) + files).joined(separator: ", ")
+    }
 
     var body: some View {
         // A bubble at the right that hugs a short message, the time under it.
         VStack(alignment: .trailing, spacing: K.ownerHeadToText) {
-            Text(text)
-                .phoneFont(K.ownerSize, lineHeight: K.ownerLine)
-                .foregroundStyle(C.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, K.bubbleSide)
-                .padding(.vertical, K.bubbleVertical)
-                .background(RoundedRectangle(cornerRadius: K.bubbleRadius, style: .continuous).fill(C.raised))
+            VStack(alignment: .leading, spacing: K.ownerHeadToText) {
+                if !text.isEmpty || attachmentNames.isEmpty {
+                    Text(text)
+                        .phoneFont(K.ownerSize, lineHeight: K.ownerLine)
+                        .foregroundStyle(C.text)
+                }
+                ForEach(Array(attachmentNames.enumerated()), id: \.offset) { _, name in
+                    Label { Text(verbatim: name) } icon: { Image(systemName: "paperclip") }
+                        .phoneFont(K.ownerSize)
+                        .foregroundStyle(C.soft)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, K.bubbleSide)
+            .padding(.vertical, K.bubbleVertical)
+            .background(RoundedRectangle(cornerRadius: K.bubbleRadius, style: .continuous).fill(C.raised))
             Text(time)
                 .phoneFont(K.ownerHeadSize)
                 .foregroundStyle(C.faint)
@@ -895,7 +924,7 @@ private struct OwnerMessage: View {
         .padding(.leading, K.bubbleLead)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "You, \(time), \(text)"))
+        .accessibilityLabel(Text(verbatim: spoken))
     }
 }
 
@@ -1061,6 +1090,7 @@ private struct Composer: View {
 
     /// What is typed, sent and stopped for each chat (`ChatComposer`).
     @State private var composer: ChatComposer
+    @State private var attachments = PhoneAttachments()
     @FocusState private var focused: Bool
     /// What the two menus offer for the chat on screen: nil while it loads.
     @State private var choices: PhoneChoices?
@@ -1104,6 +1134,8 @@ private struct Composer: View {
     }
 
     private var chat: String { live?.values.chatID ?? "" }
+    private var target: PhoneAttachmentTarget? { live?.actions.attachmentTarget }
+    private var files: [BNAttachment]? { attachments.ready(for: target) }
     private var text: String { composer.text(of: chat) }
     private var empty: Bool { text.isEmpty }
     /// The draft of Chief in the field: Send sends it, with this text.
@@ -1116,7 +1148,7 @@ private struct Composer: View {
                 && ChatComposer.isFree(composer.stripState(editing.actionID))
         }
         guard let live else { return false }
-        return !startingChat && composer.canSend(chat: chat, values: live.values)
+        return !startingChat && composer.canSend(chat: chat, values: live.values, files: files)
     }
     private var factor: CGFloat { PhoneTheme.factor(setting) }
 
@@ -1205,15 +1237,22 @@ private struct Composer: View {
             sendDraft()
             return
         }
-        guard let live, let sent = composer.begin(chat: chat, values: live.values) else { return }
+        guard let live, let files, let sent = composer.begin(chat: chat, values: live.values, files: files) else { return }
         let chatID = chat
+        let ids = attachments.chips(for: target).map(\.id)
         Task {
             do {
-                let delivered = try await ChatScreen.send(sent, values: live.values, actions: live.actions)
+                guard attachments.ready(for: live.actions.attachmentTarget) == files else {
+                    composer.finish(chat: chatID, sent: sent, delivered: false)
+                    return
+                }
+                let delivered = try await ChatScreen.send(sent, values: live.values, actions: live.actions, files: files)
+                if delivered { for id in ids { attachments.remove(id) } }
                 composer.finish(chat: chatID, sent: sent, delivered: delivered)
             } catch {
-                // The text stays; the line says so.
-                composer.finish(chat: chatID, sent: sent, delivered: false)
+                // A prompt with too many blocks needs an edit before another attempt.
+                let refusal = files.isEmpty ? nil : (error as? CommandError)?.message
+                composer.finish(chat: chatID, sent: sent, delivered: false, refusal: refusal)
             }
         }
     }
@@ -1295,11 +1334,15 @@ private struct Composer: View {
     private var box: some View {
         VStack(spacing: 0) {
             editLine
+            if editing == nil, let target, !attachments.chips(for: target).isEmpty {
+                PhoneAttachmentChips(files: attachments, target: target)
+                    .disabled(composer.isSending(chat: chat))
+            }
             field
                 .padding(.horizontal, Z.textSide)
                 .padding(.top, editing == nil ? Z.textTop : S.editGap)
             if composer.showsError(chat: chat) {
-                Text(ChatScreen.sendFailedLine(host: live?.values.workspace.machine.name ?? ""))
+                Text(verbatim: composer.refusal(chat: chat) ?? ChatScreen.sendFailedLine(host: live?.values.workspace.machine.name ?? ""))
                     .phoneFont(A.detailSize)
                     .foregroundStyle(C.del)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1451,19 +1494,21 @@ private struct Composer: View {
                 list: choices?.efforts, selected: pickedEffort ?? live?.values.effortID ?? ""
             ) { pick(effort: $0) }
             .layoutPriority(-1)
-            Button {} label: {
+            if let target, let live {
+                PhoneAttachmentButton(files: attachments, target: target)
+                    .id(target.route)
+                    .disabled(editing != nil || composer.isSending(chat: chat) || ChatScreen.isWaiting(live.values))
+            } else {
                 Image(systemName: "paperclip")
                     .phoneFont(Z.attachIcon)
                     .foregroundStyle(C.mute)
                     .frame(minWidth: PhoneTheme.Metric.tap, minHeight: Z.rowHeight)
-                    .contentShape(Rectangle())
+                    .accessibilityLabel("Attach")
             }
-            .buttonStyle(PhonePlainStyle())
-            .accessibilityLabel("Attach")
             Spacer(minLength: 0)
             micButton
             // A draft of Chief in the field goes with Send, also while this chat's agent works.
-            if let live, editing == nil, ChatScreen.showsStop(text, values: live.values) {
+            if let live, editing == nil, ChatScreen.showsStop(text, values: live.values, hasFiles: files?.isEmpty == false) {
                 stopButton(send)
             } else {
                 sendButton(send)

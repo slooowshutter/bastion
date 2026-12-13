@@ -130,6 +130,9 @@ extension XStore {
     func fill(_ values: inout IdeasValues, now: Date) {
         let tile = cachedTile
         values.posts = posts.map { XPostRow.of($0, folders: folders, now: now, tile: tile, failure: markFailures[$0.id]) }
+        values.xHostVersion = hostVersion
+        values.listingPosts = listing
+        values.loadingMorePosts = loadingMore
         values.morePosts = more
         values.moreFailure = moreFailure
         values.folders = folders
@@ -151,22 +154,46 @@ extension XStore {
     /// A post that the list has no more.
     nonisolated static let postGone = "This post is not on this phone any more. Pull the list of ideas to refresh it."
 
+    /// A sheet or a post can still hold its actions after another Mac takes over.
+    private var buildAction: @MainActor @Sendable (BuildRequest, String) async throws -> Void {
+        { [self, owner = hostVersion] request, askID in
+            guard owner == hostVersion else { throw Self.hostChanged }
+            try await startBuild(request, askID: askID)
+        }
+    }
+
+    private var markAction: @MainActor @Sendable (String, XMark) -> Void {
+        { [self, owner = hostVersion] postID, mark in
+            Task {
+                guard owner == self.hostVersion else { return }
+                await self.mark(postID, mark)
+            }
+        }
+    }
+
     /// What the Ideas tab does with the posts and the asks of this store.
     func fill(_ actions: inout IdeasActions) {
+        let owner = hostVersion
         actions.loadPicture = { [self] in await pictures.load($0, .thumb) }
-        actions.morePosts = { [self] in await loadMore() }
+        actions.morePosts = { [self] in
+            guard owner == hostVersion else { return }
+            await loadMore()
+        }
         actions.refreshAsks = { [self] in await refreshAsks() }
-        actions.startBuild = { [self] request, askID in try await startBuild(request, askID: askID) }
-        actions.filterPosts = { [self] in await setFilter($0) }
-        actions.markPost = { [self] postID, mark in Task { await self.mark(postID, mark) } }
+        actions.startBuild = buildAction
+        actions.filterPosts = { [self] next in
+            guard owner == hostVersion else { return }
+            await setFilter(next)
+        }
+        actions.markPost = markAction
     }
 
     /// What the screen of a post does on this store.
     func postActions(back: @escaping @MainActor @Sendable () -> Void, showAsks: @escaping @MainActor @Sendable () -> Void) -> XPostActions {
         XPostActions(
             back: back, load: { [self] id, size in await pictures.load(id, size) }, videoFile: { [self] in try await videoFile($0) },
-            startBuild: { [self] request, askID in try await startBuild(request, askID: askID) }, showAsks: showAsks,
+            startBuild: buildAction, showAsks: showAsks,
             fullTile: { [self] tile in self.tile(tile.id, width: tile.width, height: tile.height, .full) },
-            mark: { [self] postID, mark in Task { await self.mark(postID, mark) } })
+            mark: markAction)
     }
 }

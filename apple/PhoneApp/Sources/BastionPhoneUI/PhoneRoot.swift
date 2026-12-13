@@ -872,9 +872,9 @@ struct PhoneLiveRoot: View {
                         } else {
                             PhoneHomeScreen(
                                 values: PhoneHomeValues.of(
-                                    rows: rows, needsYou: needs.count, machines: values.machines, talking: talk.phase != .idle),
+                                    rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle),
                                 actions: PhoneHomeActions(
-                                    talk: startTalk, openNeedsYou: { tab = .needsYou }, open: { openRow($0, chatID: nil) },
+                                    talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
                                     openMachines: { showing = .machines },
                                     ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) }))
                         }
@@ -1815,7 +1815,7 @@ extension PhoneRoot {
         guard record.workspaceID.isEmpty || record.workspaceID == workspaceID else { return nil }
         let facts = model.chatFacts
         let thread = host.work.isChiefWorkspace(workspaceID)
-        let blocks = chatBlocks(
+        let content = chatContent(
             of: ChatBlocksInput(
                 chatID: chat.chatID, state: drawn, machine: machine(of: host.record), answers: model.answersOnTheirWay,
                 failed: model.failedAnswers, timeZone: .current, locale: .current, agents: host.work.agents, thread: thread))
@@ -1830,7 +1830,8 @@ extension PhoneRoot {
                     id: tab.chatID, title: tab.title.isEmpty ? "New chat" : tab.title, state: PhoneAgentState(dot(of: tab, facts: facts)),
                     selected: tab.chatID == chat.chatID)
             },
-            blocks: blocks, model: model.modelLists.name(of: source.model, agent: source.agent, host: recordID),
+            blocks: content.blocks, attachmentNames: content.attachmentNames,
+            model: model.modelLists.name(of: source.model, agent: source.agent, host: recordID),
             effort: ModelChoices.effortName(source.effort),
             catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
             hasOlder: drawn.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host), modelID: source.model,
@@ -1964,6 +1965,10 @@ extension PhoneRoot {
                 return model.connection(ofRecord: record)
             },
             talking: talking)
+        if let target = model.attachmentTarget(recordID: recordID, workspaceID: workspaceID) {
+            actions.attachmentTarget = target
+            actions.send = { try await target.send($0, []) }
+        }
         // Card A3011: the strip and the level chip, on the record of the screen, else of the chat on screen.
         actions.decide = { [model] actionID, decision, text in
             guard let record = recordID ?? model.chatRecordID else { throw PhoneCreateError.notConnected }
@@ -2310,8 +2315,8 @@ extension PhoneRoot {
     }
 
     /// One workspace of `host` as a row of the list (9.1), with its `chats`
-    /// (grouped once for the whole list by the caller). The host sends no
-    /// count of lines: they are zero. The line is what the Mac shows: the step
+    /// (grouped once for the whole list by the caller). Line counts come from
+    /// this host's progress, when available. The detail is the Mac's: the step
     /// text of a workspace that is being made or failed (`WorkspaceList`),
     /// else the word of the dot (`AgentDot.label`), and for "needs you" the
     /// tool of the approval of a chat that waits now and whose tool is known
@@ -2353,10 +2358,12 @@ extension PhoneRoot {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
         let activeMs = chats.map(\.activeMs).max() ?? space.createdMs
         let ageSeconds = Int((nowMs > activeMs ? nowMs - activeMs : 0) / 1000)
+        let changes = progress ?? host.work.progress[space.workspaceID]
         return PhoneWorkspace(
             id: space.workspaceID, name: space.label, branch: space.branch,
-            folder: space.name, group: .inProgress, state: state, detail: detail, ageSeconds: ageSeconds, added: 0,
-            removed: 0, machine: machine(of: host.record), created: Int(clamping: space.createdMs), level: WorkspaceLevels.level(space.level))
+            folder: space.name, group: .inProgress, state: state, detail: detail, ageSeconds: ageSeconds,
+            added: Int(changes?.linesAdded ?? 0), removed: Int(changes?.linesRemoved ?? 0),
+            machine: machine(of: host.record), created: Int(clamping: space.createdMs), level: WorkspaceLevels.level(space.level))
     }
 
     /// Card A1713. The stage chip of each listed workspace that has its
@@ -2476,22 +2483,32 @@ extension PhoneRoot {
         var thread = false
     }
 
-    /// The last blocks made, with what they were made of. One chat is on
-    /// screen at a time.
-    private static var lastChatBlocks: (input: ChatBlocksInput, blocks: [PhoneChatEntry])?
+    typealias ChatContent = (blocks: [PhoneChatEntry], attachmentNames: [String: [String]])
+
+    /// Item IDs can repeat in another chat, so keep the names and blocks together.
+    private static var lastChatBlocks: (input: ChatBlocksInput, content: ChatContent)?
+
+    static func chatBlocks(of input: ChatBlocksInput) -> [PhoneChatEntry] {
+        chatContent(of: input).blocks
+    }
 
     /// The blocks of `input` (`ChatRows.make`, then `chatBlocks`), made again
     /// only when the input changed. The screen redraws at each event of any
     /// machine; the chat is rebuilt only for an event of its own, or a change
     /// of its answers.
-    static func chatBlocks(of input: ChatBlocksInput) -> [PhoneChatEntry] {
-        if let last = lastChatBlocks, last.input == input { return last.blocks }
+    static func chatContent(of input: ChatBlocksInput) -> ChatContent {
+        if let last = lastChatBlocks, last.input == input { return last.content }
         let rows = ChatRows.make(input.state, nestedRuns: [], timeZone: input.timeZone, locale: input.locale, agents: input.agents)
+        var names: [String: [String]] = [:]
+        for case .user(let user) in rows where user.author == .owner && !user.attachments.isEmpty {
+            names[user.id] = user.attachments.map(\.name)
+        }
         let blocks = chatBlocks(
             rows, state: input.state, chatID: input.chatID, machine: input.machine, answers: input.answers, failed: input.failed,
             thread: input.thread)
-        lastChatBlocks = (input, blocks)
-        return blocks
+        let content = (blocks, names)
+        lastChatBlocks = (input, content)
+        return content
     }
 
     /// The blocks of a chat from its rows (9.1): the parsed text of an agent

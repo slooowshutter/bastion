@@ -439,9 +439,10 @@ struct ChatValues: Equatable, Sendable {
     /// An approval is a block `.approval` with its `request`, `answering`
     /// and `answerFailed` (card A716).
     var blocks: [PhoneChatEntry]
+    /// Sent files by owner message. The text stays exactly as typed.
+    var attachmentNames: [String: [String]] = [:]
     /// The model and the effort of the chat (`BNChat.model`, `effort`),
-    /// which the composer shows. Its menus, and the attach button, only show
-    /// on the phone (9.1: no attachments in part 7).
+    /// which the composer shows.
     var model: String
     var effort: String
     /// `PhoneModel.chatCatchingUp` (section 10): `CatchingUpBar` shows above
@@ -505,6 +506,8 @@ struct ChatActions: Sendable {
     /// `send_prompt` with one text block (`PhoneModel.send`). A throw leaves
     /// the text in the composer; the error shows under it.
     var send: @MainActor @Sendable (String) async throws -> Void
+    /// The current record, workspace and chat for the paperclip. Nil in a picture.
+    var attachmentTarget: PhoneAttachmentTarget? = nil
     /// `interrupt_chat { chat_id }`: the stop button (`PhoneModel.interruptChat`).
     var stop: @MainActor @Sendable () -> Void
     /// `answer_approval`: `(chatID, requestID, decision, choiceID)`, with an

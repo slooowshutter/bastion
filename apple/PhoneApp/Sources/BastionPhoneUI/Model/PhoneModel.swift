@@ -1325,9 +1325,51 @@ extension PhoneModel {
     /// while a turn runs and the chat has `steer` (CONTRACTS-3.md 18.8 rule 4).
     public func send(_ text: String) async throws {
         guard let chat else { throw NoChatOnScreen() }
-        var block = BNPromptBlock()
-        block.text = text
-        try await chat.send([block], steer: Self.steers(chat.state))
+        try await send(text, attachments: [], in: chat)
+    }
+
+    private func send(_ text: String, attachments: [BNAttachment], in chat: ChatModel) async throws {
+        var blocks: [BNPromptBlock] = []
+        if attachments.isEmpty || !text.allSatisfy(\.isWhitespace) {
+            var block = BNPromptBlock()
+            block.text = text
+            blocks.append(block)
+        }
+        for attachment in attachments {
+            var block = BNPromptBlock()
+            block.attachment = attachment
+            blocks.append(block)
+        }
+        try await chat.send(blocks, steer: Self.steers(chat.state))
+    }
+
+    /// Two records may have identical workspace and chat IDs.
+    private var attachmentRoute: PhoneAttachmentTarget.Route? {
+        guard let chat, let record = chatRecordID else { return nil }
+        let listed = hosts.first { $0.id == record }?.work.chats.first { $0.chatID == chat.chatID }
+        let workspace = listed?.workspaceID ?? chat.state.chat.workspaceID
+        guard !workspace.isEmpty else { return nil }
+        return .init(recordID: record, workspaceID: workspace, chatID: chat.chatID)
+    }
+
+    /// An upload may resume on a new watch of the same conversation. A tap
+    /// on Send belongs to the exact watch that was visible at the time.
+    func attachmentTarget(recordID: String?, workspaceID: String?) -> PhoneAttachmentTarget? {
+        guard let chat, let route = attachmentRoute,
+              recordID == nil || route.recordID == recordID, workspaceID == nil || route.workspaceID == workspaceID,
+              let connection = connection(ofRecord: route.recordID) else { return nil }
+        return PhoneAttachmentTarget(
+            route: route,
+            upload: { [weak self, weak connection] part in
+                guard let self, let connection, self.attachmentRoute == route, part.workspaceID == route.workspaceID,
+                      self.connection(ofRecord: route.recordID) === connection else { throw NoChatOnScreen() }
+                return try await connection.uploadAttachment(part)
+            },
+            send: { [weak self, weak chat, weak connection] text, files in
+                guard let self, let connection, let chat, self.chat === chat, self.attachmentRoute == route, !self.chatCatchingUp,
+                      self.connection(ofRecord: route.recordID) === connection else { throw NoChatOnScreen() }
+                try await self.send(text, attachments: files, in: chat)
+            })
     }
 
     /// Card A318. A turn of the chat runs (as the stop button reads it) and

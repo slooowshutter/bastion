@@ -150,6 +150,9 @@ struct IdeasValues: Equatable, Sendable {
     // Card A1803 (CONTRACTS-18.md 7).
     /// The posts of X listed so far, the newest bookmark first.
     var posts: [XPostRow] = []
+    var xHostVersion = 0
+    var listingPosts = false
+    var loadingMorePosts = false
     /// The host holds older posts than the last one listed.
     var morePosts = false
     /// Why the last page of older posts did not come.
@@ -172,7 +175,10 @@ struct IdeasValues: Equatable, Sendable {
     var filter = IdeasFilter.all
     /// The filter the drawer asks for last.
     var filterRequest = IdeasFilterRequest()
-    var folder: String? = nil
+    var folder: String? {
+        get { postFilter.folderID.isEmpty ? nil : postFilter.folderID }
+        set { postFilter.folderID = newValue ?? "" }
+    }
     // Card A1805 (CONTRACTS-18.md 11.5).
     /// Every category in use on the host, by name.
     var categories: [PhoneXCategory] = []
@@ -281,7 +287,7 @@ struct IdeasScreen: View {
     @State private var moved = false
     @State private var page: IdeasPage
     @State private var filter: IdeasFilter
-    @State private var folder: String?
+    @State private var bookmarkSearch = ""
     /// The Build it sheet, from a long press on a row.
     @State private var building: BuildItSource?
     /// "Started in <project>", for a while after a Build it.
@@ -299,7 +305,6 @@ struct IdeasScreen: View {
         _page = State(initialValue: values.page)
         // The filters of the host are of posts: with one on, the posts alone show.
         _filter = State(initialValue: values.postFilter.isOn ? .x : values.filter)
-        _folder = State(initialValue: values.folder)
     }
 
     var body: some View {
@@ -320,12 +325,17 @@ struct IdeasScreen: View {
                             .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.top, T.fieldTop)
                         IdeasFilterRow(
-                            filter: $filter, folder: $folder, folders: values.folders, postFilter: values.postFilter,
+                            filter: $filter, folders: values.folders, postFilter: values.postFilter,
                             categories: values.categories, unread: values.unreadPosts,
                             choose: { [actions] next in Task { await actions.filterPosts(next) } }
                         )
                         .padding(.horizontal, PhoneTheme.Metric.side)
-                            .padding(.top, X.filterTop)
+                        .padding(.top, X.filterTop)
+                        if filter == .x {
+                            XBookmarkSearch(text: $bookmarkSearch)
+                                .padding(.horizontal, PhoneTheme.Metric.side)
+                                .padding(.top, X.filterGap)
+                        }
                         if filter != .ideas, let line = values.xLine {
                             XSyncLineView(line: line)
                                 .padding(.horizontal, PhoneTheme.Metric.side + 2)
@@ -377,10 +387,24 @@ struct IdeasScreen: View {
             if shown == .asks { Task { await actions.refreshAsks() } }
         }
         .onChange(of: values.asksRequest) { _, _ in page = .asks }
-        .onChange(of: values.filterRequest) { _, request in
+        .onChange(of: values.xHostVersion) { _, _ in
+            bookmarkSearch = ""
+            swiped = nil
+            naming = nil
+            building = nil
+            started = nil
+        }
+        .onChange(of: filter) { _, next in
+            if next != .x { bookmarkSearch = "" }
+            swiped = nil
+        }
+        .onChange(of: values.filterRequest, initial: true) { _, request in
+            guard request.count > 0 else { return }
             page = .ideas
             filter = request.filter
-            folder = nil
+            if request.filter != .x, values.postFilter.isOn {
+                Task { await actions.filterPosts(XPostFilter()) }
+            }
         }
         .sheet(item: $building) { source in
             BuildItSheet(
@@ -410,13 +434,22 @@ struct IdeasScreen: View {
     }
 
     @ViewBuilder private var list: some View {
-        let feed = Self.feed(sections: values.sections, posts: values.posts, filter: filter, folder: folder, morePosts: values.morePosts)
+        let query = filter == .x ? bookmarkSearch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let feed = Self.feed(
+            sections: values.sections, posts: values.posts, filter: filter, folder: values.folder, morePosts: values.morePosts, query: query)
         if let note = listNote {
             IdeasNoteLine(text: note.text, failed: note.failed, refresh: actions.refresh)
         }
-        if feed.isEmpty, listNote == nil, !(values.morePosts && filter != .ideas) {
+        if !query.isEmpty, listNote == nil, let message = Self.searchNote(empty: feed.isEmpty, more: values.morePosts) {
+            Text(message)
+                .phoneFont(W.detailSize)
+                .foregroundStyle(C.mute)
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .padding(.top, X.lineTop)
+                .accessibilityIdentifier("ideas.searchNote")
+        } else if query.isEmpty, feed.isEmpty, listNote == nil, !(values.morePosts && filter != .ideas) {
             if filter == .x {
-                Text(Self.noPostsText(folder: folder, filter: values.postFilter))
+                Text(Self.noPostsText(folder: values.folder, filter: values.postFilter))
                     .phoneFont(I.stepSize, lineHeight: I.stepLine)
                     .foregroundStyle(C.mute)
                     .fixedSize(horizontal: false, vertical: true)
@@ -435,9 +468,13 @@ struct IdeasScreen: View {
                     row(item, first: place == 0, last: place == section.items.count - 1)
                 }
             }
-            if values.morePosts, filter != .ideas {
-                MorePostsRow(failure: values.moreFailure, load: actions.morePosts)
-                    .task(id: values.posts.count) { await actions.morePosts() }
+            if values.morePosts, filter != .ideas, !values.listingPosts {
+                if query.isEmpty {
+                    MorePostsRow(failure: values.moreFailure, load: actions.morePosts)
+                        .task(id: values.posts.count) { await actions.morePosts() }
+                } else {
+                    MorePostsRow(failure: values.moreFailure, load: actions.morePosts, manual: !values.loadingMorePosts)
+                }
             }
         }
     }
@@ -492,6 +529,11 @@ struct IdeasScreen: View {
     nonisolated static let noUnreadPosts = "No unread posts."
     nonisolated static let noPostsInCategory = "No post is in this category yet."
 
+    nonisolated static func searchNote(empty: Bool, more: Bool) -> String? {
+        if empty { return more ? "No matches in loaded bookmarks." : "No matching bookmarks." }
+        return more ? "Searching loaded bookmarks only." : nil
+    }
+
     /// What shows when no post is left by the filters.
     nonisolated static func noPostsText(folder: String?, filter: XPostFilter) -> String {
         if filter.unread { return noUnreadPosts }
@@ -511,12 +553,14 @@ struct IdeasScreen: View {
     /// they were saved. While the host holds older posts, an idea older than
     /// the last post listed waits for them.
     nonisolated static func feed(
-        sections: [IdeaSection], posts: [XPostRow], filter: IdeasFilter, folder: String?, morePosts: Bool
+        sections: [IdeaSection], posts: [XPostRow], filter: IdeasFilter, folder: String?, morePosts: Bool, query: String = ""
     ) -> [IdeasItemSection] {
         let oldest = morePosts && filter == .all ? posts.last?.savedMs : nil
         let ideas = filter == .x ? [] : sections.flatMap { section in section.rows.map { (section.title, $0) } }
             .filter { oldest == nil || $0.1.createdMs >= oldest ?? 0 }
-        let shown = filter == .ideas ? [] : posts.filter { folder == nil || $0.folderIDs.contains(folder ?? "") }
+        let shown = filter == .ideas ? [] : posts.filter {
+            filter != .x || ((folder == nil || $0.folderIDs.contains(folder ?? "")) && $0.matches(query))
+        }
         var items: [(title: String, item: IdeasItem)] = []
         var (idea, post) = (0, 0)
         while idea < ideas.count || post < shown.count {

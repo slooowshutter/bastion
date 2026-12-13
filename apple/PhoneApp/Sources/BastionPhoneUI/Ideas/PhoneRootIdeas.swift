@@ -26,15 +26,16 @@ extension PhoneRoot {
         xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
     ) -> (IdeasStore, VoiceTalk) {
         let host = IdeasHost.firstRecord(of: model)
-        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: XStore(host: host, fetch: xFetch))
+        let x = XStore(host: host, fetch: xFetch)
+        x.selectHost(model.hosts.first?.id)
+        let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: x)
         ideas.takeShared()
-        if let hosts = shared?.hosts {
-            model.recordsChanged = { records in
-                do {
-                    try hosts.write(records)
-                } catch {
-                    ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
-                }
+        model.recordsChanged = { [weak x, hosts = shared?.hosts] records in
+            x?.selectHost(records.first?.id)
+            do {
+                try hosts?.write(records)
+            } catch {
+                ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
             }
         }
         let talk = VoiceTalk(store: ideas)

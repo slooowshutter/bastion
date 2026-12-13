@@ -30,7 +30,9 @@ extension PhoneTheme {
 }
 
 struct PhoneHomeValues: Equatable, Sendable {
+    /// The drawer badge counts only urgent items.
     var needsYou: Int
+    var waiting: PhoneHomeNeeds?
     /// Ready for a pull request, or to merge.
     var ship: [PhoneDrawerRow]
     var working: [PhoneDrawerRow]
@@ -40,10 +42,12 @@ struct PhoneHomeValues: Equatable, Sendable {
 
     /// "2 agents are working, and 1 needs you."
     var summary: String {
+        if waiting?.stale == true { return "Showing the last known activity. Some updates may be missing." }
         let working = self.working.count
+        let pending = waiting?.total ?? needsYou
         var parts: [String] = []
         parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
-        if needsYou > 0 { parts.append(needsYou == 1 ? "1 needs you" : "\(needsYou) need you") }
+        if pending > 0 { parts.append(pending == 1 ? "1 item needs you" : "\(pending) items need you") }
         if !ship.isEmpty { parts.append(ship.count == 1 ? "1 is ready to ship" : "\(ship.count) are ready to ship") }
         return parts.count == 1 ? parts[0] + "." : parts.dropLast().joined(separator: ", ") + ", and " + (parts.last ?? "") + "."
     }
@@ -53,6 +57,12 @@ struct PhoneHomeValues: Equatable, Sendable {
             needsYou: needsYou,
             ship: rows.filter { $0.stage == .readyForPr || $0.stage == .readyToMerge },
             working: rows.filter { $0.workspace.state == .working }, machines: machines, talking: talking)
+    }
+
+    static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false) -> PhoneHomeValues {
+        var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
+        values.waiting = PhoneHomeNeeds(needsYou, machines: machines)
+        return values
     }
 }
 
@@ -103,7 +113,9 @@ struct PhoneHomeScreen: View {
                         .foregroundStyle(C.soft)
                         .padding(.top, 6)
                     talk
-                    if values.needsYou > 0 { needs }
+                    if let waiting = values.waiting {
+                        if !waiting.items.isEmpty { PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou) }
+                    } else if values.needsYou > 0 { needs }
                     if !values.ship.isEmpty { section("Ready to ship", rows: values.ship) }
                     if !values.working.isEmpty { section("Working now", rows: values.working) }
                     if !values.machines.isEmpty { machines }
