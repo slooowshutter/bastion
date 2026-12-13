@@ -80,12 +80,13 @@ private struct DashboardUsageBody: View {
     }
 
     private var page: some View {
-        GeometryReader { proxy in
+        let warnings = usage.warnings
+        return GeometryReader { proxy in
             let inner = max(0, min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                    summary
-                    cards(width: inner)
+                    summary(warnings)
+                    cards(width: inner, warnings: warnings)
                     DashboardUsageHistory(model: model, usage: usage)
                     Text(Self.leftOut)
                         .font(look.ui(DashboardMetrics.smallFont))
@@ -110,9 +111,9 @@ private struct DashboardUsageBody: View {
     private var look: DashboardLook { model.look }
 
     /// The line of the week, as Settings says it: on track, ahead of its week, or at its limit.
-    private var summary: some View {
-        let week = usage.data.asked && !usage.data.loadingLimits || !usage.data.summary.points.isEmpty
-            ? usage.data.weekLine : "Asking for the usage of each account…"
+    private func summary(_ warnings: DashboardUsageWarning?) -> some View {
+        let week = usage.data.asked && !usage.data.loadingLimits
+            ? warnings?.line ?? usage.data.weekLine : "Asking for the usage of each account…"
         let waiting = usage.waiting.map { " " + $0.summary } ?? ""
         return Text(verbatim: week + waiting)
             .font(look.ui(DashboardUsageMetrics.lineFont))
@@ -125,15 +126,16 @@ private struct DashboardUsageBody: View {
             .accessibilityIdentifier(DashboardUsageID.summary)
     }
 
-    @ViewBuilder private func cards(width: CGFloat) -> some View {
-        let sections = usage.data.sections
+    @ViewBuilder private func cards(width: CGFloat, warnings: DashboardUsageWarning?) -> some View {
+        let sections = warnings?.sections ?? usage.data.sections
         let columns = width >= DashboardUsageMetrics.threeFrom ? 3 : width >= DashboardUsageMetrics.twoFrom ? 2 : 1
         let besideThird = columns == 2 && sections.count == 3
         let starts = Array(stride(from: 0, to: sections.count, by: columns))
         ForEach(starts, id: \.self) { start in
             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                 ForEach(sections.dropFirst(start).prefix(columns), id: \.account.name) { section in
-                    DashboardUsageAccountCard(section: section, window: $usage.window, look: look)
+                    DashboardUsageAccountCard(section: section, readings: warnings?.readings[section.account.name] ?? [:],
+                                              window: $usage.window, look: look)
                 }
                 if besideThird && start == columns { switching }
             }
@@ -192,10 +194,37 @@ private struct DashboardUsageBody: View {
 
 // MARK: - An account
 
+/// Use the same raw observation for the number, color and remaining share.
+private struct DashboardUsageLevel {
+    let percent: Double
+    let tint: Color?
+    let detail: String
+    var label: String { percent.formatted() }
+
+    init?(_ meter: UsageMeter?, readings: [String: DashboardUsageWarning.Reading], look: DashboardLook) {
+        guard let meter, let rounded = meter.percent else { return nil }
+        guard let reading = readings[meter.label] else {
+            // A968's fixture has only whole percentages.
+            percent = Double(rounded)
+            tint = rounded >= 100 ? look.amber : nil
+            detail = "\(max(0, 100 - rounded)) % left"
+            return
+        }
+        percent = min(100, reading.percent)
+        detail = reading.allowance.text
+        switch reading.allowance {
+        case .remaining: tint = nil
+        case .low: tint = look.amber
+        case .reached: tint = look.red
+        }
+    }
+}
+
 /// One Claude account (the web's Usage Meter): its name and organization, its plan where the app knows it, the
 /// window in front in large with its reset, and each other window under it with its bar and its reset.
 private struct DashboardUsageAccountCard: View {
     let section: UsageAccountSection
+    let readings: [String: DashboardUsageWarning.Reading]
     @Binding var window: DashboardUsage.Window
     let look: DashboardLook
 
@@ -207,31 +236,31 @@ private struct DashboardUsageAccountCard: View {
         section.meters.filter { $0.label != main?.label }
     }
 
+    private var level: DashboardUsageLevel? { DashboardUsageLevel(main, readings: readings, look: look) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
-                    Text(subtitle).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                windows
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) { heading.fixedSize(); Spacer(minLength: 0); windows }
+                VStack(alignment: .leading, spacing: 8) { heading; windows }
             }
             big.padding(.top, 14)
-            DashboardUsageBar(percent: main?.percent, look: look, height: DashboardUsageMetrics.bar).padding(.top, 10)
+            DashboardUsageBar(level: level, look: look, height: DashboardUsageMetrics.bar).padding(.top, 10)
             if !others.isEmpty {
                 Rectangle().fill(look.line).frame(height: 0.5).padding(.top, 16).padding(.bottom, 4)
                 ForEach(others, id: \.label) { meter in
-                    DashboardUsageOther(meter: meter, look: look).padding(.top, 10)
+                    DashboardUsageOther(meter: meter, level: DashboardUsageLevel(meter, readings: readings, look: look),
+                                        look: look).padding(.top, 10)
                 }
             }
             Spacer(minLength: 0)
-            if let percent = main?.percent {
+            if let level, let main {
                 Rectangle().fill(look.line).frame(height: 0.5).padding(.top, 16)
-                Text("\(max(0, 100 - percent)) % left")
+                Text(verbatim: "\(main.label) · \(level.detail)")
                     .font(look.ui(DashboardMetrics.smallFont))
                     .monospacedDigit()
-                    .foregroundStyle(look.muted)
+                    .foregroundStyle(level.tint ?? look.soft)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 12)
             }
         }
@@ -240,6 +269,14 @@ private struct DashboardUsageAccountCard: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardUsageID.account(section.account.name))
+    }
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong)
+            Text(verbatim: subtitle).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.muted)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// "Claude account b, Personal".
@@ -255,18 +292,22 @@ private struct DashboardUsageAccountCard: View {
 
     /// The window in front in large: "21 of 100 %", with its share in a pill. No reading: it says so.
     @ViewBuilder private var big: some View {
-        if let percent = main?.percent {
+        if let level {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(percent)").font(look.ui(DashboardUsageMetrics.bigFont, .medium)).monospacedDigit().foregroundStyle(look.strong)
+                Text(verbatim: level.label).font(look.ui(DashboardUsageMetrics.bigFont, .medium)).monospacedDigit().foregroundStyle(look.strong)
                 Text("of 100 %").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
                 Spacer(minLength: 0)
-                Text("\(percent)%")
-                    .font(look.ui(DashboardMetrics.badgeFont, .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(percent >= 100 ? look.amber : look.body)
-                    .padding(.horizontal, 7)
-                    .frame(height: DashboardMetrics.badgeHeight)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(percent >= 100 ? Color(DashboardLook.amber, alpha: 0.16) : look.wash))
+                HStack(spacing: 4) {
+                    if let tint = level.tint { Circle().fill(tint).frame(width: 5, height: 5) }
+                    Text(verbatim: "\(level.label)%")
+                }
+                .font(look.ui(DashboardMetrics.badgeFont, .medium))
+                .monospacedDigit()
+                .foregroundStyle(level.tint ?? look.body)
+                .padding(.horizontal, 7)
+                .frame(height: DashboardMetrics.badgeHeight)
+                .background(level.tint?.opacity(0.16) ?? look.wash, in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityHidden(true)
             }
         } else {
             Text("No reading yet").font(look.ui(DashboardMetrics.nameFont)).foregroundStyle(look.muted).frame(height: 31, alignment: .bottom)
@@ -297,6 +338,7 @@ private struct DashboardUsageAccountCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier("\(DashboardUsageID.account(section.account.name)).window.\(item.rawValue)")
             }
         }
         .padding(2)
@@ -320,19 +362,23 @@ private struct DashboardUsageAccountCard: View {
 /// and its thin bar.
 private struct DashboardUsageOther: View {
     let meter: UsageMeter
+    let level: DashboardUsageLevel?
     let look: DashboardLook
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(label).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.body).lineLimit(1).truncationMode(.tail)
-                if (meter.percent ?? 0) >= 100 {
-                    Circle().fill(look.amber).frame(width: 5, height: 5).accessibilityLabel("At its limit")
-                }
-                Spacer(minLength: 8)
-                value
+            ViewThatFits(in: .horizontal) {
+                HStack { Text(verbatim: label).fixedSize(); Spacer(); value.fixedSize() }
+                VStack(alignment: .leading, spacing: 4) { Text(verbatim: label); value }
             }
-            DashboardUsageBar(percent: meter.percent, look: look, height: DashboardUsageMetrics.thinBar)
+            .font(look.ui(DashboardMetrics.smallFont))
+            .foregroundStyle(look.body)
+            DashboardUsageBar(level: level, look: look, height: DashboardUsageMetrics.thinBar)
+            if let level, let tint = level.tint {
+                Text(verbatim: level.detail)
+                    .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(tint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -345,8 +391,8 @@ private struct DashboardUsageOther: View {
     }
 
     @ViewBuilder private var value: some View {
-        if let percent = meter.percent {
-            (Text("\(percent)").foregroundStyle(percent >= 100 ? look.amber : look.strong) + Text(" of 100 %").foregroundStyle(look.muted))
+        if let level {
+            (Text(verbatim: level.label).foregroundStyle(level.tint ?? look.strong) + Text(" of 100 %").foregroundStyle(look.muted))
                 .font(look.ui(DashboardMetrics.smallFont))
                 .monospacedDigit()
         } else {
@@ -355,19 +401,19 @@ private struct DashboardUsageOther: View {
     }
 }
 
-/// A share of 100 on a track of the text at 6 percent: the accent, the amber at the limit, nothing when not known.
+/// A share of 100, empty when unknown.
 private struct DashboardUsageBar: View {
-    let percent: Int?
+    let level: DashboardUsageLevel?
     let look: DashboardLook
     let height: CGFloat
 
     var body: some View {
         GeometryReader { room in
-            let share = CGFloat(min(100, max(0, percent ?? 0))) / 100
+            let share = CGFloat(level?.percent ?? 0) / 100
             ZStack(alignment: .leading) {
                 Capsule().fill(look.wash)
                 if share > 0 {
-                    Capsule().fill((percent ?? 0) >= 100 ? look.amber : look.accent).frame(width: max(height, room.size.width * share))
+                    Capsule().fill(level?.tint ?? look.accent).frame(width: max(height, room.size.width * share))
                 }
             }
         }

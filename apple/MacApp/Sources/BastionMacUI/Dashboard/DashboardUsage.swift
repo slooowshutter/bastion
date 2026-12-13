@@ -106,6 +106,16 @@ final class DashboardUsage: ObservableObject {
     private weak var switchingApp: AppModel?
     @Published private(set) var switching: [AccountSwitchAction.Target] = []
     @Published private(set) var waiting: Waiting?
+    @Published private var limitOwners: [BNOrganization]?
+    private var limitReport: DashboardUsageWarning.Report?
+
+    /// The Dashboard's existing clock redraws the page. Check expiration
+    /// against the current clock without asking the host for another reading.
+    var warnings: DashboardUsageWarning? {
+        guard let dashboard, !dashboard.isFixture, dashboard.registeredApp() != nil else { return nil }
+        return DashboardUsageWarning(owners: hostChanged ? nil : limitOwners, report: limitReport,
+                                     now: usage()?.now() ?? data.now, zone: data.timeZone, error: data.summary.error)
+    }
 
     struct Waiting: Equatable {
         let machine: String
@@ -144,6 +154,10 @@ final class DashboardUsage: ObservableObject {
         if switching != next { switching = next }
         let waits = source?.waiting
         if waiting != waits { waiting = waits }
+        let owners = source?.work.organizations
+        if let limitReport, let owners, !limitReport.matches(owners) { self.limitReport = nil }
+        if source == nil, switchingApp?.work.isConnected(data.hostID) != true { limitReport = nil }
+        if limitOwners != owners { limitOwners = owners }
     }
 
     private struct Source {
@@ -232,6 +246,7 @@ final class DashboardUsage: ObservableObject {
         asks += 1
         reportAsks += 1
         let mine = asks
+        limitReport = nil
         connection = host?.connection
         if changed { ledgerAsks += 1 }
         let historyAsk = ledgerAsks
@@ -264,15 +279,22 @@ final class DashboardUsage: ObservableObject {
         let fromMs = toMs > UsageSummary.span ? toMs - UsageSummary.span : 0
         Task {
             var summary = next.summary
+            let owners = self.verifiedHost()?.work.organizations
+            var report: DashboardUsageWarning.Report?
             do {
                 let samples = try await host.connection.limitHistory(fromMs: fromMs, toMs: toMs)
-                summary.points = samples.samples.filter { shows($0.agent, $0.account) }.map(LimitPoint.init)
+                let visible = samples.samples.filter { shows($0.agent, $0.account) }
+                summary.points = visible.map(LimitPoint.init)
+                if let owners {
+                    report = DashboardUsageWarning.Report(owners: owners, samples: visible, range: fromMs..<toMs, cut: samples.cut)
+                }
             } catch {
                 summary.points = []
                 summary.error = "The limits could not be read: \(AppModel.text(of: error))."
             }
             guard mine == self.asks else { return }
             guard !self.hostChanged else { self.show(); return }
+            self.limitReport = report
             self.data.summary = summary
             self.data.loadingLimits = false
             if historyAsk == self.ledgerAsks, self.ledger.view == .limits, self.ledger.range == .week {

@@ -1,26 +1,12 @@
 import BastionKit
 import Foundation
 
-/// A reset describes one reported window, never the state of a subscription.
-enum PhoneUsageWarning: Equatable {
-    case remaining(Double)
-    case low(Double)
-    case reached
+typealias PhoneUsageWarning = UsageAllowance
 
+extension UsageAllowance {
     init?(_ window: PhoneUsageReport.Limit, now: Date) {
-        guard !window.expired, let reset = window.reset, reset > now, reset < .distantFuture,
-              let used = window.percent, used.isFinite, used >= 0 else { return nil }
-        if used >= 100 { self = .reached }
-        else if used >= Double(UsageMeterThresholds.redFrom) { self = .low(100 - used) }
-        else { self = .remaining(100 - used) }
-    }
-
-    var text: String {
-        switch self {
-        case .remaining(let left): "\(left.formatted())% left"
-        case .low(let left): "Running low · \(left.formatted())% left"
-        case .reached: "Limit reached · 0% left"
-        }
+        guard !window.expired else { return nil }
+        self.init(percent: window.percent, reset: window.reset, now: now)
     }
 
     /// History is keyed by kind and alias. It has no organization or account ID.
@@ -84,21 +70,13 @@ enum PhoneUsageWarning: Equatable {
         }
     }
 
-    /// Count an account at most once, even if several of its windows ran out.
     static func summary(_ accounts: [PhoneHomeUsageAccount], now: Date) -> String {
-        guard !accounts.isEmpty else { return "No limit readings." }
-        var low = 0, reached = 0
         var incomplete = false
-        for account in accounts {
+        let readings = accounts.map { account in
             let known = account.windows.compactMap { Self($0, now: now) }
-            if known.count != account.windows.count || known.isEmpty || account.usageNote != nil { incomplete = true }
-            if known.contains(.reached) { reached += 1 }
-            else if known.contains(where: { if case .low = $0 { true } else { false } }) { low += 1 }
+            if known.count != account.windows.count || account.usageNote != nil { incomplete = true }
+            return known
         }
-        var parts: [String] = []
-        if reached > 0 { parts.append(reached == 1 ? "1 account at its limit." : "\(reached) accounts at their limit.") }
-        if low > 0 { parts.append(low == 1 ? "1 account running low." : "\(low) accounts running low.") }
-        if incomplete { parts.append("Some limits are unknown.") }
-        return parts.isEmpty ? "No low or exhausted limits reported." : parts.joined(separator: " ")
+        return summary(readings, incomplete: incomplete)
     }
 }
