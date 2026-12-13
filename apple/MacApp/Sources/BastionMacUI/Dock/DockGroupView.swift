@@ -87,6 +87,7 @@ final class DockGroupView: NSView {
     private let edges = DockGroupEdges()
     private var hover: Spot? { didSet { if hover != oldValue { needsDisplay = true } } }
     private var press: Press?
+    private var middlePress: String?
     /// Card A925. The turning arc of each tab whose chat's agent works, by panel.
     private var spinners: [String: DockTabSpinner] = [:]
     /// Part 22, card A2206. The keyboard's moves in the window (`isInFront`), and whether the tabs were last drawn
@@ -418,7 +419,7 @@ final class DockGroupView: NSView {
         }
         switch pressed {
         case .close(let panel) where spot(at: point) == .close(group.tabs.firstIndex(of: panel) ?? -1):
-            dock.change { $0.close(panel) }
+            close(panel)
         case .tab(let panel, _, _):
             dock.change(using: panel) { $0.activate(panel) }
             // Card A979. A click on the tab already in front, cut by an end of the strip, brings it into view too.
@@ -428,6 +429,41 @@ final class DockGroupView: NSView {
         default:
             return
         }
+    }
+
+    private func close(_ panel: String) {
+        dock?.change { $0.close(panel) }
+    }
+
+    /// A3171. A press on an inactive tab must leave focus in the active one.
+    /// Hit-test again on release in case a sheet, a popup, or another tab took its place.
+    private func middleTab(_ event: NSEvent) -> String? {
+        guard let window, event.window === window, window.attachedSheet == nil,
+            (window.contentView as? DockRootView)?.hasSheet != true,
+            window.contentView?.superview?.hitTest(event.locationInWindow) === self,
+            let dock, dock.draggedPanel == nil
+        else { return nil }
+        switch spot(at: convert(event.locationInWindow, from: nil)) {
+        case .tab(let index), .close(let index): return dock.panel(group.tabs[index])?.id
+        default: return nil
+        }
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == CGMouseButton.center.rawValue else { return super.otherMouseDown(with: event) }
+        middlePress = event.clickCount < 2 ? middleTab(event) : nil
+        if middlePress == nil { super.otherMouseDown(with: event) }
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard event.buttonNumber == CGMouseButton.center.rawValue, let middlePress else { return super.otherMouseDragged(with: event) }
+        if middleTab(event) != middlePress { self.middlePress = nil }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == CGMouseButton.center.rawValue, let middlePress else { return super.otherMouseUp(with: event) }
+        self.middlePress = nil
+        if middleTab(event) == middlePress { close(middlePress) }
     }
 
     override func keyDown(with event: NSEvent) {

@@ -26,6 +26,7 @@ extension SettingsModel {
         Shortcut.all(in: appMenu(), chat: chatSettings) + [
             Shortcut(title: "Open the command picker", keys: ["F1"]),
             Shortcut(title: "Open a definition", keys: ["⌘", "Click"]),
+            Shortcut(title: "Close a dock tab", keys: ["Middle click"]),
         ]
     }
 
