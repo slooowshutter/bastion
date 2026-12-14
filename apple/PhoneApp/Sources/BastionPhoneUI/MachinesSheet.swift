@@ -211,6 +211,8 @@ struct MachinesSheetList: View {
                         row: PairedHostRow(recordID: mac.recordID, name: mac.machine.name, row: row), actions: actions, backdrop: C.surface)
                 }
                 if let health = actions.machineHealth {
+                    PhoneMachineMeters(mac: mac, store: health)
+                        .padding(.horizontal, PhoneTheme.Metric.side)
                     MachineHealthPanel(store: health, mac: mac)
                     if let terminalModel, mac.link == .connected {
                         PhoneMachineTerminalButton(mac: mac, model: terminalModel, health: health, open: openTerminal)

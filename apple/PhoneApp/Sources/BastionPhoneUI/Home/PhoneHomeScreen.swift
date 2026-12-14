@@ -139,6 +139,7 @@ struct PhoneHomeScreen: View {
     var approvalSource: LocalNotifier?
     var workspaceStart: PhoneHomeStart?
     var memoryModel: PhoneModel?
+    var machineHealth: PhoneMachineHealth?
     @State private var response: String?
     @State private var browser: PhoneAgentsPage?
     @State private var selectedAgent: PhoneAgentDetails.Target?
@@ -540,6 +541,9 @@ struct PhoneHomeScreen: View {
                                 Text(verbatim: values.machineSummary(row))
                                     .phoneFont(H.detailSize)
                                     .foregroundStyle(C.soft)
+                                if shown, let machineHealth {
+                                    PhoneMachineMeters(mac: row, store: machineHealth)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
