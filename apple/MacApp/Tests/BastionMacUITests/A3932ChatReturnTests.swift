@@ -199,7 +199,8 @@ private struct A3932Host: Sendable {
         #expect(dock.model.group(holding: scene.file)?.active == scene.file)
         owner.palette.close()
         let original = try #require(app.hosts["rec-box"])
-        app.hosts["rec-box"]?.work.chats[0].createdMs += 1
+        let origin = try #require(original.work.chats.firstIndex { $0.chatID == scene.host.first })
+        app.hosts["rec-box"]?.work.chats[origin].createdMs += 1
         back()
         #expect(dock.model.group(holding: scene.file)?.active == scene.file)
         app.hosts["rec-box"] = original
