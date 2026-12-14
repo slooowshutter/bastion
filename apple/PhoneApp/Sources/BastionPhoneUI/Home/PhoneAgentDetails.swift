@@ -61,6 +61,7 @@ struct PhoneAgentDetails {
     }
 
     private var workspaces: [PhoneGitKey: [Agent]] = [:]
+    private(set) var activeWorkspaces: [PhoneGitKey: PhoneHomeWorkspace] = [:]
     private(set) var working: [String: [Agent]] = [:]
 
     func agents(_ row: PhoneDrawerRow) -> [Agent] {
@@ -89,6 +90,8 @@ struct PhoneAgentDetails {
             let agents = Dictionary(grouping: host.work.agents, by: \.agentID)
             let records = Dictionary(grouping: host.work.chats, by: \.chatID)
             let unique = Dictionary(grouping: listed, by: \.workspace.id)
+            let identity = PhoneToolActivity.Identity(recordID: host.id, hostID: pairing, connection: connection,
+                                                      generation: generations[host.id, default: 0], epoch: epoch)
             for row in listed where row.fromSyncedHost {
                 let id = row.workspace.id
                 guard !id.isEmpty, !row.projectID.isEmpty, unique[id]?.count == 1, spaces[id]?.count == 1,
@@ -98,6 +101,12 @@ struct PhoneAgentDetails {
                       space.label == row.workspace.name, projects[row.projectID]?.count == 1,
                       let project = projects[row.projectID]?.first, project.projectID.utf8.elementsEqual(row.projectID.utf8),
                       !project.chief, project.kind == .git || project.kind == .folder else { continue }
+                // A workspace can be opened even when it has no chat to inspect.
+                if host.id.utf8.elementsEqual(row.recordID.utf8) {
+                    let workspace = PhoneHomeWorkspace(row: row, source: identity, machine: source.machine, project: project.name,
+                                                       owner: project.organizationID, projectCreated: project.createdMs)
+                    activeWorkspaces[workspace.id] = workspace
+                }
                 let chats = Dictionary(grouping: row.chats, by: \.id)
                 let parents = PhoneAgentsTreeRow.parents(in: row.chats)
                 func session(_ chat: PhoneDrawerChat, failedStart: Bool = false) -> Session? {

@@ -177,7 +177,9 @@ struct PhoneHomeScreen: View {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
                     dashboard
                     TimelineView(.everyMinute) { context in
-                        let cards = values.continuations(at: context.date)
+                        // The timeline's minute boundary predates chats updated during this minute.
+                        let now = Date()
+                        let cards = values.continuations(at: now)
                         let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0)
                         VStack(alignment: .leading, spacing: 0) {
                             PhoneHomeOverviewHeader(date: context.date, active: overview.active)
@@ -190,10 +192,15 @@ struct PhoneHomeScreen: View {
                             PhoneCommandCard()
                             talk
                             waitingChats(clear: overview.clear)
-                            if !cards.isEmpty {
-                                heading("Continue")
-                                PhoneHomeContinue(cards: cards, now: context.date, shown: shown, open: actions.openAgent)
-                            }
+                            PhoneHomeWorkspaces(
+                                cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
+                                openWorkspace: { workspace in
+                                    guard available, let live = controls?.details(in: values).current(workspace),
+                                          actions.openAgent(live.row, nil) else {
+                                        response = "This workspace is no longer available."
+                                        return
+                                    }
+                                }, inspect: { inspect($0, workingOnly: false) })
                         }
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
@@ -389,9 +396,9 @@ struct PhoneHomeScreen: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func inspect(_ agent: PhoneAgentDetails.Agent) {
+    private func inspect(_ agent: PhoneAgentDetails.Agent, workingOnly: Bool = true) {
         guard shown, browser == nil, !showingActivity else { return }
-        guard let current = controls?.details(in: values).current(agent.target), current.isWorking else {
+        guard let current = controls?.details(in: values).current(agent.target), !workingOnly || current.isWorking else {
             response = "This agent is no longer available."
             return
         }

@@ -150,14 +150,27 @@ struct PhoneProjectRows: View {
     }
 
     func workspace<Label: View>(_ row: PhoneDrawerRow, @ViewBuilder label: () -> Label) -> some View {
+        PhoneProjectWorkspace(row: row, scope: "project", details: details, open: open, inspect: inspect, label: label())
+    }
+}
+
+struct PhoneProjectWorkspace<Label: View>: View {
+    let row: PhoneDrawerRow
+    let scope: String
+    let details: PhoneAgentDetails
+    let open: @MainActor (PhoneDrawerRow) -> Void
+    let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
+    let label: Label
+
+    var body: some View {
         VStack(alignment: .leading) {
             Button { open(row) } label: {
-                label().frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                label.frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("project.workspace." + row.id)
-            PhoneAgentDetailButton(agents: details.agents(row), id: "project." + row.id, context: row.workspace.name, choose: inspect)
+            .accessibilityIdentifier(scope + ".workspace." + row.id)
+            PhoneAgentDetailButton(agents: details.agents(row), id: scope + "." + row.id, context: row.workspace.name, choose: inspect)
         }
     }
 }
