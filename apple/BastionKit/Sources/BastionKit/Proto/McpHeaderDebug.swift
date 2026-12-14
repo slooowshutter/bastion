@@ -1,0 +1,70 @@
+import SwiftProtobuf
+
+// SwiftProtobuf walks nested fields directly when printing a packet, bypassing
+// the debugDescription of its children. Only format unrelated packets that way.
+private func protobufDebug<T: SwiftProtobuf.Message>(_ message: T) -> String {
+    let name = String(reflecting: T.self)
+    #if DEBUG
+    return name + ":\n" + message.textFormatString()
+    #else
+    return name
+    #endif
+}
+
+extension BNMcpHeaderValue {
+    public var debugDescription: String { "McpHeaderValue(<redacted>)" }
+}
+
+extension BNMcpHeaderTarget {
+    public var debugDescription: String { "McpHeaderTarget(<redacted>)" }
+}
+
+extension BNMcpHeaderKeys.OneOf_Action: CustomDebugStringConvertible {
+    public var debugDescription: String { "McpHeaderKeys.Action(<redacted>)" }
+}
+
+extension BNMcpHeaderKeys {
+    public var debugDescription: String { "McpHeaderKeys(<redacted>)" }
+}
+
+extension BNMcpHeaderList {
+    public var debugDescription: String { "McpHeaderList(<redacted>)" }
+}
+
+extension BNCommand {
+    fileprivate var containsMcpSecret: Bool {
+        switch body {
+        case .mcpHeaderKeys?, .setMcpSecret?: true
+        default: false
+        }
+    }
+
+    public var debugDescription: String {
+        containsMcpSecret ? "Command(<redacted>)" : protobufDebug(self)
+    }
+}
+
+extension BNClientMessage {
+    public var debugDescription: String {
+        if case .command(let command)? = body, command.containsMcpSecret {
+            return "ClientMessage(<redacted>)"
+        }
+        return protobufDebug(self)
+    }
+}
+
+extension BNCommandResult {
+    public var debugDescription: String {
+        if case .mcpHeaderList? = result { return "CommandResult(<redacted>)" }
+        return protobufDebug(self)
+    }
+}
+
+extension BNHostMessage {
+    public var debugDescription: String {
+        if case .commandResult(let reply)? = body, case .mcpHeaderList? = reply.result {
+            return "HostMessage(<redacted>)"
+        }
+        return protobufDebug(self)
+    }
+}
