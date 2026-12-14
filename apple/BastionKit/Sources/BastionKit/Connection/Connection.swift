@@ -1030,6 +1030,36 @@ public actor Connection {
         return .read(kind, in: [agent], statuses: [check.agentID: status])
     }
 
+    public func habits(generation: Int, expectedHostID: String?) async throws -> BNHabitBook {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.listHabits(.init()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "This Mac couldn’t read Habits. Check that Bastion is up to date.")
+        }
+        guard case .habitBook(let book) = reply.result, try HabitBook.valid(book) else { throw Self.otherKind }
+        return book
+    }
+
+    public func changeHabit(_ change: BNChangeHabit, generation: Int, expectedHostID: String?) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard HabitBook.valid(change) else {
+            throw CommandError(code: .invalidArgument, message: "Check your habit and refresh the list before trying again.")
+        }
+        let reply = try await enqueue(.changeHabit(change), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "This Mac couldn’t update Habits. Refresh before trying again.")
+        }
+        guard case .done(let receipt) = reply.result, receipt.unknownFields.data.isEmpty else { throw Self.otherKind }
+    }
+
     public func ownerMemories(generation: Int, expectedHostID: String?) async throws -> BNOwnerMemories {
         try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(.listOwnerMemories(.init()), id: BastionID.make(), boundTo: generation)
