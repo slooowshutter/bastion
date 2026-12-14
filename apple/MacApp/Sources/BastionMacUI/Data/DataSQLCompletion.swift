@@ -101,10 +101,14 @@ struct DataSQLCompletion: Identifiable {
             return columns[id] == nil ? nil : id
         }
 
+        static func implicitNames(sqlite: Bool) -> Set<String> {
+            sqlite ? ["rowid", "_rowid_", "oid", "rank", "docid"]
+                : ["tableoid", "oid", "ctid", "xmin", "xmax", "cmin", "cmax"]
+        }
+
         func columnEdit(_ old: String, range: NSRange, relation: String, sqlite: Bool) -> DataSQLSuggestion.Edit? {
             // SQLite virtual tables may also accept the table name as a hidden field.
-            let implicit: Set<String> = sqlite ? ["rowid", "_rowid_", "oid", "rank", "docid"]
-                : ["tableoid", "oid", "ctid", "xmin", "xmax", "cmin", "cmax"]
+            let implicit = Self.implicitNames(sqlite: sqlite)
             let folded = old.lowercased()
             guard !implicit.contains(folded), !sqlite || !relation.hasSuffix(".\(folded)"),
                   columnNames[relation]?.contains(folded) == false,
@@ -117,7 +121,7 @@ struct DataSQLCompletion: Identifiable {
                 match = field
             }
             guard let match else { return nil }
-            return .init(range: range, old: old, name: match.name, namespace: match.scope, isColumn: true)
+            return .init(range: range, old: old, name: match.name, namespace: match.scope, kind: .column)
         }
 
         func choices(namespace: String?, relation: String?, prefix: String, range: NSRange) -> Choices? {

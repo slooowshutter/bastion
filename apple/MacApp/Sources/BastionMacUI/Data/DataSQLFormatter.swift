@@ -490,6 +490,10 @@ struct DataSQLFormatter {
         guard let source, catalog.kind == (sqlite ? .sqlite : .postgres),
               let scope = resolveRelation(at: source.name, in: source.space, key: key, index: catalog.completions),
               scope.next == tokens.count, let fields = catalog.completions.columnNames[scope.id] else { return nil }
+        let declaredAlias = scope.next > source.name + 1
+        let implicit = DataSQLCompletion.Index.implicitNames(sqlite: sqlite)
+        var implicitField = false
+        var qualifier: Token?
         var candidate: Token?
         var i = key(1) == "DISTINCT" ? 2 : 1
         let bare = key(i + 1) != "."
@@ -502,11 +506,19 @@ struct DataSQLFormatter {
                     guard scope.next == source.name + 1, source.space == key(i), key(i + 1) == "." else { return nil }
                     i += 2
                 }
-                guard key(i) == scope.alias, key(i + 1) == "." else { return nil }
+                guard key(i + 1) == "." else { return nil }
+                if key(i) != scope.alias {
+                    guard declaredAlias, qualifier == nil, selection.length == 0, Self.bareTableName(key(i)) else { return nil }
+                    qualifier = tokens[i]
+                }
                 i += 2
             }
             guard Self.bareTableName(key(i)) else { return nil }
-            if !fields.contains(key(i).lowercased()) {
+            let field = key(i).lowercased()
+            if declaredAlias && (implicit.contains(field) || Self.valueWords.contains(key(i)) || (sqlite && key(i) == key(source.name))) {
+                implicitField = true
+            }
+            if !fields.contains(field) {
                 guard candidate == nil else { return nil }
                 candidate = tokens[i]
             }
@@ -514,6 +526,21 @@ struct DataSQLFormatter {
             if i == source.from { break }
             guard key(i) == ",", i + 1 < source.from else { return nil }
             i += 1
+        }
+        if let qualifier {
+            // Every projected column must already resolve. Correct only the
+            // qualifier at the caret, never the declaration or a second name.
+            let target = range(qualifier)
+            guard candidate == nil, !implicitField, target.location <= selection.location, selection.location <= NSMaxRange(target),
+                  abs(qualifier.key.utf8.count - scope.alias.utf8.count) <= 1,
+                  DataSQLSuggestion.Catalog.oneEdit(Array(qualifier.key.utf8), Array(scope.alias.utf8)) else { return nil }
+            for name in [qualifier.key, scope.alias] {
+                let folded = name.lowercased()
+                guard !Self.valueWords.contains(name), !implicit.contains(folded), !fields.contains(folded),
+                      !catalog.contains(name, in: nil), !catalog.namespaces.contains(folded) else { return nil }
+            }
+            return .init(range: target, old: string(qualifier.range), name: string(tokens[scope.next - 1].range),
+                         namespace: scope.id, kind: .alias)
         }
         guard let candidate else { return nil }
         let target = range(candidate)

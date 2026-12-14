@@ -9,11 +9,19 @@ struct DataSQLSuggestion: Identifiable {
     let generation: Int
 
     struct Edit: Equatable {
+        enum Kind: String { case table = "Table", column = "Column", alias = "Alias" }
+
         let range: NSRange
         let old: String
         let name: String
         let namespace: String
-        let isColumn: Bool
+        let kind: Kind
+
+        var isColumn: Bool { kind == .column }
+
+        func matches(error: NSRange?) -> Bool {
+            error == nil || (kind == .table && error == range)
+        }
     }
 
     struct Source: Equatable {
@@ -61,6 +69,7 @@ struct DataSQLSuggestion: Identifiable {
             let kind: BNDataObjectKind
         }
         private(set) var completions = DataSQLCompletion.Index()
+        private(set) var namespaces: Set<String> = []
         private var known: [String: Set<String>] = [:]
         private var lengths: [Int: [Table]] = [:]
 
@@ -69,11 +78,10 @@ struct DataSQLSuggestion: Identifiable {
             self.id = id
             self.kind = kind
             let supportsCompletion = kind == .postgres ? schema.server.hasPrefix("PostgreSQL ") : schema.server.hasPrefix("SQLite ")
-            var seen = Set<String>()
             var count = 0
             for namespace in schema.namespaces {
                 let key = namespace.name.lowercased()
-                guard !key.isEmpty, seen.insert(key).inserted else { return nil }
+                guard !key.isEmpty, namespaces.insert(key).inserted else { return nil }
                 for object in namespace.objects {
                     count += 1
                     let name = object.name.lowercased()
@@ -108,7 +116,7 @@ struct DataSQLSuggestion: Identifiable {
                 }
             }
             guard let found else { return nil }
-            return Edit(range: range, old: old, name: found.name, namespace: found.namespace, isColumn: false)
+            return Edit(range: range, old: old, name: found.name, namespace: found.namespace, kind: .table)
         }
 
         static func oneEdit(_ a: [UInt8], _ b: [UInt8]) -> Bool {
