@@ -410,18 +410,19 @@ extension PaletteController {
                 list.append(PaletteCommand(id: "idea.new", title: "New idea", keepOpen: true, run: action))
             }
             list.append(PaletteCommand(id: "bookmarks.open", title: "Bookmarks: Open saved posts from X") { [weak owner] in
-                guard let owner, let dashboard = owner.dashboard else { return }
-                owner.chief.leave()
-                let ideas = DashboardIdeas.of(dashboard.model)
-                ideas.search("")
-                ideas.show(kind: .x)
-                ideas.x?.clearFiltersForBookmarks()
-                if owner.home.isOn { owner.home.show(page: .ideas) } else { owner.openDashboard(page: .ideas) }
+                guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
+                      let window = owner.window, window.attachedSheet == nil else { return }
+                DashboardPageFocus.bookmarks.open(in: dashboard.model) { id in
+                    owner.chief.leave()
+                    if owner.home.isOn { owner.home.show(page: id) } else { owner.openDashboard(page: id) }
+                }
             })
             for page in DashboardPage.shown {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in
-                        owner?.openDashboard(page: page.id)
+                        guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
+                              let window = owner.window, window.attachedSheet == nil else { return }
+                        DashboardPageFocus.page(page.id).open(in: dashboard.model) { owner.openDashboard(page: $0) }
                     })
             }
         }

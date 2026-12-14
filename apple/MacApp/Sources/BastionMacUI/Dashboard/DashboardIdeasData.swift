@@ -280,7 +280,13 @@ final class DashboardIdeas: ObservableObject {
     @Published var revealPost: DashboardRowKey?
     /// Card A1802. What the list shows, and the words searched.
     @Published private(set) var kind = DashboardIdeasKind.all {
-        didSet { readsAll() }
+        didSet {
+            readsAll()
+            // The page strip also follows X when selected inside the list.
+            if (kind == .x) != (oldValue == .x), dashboard?.page == .ideas {
+                dashboard?.objectWillChange.send()
+            }
+        }
     }
     @Published private(set) var query = ""
     /// The list oldest first; false: newest first. Oldest first reads every older post, so the oldest is on top.
@@ -291,9 +297,14 @@ final class DashboardIdeas: ObservableObject {
     private weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
 
+    /// Drawing the navigation must not create a page or start watching its hosts.
+    static func existing(_ dashboard: DashboardModel) -> DashboardIdeas? {
+        kept.object(forKey: dashboard)
+    }
+
     /// The ideas of the page of `dashboard`, made once.
     static func of(_ dashboard: DashboardModel) -> DashboardIdeas {
-        if let ideas = kept.object(forKey: dashboard) { return ideas }
+        if let ideas = existing(dashboard) { return ideas }
         let ideas = DashboardIdeas(dashboard: dashboard)
         kept.setObject(ideas, forKey: dashboard)
         return ideas

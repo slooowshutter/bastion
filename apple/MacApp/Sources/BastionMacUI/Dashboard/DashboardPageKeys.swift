@@ -3,11 +3,15 @@ import SwiftUI
 
 enum DashboardPageFocus: Hashable {
     case page(DashboardPageID)
+    case bookmarks
     case atWork
 
     var pageID: DashboardPageID? {
-        if case .page(let id) = self { return id }
-        return nil
+        switch self {
+        case .page(let id): id
+        case .bookmarks: .ideas
+        case .atWork: nil
+        }
     }
 }
 
@@ -16,31 +20,39 @@ enum DashboardPageFocus: Hashable {
 @MainActor
 struct DashboardPageKeys {
     private let model: DashboardModel
-    private let selected: DashboardPageID
+    let selected: DashboardPageFocus
     private let forward: Int
     private let registration: Int
+    private let ownerID: ObjectIdentifier?
     private let project: AgentsProject.ID?
     private let layout: PageLayout
 
     init(_ model: DashboardModel) {
         self.model = model
-        selected = model.page
+        selected = .selected(in: model)
         forward = model.forward
         registration = model.appGeneration
+        ownerID = model.owner.map(ObjectIdentifier.init)
         project = model.titleProject
         layout = model.layout()
     }
 
-    private var active: Bool {
-        guard model.page == selected, model.forward == forward, model.appGeneration == registration,
+    private func active(keyboard: Bool) -> Bool {
+        guard DashboardPageFocus.selected(in: model) == selected, model.forward == forward, model.appGeneration == registration,
               model.titleProject == project, model.layout() == layout,
-              !model.needsYou.windowHidden,
-              let owner = model.owner, let dashboard = owner.dashboard, dashboard.isInHome || dashboard.isInFront,
+              !model.needsYou.windowHidden else { return false }
+        guard let owner = model.owner else { return !keyboard && ownerID == nil }
+        guard let dashboard = owner.dashboard, dashboard.isInHome || dashboard.isInFront,
               !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
               let window = owner.window, dashboard.view.window === window,
-              window.attachedSheet == nil, !(window.firstResponder is NSTextView),
+              window.attachedSheet == nil, !keyboard || !(window.firstResponder is NSTextView),
               !PageCover.isCovered(dashboard.view) else { return false }
         return true
+    }
+
+    func press(_ target: DashboardPageFocus) {
+        guard active(keyboard: false), model.activeAtWorkMenu == nil else { return }
+        target.open(in: model) { model.page = $0 }
     }
 
     func handle(_ target: DashboardPageFocus, focused: DashboardPageFocus?, key: KeyEquivalent,
@@ -50,12 +62,12 @@ struct DashboardPageKeys {
               !(model.owner?.window?.firstResponder is NSTextView) else { return false }
         // A stale press still belongs to this button. If it bubbles up, the
         // native Space action could open the page behind the cover.
-        guard active, model.activeAtWorkMenu == nil else { return true }
+        guard active(keyboard: true), model.activeAtWorkMenu == nil else { return true }
         switch target {
-        case .page(let id): model.page = id
+        case .page, .bookmarks: target.open(in: model) { model.page = $0 }
         case .atWork:
             guard let present else { return false }
-            if presentMenu(present), active { restore() }
+            if presentMenu(present), active(keyboard: true) { restore() }
         }
         return true
     }
