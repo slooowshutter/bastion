@@ -1208,6 +1208,76 @@ public actor Connection {
         }
     }
 
+    public func savedArtifacts(generation: Int, expectedHostID: String) async throws -> SavedArtifactList {
+        let reply = try await reviewRead(
+            .listSavedArtifacts(BNListSavedArtifacts()), generation: generation, hostID: expectedHostID,
+            failure: "The Mac could not list saved pages."
+        )
+        guard case .savedArtifacts(let list) = reply else { throw Self.otherKind }
+        return try SavedArtifactList(list, connection: self, generation: generation, host: expectedHostID)
+    }
+
+    public func savedArtifact(
+        _ entry: SavedArtifactList.Entry, workspace: BNWorkspace, in list: SavedArtifactList
+    ) async throws -> WorkspaceArtifact {
+        guard list.connection === self else { throw ConnectionError.stopped }
+        try list.check(entry, in: workspace)
+        var read = BNReadSavedArtifact()
+        read.saved = entry.wire
+        let reply = try await reviewRead(
+            .readSavedArtifact(read), generation: list.generation, hostID: list.host,
+            failure: "The Mac could not open this saved page. Refresh and choose again."
+        )
+        guard case .file(let file) = reply else { throw Self.otherKind }
+        guard file.revision == entry.revision, file.bytes == entry.wire.bytes else { throw SavedArtifactList.changed }
+        let page = try WorkspaceArtifact(file, expectedPath: entry.path)
+        try Task.checkCancellation()
+        return page
+    }
+
+    public func saveArtifact(
+        _ page: WorkspaceArtifact, workspace: BNWorkspace, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        try checkArtifactWorkspace(workspace)
+        guard list.entry(for: workspace, path: page.path) == nil else { throw SavedArtifactList.changed }
+        var save = BNSaveArtifact()
+        save.source.workspaceID = workspace.workspaceID
+        save.source.workspaceCreatedMs = workspace.createdMs
+        save.source.path = page.path
+        save.revision = page.revision
+        let updated = try await changeSavedArtifacts(.save(save), in: list)
+        guard let entry = updated.entry(for: workspace, path: page.path),
+              entry.revision == page.revision, entry.wire.bytes == UInt64(page.html.utf8.count) else {
+            throw SavedArtifactList.changed
+        }
+        try updated.checkChange(from: list, adding: entry)
+        return updated
+    }
+
+    public func removeSavedArtifact(
+        _ entry: SavedArtifactList.Entry, workspace: BNWorkspace, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        try list.check(entry, in: workspace)
+        let updated = try await changeSavedArtifacts(.remove(entry.wire), in: list)
+        try updated.checkChange(from: list, removing: entry)
+        return updated
+    }
+
+    private func changeSavedArtifacts(
+        _ action: BNChangeSavedArtifact.OneOf_Action, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        guard list.connection === self else { throw ConnectionError.stopped }
+        var change = BNChangeSavedArtifact()
+        change.expectedRevision = list.revision
+        change.action = action
+        let reply = try await reviewRead(
+            .changeSavedArtifact(change), generation: list.generation, hostID: list.host,
+            failure: "The Mac did not confirm this change. Check saved pages again."
+        )
+        guard case .savedArtifacts(let updated) = reply else { throw Self.otherKind }
+        return try SavedArtifactList(updated, connection: self, generation: list.generation, host: list.host)
+    }
+
     private func checkArtifactWorkspace(_ workspace: BNWorkspace) throws {
         try Task.checkCancellation()
         guard workspace.state == .ready, BastionID.isValid(workspace.workspaceID), workspace.createdMs != 0,
@@ -1687,8 +1757,10 @@ public actor Connection {
         if case .deleteIdea = command {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
-        if case .readWorkspaceArtifact = command {
+        switch command {
+        case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact:
             throw CommandError(code: .failedPrecondition, message: "Opening a page requires its current connection.")
+        default: break
         }
         return try await enqueue(command, id: id, boundTo: nil)
     }
