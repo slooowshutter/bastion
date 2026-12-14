@@ -6,6 +6,24 @@ struct RedisCollectionView: View {
     let key: BNRedisKey
     @State private var filter = ""
     @State private var stacked = true
+    @State private var dates = false
+
+    nonisolated static func scoreDate(_ raw: String) -> Date? {
+        guard let value = Double(raw), let ms = Int64(exactly: value) else { return nil }
+        // A decimal fraction can round to a whole millisecond in Double.
+        // Confirm the position of the final significant digit in the source.
+        let parts = raw.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "e" || $0 == "E" })
+        guard let first = parts.first, let exponent = parts.count == 2 ? Int(parts[1]) : 0 else { return nil }
+        let mantissa = first.drop(while: { $0 == "+" || $0 == "-" })
+        guard mantissa.allSatisfy({ $0 == "." || ($0.isASCII && $0.isNumber) }) else { return nil }
+        if let digit = mantissa.lastIndex(where: { $0 != "0" && $0 != "." }) {
+            let point = mantissa.firstIndex(of: ".") ?? mantissa.endIndex
+            let needed = mantissa.distance(from: point, to: digit) + (digit < point ? 1 : 0)
+            guard exponent >= needed else { return nil }
+        }
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1_000)
+        return date >= .distantPast && date <= .distantFuture ? date : nil
+    }
 
     nonisolated static func fields(_ entries: [BNRedisEntry], matching filter: String) -> [Int] {
         let term = filter.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,6 +55,10 @@ struct RedisCollectionView: View {
                     .padding(3)
                     .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
                     .disabled(model.busy)
+                    if key.kind == "zset" {
+                        Toggle("Show scores as Unix milliseconds", isOn: $dates)
+                            .accessibilityIdentifier("data.redis.entries.dates")
+                    }
                 }
                 Text(verbatim: status)
                     .fixedSize(horizontal: false, vertical: true)
@@ -95,7 +117,10 @@ struct RedisCollectionView: View {
     }
 
     private func order(_ reverse: Bool, revision: UUID) -> some View {
-        let name = key.kind == "list" ? (reverse ? "From end" : "From start") : (reverse ? "Highest first" : "Lowest first")
+        let name: String
+        if key.kind == "list" { name = reverse ? "From end" : "From start" }
+        else if dates { name = reverse ? "Newest first" : "Oldest first" }
+        else { name = reverse ? "Highest first" : "Lowest first" }
         return DataSegment(title: name, selected: model.reverse == reverse) {
             model.setReverse(reverse, revision: revision)
         }
@@ -137,6 +162,19 @@ struct RedisCollectionView: View {
                             bytes: entry.value, id: "value.\(index)")
             if entry.hasScore {
                 RedisEntryBytes(name: "Score", bytes: Data(entry.score.utf8), id: "score.\(index)")
+                if dates {
+                    Group {
+                        if let date = Self.scoreDate(entry.score) {
+                            Text(date, format: .dateTime.year().month().day().hour().minute().second()
+                                .secondFraction(.fractional(3)).timeZone())
+                        } else {
+                            Text("Outside the date range or not a whole millisecond.")
+                        }
+                    }
+                    .foregroundStyle(DataLook.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.redis.entries.date.\(index)")
+                }
                 if let score = Double(entry.score), score.isFinite {
                     ProgressView(value: scale > 0 ? abs(score) / scale : 0)
                         .tint(score < 0 ? DataLook.amber : DataLook.green)
