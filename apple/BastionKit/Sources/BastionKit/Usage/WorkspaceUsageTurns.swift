@@ -16,14 +16,14 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
     /// connection generation or report changes. Supply every chat on this Mac.
     public init?(
         visit: Visit, hostID: String, workspaceID: String, interval: Range<UInt64>,
-        chats: [BNChat], running: Set<String> = [],
+        chats: [BNChat], running: Set<String> = [], hostNow: Date? = nil,
         current: @escaping @MainActor (AgentTurnReport.Request) -> Bool,
         readTurns: @escaping @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport,
         readCalls: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls,
         readPreview: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnPreview
     ) {
         guard ChatToolAccess.validID(hostID) else { return nil }
-        let rows = WorkspaceUsageTask.rows(workspaceID: workspaceID, interval: interval, chats: chats, running: running)
+        let rows = WorkspaceUsageTask.rows(workspaceID: workspaceID, interval: interval, chats: chats, running: running, hostNow: hostNow)
         guard !rows.isEmpty else { return nil }
         self.rows = rows
         scope = Reader.Scope(visit: visit, host: Data(hostID.utf8), interval: interval, workspace: workspaceID)
@@ -42,7 +42,8 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: "Task · \(row.title)").fontWeight(.medium)
                     if row.running {
-                        Text("Still running now").foregroundStyle(.secondary)
+                        let time = row.elapsed.map { " · \($0) since turn start, including waits" } ?? ""
+                        Text(verbatim: "Still running now" + time).foregroundStyle(.secondary)
                             .accessibilityIdentifier("usage.turns.running." + row.id)
                     }
                     if let shown = reader.selection, shown.scope == scope, shown.request == row.request {

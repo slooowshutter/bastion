@@ -70,7 +70,7 @@ struct DashboardWorkspaceTurns: View {
         let host = source.origin.visit
         return WorkspaceUsageTurns(
             visit: visit, hostID: host.welcome, workspaceID: row.id, interval: period.interval,
-            chats: source.work.chats, running: source.running(in: row.id),
+            chats: source.work.chats, running: source.running(in: row.id), hostNow: Date().addingTimeInterval(host.offset),
             current: { request in
                 guard visible, revision == visit, expanded(), request.workspaceID == row.id,
                       let fresh = usage.workspaceTurns(row, period: period, checkCover: true),

@@ -4,9 +4,12 @@ struct WorkspaceUsageTask: Identifiable {
     let request: AgentTurnReport.Request
     let title: String
     let running: Bool
+    var elapsed: String?
     var id: String { request.chatID }
 
-    static func rows(workspaceID: String, interval: Range<UInt64>, chats: [BNChat], running: Set<String>) -> [Self] {
+    static func rows(
+        workspaceID: String, interval: Range<UInt64>, chats: [BNChat], running: Set<String>, hostNow: Date? = nil
+    ) -> [Self] {
         guard WorkspaceTurnReport.valid(workspaceID, fromMs: interval.lowerBound, toMs: interval.upperBound) else { return [] }
         // Check for duplicates before filtering. Another workspace may claim the same chat.
         let grouped = Dictionary(grouping: chats, by: \.chatID)
@@ -18,7 +21,12 @@ struct WorkspaceUsageTask: Identifiable {
             let label = !title.isEmpty && title.utf8.count <= Limits.titleMaxBytes &&
                 !title.unicodeScalars.contains { $0.properties.isBidiControl || $0.properties.generalCategory == .control }
                 ? ToolCallText.safe(title) : "Untitled chat"
-            return Self(request: request, title: label, running: chat.state == .running && running.contains(chat.chatID))
+            var row = Self(request: request, title: label, running: chat.state == .running && running.contains(chat.chatID))
+            if row.running, let hostNow, chat.runningTurnStart(hostNow: hostNow) != nil,
+               let now = UInt64(exactly: (hostNow.timeIntervalSince1970 * 1000).rounded(.down)), now >= chat.turnStartedMs {
+                row.elapsed = ChatRows.duration(now - chat.turnStartedMs)
+            }
+            return row
         }
         .sorted { ($0.request.createdMs, $0.id) < ($1.request.createdMs, $1.id) }
     }
