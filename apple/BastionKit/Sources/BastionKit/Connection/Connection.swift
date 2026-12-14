@@ -710,6 +710,26 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// One owner-selected branch, with all of its chat IDs in the same usage query.
+    public func agentBranch(
+        _ request: AgentBranchReport.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentBranchReport {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let query = request.query else { throw ConnectionError.stopped }
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read usage for the selected agents.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let value = AgentBranchReport(report, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The agent usage report was incomplete.")
+        }
+        return value
+    }
+
     /// One verified chat, bounded to this connection even across a disconnect.
     public func agentTurns(
         _ request: AgentTurnReport.Request, generation: Int, expectedHostID: String
