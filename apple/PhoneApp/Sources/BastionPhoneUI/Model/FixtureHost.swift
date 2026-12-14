@@ -1938,6 +1938,22 @@ actor FixtureTransport: Transport {
     private var archiveReviews: [String: FixtureArchive] = [:]
     private var recordedTurn: BNReadTurnPreview?
     private var modelPeriod: Range<UInt64>?
+    private var listedArtifacts = false
+    private static let artifactFixture = ["--fixture", "--fixture-agent-turns", "--fixture-workspace-artifacts"]
+        .allSatisfy(ProcessInfo.processInfo.arguments.contains)
+    private static let artifactPages = ["current", "prior"].map { name in
+        let label = name == "current" ? "Current walk" : "Previous walk"
+        let html = """
+            <title>Walk report</title>
+            <style>
+            body{font:36px system-ui;margin:8%;color:CanvasText;background:Canvas}
+            article{border-top:12px solid #ca6742;padding-top:1em}
+            h1{font-size:2em;margin:.4em 0}
+            </style>
+            <article>TRAIL JOURNAL<h1>\(label)</h1><p>Lake overlook · Meadow loop · Ridge trail</p></article>
+            """
+        return (path: ".context/artifacts/\(name).html", data: Data(html.utf8))
+    }
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
@@ -2303,6 +2319,32 @@ actor FixtureTransport: Transport {
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .listFiles(let request) where Self.artifactFixture:
+            guard request.after.isEmpty, await world.hostState().snapshot.workspaces.contains(where: {
+                $0.workspaceID == request.workspaceID && $0.state == .ready
+            }) else { return failed(command, .failedPrecondition, "The fixture workspace changed.") }
+            reply.commandResult.files.entries = Self.artifactPages.map { page in
+                var entry = BNFileEntry()
+                entry.path = page.path
+                entry.kind = .file
+                entry.git = .ignored
+                entry.bytes = UInt64(page.data.count)
+                return entry
+            }
+            if !listedArtifacts { reply.commandResult.files.skippedNames = 1 }
+            listedArtifacts = true
+            return [.message(reply)]
+        case .readWorkspaceArtifact(let request) where Self.artifactFixture:
+            guard let page = Self.artifactPages.first(where: { $0.path.utf8.elementsEqual(request.path.utf8) }),
+                  await world.hostState().snapshot.workspaces.contains(where: {
+                      $0.workspaceID == request.workspaceID && $0.createdMs == request.workspaceCreatedMs && $0.state == .ready
+                  }) else { return failed(command, .failedPrecondition, "The fixture page changed.") }
+            reply.commandResult.file.path = page.path
+            reply.commandResult.file.data = page.data
+            reply.commandResult.file.bytes = UInt64(page.data.count)
+            reply.commandResult.file.revision = KeyProofs.fingerprint(page.data)
+            reply.commandResult.file.text = true
             return [.message(reply)]
         case .readChatPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-chat-previews"):
             guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,

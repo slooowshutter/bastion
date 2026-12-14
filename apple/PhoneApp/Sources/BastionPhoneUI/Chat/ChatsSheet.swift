@@ -212,16 +212,23 @@ struct ChatsSheet: View {
     var projectID: String? = nil
     var counts: PhoneShipTrack.Changes? = nil
     var agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
+    var artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil
 
     @State private var showingShip = false
     @State private var showingChanges: PhoneChangesEntry?
     @State private var showingCalls: PhoneAgentCalls.ID?
+    @State private var showingArtifacts: PhoneArtifacts.Visit?
     @Environment(\.scenePhase) private var phase
     @State private var visit: PhoneChatReplies.Visit?
     @State private var replies: Result<[String: String], PhoneCreateError>?
 
     private var canPreview: Bool {
-        phase == .active && !showingShip && showingChanges == nil && showingCalls == nil && !adding
+        phase == .active && !showingShip && showingChanges == nil && showingCalls == nil && showingArtifacts == nil && !adding
+    }
+
+    private func latestArtifacts() -> PhoneArtifacts? {
+        guard let calls = agentCalls?() else { return nil }
+        return artifacts?(calls)
     }
 
     private func clearReplies() {
@@ -231,12 +238,14 @@ struct ChatsSheet: View {
 
     var body: some View {
         let history = agentCalls?()
+        let target = history.flatMap { artifacts?($0)?.target }
+        let pages = $showingArtifacts
         // The presented view also reads the selection while rendering. Capture the current
         // binding here so its snapshot follows presentation as well as action callbacks.
         let selection = $showingCalls
         let presented = showingCalls
         let source = canPreview ? history?.replySource() : nil
-        ScrollView { content(history?.id, source: source) }
+        ScrollView { content(history?.id, source: source, target: target) }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(C.bg.ignoresSafeArea())
@@ -260,8 +269,17 @@ struct ChatsSheet: View {
                 }
             }
             .onChange(of: history?.id) { showingCalls = nil }
+            .sheet(item: pages) { visit in
+                PhoneArtifactsSheet(visit: visit, selection: pages, latest: latestArtifacts)
+                    .id(visit.id)
+            }
+            .onChange(of: target) {
+                if showingArtifacts?.source.target != target { showingArtifacts = nil }
+            }
+            .onChange(of: phase) { if phase == .background { showingArtifacts = nil } }
             .onAppear { ship?.watch(true) }
             .onDisappear {
+                showingArtifacts = nil
                 clearReplies()
                 ship?.watch(false)
             }
@@ -277,7 +295,7 @@ struct ChatsSheet: View {
             }
     }
 
-    private func content(_ history: PhoneAgentCalls.ID?, source: PhoneChatReplies?) -> some View {
+    private func content(_ history: PhoneAgentCalls.ID?, source: PhoneChatReplies?, target: PhoneArtifacts.Target?) -> some View {
         let active = visit != nil && source?.target == visit?.target
         return VStack(alignment: .leading, spacing: S.gap) {
             HStack(spacing: S.gap) {
@@ -346,6 +364,20 @@ struct ChatsSheet: View {
                     .buttonStyle(PhonePlainStyle())
                     .accessibilityHint("Shows the loaded call history and a button to check this chat’s tool access")
                     .accessibilityIdentifier("chats.calls")
+                }
+                if let target {
+                    Button {
+                        guard canPreview, let current = latestArtifacts(), current.target == target else { return }
+                        showingArtifacts = PhoneArtifacts.Visit(source: current)
+                    } label: {
+                        chip {
+                            Image(systemName: "square.stack.3d.up").foregroundStyle(C.accent).accessibilityHidden(true)
+                            Text("Workspace artifacts")
+                        }
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityHint("Lists pages for a static preview")
+                    .accessibilityIdentifier("chats.artifacts")
                 }
             }
             if let source {

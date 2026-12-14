@@ -58,6 +58,7 @@ struct ChatScreen: View {
     var counts: PhoneShipTrack.Changes? = nil
     var preview: PhoneChangesPreview? = nil
     var agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
+    var artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil
     var accountWait: PhoneChatLimit?
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
@@ -255,7 +256,7 @@ struct ChatScreen: View {
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
             failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes,
-            projectID: live?.values.projectID, counts: counts, agentCalls: agentCalls)
+            projectID: live?.values.projectID, counts: counts, agentCalls: agentCalls, artifacts: artifacts)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -363,7 +364,8 @@ extension ChatScreen {
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
         editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
         counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil,
-        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil, accountWait: PhoneChatLimit? = nil
+        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil,
+        artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil, accountWait: PhoneChatLimit? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -374,6 +376,7 @@ extension ChatScreen {
         self.counts = counts
         self.preview = preview
         self.agentCalls = agentCalls
+        self.artifacts = artifacts
         self.accountWait = accountWait
         workspace = values.workspace
         tabs = values.tabs
