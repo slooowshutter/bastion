@@ -429,6 +429,9 @@ public enum Limits {
     // The database browser: CONTRACTS-13.md section 1. Each is also in
     // `limits.rs`, but `dataHistoryMax` (the app's only).
 
+    /// Default port for a Redis URL with no explicit port (`REDIS_DEFAULT_PORT`).
+    public static let redisDefaultPort = 6379
+
     /// Connections in one `data_connections` (`DATA_CONNECTIONS_MAX`).
     public static let dataConnectionsMax = 50
     /// Env files that the finder reads in one workspace (`DATA_ENV_FILES_MAX`).

@@ -233,7 +233,7 @@ fn split_host(text: &str) -> Result<(&str, &str), AddressError> {
     Ok(text.split_once(':').unwrap_or((text, "")))
 }
 
-fn read_port(text: &str) -> Result<u16, AddressError> {
+pub(super) fn read_port(text: &str) -> Result<u16, AddressError> {
     match text.parse::<u16>() {
         Ok(port) if port > 0 && text.bytes().all(|b| b.is_ascii_digit()) => Ok(port),
         _ => Err(AddressError::BadPort),
@@ -242,7 +242,7 @@ fn read_port(text: &str) -> Result<u16, AddressError> {
 
 /// Percent-decodes `text`. A `%` that is not followed by two hex digits
 /// stays as it is.
-fn decode(text: &str) -> Result<String, AddressError> {
+pub(super) fn decode(text: &str) -> Result<String, AddressError> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -304,9 +304,14 @@ impl PgUrl {
     pub(crate) fn is_local(&self) -> bool {
         match &self.host {
             PgHost::Socket(_) => true,
-            PgHost::Tcp(_) => matches!(self.host_key().as_str(), "localhost" | "127.0.0.1" | "::1"),
+            PgHost::Tcp(_) => is_loopback(&self.host_key()),
         }
     }
+}
+
+/// Exact local names after lowercasing and removing IPv6 brackets (2.6).
+pub(super) fn is_loopback(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
 /// `connection_id` of a SQLite file (2.7): `sqlite`, NUL, its relative path.

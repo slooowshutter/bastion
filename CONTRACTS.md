@@ -178,6 +178,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `MIN_TERMINAL_SIZE`, `MAX_TERMINAL_SIZE` | 2, 1,000 | Columns and rows of a terminal | L |
 | `DEFAULT_COLS`, `DEFAULT_ROWS` | 80, 24 | The size when `open_terminal` gives 0 and 0 | L |
 | `CLIENT_SCROLLBACK_LINES` | 50,000 lines | Scrollback of a terminal view in the app | L |
+| `REDIS_DEFAULT_PORT` | 6379 | Default port when the selected address omits one | CONTRACTS-redis.md §1 |
 | `PORT_STABLE`, `PORT_TEST` | 7433, 7434 | The two engines of a host | L |
 | `MAX_SOCKET_PATH` | 103 bytes | The path of a Unix socket on macOS | macOS |
 | `DISK_LOW_BYTES` | 30 GB | `bastion doctor` warns below this free space | A 4.5 |

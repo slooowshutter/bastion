@@ -751,6 +751,9 @@ message Command {
     ListArchivedArtifacts list_archived_artifacts = 373;
     ReadArchivedArtifact read_archived_artifact = 374;
     SaveArchivedArtifact save_archived_artifact = 375;
+    ListRedisSources list_redis_sources = 376;
+    ScanRedis scan_redis = 377;
+    ReadRedisKey read_redis_key = 378;
   }
 }
 
@@ -939,7 +942,67 @@ message CommandResult {
     ChatPreview chat_preview = 228;
     SavedArtifacts saved_artifacts = 229;
     ArchivedArtifacts archived_artifacts = 230;
+    RedisSources redis_sources = 231;
+    RedisBatch redis_batch = 232;
+    RedisKey redis_key = 233;
   }
+}
+
+// CONTRACTS-redis.md. All reads are private and scoped to one workspace.
+message ListRedisSources {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+}
+
+message RedisSource {
+  string source_id = 1;
+  string host = 2;
+  uint32 port = 3;
+  bool tls = 4;
+  uint32 database = 5;
+  DataTag tag = 6;
+  DataSource source = 7;
+}
+
+message RedisSources {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  repeated RedisSource sources = 3;
+  bool cut = 4;
+}
+
+message RedisTarget {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  string source_id = 3;
+}
+
+message ScanRedis {
+  RedisTarget target = 1;
+  uint64 cursor = 2;
+  string pattern = 3;
+  string kind = 4;
+}
+
+message RedisBatch {
+  ScanRedis request = 1;
+  uint64 next_cursor = 2;
+  repeated bytes keys = 3;
+  optional uint64 database_size = 4;
+}
+
+message ReadRedisKey {
+  RedisTarget target = 1;
+  bytes key = 2;
+}
+
+message RedisKey {
+  ReadRedisKey request = 1;
+  string kind = 2;
+  optional int64 ttl_ms = 3;
+  optional uint64 memory_bytes = 4;
+  optional bytes value = 5;
+  bool cut = 6;
 }
 
 // Starts the login shell of the host user.

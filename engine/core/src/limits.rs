@@ -1229,6 +1229,9 @@ pub const IDEA_URL_MAX_BYTES: usize = 2_048;
 // walk of the finder uses `FILE_LIST_MAX`, and a file it reads
 // `FILE_READ_MAX_BYTES`.
 
+/// Default port for a Redis URL with no explicit port (CONTRACTS-redis.md §1).
+pub const REDIS_DEFAULT_PORT: u16 = 6379;
+
 /// Connections in one `data_connections`; more set `cut` (CONTRACTS-13.md
 /// 3.2).
 pub const DATA_CONNECTIONS_MAX: usize = 50;

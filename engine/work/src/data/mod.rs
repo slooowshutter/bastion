@@ -22,6 +22,7 @@ mod env_file;
 pub mod finder;
 mod postgres;
 mod postgres_tls;
+mod redis;
 mod sqlite;
 
 use std::collections::{HashMap, HashSet};
@@ -52,6 +53,7 @@ pub(crate) struct Data {
     runs: Runs,
     postgres: postgres::Sessions,
     sqlite: sqlite::Sessions,
+    redis: redis::Sources,
 }
 
 /// The `connection_id`s that left a workspace's answer, by driver.
