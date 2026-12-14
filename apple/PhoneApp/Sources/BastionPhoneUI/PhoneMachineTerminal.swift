@@ -95,7 +95,8 @@ final class PhoneMachineTerminal {
         guard current, !Task.isCancelled else { return end() }
         let source = target.link.source
         do {
-            let info = try await connection.openMachineTerminal(generation: source.generation, expectedHostID: source.hostID)
+            let info = try await connection.openMachineTerminal(
+                generation: target.link.commandGeneration, expectedHostID: source.hostID)
             guard !Task.isCancelled, current, !known.contains(info.terminalID) else { return end() }
             guard !removed.contains(info.terminalID) else { return end("The new terminal closed.") }
             reply = info
@@ -146,8 +147,8 @@ final class PhoneMachineTerminal {
             guard let self else { return }
             guard current, !Task.isCancelled, matches(info) else { return end() }
             do {
-                try await connection.watchMachineTerminal(info, generation: source.generation, expectedHostID: source.hostID,
-                                                          visit: visit)
+                try await connection.watchMachineTerminal(
+                    info, generation: target.link.commandGeneration, expectedHostID: source.hostID, visit: visit)
                 guard !Task.isCancelled, current, matches(info) else {
                     await connection.unwatchMachineTerminal(info.terminalID, visit: visit)
                     end()

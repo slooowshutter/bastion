@@ -111,9 +111,11 @@ final class PhoneMachineHealth {
         let source = target.link.source
         let report: Report
         if details {
-            report = .facts(try await live.connection.machineFacts(generation: source.generation, expectedHostID: source.hostID))
+            report = .facts(try await live.connection.machineFacts(
+                generation: target.link.commandGeneration, expectedHostID: source.hostID))
         } else {
-            report = .history(try await live.connection.machineLoad(generation: source.generation, expectedHostID: source.hostID))
+            report = .history(try await live.connection.machineLoad(
+                generation: target.link.commandGeneration, expectedHostID: source.hostID))
         }
         guard !Task.isCancelled, loadTarget(mac) == target else { throw ConnectionError.stopped }
         return report
@@ -189,7 +191,8 @@ final class PhoneMachineHealth {
         } onChange: {
             Task { @MainActor [weak self] in self?.waitForReset(id, attempt: attempt) }
         }
-        guard let next, next.id.source == id.source, next.id.device == id.device else {
+        guard let next, next.id.source == id.source, next.id.device == id.device,
+              next.id.commandGeneration == id.commandGeneration else {
             change(recordID) { $0.reading = false }
             failed(recordID, read: true, "The connection changed. Check this Mac again.")
             return
@@ -235,7 +238,8 @@ final class PhoneMachineHealth {
                         throw IdeasError.refused("The connection changed. Check this Mac again.")
                     }
                     var reply = BNCommandResult()
-                    reply.machineHealth = try await live.connection.machineHealth(setting: setting, generation: link.source.generation)
+                    reply.machineHealth = try await live.connection.machineHealth(
+                        setting: setting, generation: link.commandGeneration)
                     guard currentConnection(recordID)?.id == link else {
                         throw IdeasError.refused("The connection changed. Check this Mac again.")
                     }

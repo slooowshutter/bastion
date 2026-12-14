@@ -107,7 +107,7 @@ final class PhoneToolsComparisonChecks {
                 let source = item.link.source
                 do {
                     checks[kind.builtInID] = try await connection.checkAgent(
-                        agent, generation: source.generation, expectedHostID: source.hostID)
+                        agent, generation: item.link.commandGeneration, expectedHostID: source.hostID)
                 } catch {
                     failed = true
                 }

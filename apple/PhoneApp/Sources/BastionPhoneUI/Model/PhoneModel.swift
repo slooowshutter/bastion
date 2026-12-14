@@ -54,6 +54,8 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     public var work: WorkState
     var toolServers: [String: PhoneToolServer]?
     var machineTerminalAvailable = false
+    // Command generations belong to one Connection. The UI revision spans replacements.
+    var commandGeneration = 0
     /// True from a (re)connection until the `resume_reset` of its `host`
     /// stream is applied (section 10, "Catching up…").
     public var catchingUp: Bool
@@ -679,6 +681,7 @@ extension PhoneModel {
             },
         ]
         links[recordID] = link
+        hosts[index].commandGeneration = 0
         // A Ship sheet open over a connection that was replaced follows its workspace on the new one.
         for workspaceID in watchedGits(of: recordID) { link.queue.send(.watchGit(workspaceID)) }
         phoneBridge?.apply(to: connection)
@@ -999,6 +1002,7 @@ extension PhoneModel {
             modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
             previousStarts = previousStarts.filter { $0.key.recordID != recordID }
             modelListsConnection[recordID, default: 0] += 1
+            hosts[index].commandGeneration += 1
             connectionReady?(recordID)
             ideasReady?(recordID)
         }

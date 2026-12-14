@@ -46,7 +46,8 @@ final class PhoneHubRetry {
                 var request = BNReconnectMcpServer()
                 request.serverID = shown.server.id
                 let body = BNCommand.OneOf_Body.reconnectMcpServer(request)
-                let result = try await connection.runHubCommand(body, generation: source.generation, expectedHostID: source.hostID)
+                let result = try await connection.runHubCommand(
+                    body, generation: shown.link.commandGeneration, expectedHostID: source.hostID)
                 guard self.target(machine, shown.server) == shown else { return }
                 // A reply may precede the host event. Only that event can supply the new state and count.
                 guard case .mcpServer(let server) = result, server.name == shown.server.name,
