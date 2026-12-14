@@ -101,6 +101,7 @@ struct AgentsTree: View {
 
     var body: some View {
         let rows = AgentsData.tree(state, folded: folded)
+        let turns = DashboardRunningTurn.readings(rows.map(\.agent), in: model)
         let depth = max(1, rows.map { $0.branches.count }.max() ?? 0)
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
             ForEach(rows) { row in
@@ -112,8 +113,9 @@ struct AgentsTree: View {
                             AgentsLines(branches: row.branches, indent: indent, look: model.look)
                                 .frame(width: CGFloat(row.branches.count) * indent)
                         }
-                        AgentsCard(model: model, agent: row.agent, isFront: row.id == front, children: row.childCount,
-                                   open: !folded.contains(row.id), keys: AgentsTreeKeys(row.agent, in: model, link: link),
+                        AgentsCard(model: model, agent: row.agent, turn: turns[row.id], isFront: row.id == front,
+                                   children: row.childCount, open: !folded.contains(row.id),
+                                   keys: AgentsTreeKeys(row.agent, in: model, link: link),
                                    select: select) { fold(row.id) }
                     }
                 }
@@ -159,6 +161,7 @@ private struct AgentsLines: View {
 struct AgentsCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
+    let turn: DashboardRunningTurn?
     let isFront: Bool
     let children: Int
     let open: Bool
@@ -191,8 +194,19 @@ struct AgentsCard: View {
             HStack(spacing: 8) {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: model.ago(at)))
+                        .accessibilityIdentifier("\(AgentsID.card(agent.id)).activity")
                 }
                 Spacer(minLength: 0)
+                if let turn {
+                    Text(verbatim: "Turn \(turn.elapsed)")
+                        .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.body).lineLimit(1)
+                        .help(turn.label)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: turn.label))
+                        .accessibilityIdentifier("\(AgentsID.card(agent.id)).elapsed")
+                }
                 if children > 0 {
                     Button(action: fold) {
                         HStack(spacing: 3) {
