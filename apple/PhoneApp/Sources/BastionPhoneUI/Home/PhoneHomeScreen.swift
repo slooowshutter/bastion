@@ -135,6 +135,12 @@ struct PhoneHomeActions {
 }
 
 struct PhoneHomeScreen: View {
+    private struct Browser: Identifiable, Hashable {
+        let page: PhoneAgentsPage
+        var workingOnly = false
+        var id: Self { self }
+    }
+
     var values: PhoneHomeValues
     var actions = PhoneHomeActions()
     var shown = true
@@ -143,7 +149,7 @@ struct PhoneHomeScreen: View {
     var memoryModel: PhoneModel?
     var machineHealth: PhoneMachineHealth?
     @State private var response: String?
-    @State private var browser: PhoneAgentsPage?
+    @State private var browser: Browser?
     @State private var selectedAgent: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
@@ -175,7 +181,7 @@ struct PhoneHomeScreen: View {
                 ForEach(PhoneAgentsPage.allCases) { page in
                     Button(page.rawValue) {
                         actions.interacted()
-                        browser = page
+                        browser = Browser(page: page)
                     }
                         .font(.subheadline.weight(.medium))
                         .frame(minHeight: PhoneTheme.Metric.tap)
@@ -197,7 +203,16 @@ struct PhoneHomeScreen: View {
                         let cards = values.continuations(at: now)
                         let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0)
                         VStack(alignment: .leading, spacing: 0) {
-                            PhoneHomeOverviewHeader(date: context.date, active: overview.active)
+                            PhoneHomeOverviewHeader(date: context.date, active: overview.active) {
+                                guard available else { return }
+                                actions.interacted()
+                                guard approvalSource != nil, let controls,
+                                      overview.canShowWorking(in: values, details: controls.details(in: values)) else {
+                                    response = "Working agents have changed. Check the latest count."
+                                    return
+                                }
+                                browser = Browser(page: .agents, workingOnly: true)
+                            }
                             if !summary.isEmpty {
                                 Text(summary)
                                     .phoneFont(H.summarySize, lineHeight: 22)
@@ -276,9 +291,11 @@ struct PhoneHomeScreen: View {
         .onChange(of: selectedAgent.map { details.current($0) == nil }) {
             if let selectedAgent, details.current(selectedAgent) == nil { self.selectedAgent = nil }
         }
-        .sheet(item: $browser) { page in
-            PhoneAgentsScreen(home: values, page: page, selection: $selectedAgent, open: actions.openAgent,
-                              openChief: shown ? actions.openChief : nil)
+        .sheet(item: $browser) { visit in
+            // The count opens the list without replacing the inspector remembered by Agents.
+            PhoneAgentsScreen(home: values, page: visit.page, selection: visit.workingOnly ? nil : $selectedAgent,
+                              open: actions.openAgent, openChief: shown ? actions.openChief : nil,
+                              filter: PhoneAgentsFilter(state: visit.workingOnly ? .working : nil))
         }
         .sheet(isPresented: $showingActivity) {
             TimelineView(.everyMinute) { _ in
@@ -427,7 +444,7 @@ struct PhoneHomeScreen: View {
             return
         }
         selectedAgent = current.target
-        browser = .agents
+        browser = Browser(page: .agents)
     }
 
     private func section(_ title: String, rows: [PhoneDrawerRow], shipping: Bool = false, details: PhoneAgentDetails? = nil) -> some View {

@@ -186,7 +186,7 @@ struct PhoneAgentsScreen: View {
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
-    @State private var filter = PhoneAgentsFilter()
+    @State var filter = PhoneAgentsFilter()
     @State private var layout = PhoneProjectLayout.list
     @State private var drill: PhoneProjectDashboard.Drill?
     @State private var displayedMonth: Date?
