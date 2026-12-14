@@ -1,0 +1,106 @@
+import BastionKit
+import Foundation
+
+/// The host summary has no transcript or command target of its own.
+struct DashboardLastTurn: Equatable, Sendable {
+    let outcome: BNChatTurnOutcome
+    let unopened: Bool
+    fileprivate let target: DashboardAgentTarget
+    private let sequence: UInt64
+    private let visit: UUID?
+
+    @MainActor private init?(_ record: BNChat, target: DashboardAgentTarget, chat: ChatController) {
+        let shown = target.shown
+        guard let outcome = record.recordedTurnOutcome, target.matches(record),
+              let connection = chat.connection(shown.hostID), ObjectIdentifier(connection) == target.connection,
+              !chat.isBehind(ofChat: shown.chatID, onHost: shown.hostID) else { return nil }
+        let key = ChatKey(hostID: shown.hostID, chatID: shown.chatID)
+        let held: ChatState?
+        if let sample = chat.sampleState(shown.chatID) {
+            held = sample
+            visit = nil
+        } else if let slot = chat.slots[shown.chatID] {
+            guard slot.chat == shown, let model = slot.model, model.holdsCurrentTranscript(on: connection),
+                  chat.follows.chats[key] == nil else { return nil }
+            held = model.state
+            visit = slot.approvalVisit
+        } else if let watch = chat.follows.chats[key] {
+            guard watch.chat == shown, watch.connection === connection,
+                  watch.model.holdsCurrentTranscript(on: connection) else { return nil }
+            held = watch.model.state
+            visit = watch.approvalVisit
+        } else {
+            held = nil
+            visit = nil
+        }
+        if let held {
+            // A reset can carry the final host record before the session has
+            // replayed the turn, and the session can also lead the host stream.
+            guard target.matches(held.chat), held.lastSeq == record.lastSeq, held.chat.lastSeq <= record.lastSeq,
+                  held.sessionState == record.state, held.approvals.isEmpty, held.queue.isEmpty,
+                  held.retry == nil, held.startSteps == nil, held.chat.pendingApprovals == 0, held.chat.queued == 0,
+                  !held.chat.hasRetry, !held.chat.hasTurnStartedMs,
+                  !held.chat.hasLastTurn || held.chat.lastTurn == outcome,
+                  let row = held.entries.last(where: { if case .turn = $0.body { true } else { false } }),
+                  case .turn(let turn) = row.body, let end = turn.completed, end.status == outcome.status,
+                  end.hasDurationMs == outcome.hasDurationMs, end.durationMs == outcome.durationMs else { return nil }
+        }
+        self.outcome = outcome
+        unopened = held == nil
+        self.target = target
+        sequence = record.lastSeq
+    }
+
+    @MainActor static func read(_ hosts: [WorkHost], chat: ChatController) -> [String: Self] {
+        guard hosts.contains(where: { $0.work.chats.contains(where: \.hasLastTurn) }) else { return [:] }
+        let targets = DashboardAgentTarget.targets(hosts, chat: chat, fixture: false)
+        let current = chat.hosts()
+        let live = DashboardAgentTarget.targets(current, chat: chat, fixture: false)
+        let machines = Dictionary(grouping: current, by: \.chip.id)
+        var reports: [String: Self] = [:]
+        for host in hosts {
+            guard let connected = machines[host.chip.id]?.first,
+                  connected.work.chats == host.work.chats, connected.work.workspaces == host.work.workspaces else { continue }
+            let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            for record in host.work.chats where record.hasLastTurn {
+                guard let target = targets[record.chatID], live[record.chatID] == target,
+                      target.shown.hostID == host.chip.id,
+                      let space = spaces[record.workspaceID]?.first, space.createdMs > 0,
+                      record.createdMs >= space.createdMs,
+                      space.moveID.isEmpty, space.movedMs == 0, space.movedToHostID.isEmpty else { continue }
+                reports[record.chatID] = Self(record, target: target, chat: chat)
+            }
+        }
+        return reports
+    }
+
+    @MainActor func line(for agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) -> String? {
+        guard model.page == .agents, link.arming.onScreen, link.isPinned(target.shown),
+              let chat = link.chat, model.owner?.chat === chat, model.destination(for: agent) == target,
+              AgentsData.agent(agent.id, in: model.state)?.lastTurn == self,
+              let hosts = model.owner?.work?.hosts(), Self.read(hosts, chat: chat)[agent.id] == self else { return nil }
+        return outcome.outcomeLine
+    }
+}
+
+extension DashboardState {
+    @MainActor mutating func applyLastTurns(hosts: [WorkHost], chat: ChatController) {
+        let turns = DashboardLastTurn.read(hosts, chat: chat)
+        guard !turns.isEmpty else { return }
+        func project(_ agent: DashboardAgent) -> DashboardAgent {
+            var agent = agent
+            agent.children = agent.children.map(project)
+            guard agent.status != .running, agent.status != .needsYou, let turn = turns[agent.id],
+                  turn.target.shown == AgentsLink.shown(agent), turn.target.parent == (agent.parentID ?? ""),
+                  turn.target.project == agent.project?.id,
+                  agent.status != .failed || turn.outcome.status == .failed else { return agent }
+            agent.lastTurn = turn
+            if turn.outcome.status == .failed {
+                agent.status = .failed
+                agent.ask = "The last turn failed"
+            }
+            return agent
+        }
+        leads = leads.map(project)
+    }
+}

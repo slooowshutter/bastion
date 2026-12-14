@@ -283,6 +283,7 @@ struct AgentsMonitor: View {
         let look = model.look
         let agent = detail.agent
         let callout = detail.request != nil && model.layout() == .notion
+        let result = detail.request == nil ? agent.lastTurn?.line(for: agent, in: model, link: link) : nil
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: agent.id, look: look)
@@ -304,7 +305,10 @@ struct AgentsMonitor: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                DashboardBadge(status: agent.status, look: look)
+                // A read/unread dot cannot distinguish a completed turn from a stopped one.
+                if result == nil || agent.status == .failed {
+                    DashboardBadge(status: agent.status, look: look)
+                }
             }
             if detail.request == nil, let turn = DashboardRunningTurn.readings([agent], in: model)[agent.id] {
                 Text(verbatim: turn.label)
@@ -320,6 +324,12 @@ struct AgentsMonitor: View {
                     .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
                         link.saw(.request, $0.frame, in: $0.visible)
                     }
+            } else if let result {
+                Text(verbatim: result)
+                    .font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit()
+                    .foregroundStyle(agent.status == .failed ? look.red : look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("agents.turn.outcome")
             } else if agent.status.needsOwner {
                 Text(agent.ask)
                     .font(look.ui(DashboardMetrics.bodyFont))

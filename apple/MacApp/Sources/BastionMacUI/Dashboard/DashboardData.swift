@@ -56,6 +56,7 @@ struct DashboardAgent: Equatable, Identifiable, Sendable {
     /// `task` is a branch: the code face.
     var taskIsCode = false
     var status: Status
+    var lastTurn: DashboardLastTurn?
     /// Why it waits, or what failed. Empty for the other states.
     var ask = ""
     /// When the chat last changed (`active_ms`). `nil` when the app does not know it.
