@@ -105,8 +105,9 @@ extension PaletteController {
             }
         }
         if target == "feed:" || target == "feed:feed-header" {
+            let header = target == "feed:feed-header"
             guard let selection, let open = owner.dock.model.groups.lazy.compactMap({ group in
-                owner.dock.groupView(group.id).flatMap { owner.feed.menuAction(in: $0) }
+                owner.dock.groupView(group.id).flatMap { owner.feed.menuAction(in: $0, highlightHeader: header) }
             }).first else { return ([], "Select a connected workspace to open its activity feed.") }
             return row("Show activity feed · " + selection.workspace.label) { bar, _ in
                 bar.close()
