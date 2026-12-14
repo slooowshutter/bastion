@@ -61,15 +61,15 @@ extension PaletteController {
         }
         if target.hasPrefix("project:") {
             let name = target.dropFirst("project:".count)
-            guard let section = DockProjectSection.allCases.first(where: { $0.rawValue.lowercased() == name })
-            else { return unsupported }
-            guard let tab = owner.projectTab, let project = tab.linkTarget else {
+            guard let link = DockProjectLink(name) else { return unsupported }
+            guard let tab = owner.projectTab, let project = tab.linkTarget(for: link) else {
+                if link.row != nil { return ([], "This setting isn’t available in the current project.") }
                 return ([], "Select a connected project workspace to open project settings.")
             }
-            return row("Open Project settings · " + section.rawValue) { [weak tab] bar, window in
-                guard let tab, window.projectTab === tab, tab.linkTarget == project else { return }
+            return row("Open Project settings · " + (link.row?.label ?? link.section.rawValue)) { [weak tab] bar, window in
+                guard let tab, window.projectTab === tab, tab.linkTarget(for: link) == project else { return }
                 bar.close()
-                tab.follow(section, for: project)
+                tab.follow(link, for: project)
             }
         }
         if target.hasPrefix("settings:") {
