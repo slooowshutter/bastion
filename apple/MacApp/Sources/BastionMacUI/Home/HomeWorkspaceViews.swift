@@ -5,6 +5,10 @@ enum HomeWorkspaceMode: String, CaseIterable {
     case overview = "Overview"
     case board = "Board"
     case table = "Table"
+    case list = "List"
+    case gallery = "Gallery"
+    case calendar = "Calendar"
+    case timeline = "Timeline"
     case projects = "Projects"
 }
 
@@ -48,7 +52,7 @@ struct HomeWorkspaceViews: View {
 
     @State private var hovered: String?
 
-    private static let groups: [SidebarGroup] = [.inProgress, .inReview, .done]
+    @State private var filter = HomeWorkspaceFilter()
 
     var body: some View {
         let hosts = work.source.hosts()
@@ -82,16 +86,101 @@ struct HomeWorkspaceViews: View {
         } else if rows.isEmpty {
             Text(HomeWorkspaces.empty).foregroundStyle(Color(tokens.soft))
         } else {
-            let groups = Dictionary(grouping: rows, by: \.statusGroup)
-            ScrollView(.horizontal) {
-                if presentation == .board {
-                    board(groups)
+            let layout = HomeWorkspaceLayout(hosts: hosts, workspaces: rows, filter: filter,
+                                             nowMs: model.nowMs, timeZone: model.timeZone)
+            VStack(alignment: .leading, spacing: M.lineGap) {
+                HomeWorkspaceFilters(filter: $filter, layout: layout, grouping: presentation != .calendar && presentation != .timeline)
+                if layout.rows.isEmpty {
+                    Text("Nothing matches this view.").foregroundStyle(Color(tokens.soft))
+                    Button("Show all") { filter.clear() }
+                        .accessibilityIdentifier("home.filter.all")
                 } else {
-                    table(Self.groups.flatMap { groups[$0] ?? [] })
+                    switch presentation {
+                    case .list, .gallery:
+                        sections(layout.columns)
+                    case .board:
+                        ScrollView(.horizontal) { board(layout.columns) }
+                    case .table:
+                        ScrollView(.horizontal) { table(layout.columns.flatMap(\.rows)) }
+                    case .calendar, .timeline:
+                        let dates = HomeWorkspaceDates(timeZone: model.timeZone, nowMs: model.nowMs, rows: layout.rows)
+                        HomeWorkspaceDateView(dates: dates, width: width, mode: presentation, look: model.look) { [filter] row in
+                            open(row, selected: filter)
+                        }
+                    case .projects, .overview:
+                        EmptyView()
+                    }
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("home." + presentation.rawValue.lowercased())
         }
+    }
+
+    private func sections(_ columns: [HomeWorkspaceLayout.Column]) -> some View {
+        VStack(alignment: .leading, spacing: M.headGap) {
+            ForEach(columns.filter { !$0.rows.isEmpty }) { column in
+                heading(column)
+                if presentation == .gallery {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: min(width, M.wordsMin)), spacing: M.rowGap)],
+                              alignment: .leading, spacing: M.rowGap) {
+                        ForEach(column.rows) { row in
+                            workspaceButton(row) {
+                                VStack(alignment: .leading, spacing: M.rowGap) {
+                                    title(row)
+                                    HStack {
+                                        agent(row)
+                                        Spacer(minLength: 0)
+                                        NotionTag(row.statusGroup.title, tone: tone(row.statusGroup))
+                                    }
+                                    .lineLimit(1)
+                                    Text([row.project, row.hostName].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .foregroundStyle(Color(tokens.soft)).lineLimit(1)
+                                    HStack {
+                                        counts(row)
+                                        Spacer(minLength: 0)
+                                        Text(ago(row)).foregroundStyle(Color(tokens.soft))
+                                    }
+                                    .font(tokens.ui(M.sideFont))
+                                }
+                                .padding(M.rowGap)
+                                .overlay(RoundedRectangle(cornerRadius: M.cardRadius).strokeBorder(model.look.line))
+                            }
+                        }
+                    }
+                } else {
+                    ForEach(column.rows) { row in
+                        workspaceButton(row) {
+                            HStack(spacing: M.lineGap) {
+                                title(row)
+                                if width >= M.runningMin + M.wordsMin {
+                                    Text(row.project).lineLimit(1).foregroundStyle(Color(tokens.soft))
+                                    agent(row)
+                                }
+                                NotionTag(row.statusGroup.title, tone: tone(row.statusGroup))
+                                Text(ago(row)).font(tokens.ui(M.sideFont)).foregroundStyle(Color(tokens.soft))
+                                    .monospacedDigit().fixedSize()
+                            }
+                            .padding(.vertical, M.lineGap)
+                            .overlay(alignment: .bottom) { Rectangle().fill(model.look.line).frame(height: 1) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func heading(_ column: HomeWorkspaceLayout.Column) -> some View {
+        HStack(spacing: M.lineGap) {
+            if case .stage(let stage) = column.id {
+                NotionTag(column.title, tone: tone(stage))
+            } else {
+                Text(column.title).font(tokens.ui(M.nameFont, .medium)).lineLimit(1).truncationMode(.middle)
+            }
+            Text(String(column.rows.count)).monospacedDigit().foregroundStyle(Color(tokens.soft))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     private func tone(_ group: SidebarGroup) -> NotionTone {
@@ -103,19 +192,13 @@ struct HomeWorkspaceViews: View {
         }
     }
 
-    private func board(_ groups: [SidebarGroup: [HomeWorkspace]]) -> some View {
+    private func board(_ columns: [HomeWorkspaceLayout.Column]) -> some View {
         // v12-notion.tsx Board: three columns, each at least 276 points.
         HStack(alignment: .top, spacing: M.rowGap) {
-            ForEach(Self.groups, id: \.self) { group in
-                let rows = groups[group] ?? []
+            ForEach(columns) { column in
                 VStack(alignment: .leading, spacing: M.lineGap) {
-                    HStack(spacing: M.lineGap) {
-                        NotionTag(group.title, tone: tone(group))
-                        Text(String(rows.count)).monospacedDigit().foregroundStyle(Color(tokens.soft))
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isHeader)
-                    ForEach(rows) { row in
+                    heading(column)
+                    ForEach(column.rows) { row in
                         workspaceButton(row) {
                             VStack(alignment: .leading, spacing: M.lineGap) {
                                 title(row)
@@ -143,7 +226,7 @@ struct HomeWorkspaceViews: View {
                         }
                     }
                 }
-                .frame(width: max(276, (width - 2 * M.rowGap) / CGFloat(Self.groups.count)), alignment: .leading)
+                .frame(width: max(276, (width + M.rowGap) / CGFloat(max(columns.count, 1)) - M.rowGap), alignment: .leading)
             }
         }
         .padding(.bottom, M.rowGap)
@@ -183,7 +266,7 @@ struct HomeWorkspaceViews: View {
                     }
                     .lineLimit(1)
                     .frame(height: 38)
-                    .overlay(alignment: .top) { Divider() }
+                    .overlay(alignment: .top) { Rectangle().fill(model.look.line).frame(height: 1) }
                 }
             }
         }
@@ -231,8 +314,23 @@ struct HomeWorkspaceViews: View {
         }
     }
 
+    private func open(_ row: HomeWorkspace, selected: HomeWorkspaceFilter) {
+        if presentation != .projects {
+            guard selected == filter else { return }
+            let hosts = work.source.hosts()
+            let workspaces = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
+            let live = HomeWorkspaceLayout(hosts: hosts, workspaces: workspaces, filter: selected,
+                                           nowMs: model.nowMs, timeZone: model.timeZone)
+            guard live.rows.contains(where: {
+                $0.id == row.id && $0.createdMs == row.createdMs && $0.projectKey == row.projectKey
+            }) else { return }
+        }
+        row.open(on: model, with: work, fromProject: presentation == .projects)
+    }
+
     private func workspaceButton<Content: View>(_ row: HomeWorkspace, current: @escaping @MainActor () -> Bool = { true },
                                                  @ViewBuilder label: () -> Content) -> some View {
+        let selected = filter
         var parts = [row.project, row.name, row.hostName, row.statusGroup.title, DashboardAgent.Status(row.mark).word,
                      row.branch, ago(row)]
         if presentation == .board {
@@ -245,7 +343,7 @@ struct HomeWorkspaceViews: View {
         let detail = parts.filter { !$0.isEmpty }.joined(separator: ", ")
         return Button {
             guard current() else { return }
-            row.open(on: model, with: work, fromProject: presentation == .projects)
+            open(row, selected: selected)
         } label: {
             label().contentShape(Rectangle())
         }

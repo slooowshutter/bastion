@@ -88,7 +88,7 @@ struct DashboardState: Equatable, Sendable {
 
     /// The earliest time the app can mean: a smaller `active_ms` (0, or a sample's 1) says nothing of when the
     /// chat changed. 1 January 2020.
-    static let knownFrom: UInt64 = 1_577_836_800_000
+    static let knownFrom = workspaceDateStartMs
 
     /// The state of the chats of `hosts`, each with its rail dot from `dots` (the rail's order, the chats of the
     /// archived workspaces left out). A workspace that moved lives on another host: its chats are left out, and a
