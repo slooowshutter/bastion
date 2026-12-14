@@ -9,8 +9,8 @@ import SwiftUI
         case ready(WorkspaceArtifact, CGImage?)
     }
 
-    private let list: @MainActor () async throws -> WorkspaceArtifact.Listing
-    private let read: @MainActor (String) async throws -> WorkspaceArtifact
+    private let list: (@MainActor () async throws -> WorkspaceArtifact.Listing)?
+    private let read: (@MainActor (String) async throws -> WorkspaceArtifact)?
     private var archive: ArchivedArtifactBrowser?
     private var liveListing: WorkspaceArtifact.Listing?
     private var savedRead: (@MainActor () async throws -> WorkspaceArtifact)?
@@ -27,6 +27,20 @@ import SwiftUI
         self.list = list
         self.read = read
         self.current = current
+    }
+
+    init(window: RGB, current: @escaping @MainActor () -> Bool) {
+        self.window = window
+        self.current = current
+        list = nil
+        read = nil
+    }
+
+    var libraryOnly: Bool { list == nil }
+
+    private var listPhase: Phase {
+        if libraryOnly && archive == nil { return .idle }
+        return listing == nil ? .failed : .pages
     }
 
     var active: Bool {
@@ -52,7 +66,7 @@ import SwiftUI
         task = nil
         path = nil
         savedRead = nil
-        phase = listing == nil ? .failed : .pages
+        phase = listPhase
     }
 
     func enter(_ visit: ArchivedArtifactBrowser) {
@@ -70,14 +84,15 @@ import SwiftUI
         archive = nil
         listing = liveListing
         liveListing = nil
-        phase = listing == nil ? .failed : .pages
+        phase = listPhase
     }
 
     func load() {
-        guard path == nil, task == nil else { return }
+        guard path == nil, task == nil, archive != nil || list != nil else { return }
         listing = nil
         perform(.listing, { [archive, list] in
             if let archive { return try await archive.load() }
+            guard let list else { throw ConnectionError.stopped }
             return try await list()
         }) { reader, result in
             guard let result, result.paths.allSatisfy(WorkspaceArtifact.accepts(path:)) else {
@@ -99,6 +114,7 @@ import SwiftUI
     var atList: Bool {
         guard path == nil else { return false }
         switch phase {
+        case .idle: return libraryOnly
         case .pages, .failed: return true
         default: return false
         }
@@ -136,6 +152,7 @@ import SwiftUI
         perform(.reading, { [read, savedRead, archive] in
             if let archive { return try await archive.read(path) }
             if let savedRead { return try await savedRead() }
+            guard let read else { throw ConnectionError.stopped }
             return try await read(path)
         }) { reader, result in
             guard let result, result.path.utf8.elementsEqual(path.utf8) else {
@@ -197,11 +214,22 @@ import SwiftUI
         _reader = StateObject(wrappedValue: WorkspaceArtifactReader(window: window, list: list, read: read, current: current))
     }
 
+    /// Open only after the person explicitly selects this machine's library.
+    public init(machineName: String, window: RGB, library: SavedArtifactAccess,
+                current: @escaping @MainActor () -> Bool, close: @escaping @MainActor () -> Void) {
+        workspaceName = machineName
+        self.window = window
+        self.current = current
+        self.close = close
+        _library = StateObject(wrappedValue: SavedArtifactLibrary(access: library, current: current))
+        _reader = StateObject(wrappedValue: WorkspaceArtifactReader(window: window, current: current))
+    }
+
     public var body: some View {
         let active = reader.active && current() && library.active
         let title = library.showingArchives ? "Archived artifacts" : (library.browsing ? "Saved artifacts" : "Artifacts")
         let subtitle = library.archive?.source.workspace.name ?? library.selection?.space.name
-            ?? (library.browsing || library.showingArchives ? "On this Mac" : workspaceName)
+            ?? (!reader.libraryOnly && (library.browsing || library.showingArchives) ? "On this Mac" : workspaceName)
         let scale = Double(UInt8.max)
         VStack(spacing: 0) {
             HStack {
@@ -240,7 +268,15 @@ import SwiftUI
                             Label("Archived workspaces", systemImage: "chevron.backward")
                         }.accessibilityIdentifier("artifacts.archives")
                     } else if reader.atList, library.access != nil {
-                        if library.browsing || library.showingArchives {
+                        if reader.libraryOnly {
+                            if library.showingArchives {
+                                Button {
+                                    library.dismiss()
+                                    library.open()
+                                } label: { Label("Saved", systemImage: "chevron.backward") }
+                                .accessibilityIdentifier("artifacts.library")
+                            }
+                        } else if library.browsing || library.showingArchives {
                             Button { library.dismiss() } label: {
                                 Label("Workspace pages", systemImage: "chevron.backward")
                             }.accessibilityIdentifier("artifacts.workspace")
@@ -278,7 +314,9 @@ import SwiftUI
         .onAppear {
             focused = true
             spoken = true
-            if active, case .idle = reader.phase { reader.load() }
+            if active, case .idle = reader.phase {
+                if reader.libraryOnly { library.open() } else { reader.load() }
+            }
         }
         .onChange(of: active) { _, value in
             if !value { reader.dismiss(); library.dismiss() }

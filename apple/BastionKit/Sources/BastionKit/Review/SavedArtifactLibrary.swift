@@ -4,7 +4,7 @@ import Foundation
 /// Supplied only by an active viewer. The host resolves workspaces from
 /// this visit's current state, including workspaces which are archived.
 @MainActor public struct SavedArtifactAccess {
-    let workspace: BNWorkspace
+    let workspace: BNWorkspace?
     let connection: Connection
     let host: String
     private let candidates: (@MainActor () -> [ArchivedArtifactWorkspace])?
@@ -23,6 +23,19 @@ import Foundation
         self.ready = ready
     }
 
+    /// A library opened from a Mac, with no live workspace to read or save.
+    public init(connection: Connection, host: String,
+                archives: @escaping @MainActor () -> [ArchivedArtifactWorkspace],
+                resolve: @escaping @MainActor (String) -> BNWorkspace?,
+                ready: @escaping @MainActor () async throws -> Int) {
+        workspace = nil
+        self.connection = connection
+        self.host = host
+        candidates = archives
+        self.resolve = resolve
+        self.ready = ready
+    }
+
     var supportsArchives: Bool { candidates != nil }
 
     public func archives() -> [ArchivedArtifactWorkspace] { candidates?() ?? [] }
@@ -33,10 +46,20 @@ import Foundation
     }
 
     func check(_ space: BNWorkspace, list: SavedArtifactList? = nil) async throws -> Int {
+        let generation = try await checkVisit(list)
+        guard let latest = resolve(space.workspaceID), Self.same(latest, space) else { throw ConnectionError.stopped }
+        return generation
+    }
+
+    func checkLibrary(_ list: SavedArtifactList? = nil) async throws -> Int {
+        if let workspace { return try await check(workspace, list: list) }
+        return try await checkVisit(list)
+    }
+
+    private func checkVisit(_ list: SavedArtifactList?) async throws -> Int {
         try Task.checkCancellation()
         let generation = try await ready()
         try Task.checkCancellation()
-        guard let latest = resolve(space.workspaceID), Self.same(latest, space) else { throw ConnectionError.stopped }
         if let list {
             guard list.connection === connection, list.host.utf8.elementsEqual(host.utf8),
                   list.generation == generation else { throw ConnectionError.stopped }
@@ -153,8 +176,8 @@ import Foundation
     func saved(_ page: WorkspaceArtifact) -> Choice? {
         guard let access, let list else { return nil }
         if let selection { return selection }
-        let workspace = archive?.source.workspace ?? access.workspace
-        guard let entry = list.entry(for: workspace, path: page.path) else { return nil }
+        guard let workspace = archive?.source.workspace ?? access.workspace,
+              let entry = list.entry(for: workspace, path: page.path) else { return nil }
         return Choice(item: entry, space: workspace, list: list)
     }
 
@@ -167,7 +190,7 @@ import Foundation
         if let visit {
             guard let names = visit.list, page.origin == .archived(names.visit) else { return }
         } else if page.origin != .workspace { return }
-        let workspace = visit?.source.workspace ?? access.workspace
+        guard let workspace = visit?.source.workspace ?? access.workspace else { return }
         // Saving is the first point at which the person asked to read the
         // library. An already saved path must not silently toggle or overwrite.
         let prior = list
@@ -217,9 +240,9 @@ import Foundation
     }
 
     private static func fetch(_ access: SavedArtifactAccess) async throws -> SavedArtifactList {
-        let generation = try await access.check(access.workspace)
+        let generation = try await access.checkLibrary()
         let list = try await access.connection.savedArtifacts(generation: generation, expectedHostID: access.host)
-        _ = try await access.check(access.workspace, list: list)
+        _ = try await access.checkLibrary(list)
         return list
     }
 
