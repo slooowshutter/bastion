@@ -1844,7 +1844,7 @@ public final class ChatController {
         let id = BastionID.make()
         dataTargets[id] = (target, generation)
         attachments[target.chat.chatID, default: []].append(
-            ComposerAttachment(id: id, name: file.label, bytes: UInt64(file.text.utf8.count), isImage: false, state: .uploading(0)))
+            ComposerAttachment(id: id, database: file))
         renderPane(of: target.chat)
         uploads[id] = Task {
             await self.upload(Data(file.text.utf8), id: id, name: file.name, mediaType: file.mediaType, to: target.chat,

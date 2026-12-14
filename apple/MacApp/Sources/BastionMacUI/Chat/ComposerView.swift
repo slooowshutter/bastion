@@ -25,6 +25,12 @@ public struct ComposerAttachment: Equatable, Sendable, Identifiable {
     public var bytes: UInt64
     public var isImage: Bool
     public var state: State
+    private(set) var dataDisclosure: String?
+
+    init(id: String, database file: DataAgentFile) {
+        self.init(id: id, name: file.label, bytes: UInt64(file.text.utf8.count), isImage: false, state: .uploading(0))
+        dataDisclosure = file.disclosure
+    }
 
     public init(id: String, name: String, bytes: UInt64, isImage: Bool, state: State) {
         self.id = id
@@ -545,12 +551,14 @@ public final class ComposerView: NSView {
         textView.insertText(draft, replacementRange: NSRange(location: 0, length: command.utf16.count))
     }
 
-    private var canShowSlash: Bool {
+    private var acceptsEditingKey: Bool {
         window?.firstResponder === textView && textView.isEditable && !textView.hasMarkedText()
             && !isHiddenOrHasHiddenAncestor && webMenu == nil && !isRendering
             && storedModel.isEnabled && !storedModel.isRunning && storedModel.workspaceStep == nil
-            && storedModel.dictation == nil && storedModel.attachments.isEmpty && storedModel.queue.isEmpty
+            && storedModel.dictation == nil && storedModel.queue.isEmpty
     }
+
+    private var canShowSlash: Bool { acceptsEditingKey && storedModel.attachments.isEmpty }
 
     private func closeSlash() {
         slashMenu?.removeFromSuperview()
@@ -892,6 +900,13 @@ public final class ComposerView: NSView {
     public func handleKey(_ event: NSEvent) -> Bool {
         if slashKey(event) { return true }
         let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 51, event.type == .keyDown, !event.isARepeat, held.isEmpty,
+           acceptsEditingKey, slashMenu == nil, window?.attachedSheet == nil,
+           storedModel.draft.isEmpty, textView.string.isEmpty, let last = storedModel.attachments.last,
+           last.dataDisclosure != nil, let onAction {
+            onAction(.removeAttachment(last.id))
+            return true
+        }
         if storedModel.dictation != nil, event.keyCode == 53, held.intersection([.shift, .option, .control, .command]).isEmpty,
             !textView.hasMarkedText()
         {
@@ -2723,7 +2738,14 @@ private final class ChipView: NSView {
         layer?.cornerRadius = Look.chipRadius
         identifier = NSUserInterfaceItemIdentifier(ComposerID.attachment(attachment.id))
 
-        icon.image = NSImage(systemSymbolName: attachment.isImage ? "photo" : "doc", accessibilityDescription: nil)?
+        let symbol = attachment.dataDisclosure == nil ? (attachment.isImage ? "photo" : "doc") : "cylinder"
+        if let disclosure = attachment.dataDisclosure {
+            let description = "Database · \(attachment.name). \(disclosure)"
+            toolTip = description
+            setAccessibilityLabel(description)
+            closeButton.setAccessibilityLabel("Remove \(attachment.name) from the message")
+        }
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.chipIcon, weight: .regular))
         icon.contentTintColor = Theme.Color.soft
 
