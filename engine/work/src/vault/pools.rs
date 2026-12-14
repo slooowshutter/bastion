@@ -4,10 +4,12 @@ use pb::change_vault_pool::Action;
 use pb::checked_vault_edit::Action as Edit;
 use std::collections::HashSet;
 
+pub(crate) mod provider;
+
 const PRIMARY: &str = "primary";
 
 /// The original stays in the file its provider owns. Only its alias and place are stored here.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct Pool {
     pub(super) provider_id: String,
     endpoint: String,
@@ -228,6 +230,7 @@ impl Pool {
                 self.order = new.key_ids;
             }
             Action::RemoveCustom(_) | Action::RemoveOriginal(_) => return Err(EngineError::invalid("Confirm removal from the Vault.")),
+            Action::ConfigureProvider(_) => return Err(EngineError::invalid("Use the voice provider controls.")),
             Action::ConfigureElevenlabs(_) => return Err(EngineError::invalid("Set up ElevenLabs from the local Vault.")),
             Action::Verify(_) => return Err(EngineError::invalid("Verify a saved key separately.")),
             Action::RemoveId(id) => self.remove_backup(&id)?,
@@ -572,6 +575,14 @@ impl Engine {
     }
 
     pub(crate) async fn change_vault_pool(&self, update: pb::ChangeVaultPool) -> Result<pb::Vault, EngineError> {
+        if let Some(Action::ConfigureProvider(mut request)) = update.action {
+            let set = request.settings.take().ok_or_else(selection_changed)?;
+            let previous = request.active.as_ref().map_or("", |pool| &pool.endpoint);
+            if update.provider_id != set.provider_id || update.endpoint != previous {
+                return Err(selection_changed());
+            }
+            return provider::save_provider(self.paths(), set, Some(request)).await;
+        }
         if let Some(Action::Verify(request)) = update.action {
             let Some(pool) = request.expected else {
                 return Err(selection_changed());

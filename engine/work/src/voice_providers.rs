@@ -196,7 +196,7 @@ fn http_waits() -> HttpWaits {
 }
 
 /// An endpoint as stored: `https://host`, with no path and no slash at its end.
-fn normal_endpoint(endpoint: &str) -> Result<String, String> {
+pub(crate) fn normal_endpoint(endpoint: &str) -> Result<String, String> {
     let endpoint = endpoint.trim().trim_end_matches('/');
     if endpoint.contains(['@', '?', '#', '\\']) || endpoint.chars().any(char::is_control) {
         return Err("Use the Azure resource host without credentials, a query or a fragment.".into());
@@ -336,6 +336,43 @@ pub(crate) fn checked_vault_primaries(paths: &bastion_core::Paths) -> Option<Vec
         keys.push((OPENROUTER_ID, String::new(), bastion_core::Secret::new(router.key), router.set_ms));
     }
     Some(keys)
+}
+
+/// Only a provider check can prepare a replacement for the Vault to commit.
+pub(crate) enum CheckedProvider {
+    Azure(AzureProvider),
+    OpenRouter(bastion_core::Secret),
+}
+
+pub(crate) async fn check_original(provider: &str, endpoint: &str, key: &str) -> Result<CheckedProvider, EngineError> {
+    match provider {
+        AZURE => check_azure(endpoint, key).await.map(CheckedProvider::Azure),
+        OPENROUTER_ID => check_openrouter(key)
+            .await
+            .map(|()| CheckedProvider::OpenRouter(bastion_core::Secret::new(key.to_owned()))),
+        _ => return Err(EngineError::invalid("Choose Azure or OpenRouter.")),
+    }
+    .map_err(EngineError::invalid)
+}
+
+impl CheckedProvider {
+    pub(crate) fn write(self, _guard: &std::sync::MutexGuard<'_, ()>, paths: &bastion_core::Paths) -> Result<(), EngineError> {
+        // Read again so that a concurrent save of the other service survives.
+        let mut file = ProvidersFile::for_update(paths)?;
+        match self {
+            Self::Azure(mut azure) => {
+                azure_models::retain_list(&mut azure, file.azure.take());
+                file.azure = Some(azure);
+            }
+            Self::OpenRouter(key) => {
+                file.openrouter = Some(KeyProvider {
+                    key: key.expose().to_owned(),
+                    set_ms: now_ms() as i64,
+                });
+            }
+        }
+        file.write(paths)
+    }
 }
 
 pub(crate) async fn check_backup(provider: &str, endpoint: &str, value: &str) -> Result<(), EngineError> {
@@ -747,47 +784,7 @@ impl Engine {
 
     /// `set_voice_provider` (1.2): the key is checked with the provider first.
     pub(crate) async fn set_voice_provider(&self, set: pb::SetVoiceProvider) -> Result<pb::VoiceProviders, EngineError> {
-        let key = set.key.trim();
-        if key.is_empty() || key.contains(char::is_whitespace) || key.chars().any(char::is_control) {
-            return Err(EngineError::invalid("This key is empty or has a space in it."));
-        }
-        match set.provider_id.as_str() {
-            AZURE => {
-                let mut azure = check_azure(&set.endpoint, key).await.map_err(EngineError::invalid)?;
-                let endpoint = azure.endpoint.clone();
-                let engine = self.clone();
-                crate::helpers::blocking(move || {
-                    let _guard = crate::vault::guard_primary(engine.paths(), AZURE, &azure.endpoint, &azure.key)?;
-                    let mut file = ProvidersFile::for_update(engine.paths())?;
-                    azure_models::retain_list(&mut azure, file.azure.take());
-                    file.azure = Some(azure);
-                    file.write(engine.paths())
-                })
-                .await?;
-                refresh_azure_models(self.paths().clone(), endpoint).await;
-            }
-            OPENROUTER_ID => {
-                check_openrouter(key).await.map_err(EngineError::invalid)?;
-                let engine = self.clone();
-                let key = key.to_owned();
-                crate::helpers::blocking(move || {
-                    let _guard = crate::vault::guard_primary(engine.paths(), OPENROUTER_ID, "", &key)?;
-                    let mut file = ProvidersFile::for_update(engine.paths())?;
-                    file.openrouter = Some(KeyProvider {
-                        key,
-                        set_ms: now_ms() as i64,
-                    });
-                    file.write(engine.paths())
-                })
-                .await?;
-            }
-            ELEVENLABS_ID => return Err(EngineError::invalid("The key of ElevenLabs is in its own row of the Vault.")),
-            CLAUDE_ID => return Err(EngineError::invalid("Claude Code needs no key.")),
-            CODEX_ID => return Err(EngineError::invalid("Codex needs no key.")),
-            OPENCODE_ID => return Err(EngineError::invalid("OpenCode needs no key.")),
-            ANTIGRAVITY_ID => return Err(EngineError::invalid("Antigravity needs no key.")),
-            other => return Err(EngineError::invalid(format!("There is no voice provider {other}."))),
-        }
+        crate::vault::save_provider(self.paths(), set, None).await?;
         self.list_voice_providers().await
     }
 

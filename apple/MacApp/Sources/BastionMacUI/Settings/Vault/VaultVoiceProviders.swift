@@ -23,8 +23,14 @@ struct VoiceProvidersState: Equatable {
     var key = ""
     /// The provider being checked or removed by the host.
     var busy: String?
-    var confirming: String?
-    var confirmingPool: BNVaultPool?
+    struct Removal: Equatable {
+        let provider: BNVoiceProvider
+        let pool: BNVaultPool?
+        let listing: Int
+    }
+
+    var removal: Removal?
+    var confirming: String? { removal?.provider.providerID }
     /// The host's refusal of the last change, by provider.
     var refused: [String: String] = [:]
 }
@@ -69,8 +75,7 @@ final class VoiceProvidersFeed: ObservableObject {
         let visit = visit
         change(hostID) {
             $0.reading = true
-            $0.confirming = nil
-            $0.confirmingPool = nil
+            $0.removal = nil
         }
         send(hostID, .listVoiceProviders(BNListVoiceProviders())) { [weak self] answer in
             guard let self, self.visit == visit else { return }
@@ -87,8 +92,7 @@ final class VoiceProvidersFeed: ObservableObject {
     func edit(_ hostID: String, provider: BNVoiceProvider) {
         guard ready(hostID, provider.providerID), state(hostID).providers.contains(provider) else { return }
         change(hostID) {
-            $0.confirming = nil
-            $0.confirmingPool = nil
+            $0.removal = nil
             $0.editing = provider.providerID
             $0.endpoint = provider.endpoint
             $0.key = ""
@@ -99,8 +103,7 @@ final class VoiceProvidersFeed: ObservableObject {
     func cancel(_ hostID: String) {
         change(hostID) {
             $0.editing = nil
-            $0.confirming = nil
-            $0.confirmingPool = nil
+            $0.removal = nil
             $0.endpoint = ""
             $0.key = ""
         }
@@ -126,20 +129,28 @@ final class VoiceProvidersFeed: ObservableObject {
         submit(.setVoiceProvider(ask), hostID: hostID, provider: provider, secret: ask.key)
     }
 
+    func invalidateRemoval(_ hostID: String) {
+        guard state(hostID).removal != nil else { return }
+        change(hostID) { $0.removal = nil }
+    }
+
+    fileprivate func currentRemoval(_ hostID: String, provider: String) -> VoiceProvidersState.Removal? {
+        let state = state(hostID)
+        let matches = state.providers.filter { $0.providerID == provider }
+        guard !state.reading, state.error == nil, state.busy == nil, matches.count == 1, let row = matches.first else { return nil }
+        return vault?.providerRemoval(row, hostID: hostID)
+    }
+
     func askRemove(_ hostID: String, provider: String) {
-        guard ready(hostID, provider), let row = state(hostID).providers.first(where: { $0.providerID == provider }),
-              !row.masked.isEmpty else { return }
-        cancel(hostID)
-        let pool = vault?.facts.pools.first { $0.providerID == provider }
-        guard vault?.facts.poolEnabled != false, pool.map({ list in
-            list.endpoint == row.endpoint && list.keys.contains { $0.keyID == "primary" && $0.masked == row.masked }
-        }) ?? true else {
+        guard ready(hostID, provider) else { return }
+        guard let removal = currentRemoval(hostID, provider: provider) else {
+            invalidateRemoval(hostID)
             change(hostID) { $0.refused[provider] = "Refresh the Vault before removing this key." }
             return
         }
+        cancel(hostID)
         change(hostID) {
-            $0.confirming = provider
-            $0.confirmingPool = pool
+            $0.removal = removal
             $0.refused[provider] = nil
         }
     }
@@ -152,18 +163,17 @@ final class VoiceProvidersFeed: ObservableObject {
     }
 
     func remove(_ hostID: String, provider: String) {
-        guard ready(hostID, provider), state(hostID).confirming == provider else { return }
-        let shown = state(hostID).confirmingPool
-        guard vault?.facts.poolEnabled != false, shown == vault?.facts.pools.first(where: { $0.providerID == provider }) else {
+        guard ready(hostID, provider), let shown = state(hostID).removal, shown.provider.providerID == provider else { return }
+        guard currentRemoval(hostID, provider: provider) == shown else {
             cancel(hostID)
             change(hostID) { $0.refused[provider] = "The key list changed. Check it before removing this key." }
             return
         }
-        if let shown {
+        if let pool = shown.pool {
             let change = BNChangeVaultPool.with {
                 $0.providerID = provider
-                $0.endpoint = shown.endpoint
-                $0.removeOriginal = shown
+                $0.endpoint = pool.endpoint
+                $0.removeOriginal = pool
             }
             submit(.changeVaultPool(change), hostID: hostID, provider: provider, secret: "")
             return
@@ -176,8 +186,7 @@ final class VoiceProvidersFeed: ObservableObject {
     private func submit(_ command: BNCommand.OneOf_Body, hostID: String, provider: String, secret: String) {
         change(hostID) {
             $0.key = ""
-            $0.confirming = nil
-            $0.confirmingPool = nil
+            $0.removal = nil
             $0.busy = provider
             $0.refused[provider] = nil
         }
@@ -258,8 +267,9 @@ struct VaultVoiceProviders: View {
                     .foregroundStyle(AgentsMetrics.mute(tokens))
                     .text(tokens, SettingsMetrics.noteFont)
             }
-            if let error = state.error, state.providers.isEmpty {
-                AgentsErrorLine(text: "\(hostName) did not list its voice providers: \(error)", tokens: tokens)
+            if let error = state.error {
+                let message = state.providers.isEmpty ? "\(hostName) did not list its voice providers: \(error)" : "Refresh the voice providers before removing a key."
+                AgentsErrorLine(text: message, tokens: tokens)
                 AgentsButton(title: "Try again", small: true, tokens: tokens) { feed.read(hostID) }
                     .padding(.vertical, AgentsMetrics.rowButtonsTop)
             } else if state.providers.isEmpty {
@@ -309,7 +319,9 @@ private struct VaultProviderRow: View {
                     VaultQuestion(text: feed.removalQuestion(provider), tokens: tokens) {
                         feed.during(visit) { feed.cancel(hostID) }
                     } remove: {
-                        feed.during(visit) { feed.remove(hostID, provider: id) }
+                        feed.during(visit) {
+                            if feed.state(hostID).removal == state.removal { feed.remove(hostID, provider: id) }
+                        }
                     }
                 }
                 if editing && state.busy == nil {
@@ -350,14 +362,16 @@ private struct VaultProviderRow: View {
                 ) { feed.during(visit) { feed.save(hostID, provider: id) } }
                 AgentsButton(title: "Cancel", tokens: tokens) { feed.during(visit) { feed.cancel(hostID) } }
             } else if isSet {
-                Text(provider.masked)
+                Text(VaultKeyCheck.masked(provider.masked) ? provider.masked : "••••")
                     .font(tokens.mono(VaultMetrics.maskedFont))
                     .foregroundStyle(Color(tokens.soft))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
                 AgentsButton(title: "Replace", tokens: tokens) { feed.during(visit) { feed.edit(hostID, provider: provider) } }
-                AgentsButton(title: "Remove", tokens: tokens) { feed.during(visit) { feed.askRemove(hostID, provider: id) } }
+                AgentsButton(title: "Remove", isEnabled: feed.currentRemoval(hostID, provider: id) != nil, tokens: tokens) {
+                    feed.during(visit) { feed.askRemove(hostID, provider: id) }
+                }
             } else {
                 AgentsButton(title: "Add", kind: .main, tokens: tokens) { feed.during(visit) { feed.edit(hostID, provider: provider) } }
             }

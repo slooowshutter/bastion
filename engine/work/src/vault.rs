@@ -13,6 +13,7 @@
 
 mod original;
 mod pools;
+pub(crate) use pools::provider::save_provider;
 
 pub(crate) use pools::{
     check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys,
@@ -65,7 +66,7 @@ struct VaultFile {
 }
 
 /// One key of `vault.json`: X's Client ID, or a key of the owner's.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct StoredKey {
     key_id: String,
     name: String,
@@ -306,6 +307,7 @@ fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
         keys,
         pools,
         inactive_pools,
+        checked_provider_edits: true,
     })
 }
 

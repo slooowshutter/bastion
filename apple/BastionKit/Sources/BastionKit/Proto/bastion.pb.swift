@@ -16882,6 +16882,9 @@ public nonisolated struct BNVault: Sendable {
   /// Alternatives with no matching provider original. Only explicit removal is available.
   public var inactivePools: [BNVaultPool] = []
 
+  /// This host checks the original and the dormant alternatives before and after a provider check.
+  public var checkedProviderEdits: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -17030,6 +17033,41 @@ public nonisolated struct BNVerifyVaultKey: Sendable {
   fileprivate var _expected: BNVaultPool? = nil
 }
 
+/// Save or replace the original for Azure or OpenRouter. The current endpoint
+/// is on the outer change. A new endpoint belongs only to settings.
+public nonisolated struct BNConfigureVoiceProvider: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var settings: BNSetVoiceProvider {
+    get {_settings ?? BNSetVoiceProvider()}
+    set {_settings = newValue}
+  }
+  /// Returns true if `settings` has been explicitly set.
+  public var hasSettings: Bool {self._settings != nil}
+  /// Clears the value of `settings`. Subsequent reads from it will return its default value.
+  public mutating func clearSettings() {self._settings = nil}
+
+  public var active: BNVaultPool {
+    get {_active ?? BNVaultPool()}
+    set {_active = newValue}
+  }
+  /// Returns true if `active` has been explicitly set.
+  public var hasActive: Bool {self._active != nil}
+  /// Clears the value of `active`. Subsequent reads from it will return its default value.
+  public mutating func clearActive() {self._active = nil}
+
+  public var inactive: [BNVaultPool] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _settings: BNSetVoiceProvider? = nil
+  fileprivate var _active: BNVaultPool? = nil
+}
+
 public nonisolated struct BNChangeVaultPool: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -17119,6 +17157,14 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     set {action = .verify(newValue)}
   }
 
+  public var configureProvider: BNConfigureVoiceProvider {
+    get {
+      if case .configureProvider(let v)? = action {return v}
+      return BNConfigureVoiceProvider()
+    }
+    set {action = .configureProvider(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
@@ -17136,6 +17182,7 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     /// Remove a provider original only if its masked list and resource still match.
     case removeOriginal(BNVaultPool)
     case verify(BNVerifyVaultKey)
+    case configureProvider(BNConfigureVoiceProvider)
 
   }
 
@@ -42908,7 +42955,7 @@ nonisolated extension BNVaultKey: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Vault"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}pools\0\u{3}inactive_pools\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}pools\0\u{3}inactive_pools\0\u{3}checked_provider_edits\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -42919,6 +42966,7 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.keys) }()
       case 2: try { try decoder.decodeRepeatedMessageField(value: &self.pools) }()
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.inactivePools) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.checkedProviderEdits) }()
       default: break
       }
     }
@@ -42934,6 +42982,9 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if !self.inactivePools.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.inactivePools, fieldNumber: 3)
     }
+    if self.checkedProviderEdits != false {
+      try visitor.visitSingularBoolField(value: self.checkedProviderEdits, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -42941,6 +42992,7 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if lhs.keys != rhs.keys {return false}
     if lhs.pools != rhs.pools {return false}
     if lhs.inactivePools != rhs.inactivePools {return false}
+    if lhs.checkedProviderEdits != rhs.checkedProviderEdits {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -43193,9 +43245,53 @@ nonisolated extension BNVerifyVaultKey: SwiftProtobuf.Message, SwiftProtobuf._Me
   }
 }
 
+nonisolated extension BNConfigureVoiceProvider: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ConfigureVoiceProvider"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}settings\0\u{1}active\0\u{1}inactive\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._settings) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._active) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.inactive) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._settings {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._active {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    if !self.inactive.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.inactive, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNConfigureVoiceProvider, rhs: BNConfigureVoiceProvider) -> Bool {
+    if lhs._settings != rhs._settings {return false}
+    if lhs._active != rhs._active {return false}
+    if lhs.inactive != rhs.inactive {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChangeVaultPool"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0\u{3}configure_elevenlabs\0\u{3}remove_original\0\u{1}verify\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0\u{3}configure_elevenlabs\0\u{3}remove_original\0\u{1}verify\0\u{3}configure_provider\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -43312,6 +43408,19 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
           self.action = .verify(v)
         }
       }()
+      case 12: try {
+        var v: BNConfigureVoiceProvider?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .configureProvider(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .configureProvider(v)
+        }
+      }()
       default: break
       }
     }
@@ -43364,6 +43473,10 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
     case .verify?: try {
       guard case .verify(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    }()
+    case .configureProvider?: try {
+      guard case .configureProvider(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
     }()
     case nil: break
     }

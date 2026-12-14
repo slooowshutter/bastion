@@ -5072,6 +5072,8 @@ message Vault {
   repeated VaultPool pools = 2;
   // Alternatives with no matching provider original. Only explicit removal is available.
   repeated VaultPool inactive_pools = 3;
+  // This host checks the original and the dormant alternatives before and after a provider check.
+  bool checked_provider_edits = 4;
 }
 
 message VaultPool {
@@ -5115,6 +5117,14 @@ message VerifyVaultKey {
   VaultPool expected = 2;
 }
 
+// Save or replace the original for Azure or OpenRouter. The current endpoint
+// is on the outer change. A new endpoint belongs only to settings.
+message ConfigureVoiceProvider {
+  SetVoiceProvider settings = 1;
+  VaultPool active = 2;
+  repeated VaultPool inactive = 3;
+}
+
 message ChangeVaultPool {
   string provider_id = 1;
   // Echo the endpoint from VaultPool. Reject edits after a resource change.
@@ -5134,6 +5144,7 @@ message ChangeVaultPool {
     // Remove a provider original only if its masked list and resource still match.
     VaultPool remove_original = 10;
     VerifyVaultKey verify = 11;
+    ConfigureVoiceProvider configure_provider = 12;
   }
 }
 

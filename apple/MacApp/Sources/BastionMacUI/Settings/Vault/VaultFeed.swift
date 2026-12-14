@@ -286,6 +286,7 @@ final class VaultFeed: ObservableObject {
     private var accountApplied = 0
     private var reading: Int?
     private var vault: BNVault?
+    private var sawPoolSupport = false
     private var listError: String?
     private var account: BNXAccount?
     private var accountError: String?
@@ -433,6 +434,7 @@ final class VaultFeed: ObservableObject {
         visit += 1
         hostID = id
         vault = nil
+        sawPoolSupport = false
         listError = nil
         reading = nil
         account = nil
@@ -623,6 +625,27 @@ final class VaultFeed: ObservableObject {
         if row == VaultX.keyID || (vault.pools.isEmpty && vault.inactivePools.isEmpty) { return true }
         let matches = vault.pools.filter { $0.providerID == row }
         return matches.count == 1 && facts.pools.contains(where: { $0.providerID == row })
+    }
+
+    /// A filtered list can omit an existing provider. Only the original response can establish legacy support.
+    func providerRemoval(_ row: BNVoiceProvider, hostID: String) -> VoiceProvidersState.Removal? {
+        guard self.hostID == hostID, hostReady, facts.poolEnabled, reading == nil, listError == nil,
+              let vault, !row.builtIn, VaultKeyCheck.masked(row.masked) else { return nil }
+        switch row.providerID {
+        case "azure":
+            let resource = BNVaultPool.with { $0.providerID = row.providerID; $0.endpoint = row.endpoint }
+            guard resource.azureResource != nil else { return nil }
+        case "openrouter": guard row.endpoint.isEmpty else { return nil }
+        default: return nil
+        }
+        if !sawPoolSupport, !vault.checkedProviderEdits, vault.pools.isEmpty, vault.inactivePools.isEmpty {
+            return .init(provider: row, pool: nil, listing: applied)
+        }
+        guard let pool = vault.pools.first(where: { $0.providerID == row.providerID }),
+              vault.supportsCheck(pool), pool.endpoint.utf8.elementsEqual(row.endpoint.utf8),
+              let primary = pool.keys.first(where: { $0.keyID == "primary" }),
+              primary.masked.utf8.elementsEqual(row.masked.utf8) else { return nil }
+        return .init(provider: row, pool: pool, listing: applied)
     }
 
     /// "Remove": the question, in the row.
@@ -839,7 +862,7 @@ final class VaultFeed: ObservableObject {
             case .save(let save): checked.save = save
             case .removeID(let id): checked.removeID = id
             case .removeInactiveID(let id): checked.removeInactiveID = id
-            case .order, .checked, .removeCustom, .removeOriginal, .configureElevenlabs, .verify: return
+            case .order, .checked, .removeCustom, .removeOriginal, .configureElevenlabs, .configureProvider, .verify: return
             }
             command.checked = checked
         }
@@ -1125,6 +1148,7 @@ final class VaultFeed: ObservableObject {
         _ command: BNCommand.OneOf_Body, to hostID: String, failed: @escaping @MainActor (String) -> Void,
         done: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
+        providers.invalidateRemoval(hostID)
         checks = [:]
         let number = nextNumber()
         let visit = visit
@@ -1156,6 +1180,9 @@ final class VaultFeed: ObservableObject {
             case .success(.vault(let vault)):
                 self.applied = number
                 self.vault = vault
+                if vault.checkedProviderEdits || !vault.pools.isEmpty || !vault.inactivePools.isEmpty {
+                    self.sawPoolSupport = true
+                }
                 self.listError = nil
                 done(true)
             case .success:

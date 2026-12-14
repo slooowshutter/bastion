@@ -64,6 +64,8 @@ Tests with the prefix `e1803_`: each row of each table above, one test each; the
 
 An approver may explicitly check one active stored key with `change_vault_pool` (350), action `verify` (11). The request identifies the provider, exact endpoint, saved key ID and expected masked pool in display order. Check that the entire pool matches before and after the provider request, and that the selected secret is unchanged. Check only that key using the provider tests in part 23 §1.2. For ElevenLabs this checks Text to Speech access only. Never try another key, save a result, refresh deployments or modify a file. A successful response is the current masked Vault (110). A stale or ambiguous selection, unsupported service, unreadable file or provider error returns a safe error without response text. The check makes no claim about balance, future availability or other permissions.
 
+A Vault with `checked_provider_edits` accepts `configure_provider` (12) on `change_vault_pool` (350) from an approver. For Azure and OpenRouter, send the original key in `settings`, the provider's current masked active pool if present and every masked inactive pool of that provider in list order. The outer endpoint must match the current original, or be empty if there is none. The endpoint in settings selects the new Azure resource. Confirm before reactivating alternatives, which keep their names and priority. The host checks the lists before validation and checks again, including the underlying values, before writing. A concurrent change cancels the save. The command returns the refreshed masked Vault. Do not retry with an unchecked save after an error.
+
 ## 3. Signing in to X (E1801)
 
 ### 3.1 The owner's part, once (what the Vault page explains, 6.1)
