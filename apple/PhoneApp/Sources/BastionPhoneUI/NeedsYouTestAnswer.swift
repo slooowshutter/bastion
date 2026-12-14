@@ -39,8 +39,8 @@ struct NeedsYouTestTarget: Equatable, Sendable {
         request = check
     }
 
-    private static func project(on host: PhoneHost, workspace id: String, created: UInt64,
-                                branch: String, projectID: String) -> BNProject? {
+    static func project(on host: PhoneHost, workspace id: String, created: UInt64,
+                        branch: String, projectID: String) -> BNProject? {
         guard !branch.isEmpty, created > 0, !projectID.isEmpty, !host.work.isChiefWorkspace(id),
               host.work.workspaces.count(where: { $0.workspaceID == id }) == 1,
               let workspace = host.work.workspaces.first(where: { $0.workspaceID == id }),

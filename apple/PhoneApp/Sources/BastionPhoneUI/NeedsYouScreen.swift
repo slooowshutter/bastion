@@ -690,6 +690,9 @@ struct NeedsYouScreen: View {
                             .accessibilityIdentifier("needsYou.filteredEmpty")
                     }
                     groups(matches.visible)
+                    if let source {
+                        NeedsYouDoneToday(model: source.model, filter: filter)
+                    }
                 }
                 .animation(.snappy, value: values.chief.map(\.id))
                 .animation(.snappy, value: values.tests.map(\.id))
