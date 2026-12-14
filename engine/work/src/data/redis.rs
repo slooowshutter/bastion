@@ -1,6 +1,7 @@
 //! Redis reads initiated by the Mac app. The command grammar is closed:
 //! neither discovery nor a Redis reply can choose a command or a new host.
 
+mod entries;
 mod sources;
 mod wire;
 
@@ -262,8 +263,18 @@ async fn walk(source: &Source, scan: &pb::ScanRedis) -> Result<pb::RedisBatch, E
         command.push(b"TYPE");
         command.push(scan.kind.as_bytes());
     }
-    let mut response = match request(&mut client, &command).await? {
-        Reply::Error => return Err(problem("Redis refused the key scan. Check access and filter support.")),
+    let (next_cursor, keys) = scan_items(request(&mut client, &command).await?)?;
+    Ok(pb::RedisBatch {
+        request: None,
+        next_cursor,
+        keys,
+        database_size,
+    })
+}
+
+fn scan_items(reply: Reply) -> Result<(u64, Vec<Vec<u8>>), EngineError> {
+    let mut response = match reply {
+        Reply::Error => return Err(problem("Redis refused the scan. Check access and filter support.")),
         Reply::Array(fields) if fields.len() == 2 => fields.into_iter(),
         _ => return Err(unexpected()),
     };
@@ -285,12 +296,7 @@ async fn walk(source: &Source, scan: &pb::ScanRedis) -> Result<pb::RedisBatch, E
             _ => Err(unexpected()),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(pb::RedisBatch {
-        request: None,
-        next_cursor,
-        keys,
-        database_size,
-    })
+    Ok((next_cursor, keys))
 }
 
 fn gone() -> pb::RedisKey {
@@ -301,18 +307,23 @@ fn gone() -> pb::RedisKey {
     }
 }
 
-async fn key(source: &Source, name: &[u8]) -> Result<pb::RedisKey, EngineError> {
-    let mut client = open(source).await?;
-    let kind = match request(&mut client, &[b"TYPE", name]).await? {
+async fn kind(client: &mut Client, name: &[u8]) -> Result<String, EngineError> {
+    let kind = match request(client, &[b"TYPE", name]).await? {
         Reply::Simple(raw) => String::from_utf8(raw).map_err(|_| unexpected())?,
         Reply::Error => return Err(problem("Redis refused to read the key type.")),
         _ => return Err(unexpected()),
     };
-    if kind == "none" {
-        return Ok(gone());
-    }
     if kind.is_empty() || kind.len() > DATA_CELL_MAX_BYTES || !kind.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
         return Err(unexpected());
+    }
+    Ok(kind)
+}
+
+async fn key(source: &Source, name: &[u8]) -> Result<pb::RedisKey, EngineError> {
+    let mut client = open(source).await?;
+    let kind = kind(&mut client, name).await?;
+    if kind == "none" {
+        return Ok(gone());
     }
     let memory_bytes = statistic(&mut client, &[b"MEMORY", b"USAGE", name]).await?;
     let mut result = pb::RedisKey {

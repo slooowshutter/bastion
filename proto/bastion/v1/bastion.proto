@@ -754,6 +754,7 @@ message Command {
     ListRedisSources list_redis_sources = 376;
     ScanRedis scan_redis = 377;
     ReadRedisKey read_redis_key = 378;
+    ReadRedisEntries read_redis_entries = 379;
   }
 }
 
@@ -945,6 +946,7 @@ message CommandResult {
     RedisSources redis_sources = 231;
     RedisBatch redis_batch = 232;
     RedisKey redis_key = 233;
+    RedisEntries redis_entries = 234;
   }
 }
 
@@ -1003,6 +1005,27 @@ message RedisKey {
   optional uint64 memory_bytes = 4;
   optional bytes value = 5;
   bool cut = 6;
+}
+
+// One explicitly requested page of an existing collection.
+message ReadRedisEntries {
+  ReadRedisKey source = 1;
+  string kind = 2;
+  uint64 cursor = 3;
+  bool reverse = 4;
+}
+
+message RedisEntry {
+  optional bytes field = 1;
+  bytes value = 2;
+  optional string score = 3;
+}
+
+message RedisEntries {
+  ReadRedisEntries request = 1;
+  uint64 count = 2;
+  uint64 next_cursor = 3;
+  repeated RedisEntry entries = 4;
 }
 
 // Starts the login shell of the host user.

@@ -1,8 +1,8 @@
-//! RESP2 for the fixed, read-only Redis commands. Only SCAN returns an array.
-//! Its shape is fixed, so an input cannot choose the nesting depth.
+//! RESP2 for fixed read-only commands. Only a scan has a nested array;
+//! the command, never the input, chooses its shape.
 
 use bastion_core::EngineError;
-use bastion_core::limits::{DATA_RESULT_BYTES, DATA_SCHEMA_OBJECTS_MAX};
+use bastion_core::limits::{DATA_PAGE_ROWS, DATA_RESULT_BYTES, DATA_SCHEMA_OBJECTS_MAX};
 use bastion_protocol::pb::ErrorCode;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Take};
 
@@ -15,6 +15,38 @@ pub(super) enum Reply {
 }
 
 pub(super) async fn request<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut BufReader<S>, args: &[&[u8]]) -> Result<Reply, EngineError> {
+    send(stream, args).await?;
+    if args[0] == b"HSCAN" {
+        read_reply(stream, true).await
+    } else {
+        reply(stream).await
+    }
+}
+
+pub(super) async fn flat<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    args: &[&[u8]],
+) -> Result<Vec<Vec<u8>>, EngineError> {
+    let pairs = if args.len() == 4 && args[0] == b"LRANGE" {
+        false
+    } else if args.len() == 5 && matches!(args[0], b"ZRANGE" | b"ZREVRANGE") && args[4] == b"WITHSCORES" {
+        true
+    } else {
+        return Err(EngineError::invalid("Expected a Redis collection range request."));
+    };
+    send(stream, args).await?;
+    let input = &mut stream.take(DATA_RESULT_BYTES as u64);
+    match marker(input).await? {
+        b'*' => bulk_list(input, DATA_PAGE_ROWS, pairs).await,
+        b'-' => {
+            line(input, false).await?;
+            Err(EngineError::new(ErrorCode::ToolFailed, "Redis refused the collection read."))
+        }
+        _ => Err(malformed()),
+    }
+}
+
+async fn send<S: AsyncWrite + Unpin>(stream: &mut S, args: &[&[u8]]) -> Result<(), EngineError> {
     if args.is_empty() || args[0].is_empty() {
         return Err(EngineError::invalid("A Redis request needs a command."));
     }
@@ -32,8 +64,7 @@ pub(super) async fn request<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut BufR
         stream.write_all(arg).await.map_err(write_error)?;
         stream.write_all(b"\r\n").await.map_err(write_error)?;
     }
-    stream.flush().await.map_err(write_error)?;
-    reply(stream).await
+    stream.flush().await.map_err(write_error)
 }
 
 fn write_error(_: std::io::Error) -> EngineError {
@@ -69,6 +100,10 @@ fn length(bytes: &[u8]) -> Result<u64, EngineError> {
 // A single Take covers all prefixes, decimal lengths, delimiters and payloads.
 // Neither array nor bulk allocation is sized from a server-provided length.
 async fn reply<R: AsyncBufRead + Unpin>(stream: R) -> Result<Reply, EngineError> {
+    read_reply(stream, false).await
+}
+
+async fn read_reply<R: AsyncBufRead + Unpin>(stream: R, pairs: bool) -> Result<Reply, EngineError> {
     let input = &mut stream.take(DATA_RESULT_BYTES as u64);
     match marker(input).await? {
         b'+' => Ok(Reply::Simple(line(input, true).await?)),
@@ -85,7 +120,7 @@ async fn reply<R: AsyncBufRead + Unpin>(stream: R) -> Result<Reply, EngineError>
             Ok(Reply::Integer(number))
         }
         b'$' => Ok(Reply::Bulk(bulk(input).await?)),
-        b'*' => scan(input).await,
+        b'*' => scan(input, pairs).await,
         _ => Err(malformed()),
     }
 }
@@ -151,7 +186,7 @@ async fn bulk<R: AsyncBufRead + Unpin>(input: &mut Take<R>) -> Result<Option<Vec
     Ok(Some(bytes))
 }
 
-async fn scan<R: AsyncBufRead + Unpin>(input: &mut Take<R>) -> Result<Reply, EngineError> {
+async fn scan<R: AsyncBufRead + Unpin>(input: &mut Take<R>, pairs: bool) -> Result<Reply, EngineError> {
     if line(input, true).await? != b"2" || marker(input).await? != b'$' {
         return Err(malformed());
     }
@@ -159,9 +194,22 @@ async fn scan<R: AsyncBufRead + Unpin>(input: &mut Take<R>) -> Result<Reply, Eng
     if marker(input).await? != b'*' {
         return Err(malformed());
     }
+    let keys = bulk_list(input, DATA_SCHEMA_OBJECTS_MAX, pairs)
+        .await?
+        .into_iter()
+        .map(|bytes| Reply::Bulk(Some(bytes)))
+        .collect();
+    Ok(Reply::Array(vec![Reply::Bulk(Some(cursor)), Reply::Array(keys)]))
+}
+
+async fn bulk_list<R: AsyncBufRead + Unpin>(input: &mut Take<R>, max_entries: usize, pairs: bool) -> Result<Vec<Vec<u8>>, EngineError> {
     let count = length(&line(input, true).await?)?;
-    if count > DATA_SCHEMA_OBJECTS_MAX as u64 {
+    let width = if pairs { 2 } else { 1 };
+    if count.div_ceil(width) > max_entries as u64 {
         return Err(too_large());
+    }
+    if !count.is_multiple_of(width) {
+        return Err(malformed());
     }
     let mut keys = Vec::new();
     for _ in 0..count {
@@ -169,9 +217,118 @@ async fn scan<R: AsyncBufRead + Unpin>(input: &mut Take<R>) -> Result<Reply, Eng
             return Err(malformed());
         }
         let key = bulk(input).await?.ok_or_else(malformed)?;
-        keys.push(Reply::Bulk(Some(key)));
+        keys.push(key);
     }
-    Ok(Reply::Array(vec![Reply::Bulk(Some(cursor)), Reply::Array(keys)]))
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod e3995_tests {
+    use super::*;
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn pair(response: &[u8]) -> std::io::Result<(BufReader<TcpStream>, TcpStream)> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let (client, (mut server, _)) = tokio::try_join!(TcpStream::connect(listener.local_addr()?), listener.accept())?;
+        server.write_all(response).await?;
+        server.shutdown().await?;
+        Ok((BufReader::new(client), server))
+    }
+
+    #[tokio::test]
+    async fn e3995_flat_preserves_empty_members_binary_keys_and_scores() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut client, mut server) = pair(b"*2\r\n$0\r\n\r\n$3\r\n\xff\0x\r\n*2\r\n$0\r\n\r\n$4\r\n-0.1\r\n*0\r\n").await?;
+        let list = flat(&mut client, &[b"LRANGE", b"\x00", b"-2", b"-1"]).await?;
+        let scores = flat(&mut client, &[b"ZREVRANGE", b"", b"0", b"0", b"WITHSCORES"]).await?;
+        let empty = flat(&mut client, &[b"ZRANGE", b"k", b"0", b"0", b"WITHSCORES"]).await?;
+        assert_eq!(list, [Vec::new(), b"\xff\0x".to_vec()]);
+        assert_eq!(scores, [Vec::new(), b"-0.1".to_vec()]);
+        assert!(empty.is_empty());
+        drop(client);
+        let mut frames = Vec::new();
+        server.read_to_end(&mut frames).await?;
+        assert_eq!(
+            frames,
+            b"*4\r\n$6\r\nLRANGE\r\n$1\r\n\x00\r\n$2\r\n-2\r\n$2\r\n-1\r\n\
+                              *5\r\n$9\r\nZREVRANGE\r\n$0\r\n\r\n$1\r\n0\r\n$1\r\n0\r\n$10\r\nWITHSCORES\r\n\
+                              *5\r\n$6\r\nZRANGE\r\n$1\r\nk\r\n$1\r\n0\r\n$1\r\n0\r\n$10\r\nWITHSCORES\r\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3995_flat_rejects_bad_shapes_unsupported_commands_and_oversized_pages() -> Result<(), Box<dyn std::error::Error>> {
+        let refused: &[&[&[u8]]] = &[
+            &[],
+            &[b"LRANGE", b"k", b"0"],
+            &[b"ZRANGE", b"k", b"0", b"1"],
+            &[b"ZRANGE", b"k", b"0", b"1", b"OTHER"],
+            &[b"KEYS", b"*"],
+        ];
+        let (mut client, mut server) = pair(b"").await?;
+        for &args in refused {
+            let Err(error) = flat(&mut client, args).await else {
+                return Err(malformed().into());
+            };
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        }
+        drop(client);
+        let mut frames = Vec::new();
+        server.read_to_end(&mut frames).await?;
+        assert!(frames.is_empty());
+
+        let invalid: &[&[u8]] = &[
+            b"*1\r\n$0\r\n\r\n",
+            b"*2\r\n$-1\r\n",
+            b"*2\r\n*0\r\n",
+            b"*2\r\n:0\r\n",
+            b"*2\r\n$0\r\n\r\n$2\r\nx",
+            b"+OK\r\n",
+            b"-ERR private diagnostic\r\n",
+        ];
+        for &bytes in invalid {
+            let (mut client, _server) = pair(bytes).await?;
+            let Err(error) = flat(&mut client, &[b"ZRANGE", b"k", b"0", b"1", b"WITHSCORES"]).await else {
+                return Err(malformed().into());
+            };
+            assert_eq!(error.code, ErrorCode::ToolFailed);
+            assert!(!error.message.contains("private diagnostic"));
+        }
+        for bytes in [format!("*{}\r\n", DATA_PAGE_ROWS + 1), format!("*1\r\n${DATA_RESULT_BYTES}\r\n")] {
+            let (mut client, _server) = pair(bytes.as_bytes()).await?;
+            let Err(error) = flat(&mut client, &[b"LRANGE", b"k", b"0", b"1"]).await else {
+                return Err(malformed().into());
+            };
+            assert_eq!(error.code, ErrorCode::LimitExceeded);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3995_only_hscan_allows_two_bulk_values_per_entry() -> Result<(), Box<dyn std::error::Error>> {
+        let values = DATA_SCHEMA_OBJECTS_MAX * 2;
+        let mut largest = format!("*2\r\n$1\r\n0\r\n*{values}\r\n");
+        largest.push_str(&"$0\r\n\r\n".repeat(values));
+        let (mut client, _server) = pair(largest.as_bytes()).await?;
+        let Reply::Array(fields) = request(&mut client, &[b"HSCAN", b"k", b"0"]).await? else {
+            return Err(malformed().into());
+        };
+        assert!(matches!(&fields[..], [Reply::Bulk(Some(cursor)), Reply::Array(items)] if cursor == b"0" && items.len() == values));
+        for (command, count, code) in [
+            (b"HSCAN" as &[u8], values + 2, ErrorCode::LimitExceeded),
+            (b"HSCAN", 1, ErrorCode::ToolFailed),
+            (b"SSCAN", DATA_SCHEMA_OBJECTS_MAX + 1, ErrorCode::LimitExceeded),
+            (b"SCAN", DATA_SCHEMA_OBJECTS_MAX + 1, ErrorCode::LimitExceeded),
+        ] {
+            let header = format!("*2\r\n$1\r\n0\r\n*{count}\r\n");
+            let (mut client, _server) = pair(header.as_bytes()).await?;
+            let Err(error) = request(&mut client, &[command, b"k", b"0"]).await else {
+                return Err(malformed().into());
+            };
+            assert_eq!(error.code, code);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

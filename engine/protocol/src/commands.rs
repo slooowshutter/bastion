@@ -335,6 +335,7 @@ impl Body {
             Body::ListRedisSources(_) => v2("list_redis_sources").beside().app_only(),
             Body::ScanRedis(_) => v2("scan_redis").beside().app_only(),
             Body::ReadRedisKey(_) => v2("read_redis_key").beside().app_only(),
+            Body::ReadRedisEntries(_) => v2("read_redis_entries").beside().app_only(),
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
