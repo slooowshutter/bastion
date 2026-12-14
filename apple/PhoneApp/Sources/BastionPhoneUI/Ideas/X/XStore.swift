@@ -598,7 +598,16 @@ final class XStore {
     /// `askID` gets the stored ask.
     @discardableResult
     func startBuild(_ request: BuildRequest, askID: String) async throws -> BNAsk {
-        try await submit(Self.build(request, askID: askID))
+        if let version = request.version {
+            guard version == buildVersion else { throw Self.hostChanged }
+            let current = buildChoices
+            guard BuildItSheet.canStart(current, project: request.projectID, agent: request.agent),
+                  let name = request.projectName,
+                  current.projects.contains(where: {
+                      $0.id.utf8.elementsEqual(request.projectID.utf8) && $0.name.utf8.elementsEqual(name.utf8)
+                  }) else { throw IdeasError.refused("The project or agent changed. Reopen Build it.") }
+        }
+        return try await submit(Self.build(request, askID: askID))
     }
 
     private static func build(_ request: BuildRequest, askID: String) -> BNStartBuild {
@@ -640,9 +649,16 @@ final class XStore {
 
     /// The projects and agents of the ideas host, the last used first.
     var buildChoices: BuildItChoices {
-        BuildItChoices.of(
-            host.work(), host: host.name(), ready: host.isReady(), lastProject: defaults.string(forKey: Self.lastProject),
+        let work = host.work()
+        var choices = BuildItChoices.of(
+            work, host: host.name(), ready: host.isReady(), lastProject: defaults.string(forKey: Self.lastProject),
             lastAgent: defaults.string(forKey: Self.lastAgent))
+        choices.version = buildVersion
+        if !olderHost {
+            choices.sourceProjects = work.projects
+            if list == .loaded { choices.sourcePosts = posts }
+        }
+        return choices
     }
 
     nonisolated static let lastProject = "build.lastProject"

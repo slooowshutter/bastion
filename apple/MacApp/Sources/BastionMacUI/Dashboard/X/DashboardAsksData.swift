@@ -66,6 +66,13 @@ struct DashboardBuildDraft: Equatable {
     var agentID: String
     var note = ""
     var retryOf: DashboardAskRow?
+    var suggestedProject: BNProject?
+    var connection: ObjectIdentifier?
+
+    mutating func choose(_ project: BNProject) {
+        projectID = project.projectID
+        suggestedProject = nil
+    }
 
     /// The note's size is within the engine's limit.
     var noteFits: Bool { note.utf8.count <= Limits.buildNoteMaxBytes }
@@ -157,21 +164,39 @@ final class DashboardAsks: ObservableObject {
     /// The sheet for `item`: the projects and agents of its host, the ones used last there picked, else the first
     /// project and the default agent (the Chat settings' agent for a new chat, else Claude Code).
     func draft(for item: DashboardIdeasItem) -> DashboardBuildDraft {
-        draft(source: DashboardBuildSource(item))
+        draft(source: DashboardBuildSource(item), matching: item)
     }
 
-    private func draft(source: DashboardBuildSource) -> DashboardBuildDraft {
-        let work = commands?.hosts().first { $0.chip.id == source.hostID }?.work ?? WorkState()
+    private func work(on hostID: String) -> WorkState? {
+        let hosts = commands?.hosts().filter { $0.chip.id == hostID } ?? []
+        guard hosts.count == 1, let host = hosts.first, host.chip.id.utf8.elementsEqual(hostID.utf8) else { return nil }
+        return host.work
+    }
+
+    private func draft(source: DashboardBuildSource, matching item: DashboardIdeasItem? = nil) -> DashboardBuildDraft {
+        let work = work(on: source.hostID) ?? WorkState()
         // Part 30, card A3001: Chief's project is in no picker of a project.
         let projects = WorkController.withoutChief(work).projects
         let preferred = dashboard?.registeredApp()?.chat.chatSettings.newChatAgent
         let agents = Self.agents(work.agents, preferred: preferred)
         let lastProject = defaults.string(forKey: Self.projectKey(source.hostID))
         let lastAgent = defaults.string(forKey: Self.agentKey(source.hostID))
+        let prior = lastProject.flatMap { id in projects.first { $0.projectID.utf8.elementsEqual(id.utf8) } }
+        let named: BNProject?
+        if let item, commands?.isReady(source.hostID) == true {
+            switch item {
+            case .idea(let row): named = BuildProjectMatch.named(in: row.idea.title, projects: projects)
+            case .post(let row): named = BuildProjectMatch.named(in: row.content.segments, projects: projects)
+            }
+        } else {
+            named = nil
+        }
         return DashboardBuildDraft(
             source: source, askID: BastionID.make(), projects: projects, agents: agents,
-            projectID: projects.first { $0.projectID == lastProject }?.projectID ?? projects.first?.projectID ?? "",
-            agentID: agents.first { $0.agentID == lastAgent }?.agentID ?? agents.first?.agentID ?? "claude")
+            projectID: prior?.projectID ?? named?.projectID ?? projects.first?.projectID ?? "",
+            agentID: agents.first { $0.agentID == lastAgent }?.agentID ?? agents.first?.agentID ?? "claude",
+            suggestedProject: prior != nil && prior?.projectID != named?.projectID ? named : nil,
+            connection: commands?.connectionID(source.hostID))
     }
 
     /// The agents of a host, the default first: `preferred` when the host has it, else Claude Code. A host of an older
@@ -245,6 +270,18 @@ final class DashboardAsks: ObservableObject {
         if case .starting? = builds[draft.source.item] { return }
         let askID = draft.askID
         let hostID = draft.source.hostID
+        if draft.retryOf == nil {
+            let current = work(on: hostID)?.projects.filter { $0.projectID == draft.projectID } ?? []
+            guard commands.isReady(hostID), commands.connectionID(hostID) == draft.connection,
+                  current.count == 1, let project = current.first, !project.chief,
+                  let previous = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
+                  project.projectID.utf8.elementsEqual(draft.projectID.utf8), project.kind == previous.kind,
+                  project.name.utf8.elementsEqual(previous.name.utf8),
+                  project.organizationID.utf8.elementsEqual(previous.organizationID.utf8) else {
+                builds[draft.source.item] = .failed("The Mac or project changed. Reopen Build it.")
+                return
+            }
+        }
         defaults.set(draft.projectID, forKey: Self.projectKey(hostID))
         defaults.set(draft.agentID, forKey: Self.agentKey(hostID))
         let project = draft.project(draft.projectID)
