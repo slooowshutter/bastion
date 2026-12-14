@@ -1800,7 +1800,12 @@ struct PhoneLiveRoot: View {
             PhoneChatLive(
                 model: model, talk: talk, dictation: dictation, recordID: recordID, workspaceID: id, back: back,
                 openTerminal: { stack.wrappedValue.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions,
-                startsChat: madeHere.contains(route), visible: stack.wrappedValue.last == route)
+                startsChat: madeHere.contains(route), visible: stack.wrappedValue.last == route,
+                canRecover: {
+                    loaded && stack.wrappedValue.last == route && scenePhase == .active && !drawerOpen && showing == nil
+                        && ideaFlow.sheet == nil && ideaFlow.viewing == nil
+                        && ((tab == .workspaces && path.last == route) || (tab == .needsYou && needsPath.last == route))
+                })
         case .terminal(let recordID, let id):
             PhoneTerminalLive(model: model, recordID: recordID, workspaceID: id, back: back, hostRow: actions)
         }
@@ -2047,6 +2052,7 @@ private struct PhoneChatLive: View {
     /// This phone made the workspace: its first chat starts by itself.
     var startsChat = false
     var visible = true
+    let canRecover: @MainActor () -> Bool
 
     @State private var opened = false
     /// The chat on screen was made from the screen of a workspace with no chat.
@@ -2063,7 +2069,8 @@ private struct PhoneChatLive: View {
                     stage: PhoneRoot.chatStage(of: model, key, values: values),
                     ship: chips.ship, changes: changes, counts: chips.counts,
                     preview: visible ? PhoneChangesPreview.live(model, entry: changes, values: values) : nil,
-                    agentCalls: { visible ? PhoneAgentCalls(model, values: values) : nil })
+                    agentCalls: { visible ? PhoneAgentCalls(model, values: values) : nil },
+                    accountWait: PhoneChatLimit(model: model, values: values, active: canRecover))
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,

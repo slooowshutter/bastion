@@ -107,6 +107,7 @@ struct PhoneUsageWaitPicker: View {
     let close: @MainActor () -> Void
     let report: @MainActor (String) -> Void
     var fromRail = false
+    var doneID: String?
 
     var body: some View {
         ScrollView {
@@ -117,7 +118,7 @@ struct PhoneUsageWaitPicker: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("usage.wait.context")
                 NeedsYouLimitCard(ask: pick.ask, chat: pick.target.chat, model: model,
-                    open: close, report: report, visit: pick, fromRail: fromRail)
+                    open: close, report: report, visit: pick, doneID: fromRail ? "rail.wait.back" : doneID)
             }
             .foregroundStyle(C.text)
             .padding(M.side)

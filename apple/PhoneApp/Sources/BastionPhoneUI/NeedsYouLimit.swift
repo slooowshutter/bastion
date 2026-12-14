@@ -221,7 +221,7 @@ struct NeedsYouLimitCard: View {
     let open: @MainActor () -> Void
     let report: @MainActor (String) -> Void
     var visit: PhoneUsageWaitChoice?
-    var fromRail = false
+    var doneID: String?
 
     private struct Confirmation {
         let choice: NeedsYouLimitChoice
@@ -298,8 +298,8 @@ struct NeedsYouLimitCard: View {
                 }
             }
             if visit != nil {
-                AnswerButton(title: fromRail ? "Done" : "Back to Usage", filled: false, sending: false, off: sending, action: open)
-                    .accessibilityIdentifier(fromRail ? "rail.wait.back" : "usage.wait.back")
+                AnswerButton(title: doneID == nil ? "Back to Usage" : "Done", filled: false, sending: false, off: sending, action: open)
+                    .accessibilityIdentifier(doneID ?? "usage.wait.back")
             }
         }
         .padding(.bottom, N.cardVertical)

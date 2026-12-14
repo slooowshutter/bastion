@@ -58,6 +58,7 @@ struct ChatScreen: View {
     var counts: PhoneShipTrack.Changes? = nil
     var preview: PhoneChangesPreview? = nil
     var agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
+    var accountWait: PhoneChatLimit?
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
 
@@ -124,6 +125,10 @@ struct ChatScreen: View {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
+            if dock == nil, !thread, !railCovered, enabled, scenePhase == .active,
+               !showingChats, !showingLevel, step == nil, !making, pendingArchive == nil {
+                accountWait
+            }
             if let dock {
                 // Keep the chat mounted without offering the covered
                 // approval to VoiceOver while inspecting the agent.
@@ -358,7 +363,7 @@ extension ChatScreen {
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
         editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
         counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil,
-        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
+        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil, accountWait: PhoneChatLimit? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -369,6 +374,7 @@ extension ChatScreen {
         self.counts = counts
         self.preview = preview
         self.agentCalls = agentCalls
+        self.accountWait = accountWait
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
