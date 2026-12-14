@@ -1113,6 +1113,7 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::McpHeaderKeys(_) if !caller.local || !approver => refused("Manage header keys on the Mac that runs this server."),
             Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
             // Part 30 (CONTRACTS-30.md section 3 rule 5 and 4.3): the command
@@ -1389,6 +1390,7 @@ impl Engine {
             Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
             Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
             Body::SetMcpSecret(set) => self.set_mcp_secret(set).await.map(done),
+            Body::McpHeaderKeys(request) => self.mcp_header_keys(request).await.map(Outcome::McpHeaderList),
             Body::BeginMcpLogin(begin) => self.begin_mcp_login(begin).await.map(Outcome::McpLogin),
             Body::FinishMcpLogin(finish) => self.finish_mcp_login(finish).await.map(Outcome::McpServer),
             Body::ReconnectMcpServer(re) => self.reconnect_mcp_server(&re.server_id).await.map(Outcome::McpServer),

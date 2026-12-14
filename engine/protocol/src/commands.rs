@@ -197,6 +197,7 @@ impl Body {
             Body::UpsertMcpServer(_) => v1("upsert_mcp_server").app_only(),
             Body::RemoveMcpServer(_) => v1("remove_mcp_server").beside().app_only(),
             Body::SetMcpSecret(_) => v1("set_mcp_secret").app_only(),
+            Body::McpHeaderKeys(_) => v2("mcp_header_keys").beside().approver(),
             Body::BeginMcpLogin(_) => v1("begin_mcp_login").beside().app_only(),
             Body::FinishMcpLogin(_) => v1("finish_mcp_login").stored().beside().app_only(),
             Body::ReconnectMcpServer(_) => v1("reconnect_mcp_server").beside().app_only(),

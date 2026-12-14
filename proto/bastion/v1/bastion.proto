@@ -762,6 +762,7 @@ message Command {
     ChangeHabit change_habit = 384;
     ReadRedisMetadata read_redis_metadata = 385;
     ReadHabitActivity read_habit_activity = 386;
+    McpHeaderKeys mcp_header_keys = 387;
   }
 }
 
@@ -959,6 +960,7 @@ message CommandResult {
     HabitBook habit_book = 237;
     RedisMetadata redis_metadata = 238;
     HabitActivity habit_activity = 239;
+    McpHeaderList mcp_header_list = 240;
   }
 }
 
@@ -3264,6 +3266,50 @@ message UpsertMcpServer {
 // The result is `done`.
 message RemoveMcpServer {
   string server_id = 1;
+}
+
+// Local approver only. Never persisted or replayed. The host checks every
+// target field before reading or editing the server's static header keys.
+message McpHeaderTarget {
+  string server_id = 1;
+  uint64 created_ms = 2;
+  string url = 3;
+  string header_name = 4;
+}
+
+message McpHeaderKey {
+  string key_id = 1;
+  string name = 2;
+}
+
+message McpHeaderList {
+  McpHeaderTarget target = 1;
+  string revision = 2;
+  repeated McpHeaderKey keys = 3;
+}
+
+message McpHeaderValue {
+  // For add, name only. For replace, key_id only.
+  string key_id = 1;
+  string name = 2;
+  string value = 3;
+}
+
+message McpHeaderOrder {
+  repeated string key_ids = 1;
+}
+
+message McpHeaderKeys {
+  McpHeaderTarget target = 1;
+  string expected_revision = 2;
+  oneof action {
+    Done read = 3;
+    McpHeaderValue add = 4;
+    McpHeaderValue replace = 5;
+    McpHeaderKey rename = 6;
+    string remove_id = 7;
+    McpHeaderOrder order = 8;
+  }
 }
 
 // Writes one secret of a server into the protected store of the host

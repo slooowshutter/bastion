@@ -19,14 +19,15 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::http::request::Builder;
 use bastion_agent::mcp_client::{McpClientError, McpTransport};
 use bastion_core::Secret;
-use bastion_core::limits::MCP_MESSAGE_MAX_BYTES;
+use bastion_core::limits::{MCP_HEADER_NAME_MAX, MCP_MESSAGE_MAX_BYTES, MCP_URL_MAX_BYTES, SECRET_MAX_BYTES, VAULT_KEYS_MAX};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
-use hyper::header::{ACCEPT, CONTENT_TYPE, HOST};
+use hyper::header::{ACCEPT, CONTENT_TYPE, HOST, HeaderName, HeaderValue};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
@@ -116,6 +117,59 @@ impl HttpTransport {
     /// Checks the URL (6.1: `https`, or `http` on loopback; no user part, no
     /// fragment) and loads the roots of the system. Makes no request.
     pub fn new(url: &str, login: LoginHeader, version: &str, waits: HttpWaits) -> Result<HttpTransport, HttpError> {
+        Self::build(url, login, version, waits, None)
+    }
+
+    /// Ordered values of one static header. Only the first initialize can
+    /// advance the list, before the server has accepted any message.
+    pub fn with_header_keys(
+        url: &str,
+        name: &str,
+        values: Vec<Secret>,
+        version: &str,
+        waits: HttpWaits,
+    ) -> Result<HttpTransport, HttpError> {
+        let invalid = || HttpError::Refused { at: sanitize(url) };
+        if url.len() > MCP_URL_MAX_BYTES
+            || name.len() > MCP_HEADER_NAME_MAX
+            || HeaderName::from_bytes(name.as_bytes()).is_err()
+            || matches!(
+                name.to_ascii_lowercase().as_str(),
+                "host" | "content-type" | "content-length" | "accept" | SESSION_HEADER | PROTOCOL_HEADER
+            )
+            || values.len() > VAULT_KEYS_MAX
+            || values.iter().enumerate().any(|(i, value)| {
+                let text = value.expose();
+                text.is_empty()
+                    || text.len() > SECRET_MAX_BYTES
+                    || text.trim() != text
+                    || text.chars().any(char::is_control)
+                    || HeaderValue::from_bytes(text.as_bytes()).is_err()
+                    || values[..i].contains(value)
+            })
+        {
+            return Err(invalid());
+        }
+        let mut remaining = values.into_iter();
+        let login = LoginHeader::Header {
+            name: name.to_string(),
+            value: remaining.next().ok_or_else(invalid)?,
+        };
+        let keys = HeaderKeys {
+            first: true,
+            replacement: None,
+            remaining,
+        };
+        Self::build(url, login, version, waits, Some(Mutex::new(keys)))
+    }
+
+    fn build(
+        url: &str,
+        login: LoginHeader,
+        version: &str,
+        waits: HttpWaits,
+        header_keys: Option<Mutex<HeaderKeys>>,
+    ) -> Result<Self, HttpError> {
         let info = UrlInfo::parse(url, true)?;
         let tls = if info.https { Some(tls_config(&info.at)?) } else { None };
         let (outgoing, incoming) = mpsc::unbounded_channel();
@@ -123,6 +177,7 @@ impl HttpTransport {
             shared: Arc::new(Shared {
                 info,
                 login,
+                header_keys,
                 version: version.to_string(),
                 waits,
                 tls,
@@ -143,8 +198,28 @@ impl McpTransport for HttpTransport {
     fn send(&mut self, message: String) -> impl Future<Output = Result<(), McpClientError>> + Send {
         let shared = self.shared.clone();
         let before = self.notified.clone();
-        let is_notification =
-            serde_json::from_str::<Value>(&message).is_ok_and(|value| value.get("method").is_some() && value.get("id").is_none());
+        let parsed = serde_json::from_str::<Value>(&message).ok();
+        let is_notification = parsed
+            .as_ref()
+            .is_some_and(|value| value.get("method").is_some() && value.get("id").is_none());
+        // Claim the first message in send order, not the order in which the
+        // spawned tasks run. A second send (including cancellation) pins it.
+        let deadline = shared.keys().and_then(|mut keys| {
+            if std::mem::take(&mut keys.first)
+                && parsed.as_ref().is_some_and(|v| {
+                    v.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+                        && v.get("method").and_then(Value::as_str) == Some("initialize")
+                        && v.get("id").is_some_and(|id| id.is_string() || id.is_number())
+                        && v.get("result").is_none()
+                        && v.get("error").is_none()
+                })
+            {
+                Some(tokio::time::Instant::now() + shared.waits.connect)
+            } else {
+                keys.remaining = Default::default();
+                None
+            }
+        });
         let done = if is_notification {
             let (done, notified) = watch::channel(false);
             self.notified = Some(notified);
@@ -160,7 +235,7 @@ impl McpTransport for HttpTransport {
                     // The task of that notification ended without its answer: nothing to wait for.
                     tracing::debug!("a notification before this message ended early");
                 }
-                perform(shared, message).await;
+                perform(shared, message, deadline).await;
                 if let Some(done) = done {
                     done.send_replace(true);
                 }
@@ -194,10 +269,17 @@ impl Drop for HttpTransport {
     }
 }
 
+struct HeaderKeys {
+    first: bool,
+    replacement: Option<Secret>,
+    remaining: std::vec::IntoIter<Secret>,
+}
+
 /// The state that `send` and `recv` share.
 struct Shared {
     info: UrlInfo,
     login: LoginHeader,
+    header_keys: Option<Mutex<HeaderKeys>>,
     version: String,
     waits: HttpWaits,
     tls: Option<Arc<ClientConfig>>,
@@ -206,6 +288,37 @@ struct Shared {
     init_message: Mutex<Option<String>>,
     outgoing: mpsc::UnboundedSender<Result<String, McpClientError>>,
     handle: Option<tokio::runtime::Handle>,
+}
+
+impl Shared {
+    fn keys(&self) -> Option<std::sync::MutexGuard<'_, HeaderKeys>> {
+        self.header_keys
+            .as_ref()
+            .map(|keys| keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    fn header(&self, builder: Builder, name: &str, primary: &Secret) -> Builder {
+        let keys = self.keys();
+        let selected = keys.as_ref().and_then(|keys| keys.replacement.as_ref()).unwrap_or(primary);
+        builder.header(name, selected.expose())
+    }
+
+    fn answer(&self, mut value: Value, text: String) -> Result<String, HttpError> {
+        // The MCP client puts a server's error message into its own errors.
+        // Preserve the JSON-RPC code but never forward echoed credentials.
+        if self.header_keys.is_some()
+            && value.get("method").is_none()
+            && let Some(error) = value.get_mut("error")
+        {
+            let code = error.get("code").and_then(Value::as_i64).ok_or_else(|| HttpError::NotMcp {
+                at: self.info.at.clone(),
+                cause: "invalid JSON-RPC error".to_string(),
+            })?;
+            *error = serde_json::json!({"code": code, "message": "The server returned an error."});
+            return Ok(value.to_string());
+        }
+        Ok(text)
+    }
 }
 
 /// A checked URL (6.1) and the parts that a connection needs.
@@ -757,6 +870,7 @@ async fn read_events(shared: &Arc<Shared>, mut body: Incoming, want: Option<Valu
             let ours = want
                 .as_ref()
                 .is_some_and(|id| value.get("method").is_none() && value.get("id") == Some(id));
+            let event = shared.answer(value, event)?;
             if ours {
                 return Ok(Step::Done(Some(event)));
             }
@@ -786,7 +900,7 @@ async fn one_post(shared: &Arc<Shared>, message: &str, is_initialize: bool, toke
     match &shared.login {
         LoginHeader::None => {}
         LoginHeader::Header { name, value } => {
-            builder = builder.header(name, value.expose());
+            builder = shared.header(builder, name, value);
         }
         LoginHeader::Bearer(source) => {
             if token.is_none() {
@@ -805,7 +919,21 @@ async fn one_post(shared: &Arc<Shared>, message: &str, is_initialize: bool, toke
         })?;
     let response = round_trip(info, shared.tls.as_ref(), shared.waits, request).await?;
     let status = response.status().as_u16();
-    if let Some(session) = response.headers().get(SESSION_HEADER).and_then(|value| value.to_str().ok())
+    if shared.header_keys.is_some() && matches!(status, 401 | 402 | 403 | 429) {
+        // A session on a refusal is ambiguous. Never store it, even for DELETE.
+        if response.headers().contains_key(SESSION_HEADER) {
+            return Err(HttpError::Refused { at });
+        }
+        if is_initialize && shared.keys().is_some_and(|keys| !keys.remaining.as_slice().is_empty()) {
+            // A truncated or stalled response is not a completed refusal.
+            tokio::time::timeout(shared.waits.answer, read_limited(response.into_body(), MCP_MESSAGE_MAX_BYTES, &at))
+                .await
+                .map_err(|_| HttpError::Timeout { at })??;
+        }
+        return Ok(Step::Refused);
+    }
+    if (shared.header_keys.is_none() || (is_initialize && status == 200))
+        && let Some(session) = response.headers().get(SESSION_HEADER).and_then(|value| value.to_str().ok())
         && let Ok(mut current) = shared.session.lock()
     {
         *current = Some(session.to_string());
@@ -840,14 +968,18 @@ async fn one_post(shared: &Arc<Shared>, message: &str, is_initialize: bool, toke
                     });
                     Ok(Step::Done(None))
                 } else {
-                    Ok(Step::Done(Some(text)))
+                    Ok(Step::Done(Some(shared.answer(value, text)?)))
                 }
             } else if content_type.starts_with("text/event-stream") {
                 read_sse(shared, response.into_body(), want).await
             } else {
                 Err(HttpError::NotMcp {
                     at,
-                    cause: format!("the body has the type {content_type}"),
+                    cause: if shared.header_keys.is_some() {
+                        "unsupported response type".to_string()
+                    } else {
+                        format!("the body has the type {content_type}")
+                    },
                 })
             }
         }
@@ -875,7 +1007,7 @@ async fn one_post(shared: &Arc<Shared>, message: &str, is_initialize: bool, toke
 
 /// Runs one message: the `401` refresh and the `404` `initialize` of 6.3 rules
 /// 3 and 4, one time each.
-async fn run(shared: &Arc<Shared>, message: &str) -> Result<Option<String>, HttpError> {
+async fn run(shared: &Arc<Shared>, message: &str, first_initialize: bool) -> Result<Option<String>, HttpError> {
     let is_initialize = message_method(message).as_deref() == Some("initialize");
     if is_initialize && let Ok(mut init) = shared.init_message.lock() {
         *init = Some(message.to_string());
@@ -887,7 +1019,17 @@ async fn run(shared: &Arc<Shared>, message: &str) -> Result<Option<String>, Http
     loop {
         match one_post(shared, message, is_initialize, &mut token).await? {
             Step::Done(text) => return Ok(text),
-            Step::Refused => return Err(HttpError::Refused { at }),
+            Step::Refused => {
+                if first_initialize
+                    && !shared.outgoing.is_closed()
+                    && let Some(mut keys) = shared.keys()
+                    && let Some(next) = keys.remaining.next()
+                {
+                    keys.replacement = Some(next);
+                    continue;
+                }
+                return Err(HttpError::Refused { at });
+            }
             Step::Unauthorized => {
                 if refreshed {
                     return Err(HttpError::NeedsLogin);
@@ -937,8 +1079,24 @@ async fn run(shared: &Arc<Shared>, message: &str) -> Result<Option<String>, Http
 }
 
 /// Runs one message and hands its answer or its error to `recv`.
-async fn perform(shared: Arc<Shared>, message: String) {
-    match run(&shared, &message).await {
+async fn perform(shared: Arc<Shared>, message: String, deadline: Option<tokio::time::Instant>) {
+    let result = if let Some(deadline) = deadline {
+        // The MCP reader can go away while a POST waits. Its detached task
+        // must not start another attempt or give each key a fresh deadline.
+        let result = tokio::select! {
+            biased;
+            _ = shared.outgoing.closed() => return,
+            _ = tokio::time::sleep_until(deadline) => Err(HttpError::Timeout { at: shared.info.at.clone() }),
+            result = run(&shared, &message, true) => result,
+        };
+        if let Some(mut keys) = shared.keys() {
+            keys.remaining = Default::default();
+        }
+        result
+    } else {
+        run(&shared, &message, false).await
+    };
+    match result {
         Ok(Some(text)) => {
             let _ = shared.outgoing.send(Ok(text));
         }
@@ -981,7 +1139,7 @@ async fn post_message(shared: &Arc<Shared>, message: &str) {
     match &shared.login {
         LoginHeader::None => {}
         LoginHeader::Header { name, value } => {
-            builder = builder.header(name, value.expose());
+            builder = shared.header(builder, name, value);
         }
         LoginHeader::Bearer(source) => {
             if let Ok(token) = source.token().await {
@@ -1019,7 +1177,7 @@ async fn delete(shared: &Arc<Shared>) {
     match &shared.login {
         LoginHeader::None => {}
         LoginHeader::Header { name, value } => {
-            builder = builder.header(name, value.expose());
+            builder = shared.header(builder, name, value);
         }
         LoginHeader::Bearer(source) => {
             if let Ok(token) = source.token().await {

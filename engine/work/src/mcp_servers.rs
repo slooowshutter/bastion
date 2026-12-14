@@ -66,6 +66,8 @@ use crate::chats::hub_calls::CallGuard;
 use crate::engine::{Engine, now_ms};
 use crate::secrets::SecretStore;
 
+mod header_keys;
+
 /// The MCP version of `initialize` (6.4 rule 1): the `MCP-Protocol-Version` of each later request.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The text before the `PATH` in the output of the login shell (6.2 rule 8).
@@ -537,10 +539,22 @@ impl Engine {
             created_ms: existing.as_ref().map_or_else(now_ms, |old| old.created_ms),
         };
         let secrets = self.secrets().await?;
-        let (lost, reset_always) = match &existing {
+        let (mut lost, reset_always) = match &existing {
             Some(old) => lost_trust(old, &row, &secrets.slots(&row.server_id)),
             None => (Vec::new(), false),
         };
+        if existing
+            .as_ref()
+            .is_some_and(|old| old.url != row.url || old.header_name != row.header_name)
+            && !lost.iter().any(|slot| slot == "header")
+            && secrets
+                .get(&row.server_id, "header")
+                .await?
+                .as_ref()
+                .is_some_and(header_keys::enrolled)
+        {
+            lost.push("header".into());
+        }
         let renamed = existing.as_ref().is_some_and(|old| old.name != row.name);
         let switched = existing.as_ref().is_some_and(|old| old.enabled != row.enabled);
 
@@ -688,7 +702,19 @@ impl Engine {
             return Err(EngineError::new(ErrorCode::FailedPrecondition, SERVER_CHANGED));
         }
         let secrets = self.secrets().await?;
-        if set.value.is_empty() {
+        if slot == "header" {
+            let (revision, current) = secrets.header_snapshot(&row.server_id)?;
+            if current.as_ref().is_some_and(header_keys::enrolled) {
+                return Err(EngineError::new(
+                    ErrorCode::FailedPrecondition,
+                    "Use Manage header keys to edit this list.",
+                ));
+            }
+            let value = (!set.value.is_empty()).then(|| Secret::new(set.value));
+            if secrets.replace_header(&row.server_id, &revision, value).await?.is_none() {
+                return Err(EngineError::new(ErrorCode::FailedPrecondition, SERVER_CHANGED));
+            }
+        } else if set.value.is_empty() {
             secrets.remove(&row.server_id, slot).await?;
         } else {
             secrets.put(&row.server_id, slot, &Secret::new(set.value)).await?;
@@ -1374,8 +1400,16 @@ impl Engine {
                 None
             })
         };
+        let mut ordered = None;
         let login = match auth_of(&row.auth) {
             pb::McpAuth::Header => match slot("header").await {
+                Some(value) if header_keys::enrolled(&value) => {
+                    ordered = Some(header_keys::values(row, value).map_err(|error| {
+                        tracing::warn!(code = ?error.code, "Cannot use the saved MCP header keys");
+                        Failure::failed("Check the saved header keys for this server.")
+                    })?);
+                    LoginHeader::None
+                }
                 Some(value) => LoginHeader::Header {
                     name: row.header_name.clone(),
                     value,
@@ -1399,7 +1433,11 @@ impl Engine {
             connect: self.inner.waits.mcp_connect,
             answer: self.inner.waits.mcp_call,
         };
-        let transport = HttpTransport::new(&row.url, login, PROTOCOL_VERSION, waits).map_err(|error| {
+        let transport = match ordered {
+            Some(values) => HttpTransport::with_header_keys(&row.url, &row.header_name, values, PROTOCOL_VERSION, waits),
+            None => HttpTransport::new(&row.url, login, PROTOCOL_VERSION, waits),
+        }
+        .map_err(|error| {
             tracing::warn!(%error, cause = http_cause(&error), server = %row.name, "the transport of a server was not made");
             Failure::failed(&error.to_string())
         })?;
@@ -2194,6 +2232,173 @@ mod tests {
             enabled: false,
             ..Default::default()
         }
+    }
+
+    async fn header_fixture(engine: &Engine) -> Result<(pb::McpServer, pb::McpHeaderKeys), EngineError> {
+        let config = pb::McpServer {
+            server_id: bastion_protocol::ids::new_id(),
+            name: "checks".into(),
+            transport: pb::McpTransport::Http as i32,
+            url: "https://example.invalid/tools".into(),
+            auth: pb::McpAuth::Header as i32,
+            header_name: "X-Api-Key".into(),
+            enabled: false,
+            ..Default::default()
+        };
+        let row = engine.upsert_mcp_server(pb::UpsertMcpServer { server: Some(config) }).await?;
+        let read = pb::McpHeaderKeys {
+            target: Some(pb::McpHeaderTarget {
+                server_id: row.server_id.clone(),
+                url: row.url.clone(),
+                header_name: row.header_name.clone(),
+                created_ms: row.created_ms,
+            }),
+            action: Some(pb::mcp_header_keys::Action::Read(pb::Done {})),
+            ..Default::default()
+        };
+        Ok((row, read))
+    }
+
+    fn header_edit(list: &pb::McpHeaderList, action: pb::mcp_header_keys::Action) -> pb::McpHeaderKeys {
+        pb::McpHeaderKeys {
+            target: list.target.clone(),
+            expected_revision: list.revision.clone(),
+            action: Some(action),
+        }
+    }
+
+    fn header_add(name: &str) -> pb::mcp_header_keys::Action {
+        pb::mcp_header_keys::Action::Add(pb::McpHeaderValue {
+            name: name.into(),
+            value: bastion_protocol::ids::new_id(),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn e4110_check_priority_and_expose_only_labels_after_promoting_an_original() -> Result<(), Box<dyn std::error::Error>> {
+        use pb::mcp_header_keys::Action;
+        let temp = tempfile::tempdir()?;
+        let engine = engine(temp.path()).await;
+        let (row, read) = header_fixture(&engine).await?;
+        let initial = engine.mcp_header_keys(read.clone()).await?;
+        assert!(initial.keys.is_empty());
+        let primary = pb::SetMcpSecret {
+            server_id: row.server_id.clone(),
+            slot: "header".into(),
+            seen_target: row.url.clone(),
+            value: bastion_protocol::ids::new_id(),
+        };
+        engine.set_mcp_secret(primary.clone()).await?;
+        assert!(engine.mcp_header_keys(header_edit(&initial, header_add("Too late"))).await.is_err());
+        let original = engine.mcp_header_keys(read.clone()).await?;
+        assert_eq!(
+            original.keys,
+            [pb::McpHeaderKey {
+                key_id: "primary".into(),
+                name: "Original".into()
+            }]
+        );
+        let add = header_edit(&original, header_add("Overflow"));
+        let both = engine.mcp_header_keys(add.clone()).await?;
+        assert!(engine.mcp_header_keys(add).await.is_err());
+        assert!(engine.set_mcp_secret(primary.clone()).await.is_err());
+        assert!(
+            engine
+                .set_mcp_secret(pb::SetMcpSecret {
+                    value: String::new(),
+                    ..primary.clone()
+                })
+                .await
+                .is_err()
+        );
+        let id = both.keys[1].key_id.clone();
+        let rename = Action::Rename(pb::McpHeaderKey {
+            key_id: id.clone(),
+            name: "Weekend".into(),
+        });
+        let named = engine.mcp_header_keys(header_edit(&both, rename)).await?;
+        let mut order: Vec<_> = named.keys.iter().map(|key| key.key_id.clone()).collect();
+        order.reverse();
+        let sorted = engine
+            .mcp_header_keys(header_edit(&named, Action::Order(pb::McpHeaderOrder { key_ids: order })))
+            .await?;
+        assert_eq!(sorted.keys[0].name, "Weekend");
+        let replacement = bastion_protocol::ids::new_id();
+        let replace = Action::Replace(pb::McpHeaderValue {
+            key_id: id.clone(),
+            name: String::new(),
+            value: replacement.clone(),
+        });
+        let current = engine.mcp_header_keys(header_edit(&sorted, replace)).await?;
+        assert_eq!(engine.mcp_header_keys(read.clone()).await?, current);
+        let store = engine.secrets().await?;
+        let (_, slot) = store.header_snapshot(&row.server_id)?;
+        let values = header_keys::values(&engine.server_row(&row.server_id)?, slot.ok_or("no enrolled list")?)?;
+        assert_eq!(values.len(), 2);
+        assert!(values[0].expose() == replacement && values[1].expose() == primary.value);
+        let one = engine.mcp_header_keys(header_edit(&current, Action::RemoveId(id))).await?;
+        assert_eq!(one.keys, original.keys);
+        let empty = engine
+            .mcp_header_keys(header_edit(&one, Action::RemoveId("primary".into())))
+            .await?;
+        assert!(empty.keys.is_empty() && store.header_snapshot(&row.server_id)?.1.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4110_check_each_target_field_and_retire_a_list_on_same_origin_edits() -> Result<(), Box<dyn std::error::Error>> {
+        use pb::mcp_header_keys::Action;
+        let temp = tempfile::tempdir()?;
+        let engine = engine(temp.path()).await;
+        let (mut row, mut read) = header_fixture(&engine).await?;
+        let empty = engine.mcp_header_keys(read.clone()).await?;
+        let current = engine.mcp_header_keys(header_edit(&empty, header_add("Day"))).await?;
+        let id = current.keys[0].key_id.clone();
+        let duplicates = Action::Order(pb::McpHeaderOrder {
+            key_ids: vec![id.clone(), id],
+        });
+        for action in [
+            duplicates,
+            header_add("DAY"),
+            header_add(" bad"),
+            header_add("a\nb"),
+            Action::RemoveId("missing".into()),
+        ] {
+            assert!(engine.mcp_header_keys(header_edit(&current, action)).await.is_err());
+        }
+        let stored = engine.secrets().await?;
+        let saved = stored.header_snapshot(&row.server_id)?.1.ok_or("no enrolled list")?;
+        let original = engine.server_row(&row.server_id)?;
+        let mut changed = original.clone();
+        changed.created_ms += 1;
+        assert!(header_keys::values(&changed, saved.clone()).is_err());
+        changed = original.clone();
+        changed.server_id = bastion_protocol::ids::new_id();
+        assert!(header_keys::values(&changed, saved.clone()).is_err());
+        let mut bad = read.clone();
+        bad.target.as_mut().ok_or("missing target")?.created_ms += 1;
+        assert!(engine.mcp_header_keys(bad).await.is_err());
+        assert_eq!(engine.mcp_header_keys(read.clone()).await?, current);
+        for change_header in [false, true] {
+            if change_header {
+                row.header_name = "X-Other".into();
+            } else {
+                row.url.push_str("/changed");
+            }
+            row = engine.upsert_mcp_server(pb::UpsertMcpServer { server: Some(row) }).await?;
+            assert!(engine.mcp_header_keys(read.clone()).await.is_err());
+            assert!(stored.header_snapshot(&row.server_id)?.1.is_none());
+            assert!(header_keys::values(&engine.server_row(&row.server_id)?, saved.clone()).is_err());
+            let target = read.target.as_mut().ok_or("missing target")?;
+            target.header_name = row.header_name.clone();
+            target.url = row.url.clone();
+            let list = engine.mcp_header_keys(read.clone()).await?;
+            engine.mcp_header_keys(header_edit(&list, header_add("Day"))).await?;
+        }
+        stored.put(&row.server_id, "header", &Secret::new("\0invalid".to_string())).await?;
+        assert!(engine.mcp_header_keys(read).await.is_err());
+        Ok(())
     }
 
     /// Brief "chats", item 1: `set_mcp_secret` checks its slot against the
