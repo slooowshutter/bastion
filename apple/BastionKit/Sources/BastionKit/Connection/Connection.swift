@@ -751,6 +751,25 @@ public actor Connection {
         return value
     }
 
+    /// One explicit read. A preview must not follow the user to another host or session.
+    public func agentTurnPreview(
+        _ request: AgentTurnCalls.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnPreview {
+        guard request.hostID.utf8.elementsEqual(expectedHostID.utf8) else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        guard let target = AgentTurnPreview.target(request) else { throw Self.otherKind }
+        let reply = try await enqueue(.readTurnPreview(target), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read the recorded turn.")
+        }
+        guard case .turnPreview(let raw) = reply.result,
+              let value = AgentTurnPreview(raw, request: request) else {
+            throw CommandError(code: .failedPrecondition, message: "The recorded turn could not be verified.")
+        }
+        return value
+    }
+
     /// Read only the local refs of the observed workspace on the selected Mac.
     public func branchHistory(
         _ request: BranchHistory.Request, generation: Int, expectedHostID: String

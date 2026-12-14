@@ -69,6 +69,8 @@ public enum Limits {
     /// The text of one prompt, all its text blocks together, in UTF-8
     /// bytes (512 KiB, `PROMPT_TEXT_MAX_BYTES` of CONTRACTS-3.md section 12).
     public static let promptTextMaxBytes = 524_288
+    /// Per text field of a recorded turn (PROMPT_PREVIEW_MAX_BYTES, CONTRACTS-3 §12).
+    public static let promptPreviewMaxBytes = 4_096
     /// The output of a tool call in an event, and the output that streams
     /// into a running tool call in the app, in UTF-8 bytes (256 KiB,
     /// `TOOL_OUTPUT_EVENT_MAX_BYTES` of CONTRACTS-3.md section 12). The
