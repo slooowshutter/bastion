@@ -638,9 +638,16 @@ public final class ChangesDrawerView: NSView {
         guard range.location != NSNotFound else { return }
         for row in range.location..<(range.location + range.length) {
             guard row >= 0, row < cachedRows.count else { continue }
-            _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+            // A long code line can keep the table wider than the pane on
+            // either side of a resize. Use the actual drawer for headings.
+            if let view = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? DiffRowView,
+               case .hunk = cachedRows[row], view.compact != compact {
+                view.configure(cachedRows[row], compact: compact)
+            }
         }
     }
+
+    private var compact: Bool { bounds.width < Theme.Metric.drawerWidth }
 }
 
 extension ChangesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
@@ -655,7 +662,7 @@ extension ChangesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row >= 0, row < cachedRows.count else { return nil }
         let view = DiffRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: height(of: row)))
-        view.configure(cachedRows[row], language: storedModel.selectedPath.flatMap { CodeLanguage.of(path: $0) })
+        view.configure(cachedRows[row], compact: compact, language: storedModel.selectedPath.flatMap { CodeLanguage.of(path: $0) })
         view.identifier = NSUserInterfaceItemIdentifier(ChangesID.diffRow(row))
         return view
     }
@@ -812,6 +819,7 @@ private final class DiffRowView: FlippedView {
     private let signField: NSTextField
     private let textField: NSTextField
     private var isHunk = false
+    private(set) var compact = false
 
     override init(frame frameRect: NSRect) {
         newField = shellLabel("", font: font, color: Theme.Color.faint)
@@ -847,7 +855,8 @@ private final class DiffRowView: FlippedView {
     /// line) in `faint`, or in the line's green or red at 60 percent; its
     /// mark "+" or "−" in that color; the code in the colors of the editor;
     /// an added line on the green wash, a removed one on the red.
-    func configure(_ row: DiffRow, language: CodeLanguage? = nil) {
+    func configure(_ row: DiffRow, compact: Bool, language: CodeLanguage? = nil) {
+        self.compact = compact
         let look = Theme.Review.self
         textField.font = font
         switch row {
@@ -857,7 +866,7 @@ private final class DiffRowView: FlippedView {
             signField.stringValue = ""
             let place = Self.place(header, newStart: newStart)
             if AppearanceSettings.current.layout == .notion, header.hasPrefix("@@ -"),
-               let location = WorkspaceDiffHeading.location(place) {
+               let location = WorkspaceDiffHeading.location(place, compact: compact) {
                 textField.attributedStringValue = location
             } else {
                 textField.stringValue = place
