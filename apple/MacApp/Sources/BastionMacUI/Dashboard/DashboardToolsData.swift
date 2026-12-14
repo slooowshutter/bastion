@@ -45,6 +45,7 @@ final class DashboardToolsSource: ObservableObject {
     let isReady: @MainActor (String) -> Bool
     @Published private(set) var checkMacs: [DashboardCheckMac] = []
     private var watchingChecks = false
+    private(set) var hub: DashboardHub?
     private(set) var currentApp: @MainActor (DashboardModel) -> Bool = { _ in true }
     /// The host's MCP servers as its stream gives them; nil: a host the app does not know.
     let servers: @MainActor (String) -> [BNMcpServer]?
@@ -170,6 +171,7 @@ final class DashboardToolsSource: ObservableObject {
             openSettings: { [weak work] page in work?.openSettings(page) },
             openServers: { [weak app] hostID in app?.openServersSheet(onHost: hostID) },
             isReady: { [weak chat] hostID in chat?.isReady(hostID) == true })
+        source.hub = DashboardHub(app: app, source: source)
         app.followChanges { [weak source] in source?.refreshChecks() }
         return source
     }
@@ -232,6 +234,7 @@ final class DashboardToolsSource: ObservableObject {
     /// A test's source for `model`'s page.
     static func register(_ source: DashboardToolsSource, for model: DashboardModel) {
         kept = kept.filter { $0.value.model != nil }
+        source.hub?.owner = model
         kept[ObjectIdentifier(model)] = Kept(model: model, source: source)
     }
 
