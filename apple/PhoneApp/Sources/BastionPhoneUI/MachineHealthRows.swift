@@ -59,6 +59,10 @@ struct MachineHealthPanel: View {
                 healthLines(health)
                 if health.os == "macos", mac.link == .connected {
                     keepAwake(health, entry: entry)
+                    if let target = store.loadTarget(mac) {
+                        PhoneMachineLoadButton(store: store, mac: mac, target: target)
+                            .id(target.healthID)
+                    }
                 }
                 restartButton(health, busy: entry.busy)
             }

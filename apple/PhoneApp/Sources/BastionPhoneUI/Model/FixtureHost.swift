@@ -264,6 +264,7 @@ struct FixtureXMarks: Sendable {
 
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
+    let machineLoad: FixtureMachineLoad?
     private(set) var agentChecks: [BNCheckAgent] = []
 
     func checkAgent(_ request: BNCheckAgent, on machine: FixtureToolComparison) -> BNAgentStatus? {
@@ -343,7 +344,9 @@ actor FixtureWorld {
     /// `--fixture --chief`): a host that knows Chief, with the sample of
     /// `ChiefSamples` dated from `now`.
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
-         ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory")) {
+         ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
+         machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled) {
+        self.machineLoad = machineLoad
         self.terminalSample = terminalSample
         if ownerMemory { memory = BNOwnerMemories() }
         xNow = now
@@ -1987,7 +1990,13 @@ actor FixtureTransport: Transport {
             } catch {
                 return failed(command, error.code, error.message)
             }
-        case .readMachineHealth where ProcessInfo.processInfo.arguments.contains("--fixture-machine-sleep"):
+        case .readMachineLoad where world.machineLoad != nil:
+            guard let report = await world.machineLoad?.read() else {
+                return failed(command, .failedPrecondition, "Fixture load command unavailable.")
+            }
+            reply.commandResult.machineLoad = report
+            return [.message(reply)]
+        case .readMachineHealth where world.machineLoad != nil || ProcessInfo.processInfo.arguments.contains("--fixture-machine-sleep"):
             reply.commandResult.machineHealth = await world.sleepHealth()
             return [.message(reply)]
         case .setKeepAwake(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-machine-sleep"):
