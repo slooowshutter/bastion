@@ -195,11 +195,11 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     /// The tour on the sample, in place of the window; from "Get started", its tab closes into the chat first.
     /// "Start your first agent" goes on in the app's window (`AppModel.startFirstAgent`).
     public func startTour(handOff: Bool) {
-        let project = model.work.selected?.project?.name
+        let destination = TourDestination(model)
         do {
             try TourPresenter.play(
-                over: model.host.window, style: style, destination: project.map { TourText.destination(project: $0, mac: nil) }, handOff: handOff
-            ) { [model] in model.startFirstAgent() }
+                over: model.host.window, style: style, destination: destination?.line, handOff: handOff
+            ) { [model] in model.startFirstAgent(at: destination) }
         } catch {
             NSLog("Bastion: the tour did not start: %@", "\(error)")
         }
@@ -236,12 +236,65 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     }
 }
 
+/// The real window can receive a different workspace or reconnect while the sample is in front.
+private struct TourDestination: Equatable {
+    let mac: LiveMachineTarget
+    let generation: Int
+    let epoch: UInt32
+    let organizationID: Data
+    let projectID: Data
+    let projectCreated: UInt64
+    let workspaceID: Data
+    let workspaceCreated: UInt64
+    let line: String
+
+    @MainActor init?(_ app: AppModel) {
+        guard let selected = app.work.selected, let project = selected.project, !project.chief,
+              !project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              project.name.rangeOfCharacter(from: .controlCharacters) == nil,
+              let mac = LiveMachineTarget.resolve(selected.hostID, in: app),
+              let generation = app.dashboardGeneration(selected.hostID),
+              let host = app.hosts[selected.hostID], let epoch = host.state.epoch else { return nil }
+        let workspace = selected.workspace
+        guard workspace.state == .ready, workspace.archivedMs == 0, !workspace.workspaceID.isEmpty, !project.projectID.isEmpty,
+              workspace.projectID.utf8.elementsEqual(project.projectID.utf8),
+              host.work.projects.filter({ $0.projectID == project.projectID }).count == 1,
+              host.work.workspaces.filter({ $0.workspaceID == workspace.workspaceID }).count == 1,
+              app.chat.hostID(ofWorkspace: workspace.workspaceID) == selected.hostID,
+              app.chat.movedReason(ofWorkspace: workspace.workspaceID, onHost: selected.hostID) == nil
+        else { return nil }
+        self.mac = mac
+        self.generation = generation
+        self.epoch = epoch
+        organizationID = Data(project.organizationID.utf8)
+        projectID = Data(project.projectID.utf8)
+        projectCreated = project.createdMs
+        workspaceID = Data(workspace.workspaceID.utf8)
+        workspaceCreated = workspace.createdMs
+        line = TourText.destination(project: project.name, mac: Self.displayName(mac))
+    }
+
+    /// Old records can have the network address as their display name.
+    private static func displayName(_ mac: LiveMachineTarget) -> String? {
+        let name = mac.record.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil,
+              !name.contains(where: { ".:/@\\".contains($0) }) else { return nil }
+        if case .webSocket(let url) = mac.record.endpoint, name.lowercased() == url.host?.lowercased() { return nil }
+        return name
+    }
+}
+
 extension AppModel {
     /// Card A962b. "Start your first agent", the tour's last button, in the app's window again: the keyboard goes
     /// to the composer of a chat of the workspace in front, its tab brought forward (the chat in front, else the
     /// workspace's first); a workspace with no chat gets a new one, whose composer takes the keyboard. With no host
     /// ready, Get started opens at its machine step; with a host and no workspace, at its project step.
     public func startFirstAgent() {
+        startFirstAgent(at: TourDestination(self))
+    }
+
+    fileprivate func startFirstAgent(at destination: TourDestination?) {
+        guard TourPresenter.current == nil else { return }
         guard let selected = work.selected, chat.isReady(selected.hostID) else {
             showGetStarted()
             if work.selected == nil, getStarted.model.isDone(.machine) {
@@ -254,10 +307,15 @@ extension AppModel {
             }
             return
         }
+        guard let destination, destination == TourDestination(self) else { return }
         let workspaceID = selected.workspace.workspaceID
         let chats = chat.chats(ofWorkspace: workspaceID, onHost: selected.hostID)
         guard let target = chats.first(where: { $0.chatID == chat.shown?.chatID }) ?? chats.first else {
-            Task { await chat.newChat(inWorkspace: workspaceID, onHost: selected.hostID) }
+            Task {
+                guard destination == TourDestination(self), TourPresenter.current == nil,
+                      chat.chats(ofWorkspace: workspaceID, onHost: selected.hostID).isEmpty else { return }
+                await chat.newChat(inWorkspace: workspaceID, onHost: selected.hostID)
+            }
             return
         }
         // Its tab in front of its group, over a terminal or a file the person opened there.
