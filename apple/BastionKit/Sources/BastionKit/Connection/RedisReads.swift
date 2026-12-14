@@ -117,6 +117,9 @@ extension BNRedisKey {
         if hasElementCount {
             guard elementCount <= UInt64(Int64.max), ["hash", "list", "set", "zset", "stream"].contains(kind) else { return false }
         }
+        if hasStringBytes {
+            guard kind == "string", cut, stringBytes > UInt64(value.count), stringBytes <= UInt64(Int64.max) else { return false }
+        }
         if kind == "none" { return ttlMs == -2 && !hasMemoryBytes && !hasValue && !cut }
         guard ttlMs >= -1 else { return false }
         if kind == "ReJSON-RL" {

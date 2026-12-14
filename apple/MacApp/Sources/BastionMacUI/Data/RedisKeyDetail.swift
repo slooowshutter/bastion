@@ -52,6 +52,15 @@ struct RedisKeyDetail: View {
 
     var missing: Bool { key.kind == "none" || (key.hasTtlMs && key.ttlMs == -2) }
 
+    // The full length of a prefix belongs in this inspector only. Keep the
+    // summary used for chat attachments unchanged.
+    var headerSize: String? {
+        if key.kind == "string", key.cut {
+            return key.hasStringBytes ? "\(key.stringBytes) bytes total" : nil
+        }
+        return key.sizeLabel(count: browser?.entryCount)
+    }
+
     func lifetime(at date: Date) -> String {
         if missing { return "Missing at last read" }
         guard key.hasTtlMs, key.ttlMs >= -1 else { return "Lifetime unavailable" }
@@ -103,8 +112,10 @@ struct RedisKeyDetail: View {
                             .accessibilityIdentifier("data.redis.missing")
                     }
                     if !missing {
-                        if let size = key.sizeLabel(count: browser?.entryCount) {
-                            Text(verbatim: size).accessibilityIdentifier("data.redis.size")
+                        if let headerSize {
+                            Text(verbatim: headerSize)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("data.redis.size")
                         }
                         Text(verbatim: key.hasMemoryBytes ? "\(key.memoryBytes) bytes in memory" : "Memory unavailable")
                             .accessibilityIdentifier("data.redis.memory")
@@ -122,7 +133,7 @@ struct RedisKeyDetail: View {
                 if !missing && key.kind == "string" {
                     Divider()
                     if key.hasValue {
-                        RedisStringInspector(preview: RedisStringPreview(key))
+                        RedisStringInspector(preview: RedisStringPreview(key), totalKnown: key.hasStringBytes)
                             .id(key.request.key)
                             .id(readAt)
                     } else {
@@ -177,11 +188,13 @@ struct RedisStringInspector: View {
     private let preview: RedisStringPreview
     private let formatted: String?
     private let prefix: String
+    private let partialCount: String?
     @State private var selected: Mode?
     @State private var section = 0
 
-    init(preview: RedisStringPreview, detectJSON: Bool = false, prefix: String = "data.redis") {
+    init(preview: RedisStringPreview, detectJSON: Bool = false, prefix: String = "data.redis", totalKnown: Bool = false) {
         self.preview = preview
+        partialCount = preview.cut && totalKnown ? "Partial string · \(preview.bytes.count) bytes received" : nil
         self.prefix = prefix
         formatted = detectJSON ? preview.json : nil
     }
@@ -195,11 +208,11 @@ struct RedisStringInspector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: preview.size)
+            Text(verbatim: partialCount ?? preview.size)
                 .monospacedDigit()
                 .foregroundStyle(preview.cut ? DataLook.amber : DataLook.soft)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier(prefix + ".size")
+                .accessibilityIdentifier(prefix + (partialCount == nil ? ".size" : ".prefixSize"))
             Picker("View as", selection: Binding(get: { mode }, set: { selected = $0; section = 0 })) {
                 ForEach(Mode.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag($0) }
             }
