@@ -51,12 +51,14 @@ final class DashboardModel: ObservableObject {
     private let defaults: UserDefaults
     let savedWorkspaceViews: HomeSavedViews
     let announcements = DashboardAnnouncements()
+    let habits = DashboardHabits()
     @Published private(set) var look: DashboardLook
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID?
     @Published var page: DashboardPageID {
         didSet {
             if oldValue != page {
+                if oldValue == .habits { habits.close() }
                 needsYou.cancelAdvance()
                 announcements.restart(self)
             }
