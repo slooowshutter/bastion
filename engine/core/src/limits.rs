@@ -420,6 +420,11 @@ pub const FILE_LIST_MAX: usize = 200_000;
 /// opens read-only.
 pub const FILE_READ_MAX_BYTES: u64 = 524_288;
 
+/// Viewport and deadline for a static preview of a workspace artifact.
+pub const ARTIFACT_PREVIEW_WIDTH: u32 = 1_280;
+pub const ARTIFACT_PREVIEW_HEIGHT: u32 = 800;
+pub const ARTIFACT_PREVIEW_TIMEOUT: Duration = SEARCH_TIMEOUT;
+
 /// The data of one `write_file` (512 KiB).
 pub const FILE_WRITE_MAX_BYTES: usize = 524_288;
 

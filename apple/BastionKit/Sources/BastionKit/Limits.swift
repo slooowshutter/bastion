@@ -98,6 +98,12 @@ public enum Limits {
     /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
     /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
     public static let fileReadMaxBytes = 524_288
+
+    /// Viewport and deadline for a static preview of a workspace artifact.
+    public static let artifactPreviewWidth = 1_280
+    public static let artifactPreviewHeight = 800
+    public static let artifactPreviewTimeout = searchTimeout
+
     /// The data of one `write_file`, in bytes (512 KiB,
     /// `FILE_WRITE_MAX_BYTES` of CONTRACTS-6.md section 14).
     public static let fileWriteMaxBytes = 524_288
