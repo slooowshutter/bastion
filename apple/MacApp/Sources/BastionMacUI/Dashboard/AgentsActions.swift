@@ -34,11 +34,40 @@ struct AgentsAction: Equatable {
 }
 
 struct AgentsCall {
+    /// The same connection can welcome another host session without replacing its object.
+    struct Visit: Equatable {
+        let selection: UUID
+        let forward: Int
+        let app: Int
+        let welcome: Int?
+        let epoch: UInt32?
+
+        @MainActor init(_ action: AgentsAction, link: AgentsLink, in model: DashboardModel) {
+            selection = link.accessVisit
+            forward = model.forward
+            app = model.appGeneration
+            let owner = model.registeredApp().flatMap { $0.chat === link.chat ? $0 : nil }
+            welcome = owner?.dashboardGeneration(action.host)
+            epoch = owner?.hosts[action.host]?.state.epoch
+        }
+    }
+
+    let id = UUID()
     let action: AgentsAction
+    let generation: Int
+    let visit: Visit
     var waiting = true
     var error: String?
     /// Only a definite preflight refusal can renew the button without a newer chat snapshot.
     var recheck: UUID?
+
+    var status: String {
+        if let error { return error }
+        if waiting { return "Sending…" }
+        return action.failure == nil
+            ? "Stop requested. Waiting for the chat to update…"
+            : "Retry requested. Waiting for the chat to update…"
+    }
 
     /// Host errors can include the command or its output. Only display the reason code's meaning.
     static func explanation(_ error: any Error) -> String {
@@ -113,7 +142,23 @@ extension AgentsLink {
     }
 
     func call(for action: AgentsAction) -> AgentsCall? {
-        guard let call = turnCalls[action.key], call.waiting || call.action.request == action.request else { return nil }
+        guard let call = turnCalls[action.key], call.action == action else { return nil }
+        return call
+    }
+
+    /// A hidden receipt must never make an unconfirmed command safe to resend.
+    func blocks(_ action: AgentsAction) -> Bool {
+        guard let call = turnCalls[action.key] else { return false }
+        return call.waiting || (call.recheck == nil && call.action.request == action.request)
+    }
+
+    func feedback(for action: AgentsAction, generation: Int?, in model: DashboardModel) -> AgentsCall? {
+        guard let call = call(for: action), generation == call.generation,
+              call.visit == AgentsCall.Visit(action, link: self, in: model),
+              arming.onScreen, model.page == .agents, model.allowsDashboardAction,
+              let agent = model.state.leads.first(where: { $0.id == action.expected.chatID && $0.hostID == action.host }),
+              self.action(for: agent) == action
+        else { return nil }
         return call
     }
 
@@ -125,30 +170,33 @@ extension AgentsLink {
 
     @discardableResult
     func perform(_ action: AgentsAction, generation: Int, in model: DashboardModel) -> Bool {
-        if let prior = call(for: action), prior.recheck == nil { return false }
-        guard stillShowing(action, in: model), let chat,
+        guard !blocks(action), stillShowing(action, in: model), let chat,
               let connection = chat.connection(action.host), ObjectIdentifier(connection) == action.connection else { return false }
         turnCalls = turnCalls.filter { key, call in
             call.waiting || model.state.leads.contains { $0.hostID == key.hostID && $0.id == key.chatID }
         }
-        turnCalls[action.key] = AgentsCall(action: action)
+        let visit = AgentsCall.Visit(action, link: self, in: model)
+        let operation = AgentsCall(action: action, generation: generation, visit: visit)
+        turnCalls[action.key] = operation
         let request = action.request
         let call = chat.enqueue(on: connection, ofHost: action.host, checking: { [weak self, weak model] in
             guard let self, let model else { return false }
-            return self.stillShowing(action, in: model)
+            return visit == AgentsCall.Visit(action, link: self, in: model) && self.stillShowing(action, in: model)
         }) { connection in
             guard connection.chatActionGeneration == generation else { throw ChatController.Unsent() }
             try await connection.checkedChatAction(request, generation: generation)
         }
         Task { [weak self] in
-            var result = AgentsCall(action: action, waiting: false)
+            var result = operation
+            result.waiting = false
             do { try await call.value }
             catch is ChatController.Unsent {
                 result.recheck = UUID()
                 result.error = "The chat or connection changed. Nothing was sent. Check the chat before trying again."
             }
             catch { result.error = AgentsCall.explanation(error) }
-            self?.turnCalls[action.key] = result
+            guard let self, self.turnCalls[action.key]?.id == operation.id else { return }
+            self.turnCalls[action.key] = result
         }
         return true
     }
@@ -160,26 +208,29 @@ struct AgentsActionButton: View {
     let action: AgentsAction
     private struct Target: Equatable {
         let action: AgentsAction
+        let visit: AgentsCall.Visit
         let recheck: UUID?
     }
 
     @State private var displayed: (target: Target, generation: Int)?
 
     var body: some View {
-        let call = link.call(for: action)
-        let target = Target(action: action, recheck: call?.recheck)
-        let enabled = (call == nil || call?.recheck != nil) && displayed?.target == target
+        let visit = AgentsCall.Visit(action, link: link, in: model)
+        let target = Target(action: action, visit: visit, recheck: link.call(for: action)?.recheck)
+        let generation = displayed?.target == target ? displayed?.generation : nil
+        let enabled = generation != nil && !link.blocks(action)
         VStack(alignment: .leading, spacing: 6) {
             DashboardSmallButton(title: action.title, look: model.look) {
-                guard let displayed, displayed.target == target else { return }
+                guard let displayed, displayed.target == target,
+                      visit == AgentsCall.Visit(action, link: link, in: model) else { return }
                 link.perform(action, generation: displayed.generation, in: model)
             }
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.5)
             .accessibilityIdentifier(action.failure == nil ? "dashboard.agents.stop" : "dashboard.agents.retry")
             .help(action.failure == nil ? "Stop this turn and keep queued messages" : "Retry the first queued message")
-            if let call {
-                Text(call.error ?? (call.waiting ? "Sending…" : "Waiting for the chat to update…"))
+            if let call = link.feedback(for: action, generation: generation, in: model) {
+                Text(call.status)
                     .font(model.look.ui(12.5)).foregroundStyle(call.error == nil ? model.look.muted : model.look.red)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dashboard.agents.actionStatus")
