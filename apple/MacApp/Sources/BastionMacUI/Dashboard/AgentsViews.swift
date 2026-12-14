@@ -231,6 +231,7 @@ struct AgentsMonitor: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var link: AgentsLink
     let detail: AgentsDetail
+    @State private var displayed: (follow: AgentsRequest.Follow, generation: Int)?
     /// The visible part of the page's scroll view, in its space: the request and its buttons must be in it.
     var visible: CGRect = .zero
 
@@ -297,6 +298,15 @@ struct AgentsMonitor: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.monitor)
+        .task(id: detail.request?.follow) {
+            displayed = nil
+            guard let follow = detail.request?.follow,
+                  let connection = follow.target.displayedConnection(in: model, link: link),
+                  let generation = await connection.chatActionGeneration, !Task.isCancelled,
+                  follow.target.current(in: model, link: link) === connection else { return }
+            displayed = (follow, generation)
+            link.arming.restart()
+        }
     }
 
     /// Why the request's buttons take no click yet, while they show; nil when they do, or do not show.
@@ -324,9 +334,12 @@ struct AgentsMonitor: View {
                             .font(look.ui(12.5)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("\(AgentsID.monitor).tooShort")
                     } else {
-                        let armed = link.isArmed(request, of: agent)
+                        let generation = displayed?.follow == request.follow ? displayed?.generation : nil
+                        let armed = link.isArmed(request, of: agent) && (request.follow == nil || generation != nil)
                         ForEach(request.buttons) { button in
-                            AgentsAnswerButton(button: button, armed: armed, look: look) { link.answer(button, request: request, of: agent) }
+                            AgentsAnswerButton(button: button, armed: armed, look: look) {
+                                link.answer(button, request: request, of: agent, generation: generation)
+                            }
                         }
                     }
                     if let why = request.why {
@@ -374,8 +387,15 @@ struct AgentsMonitor: View {
         if link.chat == nil {
             // Before the page finds its window's chats (its first drawing): no word that may not hold.
             EmptyView()
+        } else if detail.request?.follow != nil, let machine = detail.agent.project?.machine {
+            // A narrow header can truncate the machine name just before the decision.
+            Text("Waiting for your answer on \(machine).")
+                .font(look.ui(12.5))
+                .foregroundStyle(look.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("\(AgentsID.monitor).waitingHost")
         } else if !detail.known || source == nil {
-            Text("Its steps show here while its chat shows in a group beside this tab: the app follows only those.")
+            Text("Open its chat in a group beside this tab to see its steps.")
                 .font(look.ui(12.5))
                 .foregroundStyle(look.muted)
                 .fixedSize(horizontal: false, vertical: true)

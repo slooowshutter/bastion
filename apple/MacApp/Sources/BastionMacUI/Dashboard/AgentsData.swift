@@ -33,6 +33,13 @@ struct AgentsRequestButton: Equatable, Sendable, Identifiable {
 /// The request an agent waits on, as the chat's card shows it: whole, never a part of it. The owner allows what he
 /// reads here, so the page draws all the card draws, or nothing that allows.
 struct AgentsRequest: Equatable, Sendable {
+    /// A page visit and its already-followed approval, never a pane or a sample.
+    struct Follow: Equatable, Sendable {
+        let source: AgentsFollow
+        let target: AgentsAccessTarget
+    }
+
+    let follow: Follow?
     let requestID: String
     /// What the chat's card shows (`ChatBlockViews.shownSummary`): the title, the input that runs, the content or the
     /// change under it, the detail line, the long runs of spaces, and whether the host cut the input.
@@ -62,7 +69,8 @@ struct AgentsRequest: Equatable, Sendable {
 
     /// The request of `row`, `moved` naming why its workspace's requests are not answered.
     @MainActor
-    init(row: ApprovalRow, moved: String?, atMs: UInt64?) {
+    init(row: ApprovalRow, moved: String?, atMs: UInt64?, follow: Follow? = nil) {
+        self.follow = follow
         let summary = ChatBlockViews.shownSummary(row.summary)
         let size = summary.box.count + (summary.body?.count ?? 0) + (summary.detail?.count ?? 0)
         requestID = row.requestID
@@ -346,6 +354,7 @@ enum AgentsData {
 ///   only when a chat's dot changes.
 @MainActor
 final class AgentsLink: ObservableObject {
+    private weak var dashboard: DashboardModel?
     /// Found or given: the page draws again with it.
     weak var chat: ChatController? {
         willSet { objectWillChange.send() }
@@ -425,6 +434,7 @@ final class AgentsLink: ObservableObject {
         links = links.filter { $0.value.model != nil }
         if let held = links[ObjectIdentifier(model)] { return held.link }
         let link = AgentsLink()
+        link.dashboard = model
         links[ObjectIdentifier(model)] = Held(model: model, link: link)
         return link
     }
@@ -646,6 +656,16 @@ final class AgentsLink: ObservableObject {
             // An answered request that its host resolved: forgotten, so the same id may come again.
             let waiting = Set(state.approvals.map { Self.key($0.id, of: agent) })
             sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) || waiting.contains($0) }
+        } else if let chat, let dashboard, agent.status == .needsYou,
+                  let source = AgentsFollow(agent, in: chat),
+                  let target = AgentsAccessTarget(agent, in: dashboard, link: self),
+                  target.displayedConnection(in: dashboard, link: self) != nil {
+            let request = AgentsRequest(row: source.row, moved: nil, atMs: nil, follow: .init(source: source, target: target))
+            detail = AgentsDetail(agent: agent, known: false, request: request, steps: [], tools: [])
+            let pending = Self.key(request.requestID, of: agent)
+            sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) || $0 == pending }
+        } else if let chat, chat.record(of: Self.shown(agent))?.pendingApprovals == 0 {
+            sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) }
         }
         if let request = detail.request {
             let key = Self.key(request.requestID, of: agent)
@@ -706,13 +726,44 @@ final class AgentsLink: ObservableObject {
     /// words since `armDelay`, still waits in its chat as drawn, has no answer on its way, while its workspace does
     /// not move, and while the button is on. True when it was sent.
     @discardableResult
-    func answer(_ button: AgentsRequestButton, request drawn: AgentsRequest, of agent: DashboardAgent) -> Bool {
+    func answer(_ button: AgentsRequestButton, request drawn: AgentsRequest, of agent: DashboardAgent, generation: Int? = nil) -> Bool {
         guard let chat, button.enabled, drawn.buttons.contains(button) else { return false }
         let key = Self.key(drawn.requestID, of: agent)
         guard !sending.contains(key) else { return false }
         guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
         let shown = Self.shown(agent)
         if let moved = chat.movedReason(of: shown) { return refuse(key, "Not answered: \(moved).") }
+        if let follow = drawn.follow {
+            guard let generation, let dashboard else { return false }
+            let answer: ApprovalAnswer
+            switch button.answer {
+            case .decision(let option): answer = .decision(option)
+            case .choice(let value): answer = value
+            }
+            let call = follow.source.enqueue(answer, generation: generation, for: agent, in: chat) { [weak self, weak dashboard] in
+                guard let self, let dashboard else { return false }
+                return follow.target.current(in: dashboard, link: self) != nil && self.isArmed(drawn, of: agent)
+            }
+            guard let call else { return refuse(key, "Not answered: the chat changed. Read it again.") }
+            sending.insert(key)
+            failure = nil
+            refusal = nil
+            objectWillChange.send()
+            Task { [weak self] in
+                do {
+                    try await call.value
+                } catch {
+                    guard let self else { return }
+                    self.sending.remove(key)
+                    if self.front?.request == drawn {
+                        self.failed(key, error is ChatController.Unsent ? "the chat changed" : "check the chat for confirmation")
+                    } else {
+                        self.objectWillChange.send()
+                    }
+                }
+            }
+            return true
+        }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
         guard var state = held(agent, in: chat), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {

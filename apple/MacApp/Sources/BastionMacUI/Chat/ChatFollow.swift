@@ -32,6 +32,9 @@ final class FollowedChat {
     /// one is stopped and its watch with it: the chat is followed again on
     /// the new one, and nothing is answered on the old.
     let connection: Connection
+    /// A replay or a replacement watch must retire every drawn Dashboard approval.
+    /// nil when a new chat record could have inherited the previous approval.
+    var approvalVisit: UUID? = UUID()
     /// Why the last answer sent from outside its pane failed; nil when it did not.
     var lastError: String?
 
@@ -304,7 +307,8 @@ extension ChatController {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
         guard changedNow else { return }
-        if follows.chats[key] != nil {
+        if let followed = follows.chats[key] {
+            if behind, followed.approvalVisit != nil { followed.approvalVisit = UUID() }
             changed()
         } else if !behind {
             caughtUp(key)
@@ -330,7 +334,9 @@ extension ChatController {
             changed()
         case .reset(let chatID, _), .event(let chatID, _):
             let key = ChatKey(hostID: hostID, chatID: chatID)
-            guard let model = follows.chats[key]?.model else { return }
+            guard let followed = follows.chats[key] else { return }
+            if case .reset = event { followed.approvalVisit = UUID() }
+            let model = followed.model
             // Only what the pages show, not the whole state: a second hold
             // on it would copy the rows and the streamed text at each delta.
             let approvals = model.state.approvals
@@ -353,7 +359,18 @@ extension ChatController {
     /// A message of the `host` stream: the record of a followed chat may be in it.
     func receiveFollowed(_ message: BNHostMessage, from hostID: String) {
         for followed in follows.chats.values where followed.chat.hostID == hostID {
+            let previous = followed.model.state.chat
             followed.model.receive(message)
+            // A host upsert relabels the session record without clearing its approvals.
+            guard !followed.model.state.approvals.isEmpty else { continue }
+            let next = followed.model.state.chat
+            if previous.createdMs != next.createdMs || !previous.chatID.utf8.elementsEqual(next.chatID.utf8)
+                || !previous.workspaceID.utf8.elementsEqual(next.workspaceID.utf8)
+                || !previous.nativeSessionID.utf8.elementsEqual(next.nativeSessionID.utf8)
+                || !previous.parentChatID.utf8.elementsEqual(next.parentChatID.utf8)
+                || !previous.agent.utf8.elementsEqual(next.agent.utf8) {
+                followed.approvalVisit = nil
+            }
         }
     }
 
