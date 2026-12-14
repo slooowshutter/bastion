@@ -328,6 +328,7 @@ extension DashboardModel {
         let hidden = !visible
         if needsYou.windowHidden != hidden {
             needsYou.windowHidden = hidden
+            announcements.restart(self)
             objectWillChange.send()
         }
         if visible { restartNeedsYouDelays() }
@@ -409,15 +410,19 @@ extension DashboardModel {
             done: NeedsYouDone(id: key, title: row.map(NeedsYouItem.words(of:)) ?? live.title, how: Self.how(answer, title: title), at: time),
             state: .sending(mono), hold: NeedsYouModel.sendingHold, tag: tag)
         scheduleNeedsYouRedraw(after: NeedsYouModel.sendingHold)
-        needsYou.send(live, action) { [weak self] error in self?.needsYouAnswered(key, tag: tag, error: error) }
+        let ticket = announcements.begin(live.agent, in: self)
+        needsYou.send(live, action) { [weak self] error in
+            self?.needsYouAnswered(key, tag: tag, error: error, ticket: ticket)
+        }
         return true
     }
 
     /// The host took the send `tag` of `key`, or did not (`error`): a failed one shows its card again, with the
     /// error; a card on the screen waits its delay again (one that is not waits it when it is drawn). The reply of
     /// an older send is dropped.
-    private func needsYouAnswered(_ key: String, tag: Int, error: String?) {
+    private func needsYouAnswered(_ key: String, tag: Int, error: String?, ticket: DashboardAnnouncements.Ticket? = nil) {
         guard let answered = needsYou.answers[key], answered.tag == tag, case .sending(let at) = answered.state else { return }
+        if needsYou.uptime() - at < answered.hold { announcements.finish(ticket, accepted: error == nil, in: self) }
         objectWillChange.send()
         if let error {
             needsYou.answers[key]?.state = .failed(error)

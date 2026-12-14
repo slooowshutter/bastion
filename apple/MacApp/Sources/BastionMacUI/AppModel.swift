@@ -1717,6 +1717,8 @@ public final class AppModel {
     private var resizesWaiting: [String: Int] = [:]
     /// The welcomes of each host: the number of its connection.
     private var connections: [String: Int] = [:]
+    /// The same Connection can receive a new Welcome after losing its transport.
+    func dashboardGeneration(_ hostID: String) -> Int? { connections[hostID] }
     /// The epoch of each host's `host` stream: the start count of its engine.
     private var engineStarts: [String: UInt32] = [:]
 

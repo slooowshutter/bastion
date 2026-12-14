@@ -746,14 +746,17 @@ final class AgentsLink: ObservableObject {
                 return follow.target.current(in: dashboard, link: self) != nil && self.isArmed(drawn, of: agent)
             }
             guard let call else { return refuse(key, "Not answered: the chat changed. Read it again.") }
+            let ticket = dashboard.announcements.begin(agent, in: dashboard)
             sending.insert(key)
             failure = nil
             refusal = nil
             objectWillChange.send()
-            Task { [weak self] in
+            Task { [weak self, weak dashboard] in
                 do {
                     try await call.value
+                    if let dashboard { dashboard.announcements.finish(ticket, accepted: true, in: dashboard) }
                 } catch {
+                    if let dashboard { dashboard.announcements.finish(ticket, accepted: false, in: dashboard) }
                     guard let self else { return }
                     self.sending.remove(key)
                     if self.front?.request == drawn {
@@ -795,10 +798,13 @@ final class AgentsLink: ObservableObject {
                 try await connection.answerApproval(requestID, in: chatID, decision: kind, choiceID: id)
             }
         }
-        Task { [weak self, weak chat] in
+        let ticket = dashboard.flatMap { $0.announcements.begin(agent, in: $0) }
+        Task { [weak self, weak chat, weak dashboard] in
             do {
                 try await call.value
+                if let dashboard { dashboard.announcements.finish(ticket, accepted: true, in: dashboard) }
             } catch {
+                if let dashboard { dashboard.announcements.finish(ticket, accepted: false, in: dashboard) }
                 chat?.fail("The answer was not sent", error, in: shown)
                 self?.failed(key, ChatController.text(of: error))
             }
