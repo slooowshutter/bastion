@@ -24,11 +24,18 @@ struct PhoneModelSpendSource: Sendable {
             let current = PhoneUsageRange(period, now: now, timeZone: zone)
             return current.tokensFromMs == range.tokensFromMs && current.toMs >= range.toMs
         }
+
+        func comparison(_ report: ModelSpend) -> ModelSpendChange.Request? {
+            guard id.epoch != nil, range.tokensFromMs < range.toMs else { return nil }
+            return ModelSpendChange.Request(shown: report, interval: range.tokensFromMs..<range.toMs,
+                                            period: period == .today ? .previousDay : .previousWeek, zone: zone)
+        }
     }
 
     let id: ID
     let current: @MainActor @Sendable () -> Bool
     let query: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
+    var compare: (@MainActor @Sendable (Request, ModelSpendChange.Request) async throws -> ModelSpendChange)?
 
     @MainActor static func live(_ model: PhoneModel, recordID: String) -> Self? {
         let identity: @MainActor () -> ID? = {
@@ -40,10 +47,28 @@ struct PhoneModelSpendSource: Sendable {
                                      generation: model.modelListsConnection[recordID, default: 0]), epoch: host.host.epoch)
         }
         guard let id = identity(), let connection = model.connection(ofRecord: recordID) else { return nil }
-        return Self(id: id, current: { identity() == id }) { range in
+        var source = Self(id: id, current: { identity() == id }, query: { range in
             try await connection.usageQuery(fromMs: range.tokensFromMs, toMs: range.toMs,
                                             groupBy: [.model], utcOffsetMinutes: range.offsetMinutes)
+        })
+        let link: @MainActor @Sendable () -> PhoneMachineLink.ID? = {
+            guard let active = model.connection(ofRecord: recordID) else { return nil }
+            return PhoneMachineLink(recordID, hosts: model.hosts, connection: active,
+                                    generation: model.modelListsConnection[recordID, default: 0])?.id
         }
+        guard let owner = link(), owner.epoch != nil, owner.epoch == id.epoch,
+              owner.source == id.machine else { return source }
+        source.compare = { visit, item in
+            let current: @MainActor () -> Bool = {
+                !Task.isCancelled && link() == owner && visit.contains(now: model.hostNow(of: recordID))
+            }
+            guard current(), visit.id == id, visit.comparison(item.shown) == item else { throw CancellationError() }
+            let result = try await connection.modelSpendChange(item, generation: owner.commandGeneration,
+                                                               expectedHostID: owner.source.hostID)
+            guard current(), result.request == item else { throw CancellationError() }
+            return result
+        }
+        return source
     }
 
     @MainActor func read(_ request: Request) async -> Result<ModelSpend, PhoneCreateError>? {
@@ -89,7 +114,7 @@ struct PhoneModelSpend: View {
             if expanded {
                 switch response {
                 case .success(let report):
-                    PhoneModelSpendRows(report: report, period: request.period)
+                    PhoneModelSpendRows(report: report, period: request.period, source: source, visit: request)
                 case .failure(let error):
                     Text(verbatim: "Couldn’t load model costs. " + error.message)
                         .phoneFont(H.detailSize).foregroundStyle(C.del)
@@ -113,6 +138,10 @@ struct PhoneModelSpend: View {
 struct PhoneModelSpendRows: View {
     let report: ModelSpend
     let period: PhoneUsagePeriod
+    var source: PhoneModelSpendSource?
+    var visit: PhoneModelSpendSource.Request?
+    @Environment(\.timeZone) private var zone
+    @Environment(\.scenePhase) private var phase
     @State private var selectedID: String?
 
     var body: some View {
@@ -122,6 +151,21 @@ struct PhoneModelSpendRows: View {
                 Text(verbatim: WorkspaceSpend.dollars(amount) + " reported")
                     .phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text).monospacedDigit()
                     .accessibilityIdentifier("usage.models.amount")
+                if selectedID == nil, phase == .active, let source, let visit,
+                   visit.id == source.id, visit.zone == zone, visit.period == period, source.current(),
+                   let compare = source.compare, let request = visit.comparison(report) {
+                    ModelSpendComparison(request, increase: C.del, decrease: C.add) { item in
+                        let current: @MainActor () -> Bool = {
+                            !Task.isCancelled && phase == .active && selectedID == nil && source.current()
+                                && zone == visit.zone && item == request
+                        }
+                        guard current() else { throw CancellationError() }
+                        let result = try await compare(visit, item)
+                        guard current() else { throw CancellationError() }
+                        return result
+                    }
+                    .foregroundStyle(C.accent)
+                }
                 Text(verbatim: [period.rawValue, selected?.title ?? "All models", percent(selected)]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
                     .accessibilityIdentifier("usage.models.selection")

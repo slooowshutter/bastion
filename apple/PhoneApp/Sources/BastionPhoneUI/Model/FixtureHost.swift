@@ -1824,6 +1824,7 @@ actor FixtureTransport: Transport {
     private var streams: [UInt32: String] = [:]
     private var archiveReviews: [String: FixtureArchive] = [:]
     private var recordedTurn: BNReadTurnPreview?
+    private var modelPeriod: Range<UInt64>?
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
@@ -2282,6 +2283,31 @@ actor FixtureTransport: Transport {
                 part.keys = Array(row.keys.dropLast()) + [space.workspaceID]
                 part.costReportedUsd = amount
                 return part
+            }
+            return [.message(reply)]
+        case .usageQuery(let query) where ProcessInfo.processInfo.arguments.contains("--fixture-model-change")
+            && (query.groupBy == [.model] || query.groupBy == [.model, .costReported]) && query.filter.isEmpty:
+            guard query.fromMs < query.toMs else { return failed(command, .invalidArgument, "Missing model range.") }
+            let range = query.fromMs..<query.toMs
+            let checking = query.groupBy.contains(.costReported)
+            if !checking { modelPeriod = range }
+            guard let shown = modelPeriod else { return failed(command, .failedPrecondition, "Choose a period first.") }
+            let prices: [Double]
+            if range == shown {
+                prices = [6, 2]
+            } else if range == WorkspaceSpend.previous(shown, relativeTo: .previousDay, in: .current) {
+                prices = [7, 3]
+            } else if range == WorkspaceSpend.previous(shown, relativeTo: .previousWeek, in: .current) {
+                prices = [3, 1]
+            } else {
+                return failed(command, .invalidArgument, "The fixture period changed.")
+            }
+            for (model, cost) in zip(["Large", "Small"], prices) {
+                var price = BNUsageRow()
+                price.keys = checking ? [model, "reported"] : [model]
+                price.turns = 1
+                price.costReportedUsd = cost
+                reply.commandResult.usageReport.rows.append(price)
             }
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.workspace] && query.filter.isEmpty
