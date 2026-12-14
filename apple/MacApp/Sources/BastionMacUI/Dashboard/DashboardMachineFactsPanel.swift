@@ -31,7 +31,7 @@ struct DashboardMachineFactsPanel: View {
             case .failed(let reason):
                 Text(verbatim: reason).foregroundStyle(look.amber)
             case .report(let facts):
-                report(facts)
+                DashboardMachineFactsReport(name: machine.name, facts: facts, look: look)
             case .closed, .reading:
                 EmptyView()
             }
@@ -40,8 +40,14 @@ struct DashboardMachineFactsPanel: View {
         .foregroundStyle(look.soft)
         .fixedSize(horizontal: false, vertical: true)
     }
+}
 
-    private func report(_ facts: MachineFacts) -> some View {
+struct DashboardMachineFactsReport: View {
+    let name: String
+    let facts: MachineFacts
+    let look: DashboardLook
+
+    var body: some View {
         let measured = facts.measured.formatted(date: .abbreviated, time: .shortened)
         let system = [facts.system ?? "System version unknown", facts.engine.map { "Engine \($0)" }]
             .compactMap { $0 }.joined(separator: " · ")
@@ -50,7 +56,7 @@ struct DashboardMachineFactsPanel: View {
         case .some(false): "powerplug"
         case nil: "questionmark.circle"
         }
-        return VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: facts.hardware ?? "Hardware unknown")
                 .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
                 .accessibilityIdentifier("dashboard.machines.details.hardware")
@@ -62,9 +68,11 @@ struct DashboardMachineFactsPanel: View {
                     .accessibilityIdentifier("dashboard.machines.details.power")
             }
             .foregroundStyle(facts.onBattery == true ? look.amber : look.ink)
-            Text(verbatim: "\(machine.name) · Measured \(measured) local time")
+            Text(verbatim: "\(name) · Measured \(measured) local time")
                 .accessibilityIdentifier("dashboard.machines.details.time")
         }
+        .font(look.ui(DashboardMetrics.smallFont))
+        .foregroundStyle(look.soft)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
