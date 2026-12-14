@@ -83,8 +83,9 @@ struct DashboardOverviewPage: View {
 
 // MARK: - The top: the day, and the filter
 
-private struct MissionTop: View {
+struct MissionTop: View {
     @ObservedObject var model: DashboardModel
+    @FocusState private var focused: DashboardFilter?
 
     var body: some View {
         let look = model.look
@@ -96,7 +97,18 @@ private struct MissionTop: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 title(look)
-                ScrollView(.horizontal, showsIndicators: false) { filters(look) }
+                ScrollViewReader { reader in
+                    ScrollView(.horizontal, showsIndicators: false) { filters(look) }
+                        .onChange(of: focused) { _, value in
+                            if let value { reader.scrollTo(value) }
+                        }
+                        .onChange(of: model.filter) { _, value in
+                            if focused == nil { reader.scrollTo(value) }
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                            if width > 0 { reader.scrollTo(focused ?? model.filter) }
+                        }
+                }
             }
         }
         .frame(minHeight: 32)
@@ -137,6 +149,10 @@ private struct MissionTop: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityIdentifier("overview.filter.\(filter.rawValue)")
+                    .modifier(DashboardChoiceButton(id: filter, keys: model.filterKeys, focus: $focused,
+                                                    tint: look.accent, radius: DashboardMetrics.filterItemRadius))
+                    .id(filter)
                 }
             }
             .padding(2)
