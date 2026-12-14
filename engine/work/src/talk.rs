@@ -259,16 +259,15 @@ impl End {
 
     fn lost(local: bool, cause: &str) -> End {
         // Never forward the socket's reason to the phone.
-        if local && cause == crate::voice_local::OUTPUT_FAILED {
-            End {
-                reason: TalkEndReason::Failed,
-                tell: Tell::Ended(crate::voice_local::OUTPUT_FAILED.into()),
-            }
-        } else {
-            End {
-                reason: TalkEndReason::ElevenlabsLost,
-                tell: Tell::Ended(LOST.into()),
-            }
+        use crate::voice_local::{INPUT_REFUSED, OUTPUT_FAILED};
+        let (reason, line) = match (local, cause) {
+            (true, INPUT_REFUSED) => (TalkEndReason::Failed, INPUT_REFUSED),
+            (true, OUTPUT_FAILED) => (TalkEndReason::Failed, OUTPUT_FAILED),
+            _ => (TalkEndReason::ElevenlabsLost, LOST),
+        };
+        End {
+            reason,
+            tell: Tell::Ended(line.into()),
         }
     }
 
@@ -1281,6 +1280,19 @@ mod tests {
         live.said("agent", "Change section 1. Right?");
         live.said("owner", "Oui, vas-y.");
         assert_eq!(live.reply_for("change_todo").as_deref(), Some("Oui, vas-y."));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn e4067_only_the_fixed_local_speech_refusal_reaches_the_phone() {
+    use crate::voice_local::INPUT_REFUSED;
+    let end = End::lost(true, INPUT_REFUSED);
+    assert_eq!(end.reason, TalkEndReason::Failed);
+    assert!(matches!(end.tell, Tell::Ended(message) if message == INPUT_REFUSED));
+    for end in [End::lost(false, INPUT_REFUSED), End::lost(true, &format!("{INPUT_REFUSED} detail"))] {
+        assert_eq!(end.reason, TalkEndReason::ElevenlabsLost);
+        assert!(matches!(end.tell, Tell::Ended(message) if message == LOST));
     }
 }
 

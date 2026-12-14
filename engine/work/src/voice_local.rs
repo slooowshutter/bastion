@@ -92,6 +92,8 @@ pub(crate) struct EarsSetup {
     pub languages: Vec<String>,
 }
 
+pub(crate) const INPUT_REFUSED: &str = "Azure Speech refused the available keys. Check them in Settings → Vault.";
+
 impl EarsSetup {
     pub(crate) async fn open(&self, keys: &Keys) -> Result<Ears, azure_speech::SpeechError> {
         keys.attempt(&self.key.key, |value| async move {
@@ -104,6 +106,22 @@ impl EarsSetup {
                 .map_err(|error| (error.status, error))
         })
         .await
+    }
+
+    pub(crate) async fn reopen(&self, keys: &Keys, reopens: &mut u32, lost: &'static str) -> Result<Ears, &'static str> {
+        while *reopens < VOICE_EARS_REOPENS {
+            *reopens += 1;
+            match self.open(keys).await {
+                Ok(ears) => return Ok(ears),
+                // open already tried every eligible key. Only connection failures need another walk.
+                Err(error) if error.status.is_some_and(crate::vault::key_refused) => return Err(INPUT_REFUSED),
+                Err(error) => {
+                    tracing::warn!(status = ?error.status, "Azure Speech did not reconnect");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+        Err(lost)
     }
 }
 
@@ -408,25 +426,23 @@ impl Core {
 
     async fn heard(&mut self, heard: Heard, keys: &Keys) -> bool {
         match heard {
-            Heard::Lost(cause) => {
-                tracing::warn!(%cause, "the ears of the voice agent were lost");
+            Heard::Lost(_) => {
+                // The socket close reason can include provider text.
+                tracing::warn!("the ears of the voice agent were lost");
                 self.ears = None;
                 self.ears_started = None;
-                while self.reopens < VOICE_EARS_REOPENS {
-                    self.reopens += 1;
-                    match self.setup.ears.open(keys).await {
-                        Ok(ears) => {
-                            self.ears = Some(ears);
-                            return true;
+                match self.setup.ears.reopen(keys, &mut self.reopens, "the ears were lost").await {
+                    Ok(ears) => {
+                        self.ears = Some(ears);
+                        true
+                    }
+                    Err(cause) => {
+                        if self.events.send(Received::Lost(cause.into())).is_err() {
+                            tracing::debug!("the voice agent already closed");
                         }
-                        Err(error) => {
-                            tracing::warn!(%error, "the ears of the voice agent did not open again");
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                        }
+                        false
                     }
                 }
-                let _ = self.events.send(Received::Lost("the ears were lost".to_string()));
-                false
             }
             Heard::Hypothesis(text) => {
                 self.ask_again = None;
