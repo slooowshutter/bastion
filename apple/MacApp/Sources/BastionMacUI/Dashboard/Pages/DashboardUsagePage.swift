@@ -634,7 +634,7 @@ struct DashboardUsageDetails: View {
             line("Turns", row.turns.formatted())
             line("Shared turns", row.sharedTurns.formatted())
             line("Duration", ChatRows.duration(row.durationMs))
-            line("Reported cost", DashboardUsageBreakdown.cost(row.costUsd))
+            line("Reported cost", row.reportedCost.map(WorkspaceSpend.reportedDollars) ?? "Not available")
         }
         .font(look.ui(DashboardMetrics.smallFont))
         .padding(DashboardUsageMetrics.pad)

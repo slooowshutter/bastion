@@ -542,7 +542,13 @@ final class DashboardUsage: ObservableObject {
             result.workspaces = DashboardUsageBreakdown(reports.0)
             result.breakdown = WorkspaceBreakdown(rows: result.workspaces.rows, cut: result.workspaces.cut,
                                                   partial: result.workspaces.partial)
-            result.chats = DashboardUsageBreakdown(reports.1)
+            var chats = reports.1.rows.map(UsageRowValue.init)
+            // CHAT has no price coverage. Keep the token counts if the host sends unexpected pricing metadata.
+            if !reports.1.priceCoverage.isEmpty {
+                for index in chats.indices { chats[index].costUsd = 0 }
+            }
+            result.chats = DashboardUsageBreakdown(rows: chats, cut: reports.1.cut,
+                                                  partial: WorkspaceBreakdown.partialTokens(reports.1))
             result.loadingRows = false
             self.turnOrigin = origin
             self.data = result
@@ -951,7 +957,7 @@ final class DashboardUsage: ObservableObject {
               let range = WorkspaceSpend.previous(request.interval, relativeTo: request.period == .today ? .previousDay : .rolling,
                                                   in: request.timeZone) else { return nil }
         let current = data.spend
-        guard current.total != nil, !current.partial else { return nil }
+        guard let total = current.total, total > 0, !current.partial else { return nil }
         let end = Date(timeIntervalSince1970: Double(range.upperBound) / 1000)
         let offset = request.timeZone.secondsFromGMT(for: end) / 60
         do {
