@@ -844,6 +844,7 @@ struct PhoneLiveRoot: View {
     @State private var ideaRequest: PhoneIdeaLink?
     @State private var ideaSource: PhoneIdeaLink.Target?
     @State private var ideaUnavailable = false
+    @State private var askUnavailable = false
 
     private var canShowLinkedIdea: Bool {
         loaded && !flow.isOpen && showing == nil && ideaFlow.sheet == nil && ideaFlow.viewing == nil
@@ -897,6 +898,11 @@ struct PhoneLiveRoot: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text("Check your connection and use a link from the Mac that holds your ideas.")
+            }
+            .alert("Chat unavailable", isPresented: $askUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Check your connection to the Mac and pull to refresh Asks.")
             }
     }
 
@@ -991,6 +997,7 @@ struct PhoneLiveRoot: View {
     /// Dashboard.
     private var stack: some View {
         let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
+        let askTarget = tab == .ideas ? PhoneAskTarget(model, store: ideas.x) : nil
         let shipping = NeedsYouShipping.live(rows, model: model)
         let needs = NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date(),
                                       shipping: shipping, model: model)
@@ -1143,12 +1150,15 @@ struct PhoneLiveRoot: View {
                     PhoneIdeasLive(
                         model: model, ideas: ideas, talk: talk, dictation: dictation, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
                         openTalk: { ideaPath.append(.talk($0)) }, filterRequest: ideasFilter, openPost: { ideaPath.append(.post($0)) },
-                        openAsk: { [model, ideas] askID in
-                            // A started ask opens its workspace (CONTRACTS-18.md 7).
-                            guard let ask = ideas.x.asks.first(where: { $0.askID == askID }), let recordID = model.hosts.first?.id,
-                                PhoneRoot.canOpen(workspaceID: ask.workspaceID, recordID: recordID, in: model.hosts)
-                            else { return }
-                            path = [.chat(recordID: recordID, workspaceID: ask.workspaceID)]
+                        openAsk: { id in
+                            guard tab == .ideas, ideaPath.isEmpty, scenePhase == .active, !drawerOpen, showing == nil,
+                                  ideaFlow.sheet == nil, ideaFlow.viewing == nil else { return }
+                            guard let choice = askTarget?.selection(id, rows: rows, model: model, store: ideas.x) else {
+                                askUnavailable = true
+                                return
+                            }
+                            opening.cancel()
+                            openRow(choice.row, chatID: choice.chatID)
                         }
                     )
                     .phoneHidesNavigationBar()

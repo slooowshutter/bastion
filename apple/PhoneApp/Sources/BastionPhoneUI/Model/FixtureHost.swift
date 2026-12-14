@@ -365,6 +365,14 @@ actor FixtureWorld {
             let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait, workspacePins: workspacePins)
             usage = FixtureUsage(content)
             base = content.snapshot
+            if ProcessInfo.processInfo.arguments.contains("--fixture-ask-chat"),
+               let chat = content.snapshot.chats.first(where: { $0.chatID == "tab-badge" }),
+               let space = content.snapshot.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
+               let index = asks.firstIndex(where: { $0.workspaceID == space.workspaceID }) {
+                asks[index].projectID = space.projectID
+                asks[index].agent = chat.agent
+                asks[index].chatID = chat.chatID
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry") {
                 var server = BNMcpServer()
                 server.serverID = BastionID.make()
