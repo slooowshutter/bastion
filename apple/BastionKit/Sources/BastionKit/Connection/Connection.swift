@@ -1719,6 +1719,19 @@ public actor Connection {
         return workspace
     }
 
+    /// Acknowledge only the recorded failure that was visible at the time of the press.
+    public func setFailureAside(_ expected: BNChat, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard expected.canSetFailureAside else {
+            throw CommandError(code: .failedPrecondition, message: "This failure can no longer be set aside.")
+        }
+        var action = BNCheckedChatAction()
+        action.expected = expected
+        action.setFailureAside = true
+        try await checkedChatAction(action, generation: generation)
+    }
+
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
     public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
