@@ -110,6 +110,7 @@ struct IdeaScreen: View {
     var loadPhoto: @MainActor @Sendable (_ photoID: String) async -> Void = { _ in }
     /// Card A1803: Build it opens its sheet; nil for an idea not on the host yet.
     var build: (@MainActor @Sendable () -> Void)? = nil
+    var copyLink: (@MainActor @Sendable () -> Void)? = nil
 
     @Environment(\.openURL) private var openURL
 
@@ -181,6 +182,18 @@ struct IdeaScreen: View {
                         .accessibilityIdentifier("idea.title")
                     meta
                         .padding(.top, I.metaTop)
+                    if let copyLink {
+                        Button(action: copyLink) {
+                            Label("Copy idea link", systemImage: "link")
+                                .phoneFont(H.titleSize, .medium)
+                                .foregroundStyle(C.accent)
+                                .frame(minHeight: PhoneTheme.Metric.tap)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PhonePlainStyle())
+                        .accessibilityHint("Opens in Bastion on a phone paired with this Mac.")
+                        .accessibilityIdentifier("idea.copyLink")
+                    }
                     if !values.photos.isEmpty {
                         IdeaPhotos(photos: values.photos, open: openPhoto, load: loadPhoto)
                             .padding(.top, PhoneTheme.IdeaPhotos.top)

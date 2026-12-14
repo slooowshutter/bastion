@@ -835,8 +835,67 @@ struct PhoneLiveRoot: View {
         }
     }
 
+    @State private var ideaRequest: PhoneIdeaLink?
+    @State private var ideaSource: PhoneIdeaLink.Target?
+    @State private var ideaUnavailable = false
+
+    private var canShowLinkedIdea: Bool {
+        loaded && !flow.isOpen && showing == nil && ideaFlow.sheet == nil && ideaFlow.viewing == nil
+            && !talk.isRunning && !dictation.isRunning && !drawerOpen && archiveUndo.confirmation == nil
+    }
+
+    private func receive(_ url: URL) {
+        guard let link = PhoneIdeaLink(url) else {
+            ideaRequest = nil
+            ideaSource = nil
+            opening.cancel()
+            PhoneRoot.open(url, flow: flow)
+            return
+        }
+        guard ideaRequest == nil else { return }
+        ideaSource = link.target(model, ideas: ideas)
+        ideaRequest = link
+    }
+
+    private func confirmIdea(_ link: PhoneIdeaLink) {
+        guard scenePhase == .active, canShowLinkedIdea,
+              let current = link.target(model, ideas: ideas),
+              ideaSource == nil || current == ideaSource else {
+            ideaUnavailable = true
+            return
+        }
+        opening.cancel()
+        ideasFilter = ideasFilter.next(.all)
+        ideaPath = [.idea(link.ideaID)]
+        tab = .ideas
+    }
+
+    private var linkedContent: some View {
+        // Keep the presentation anchor when the launch screen becomes a chat.
+        ZStack { liveRoutes }
+            .onOpenURL { receive($0) }
+            .alert("Open this idea?", isPresented: Binding(
+                get: { ideaRequest != nil && loaded && !opening.pending && scenePhase == .active },
+                set: { if !$0 { ideaRequest = nil } }
+            ), presenting: ideaRequest) { link in
+                Button("Cancel", role: .cancel) {}
+                if canShowLinkedIdea {
+                    Button("Open in Ideas") { confirmIdea(link) }
+                }
+            } message: { _ in
+                Text(canShowLinkedIdea
+                    ? "This link can only open a saved idea on the Mac that holds your ideas."
+                    : "Finish the open task, then try the link again.")
+            }
+            .alert("Idea unavailable", isPresented: $ideaUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Check your connection and use a link from the Mac that holds your ideas.")
+            }
+    }
+
     var body: some View {
-        liveRoutes
+        linkedContent
         .onChange(of: showing) { _, sheet in
             if sheet != nil { archiveUndo.clear() }
         }
@@ -845,10 +904,6 @@ struct PhoneLiveRoot: View {
         }
         .onChange(of: PhoneArchiveTarget.pruned(needsPath, hosts: model.hosts, sheet: showing)) { _, kept in
             if kept != needsPath { needsPath = kept }
-        }
-        .onOpenURL {
-            opening.cancel()
-            PhoneRoot.open($0, flow: flow)
         }
         // Card A1903: a Mac that goes away while it restarts, and comes back, is seen with the sheet closed too.
         .onChange(of: values.machines, initial: true) { _, machines in
@@ -1559,7 +1614,7 @@ struct PhoneLiveRoot: View {
         switch route {
         case .idea(let ideaID):
             PhoneIdeaLive(
-                ideas: ideas, flow: ideaFlow, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) },
+                model: model, ideas: ideas, flow: ideaFlow, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) },
                 showAsks: showAsks)
         case .post(let postID):
             if let values = ideas.x.values(ofPost: postID, now: Date()) {
@@ -1754,6 +1809,7 @@ private struct PhoneTalkLive: View {
 /// One idea: what the list has at once, then the whole idea with its
 /// transcript (`IdeasStore.read`), asked again when the host becomes ready.
 private struct PhoneIdeaLive: View {
+    let model: PhoneModel
     let ideas: IdeasStore
     /// Card A1501: Edit, the photos and their viewer.
     let flow: IdeaFlow
@@ -1776,6 +1832,17 @@ private struct PhoneIdeaLive: View {
         var ready: Bool
     }
 
+    private func copyAction(_ idea: PhoneIdea) -> (@MainActor @Sendable () -> Void)? {
+        #if os(iOS)
+        guard let target = PhoneIdeaLink.copyTarget(idea, model: model, ideas: ideas) else { return nil }
+        return { [model, ideas] in
+            PhoneIdeaLink.copy(target, idea: idea, model: model, ideas: ideas, write: PhoneIdeaLink.write)
+        }
+        #else
+        return nil
+        #endif
+    }
+
     var body: some View {
         Group {
             // The version that waits, or the newest of the list and the whole idea read (CONTRACTS-15.md 4.3).
@@ -1790,7 +1857,8 @@ private struct PhoneIdeaLive: View {
                     openPhoto: { [flow] index in flow.open(idea.photos, at: index) },
                     loadPhoto: { [flow] in await flow.pictures.load($0, .large) },
                     // An idea that waits is not on the host yet: Build it has nothing to start from.
-                    build: ideas.isPending(ideaID) ? nil : { @MainActor @Sendable [$building] in $building.wrappedValue = true })
+                    build: ideas.isPending(ideaID) ? nil : { @MainActor @Sendable [$building] in $building.wrappedValue = true },
+                    copyLink: copyAction(idea))
                 .sheet(isPresented: $building) {
                     BuildItSheet(
                         source: .idea(id: ideaID, title: idea.title), choices: ideas.x.buildChoices,

@@ -28,6 +28,11 @@ final class PhoneIdeaNotices {
         return current
     }
 
+    func linkCopied(_ copied: Bool, owner: Int) {
+        guard active else { return }
+        current = Notice(text: copied ? "Copied a link to this idea" : "Couldn’t copy the idea link", owner: owner)
+    }
+
     func expire(_ id: UUID) {
         if current?.id == id { current = nil }
     }

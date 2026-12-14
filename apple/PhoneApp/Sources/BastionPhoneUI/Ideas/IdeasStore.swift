@@ -395,6 +395,7 @@ final class IdeasStore {
         guard requested == x.hostVersion else { throw XStore.hostChanged }
         switch result.result {
         case .idea(let idea)?:
+            guard idea.ideaID.utf8.elementsEqual(ideaID.utf8) else { throw IdeasError.unexpected }
             prepareList()
             transcripts[idea.ideaID] = idea.transcript.isEmpty ? nil : idea.transcript
             return PhoneIdea(idea)
