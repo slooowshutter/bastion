@@ -127,6 +127,30 @@ final class PhoneAgentControls {
         }
     }
 
+    func recordedTurns(_ access: PhoneToolAccess.Source) -> PhoneAgentTurnsSource? {
+        guard case .agent(let agent) = access.id, agent.target.start == nil, agent.target.projectCreated > 0,
+              BastionID.isValid(agent.target.id.workspaceID), BastionID.isValid(agent.target.id.chatID)
+        else { return nil }
+        let target = agent.target
+        let connection = access.connection
+        let recordID = target.id.recordID
+        let active: @MainActor () -> PhoneMachineLink? = { [weak model] in
+            guard let model, model.connection(ofRecord: recordID) === connection else { return nil }
+            return PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
+                                    generation: model.modelListsConnection[recordID, default: 0])
+        }
+        guard let link = active()?.id, link.source.hostID == target.pairing, link.epoch == target.epoch,
+              link.source.connection == target.connection, link.source.generation == target.generation else { return nil }
+        return PhoneAgentTurnsSource(agent: agent, machine: link, current: { [weak model] in
+            // The same exact selected family as Tool access. No tool or chat read is necessary.
+            guard let model, access.current(), let machine = active(), machine.id == link,
+                  let chat = machine.host.work.chats.first(where: { $0.chatID == target.id.chatID }) else { return nil }
+            return (chat, model.hostNow(of: recordID))
+        }, query: { request in
+            try await connection.agentTurns(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        })
+    }
+
     func modelLabel(_ agent: PhoneAgentDetails.Agent) -> String {
         let label = model.modelLists.name(of: agent.modelID, agent: agent.target.chat.agent, host: agent.id.recordID)
         guard !ToolCallText.sensitive(label), !label.unicodeScalars.contains(where: {

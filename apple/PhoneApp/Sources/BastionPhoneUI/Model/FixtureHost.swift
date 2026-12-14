@@ -1334,8 +1334,9 @@ enum FixtureContent {
         let priority = ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
         let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
-        if daily { organization.createdMs = firstTurnMs }
-        if waits || priority || split || daily {
+        let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
+        if daily || turns { organization.createdMs = firstTurnMs }
+        if waits || priority || split || daily || turns {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
         }
@@ -1350,7 +1351,8 @@ enum FixtureContent {
         organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
-        project.projectID = "proj-fixture"
+        project.projectID = turns ? BastionID.make() : "proj-fixture"
+        if turns { project.createdMs = firstTurnMs }
         project.name = "bastion"
         project.organizationID = organization.organizationID
         project.kind = .git
@@ -1369,6 +1371,24 @@ enum FixtureContent {
         }
         other.kind = .git
         snapshot.projects = [project, other]
+        if turns {
+            var space = BNWorkspace()
+            space.workspaceID = BastionID.make()
+            space.projectID = project.projectID
+            space.name = "Review activity"
+            space.createdMs = min(nowMs, firstTurnMs)
+            space.state = .ready
+            snapshot.workspaces.append(space)
+            let lead = BastionID.make()
+            for (id, title) in [(lead, "Recorded run"), (BastionID.make(), "Recorded helper")] {
+                let events = try events(id: id, state: .unread, detail: title, nowMs: nowMs, ageMs: 0)
+                stored[id] = events
+                var record = chat(id: id, workspace: space.workspaceID, title: title, state: .unread, activeMs: nowMs, events: events)
+                record.createdMs = space.createdMs
+                if id != lead { record.parentChatID = lead }
+                snapshot.chats.append(record)
+            }
+        }
         if split {
             for name in ["Profile updates", "Team calendar"] {
                 var space = BNWorkspace()
@@ -2083,6 +2103,27 @@ actor FixtureTransport: Transport {
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .usageQuery(let query) where query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported]
+            && ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+            let snapshot = await world.hostState().snapshot
+            guard query.filter.map(\.key) == [.workspace, .chat], query.fromMs < query.toMs,
+                  let chat = snapshot.chats.first(where: { query.filter[1].values == [$0.chatID] }),
+                  query.filter[0].values == [chat.workspaceID], query.fromMs >= chat.createdMs,
+                  BastionID.isValid(chat.chatID), BastionID.isValid(chat.workspaceID) else {
+                return failed(command, .invalidArgument, "Missing agent turn scope.")
+            }
+            var turn = BNUsageRow()
+            turn.chatID = chat.chatID
+            turn.turnID = "t1"
+            turn.tsMs = query.toMs - 1
+            turn.turns = 1
+            let lead = chat.parentChatID.isEmpty
+            turn.keys = [chat.workspaceID, chat.chatID + "/" + turn.turnID,
+                         lead ? "completed" : "interrupted", lead ? "reported" : "missing", "reported"]
+            if lead { turn.costReportedUsd = 1.25 }
+            turn.durationMs = lead ? 12_500 : 0
+            reply.commandResult.usageReport.rows = [turn]
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
             && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily"):
