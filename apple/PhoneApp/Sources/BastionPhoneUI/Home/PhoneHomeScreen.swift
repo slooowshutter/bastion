@@ -164,31 +164,9 @@ struct PhoneHomeScreen: View {
         let details = controls?.details(in: values) ?? PhoneAgentDetails()
         let overview = PhoneHomeOverview(values, details: details, available: controls != nil && approvalSource != nil)
         VStack(spacing: 0) {
-            HStack {
-                if let menu {
-                    Button { menu() } label: {
-                        Image(systemName: "line.3.horizontal")
-                            .phoneFont(PhoneTheme.ChatsSheet.icon)
-                            .foregroundStyle(C.text)
-                            .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel("Show the drawer")
-                    .accessibilityIdentifier("home.menu")
-                }
-                Spacer()
-                ForEach(PhoneAgentsPage.allCases) { page in
-                    Button(page.rawValue) {
-                        actions.interacted()
-                        browser = Browser(page: page)
-                    }
-                        .font(.subheadline.weight(.medium))
-                        .frame(minHeight: PhoneTheme.Metric.tap)
-                        .padding(.horizontal, 4)
-                        .accessibilityIdentifier("home." + page.rawValue.lowercased())
-                }
-                PhoneCommandButton(id: "home.commands")
+            ViewThatFits(in: .horizontal) {
+                if workspaceStart != nil { header(includingTalk: true) }
+                header(includingTalk: false)
             }
             .padding(.horizontal, 4)
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
@@ -275,8 +253,18 @@ struct PhoneHomeScreen: View {
                 .padding(.bottom, H.sectionTop)
             }
             .scrollIndicators(.hidden)
-            workspaceStart
+            if let workspaceStart {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: H.gap) {
+                        workspaceStart
+                        talkShortcut("home.talk.footer")
+                    }
+                    workspaceStart
+                }
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .padding(.vertical, PhoneTheme.NewWorkspace.footGap)
                 .disabled(!available)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.bg.ignoresSafeArea())
@@ -305,6 +293,36 @@ struct PhoneHomeScreen: View {
     }
 
     private var available: Bool { shown && browser == nil && !showingActivity && !showingMemory }
+
+    private func header(includingTalk: Bool) -> some View {
+        HStack {
+            if let menu {
+                Button { menu() } label: {
+                    Image(systemName: "line.3.horizontal")
+                        .phoneFont(PhoneTheme.ChatsSheet.icon)
+                        .foregroundStyle(C.text)
+                        .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("Show the drawer")
+                .accessibilityIdentifier("home.menu")
+            }
+            Spacer()
+            ForEach(PhoneAgentsPage.allCases) { page in
+                Button(page.rawValue) {
+                    actions.interacted()
+                    browser = Browser(page: page)
+                }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier("home." + page.rawValue.lowercased())
+            }
+            if includingTalk { talkShortcut("home.talk.header") }
+            PhoneCommandButton(id: "home.commands")
+        }
+    }
 
     @ViewBuilder private var dashboard: some View {
         let title = Text("Dashboard")
@@ -357,10 +375,31 @@ struct PhoneHomeScreen: View {
         }
     }
 
+    private func openTalk() {
+        guard available else { return }
+        actions.talk()
+    }
+
+    private func talkShortcut(_ id: String) -> some View {
+        Button(action: openTalk) {
+            Image(systemName: "waveform")
+                .phoneFont(H.talkIcon, .semibold)
+                .foregroundStyle(values.talking ? C.add : C.accent)
+                .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                .background(Circle().fill((values.talking ? C.add : C.accent).opacity(0.14)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(values.talking ? "Talking" : "Talk")
+        .accessibilityHint(values.talking ? "Opens the talk" : "Starts a talk with your voice agent")
+        .accessibilityIdentifier(id)
+        .disabled(!available)
+    }
+
     /// The voice agent, one tap from the first screen: as the Talk button of Ideas, or the talk that runs.
     private var talk: some View {
         let talking = values.talking
-        return Button(action: actions.talk) {
+        return Button(action: openTalk) {
             HStack(spacing: H.gap) {
                 Group {
                     if talking {
@@ -393,11 +432,11 @@ struct PhoneHomeScreen: View {
         }
         .buttonStyle(PhonePlainStyle())
         .padding(.top, H.talkTop)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(talking ? "Talking" : "Talk")
         .accessibilityHint(talking ? "Opens the talk" : "Starts a talk with your voice agent")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("home.talk")
+        .disabled(!available)
     }
 
     private var needs: some View {
