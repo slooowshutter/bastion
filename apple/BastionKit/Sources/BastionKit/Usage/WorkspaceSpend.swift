@@ -28,13 +28,18 @@ public struct WorkspaceSpend: Equatable, Sendable {
     }
 
     public init(_ report: BNUsageReport) {
-        self.init(rows: report.rows.map(UsageRowValue.init), cut: report.cut)
+        self.init(rows: UsageRowValue.pricedRows(in: report), cut: report.cut)
     }
 
     public func change(from previous: Self) -> Double? {
-        guard !partial, !previous.partial, let total, let baseline = previous.total else { return nil }
+        guard !partial, !previous.partial, let total, let baseline = previous.total, baseline > 0 else { return nil }
         let fraction = (total - baseline) / baseline
         return fraction.isFinite && (fraction * 100).isFinite ? fraction : nil
+    }
+
+    /// Only for an amount whose presence has been established.
+    public static func reportedDollars(_ value: Double) -> String {
+        value == 0 ? "$0.00" : dollars(value)
     }
 
     public static func dollars(_ value: Double) -> String {
@@ -85,12 +90,12 @@ public struct ModelSpend: Equatable, Sendable {
     public let cut: Bool
 
     public init(_ report: BNUsageReport) {
-        let spend = ReportedSpend(rows: report.rows.map(UsageRowValue.init), cut: report.cut)
+        let spend = ReportedSpend(rows: UsageRowValue.pricedRows(in: report), cut: report.cut)
         total = spend.total
         partial = spend.partial
         cut = report.cut
         parts = spend.amounts.map { entry in
-            Part(id: entry.key, amount: entry.value, share: report.cut ? nil : spend.total.map { entry.value / $0 })
+            Part(id: entry.key, amount: entry.value, share: report.cut ? nil : spend.total.flatMap { $0 > 0 ? entry.value / $0 : nil })
         }
     }
 }
@@ -115,12 +120,13 @@ struct ReportedSpend {
                 partial = true
                 return
             }
-            guard row.costUsd > 0 else { missing = true; continue }
+            if row.pricesIncomplete { missing = true }
+            guard row.reportedCost != nil else { continue }
             sum += row.costUsd
             priced.append((id, row.costUsd))
         }
         valid = true
-        total = sum > 0 ? sum : nil
+        total = priced.isEmpty ? nil : sum
         partial = missing
         amounts = priced.sorted { left, right in
             left.value != right.value ? left.value > right.value : left.key < right.key

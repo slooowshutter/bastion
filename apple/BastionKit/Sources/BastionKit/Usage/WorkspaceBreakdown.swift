@@ -34,7 +34,7 @@ public struct WorkspaceBreakdown: Equatable, Sendable {
     private let entries: [Row]
 
     public init?(_ report: BNUsageReport) {
-        self.init(rows: report.rows.map(UsageRowValue.init), cut: report.cut, partial: Self.partialTokens(report))
+        self.init(rows: UsageRowValue.pricedRows(in: report), cut: report.cut, partial: Self.partialTokens(report))
     }
 
     /// The flattened row retains missing buckets but loses their reporting counts.
@@ -57,7 +57,7 @@ public struct WorkspaceBreakdown: Equatable, Sendable {
                   }) else { return nil }
             let tokens = row.tokens
             guard tokens != nil || row.buckets.allSatisfy({ $0 == nil }) else { return nil }
-            entries.append(Row(id: id, cost: row.costUsd > 0 ? row.costUsd : nil, tokens: tokens,
+            entries.append(Row(id: id, cost: row.reportedCost, tokens: tokens,
                                input: UsageRowValue.sum([row.inputNew, row.cacheRead, row.cacheWrite]),
                                output: UsageRowValue.sum([row.output, row.reasoning]), durationMs: row.durationMs))
         }
@@ -71,7 +71,7 @@ public struct WorkspaceBreakdown: Equatable, Sendable {
         output = UsageRowValue.sum(entries.map(\.output))
         costPartial = spend.partial
         tokensPartial = cut || partial || rows.contains { $0.buckets.contains(nil) }
-        if !spend.partial, let first = spend.amounts.first, first.value != spend.amounts.dropFirst().first?.value {
+        if !spend.partial, let first = spend.amounts.first, first.value > 0, first.value != spend.amounts.dropFirst().first?.value {
             topID = first.key
         } else {
             topID = nil

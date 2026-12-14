@@ -11,7 +11,7 @@ public struct ModelSpendChange: Sendable, Equatable {
 
         public init?(shown: ModelSpend, interval: Range<UInt64>, period: WorkspaceSpend.Comparison, zone: TimeZone) {
             let end = Date(timeIntervalSince1970: Double(interval.upperBound) / 1_000)
-            guard !shown.partial, !shown.cut, shown.total != nil, end < Date.distantFuture,
+            guard !shown.partial, !shown.cut, let total = shown.total, total > 0, end < Date.distantFuture,
                   let prior = WorkspaceSpend.previous(interval, relativeTo: period, in: zone) else { return nil }
             if period != .rolling {
                 var calendar = Calendar(identifier: .iso8601)

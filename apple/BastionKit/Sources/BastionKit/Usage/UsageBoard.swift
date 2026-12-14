@@ -22,6 +22,45 @@ public struct UsageRowValue: Equatable, Sendable {
     public var output: UInt64?
     public var reasoning: UInt64?
     public var costUsd: Double = 0
+    private enum Prices: Equatable, Sendable { case legacy, complete, partial, missing, invalid }
+    private var prices: Prices = .legacy
+
+    /// A zero amount is meaningful only if the host counted the contributing prices.
+    public var reportedCost: Double? {
+        guard costUsd.isFinite, costUsd >= 0 else { return nil }
+        switch prices {
+        case .legacy: return costUsd > 0 ? costUsd : nil
+        case .complete, .partial: return costUsd
+        case .missing, .invalid: return nil
+        }
+    }
+
+    var pricesIncomplete: Bool { prices == .partial || reportedCost == nil }
+
+    /// Keep a bad coverage record from attributing another group's prices to this row.
+    public static func pricedRows(in report: BNUsageReport) -> [Self] {
+        var rows = report.rows.map(Self.init)
+        let coverage = report.priceCoverage
+        guard !coverage.isEmpty else { return rows }
+        var seen = Set<String>()
+        let valid = rows.count == coverage.count && zip(rows, coverage).allSatisfy { row, price in
+            row.keys.count == 1 && row.keys[0].utf8.elementsEqual(price.key.utf8) && seen.insert(price.key).inserted
+                && row.turns > 0 && row.sharedTurns <= row.turns && row.calls == 0 && row.failures == 0 && row.outputBytes == 0
+                && row.tsMs == 0 && row.chatID.isEmpty && row.turnID.isEmpty
+                && price.rows >= row.turns && price.reported <= price.rows
+                && row.costUsd.isFinite && row.costUsd >= 0 && (price.reported > 0 || row.costUsd == 0)
+        }
+        for index in rows.indices {
+            guard valid else {
+                rows[index].prices = .invalid
+                continue
+            }
+            let price = coverage[index]
+            rows[index].prices = price.reported == 0 ? .missing : price.reported == price.rows ? .complete : .partial
+        }
+        return rows
+    }
+
     public var durationMs: UInt64 = 0
     public var calls: UInt64 = 0
     public var failures: UInt64 = 0
