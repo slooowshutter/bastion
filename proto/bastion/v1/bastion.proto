@@ -725,6 +725,13 @@ message Command {
     ReadMachineLoad read_machine_load = 356;
     // Protocol 2, app only. A single Mac hardware and power reading.
     ReadMachineFacts read_machine_facts = 357;
+    // Protocol 2, app only. Scoped to this keyed caller, never a target ID.
+    ReadPhoneAlerts read_phone_alerts = 358;
+    ChangePhoneAlerts change_phone_alerts = 359;
+    // Protocol 2, app only. Reject a replacement test even when the ID is reused.
+    AnswerCurrentTest answer_current_test = 360;
+    ReadReviewAlerts read_review_alerts = 361;
+    ChangeReviewAlerts change_review_alerts = 362;
   }
 }
 
@@ -905,6 +912,8 @@ message CommandResult {
     OwnerMemories owner_memories = 220;
     MachineLoad machine_load = 221;
     MachineFacts machine_facts = 222;
+    PhoneAlerts phone_alerts = 223;
+    ReviewAlerts review_alerts = 224;
   }
 }
 
@@ -4980,6 +4989,16 @@ message WorkspaceProgress {
   optional uint32 lines_removed = 10;
 }
 
+// Exact open item and placement required by CONTRACTS-checked-tests.md.
+message AnswerCurrentTest {
+  AnswerTestItem answer = 1;
+  TestItem expected_item = 2;
+  string project_id = 3;
+  string branch = 4;
+  uint64 workspace_created_ms = 5;
+  uint64 progress_updated_ms = 6;
+}
+
 // The owner's answer to a test item (CONTRACTS-17.md 7.4).
 message AnswerTestItem {
   string workspace_id = 1;
@@ -6055,6 +6074,39 @@ message MachineLoadSample {
   optional uint32 agents = 3; // Turns in progress, if available.
   optional uint32 memory_percent = 4;
   optional uint32 processor_percent = 5; // Estimate from changes in process CPU time.
+}
+
+// CONTRACTS-notifications.md. Settings belong to the calling paired phone.
+message ReadPhoneAlerts {}
+
+message PhoneAlerts {
+  string revision = 1;
+  bool mute_needs_you = 2;
+  bool mute_finished = 3;
+  bool mute_failed = 4;
+}
+
+message ChangePhoneAlerts {
+  string expected_revision = 1;
+  // All three choices must be present, even when false.
+  optional bool mute_needs_you = 2;
+  optional bool mute_finished = 3;
+  optional bool mute_failed = 4;
+}
+
+// CONTRACTS-notifications.md. Review alerts are separately opt-in per pairing.
+message ReadReviewAlerts {}
+
+message ReviewAlerts {
+  string revision = 1;
+  bool ready_to_merge = 2;
+  bool merged = 3;
+}
+
+message ChangeReviewAlerts {
+  string expected_revision = 1;
+  optional bool ready_to_merge = 2;
+  optional bool merged = 3;
 }
 
 // CONTRACTS-load.md. An explicit read, independent of load history.

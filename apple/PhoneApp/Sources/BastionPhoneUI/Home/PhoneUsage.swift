@@ -47,6 +47,7 @@ struct PhoneUsageSource: Sendable {
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
     var tools: PhoneToolActivity.Source?
     var models: PhoneModelSpendSource?
+    var daily: PhoneUsageDailySource?
     var homeLimits: (id: PhoneModelSpendSource.ID, current: @MainActor @Sendable () -> Bool)?
     var split: PhoneUsageSplitSource?
     var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
@@ -75,6 +76,7 @@ struct PhoneUsageSource: Sendable {
             source.models = PhoneModelSpendSource.live(model, recordID: recordID)
             if let verified = source.models {
                 if verified.id.epoch != nil {
+                    source.daily = PhoneUsageDailySource.live(model, recordID: recordID)
                     let owners = host.work.organizations
                     source.split = PhoneUsageSplitSource(
                         id: verified.id,
@@ -174,6 +176,7 @@ struct PhoneUsageReport: Sendable {
     var limitsError: String?
     var tokensError: String?
     var models: PhoneModelSpendSource.Request?
+    var daily: PhoneUsageDailySource.Target?
     var limitOwners: [BNOrganization]?
     var limitSource: PhoneModelSpendSource.ID?
     var historyRevision: UUID?
@@ -292,6 +295,15 @@ final class PhoneUsageLoader {
             // At midnight the token interval may be empty. Limits still have a full week.
             result.historyRevision = attempt
         }
+        // Capture the same interval and account identities before either read.
+        // Opening a disclosure later must not move the report's upper bound.
+        if let models = source.models, let period = next.period, models.id.machine.recordID == next.recordID,
+           models.id.machine.connection == source.connectionID, range.tokensFromMs < range.toMs {
+            let request = PhoneModelSpendSource.Request(attempt: attempt, id: models.id, period: period,
+                                                        range: range, zone: timeZone)
+            result.models = request
+            result.daily = source.daily?.target(request, timeZone: timeZone)
+        }
         do {
             let history = try await source.limits(range)
             guard !Task.isCancelled, current == attempt else { return }
@@ -305,12 +317,6 @@ final class PhoneUsageLoader {
         guard next.period != nil else {
             report = result
             return
-        }
-        // Keep the exact interval of the workspace report. Expanding the
-        // model list later must not move its upper bound to the time of the tap.
-        if let models = source.models, let period = next.period, models.id.machine.recordID == next.recordID,
-           models.id.machine.connection == source.connectionID, range.tokensFromMs < range.toMs {
-            result.models = .init(attempt: attempt, id: models.id, period: period, range: range, zone: timeZone)
         }
         do {
             result.read(try await source.tokens(range), workspaces: source.workspaces)

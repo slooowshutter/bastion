@@ -5,6 +5,7 @@ import Foundation
 struct PhoneMachineLink {
     struct ID: Equatable, Sendable {
         let source: PhoneToolActivity.Identity
+        let commandGeneration: Int
         let device: String
         let epoch: UInt32?
     }
@@ -21,7 +22,8 @@ struct PhoneMachineLink {
               hosts.count(where: { $0.record.firstHostID == pairing }) == 1 else { return nil }
         let source = PhoneToolActivity.Identity(recordID: host.id, hostID: pairing,
                                                 connection: ObjectIdentifier(connection), generation: generation)
-        id = ID(source: source, device: host.record.deviceID, epoch: host.catchingUp ? nil : host.host.epoch)
+        id = ID(source: source, commandGeneration: host.commandGeneration,
+                device: host.record.deviceID, epoch: host.catchingUp ? nil : host.host.epoch)
         self.host = host
         self.connection = connection
     }

@@ -265,6 +265,7 @@ struct FixtureXMarks: Sendable {
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     let machineLoad: FixtureMachineLoad?
+    let phoneAlerts: FixturePhoneAlerts?
     private(set) var agentChecks: [BNCheckAgent] = []
 
     func checkAgent(_ request: BNCheckAgent, on machine: FixtureToolComparison) -> BNAgentStatus? {
@@ -345,8 +346,10 @@ actor FixtureWorld {
     /// `ChiefSamples` dated from `now`.
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
-         machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled) {
+         machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
+         phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled) {
         self.machineLoad = machineLoad
+        self.phoneAlerts = phoneAlerts
         self.terminalSample = terminalSample
         if ownerMemory { memory = BNOwnerMemories() }
         xNow = now
@@ -1330,11 +1333,13 @@ enum FixtureContent {
         let waits = ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
         let priority = ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
-        if waits || priority || split {
+        let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
+        if daily { organization.createdMs = firstTurnMs }
+        if waits || priority || split || daily {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
         }
-        if priority {
+        if priority || daily {
             var reserve = BNAgentAccount()
             reserve.accountID = BastionID.make()
             reserve.agent = AgentKinds.claude.id
@@ -1416,6 +1421,17 @@ enum FixtureContent {
             // This group's pull belongs to the project. The ungrouped sample's belongs to another repository.
             for step in progress.left.indices where ["pr_open", "merge"].contains(progress.left[step].id) {
                 progress.left[step].url = "\(PhoneShipSample.repository)/pull/\(number)"
+            }
+            let pull = PhoneShipSample.git(of: "ws-admin").pullRequest
+            if pull.number == number, pull.reviewDecision == "REVIEW_REQUIRED",
+               let position = progress.left.firstIndex(where: { $0.id == "up_to_date" }) {
+                var review = BNLeftRow()
+                review.id = "reviews"
+                review.state = .notDone
+                review.who = .github
+                review.text = "Waits for a review"
+                review.url = pull.url
+                progress.left.insert(review, at: position)
             }
             snapshot.workspaceProgress.append(progress)
         }
@@ -2008,6 +2024,34 @@ actor FixtureTransport: Transport {
             } catch {
                 return failed(command, error.code, error.message)
             }
+        case .readReviewAlerts where world.phoneAlerts != nil:
+            guard let settings = await world.phoneAlerts?.readReview() else {
+                return failed(command, .invalidArgument, "Update the fixture Mac to read pull request alerts.")
+            }
+            reply.commandResult.reviewAlerts = settings
+            return [.message(reply)]
+        case .changeReviewAlerts(let request) where world.phoneAlerts != nil:
+            guard let alerts = world.phoneAlerts, await alerts.changeReview(request) else {
+                return failed(command, .failedPrecondition, "Fixture pull request alerts changed.")
+            }
+            if await alerts.reviewMode == .loseReceipt {
+                closeAfterAnswer = true
+                return []
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
+        case .readPhoneAlerts where world.phoneAlerts != nil:
+            guard let alerts = world.phoneAlerts, let settings = await alerts.read() else {
+                return failed(command, .invalidArgument, "Update the fixture Mac to read agent alerts.")
+            }
+            reply.commandResult.phoneAlerts = settings
+            return [.message(reply)]
+        case .changePhoneAlerts(let request) where world.phoneAlerts != nil:
+            guard await world.phoneAlerts?.change(request) == true else {
+                return failed(command, .failedPrecondition, "Fixture alert preferences changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .readMachineFacts where world.machineLoad?.factsEnabled == true:
             guard let report = await world.machineLoad?.readFacts() else {
                 return failed(command, .failedPrecondition, "Fixture Mac details unavailable.")
@@ -2029,6 +2073,22 @@ actor FixtureTransport: Transport {
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
+            && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily"):
+            let snapshot = await world.hostState().snapshot
+            guard let usage = world.usage, case .success(let report) = usage.report(query),
+                  let accounts = snapshot.organizations.first?.accounts else {
+                return failed(command, .internal, "No fixture account report.")
+            }
+            reply.commandResult.usageReport.rows = report.rows.flatMap { row in
+                zip(accounts, [3.0, 1.0]).map { account, amount in
+                    var item = row
+                    item.keys = Array(row.keys.dropLast()) + [account.name]
+                    item.costReportedUsd = amount
+                    return item
+                }
+            }
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.organization, .agent, .account, .model, .workspace]
             && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-split"):

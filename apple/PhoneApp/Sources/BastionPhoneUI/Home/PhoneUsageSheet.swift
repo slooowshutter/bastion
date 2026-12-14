@@ -10,6 +10,7 @@ struct PhoneUsageSheet: View {
     let source: @MainActor (String) -> PhoneUsageSource?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.timeZone) private var zone
     @State var selectedID: String? = nil
     var accountPicker: PhoneAccountPicker?
     @State private var period = PhoneUsagePeriod.today
@@ -103,7 +104,7 @@ struct PhoneUsageSheet: View {
         .onAppear {
             if selectedID == nil { selectedID = machine?.id }
         }
-        .task(id: request) { await loader.load(request, source: host) }
+        .task(id: request) { await loader.load(request, source: host, timeZone: zone) }
         .onChange(of: host?.models?.id) { _, _ in
             modelsExpanded = false
             workspaceMeasure = nil
@@ -210,6 +211,15 @@ struct PhoneUsageSheet: View {
         if current, let request = report.models, let source = host.models {
             PhoneModelSpend(source: source, request: request, expanded: $modelsExpanded)
                 .id(request.attempt)
+            if report.tokensError == nil, let target = report.daily, let daily = host.daily {
+                PhoneUsageDaily(source: daily, target: target, request: request) {
+                    guard let row = selected, row.id == target.link.source.recordID,
+                          period == target.period, loader.request?.refresh == refresh,
+                          loader.report?.daily == target else { return nil }
+                    return row
+                }
+                .id(request.attempt)
+            }
         }
         title(workspaceMeasure == nil ? "Tokens by workspace" : period.rawValue + " by workspace")
         if let error = report.tokensError { message("Couldn’t load all tokens. " + error) }

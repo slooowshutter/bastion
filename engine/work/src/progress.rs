@@ -24,6 +24,7 @@ use bastion_store::test_answers::TestAnswerRow;
 use crate::engine::{Engine, now_ms};
 
 // The file of the loop, beside this one (the card's `progress_live.rs`).
+mod checked;
 #[path = "progress_live.rs"]
 mod live;
 
@@ -662,11 +663,11 @@ pub(crate) fn look_review(folder: &Path, seen: Option<Stamp>) -> (Stamp, Option<
         Err(error) => return (stamp, Some(Err(ReviewError::Unreadable(error.to_string())))),
     };
     let stamp = stamp_of(&stat);
-    (stamp, Some(read_open(std::fs::File::from(fd), &stat)))
+    (stamp, Some(read_open(std::fs::File::from(fd), &stat, None)))
 }
 
 /// The items of the open review file whose `fstat` is `stat`.
-fn read_open(file: std::fs::File, stat: &rustix::fs::Stat) -> Result<Review, ReviewError> {
+fn read_open(file: std::fs::File, stat: &rustix::fs::Stat, checked_id: Option<&str>) -> Result<Review, ReviewError> {
     if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() {
         return Err(ReviewError::NotAFile);
     }
@@ -684,25 +685,38 @@ fn read_open(file: std::fs::File, stat: &rustix::fs::Stat) -> Result<Review, Rev
     }
     let shape: FileShape =
         serde_json::from_slice(&bytes).map_err(|error| ReviewError::Shape(cut(&error.to_string(), PARSE_ERROR_MAX_BYTES)))?;
+    let item_id = |index: usize, item: &ItemShape| {
+        let id = cut(&clean(&item.id, true), TEST_ID_MAX_BYTES);
+        if id.is_empty() { index.to_string() } else { id }
+    };
+    // A checked answer must not silently pick the first duplicate, even
+    // when the second occurrence is beyond the displayed item limit.
+    if let Some(target) = checked_id {
+        let mut matches = shape
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(index, item)| item_id(*index, item) == target);
+        if matches.nth(1).is_some() {
+            return Err(ReviewError::Shape("duplicate test item".into()));
+        }
+    }
     let mut ids = std::collections::HashSet::new();
     let items = shape
         .items
         .into_iter()
         .enumerate()
-        .map(|(index, item)| {
-            let id = cut(&clean(&item.id, true), TEST_ID_MAX_BYTES);
-            ReviewItem {
-                id: if id.is_empty() { index.to_string() } else { id },
-                title: cut(&clean(&item.title, true), TEST_TEXT_MAX_BYTES),
-                url: kept_url(&item.url),
-                steps: item
-                    .steps
-                    .iter()
-                    .take(TEST_STEPS_MAX)
-                    .map(|step| cut(&clean(step, false), TEST_TEXT_MAX_BYTES))
-                    .collect(),
-                expect: cut(&clean(&item.expect, false), TEST_TEXT_MAX_BYTES),
-            }
+        .map(|(index, item)| ReviewItem {
+            id: item_id(index, &item),
+            title: cut(&clean(&item.title, true), TEST_TEXT_MAX_BYTES),
+            url: kept_url(&item.url),
+            steps: item
+                .steps
+                .iter()
+                .take(TEST_STEPS_MAX)
+                .map(|step| cut(&clean(step, false), TEST_TEXT_MAX_BYTES))
+                .collect(),
+            expect: cut(&clean(&item.expect, false), TEST_TEXT_MAX_BYTES),
         })
         // Two items with one ID: the first one counts.
         .filter(|item| ids.insert(item.id.clone()))
@@ -758,16 +772,26 @@ impl Engine {
             .into_iter()
             .find(|item| item.id == answer.item_id)
             .ok_or_else(|| EngineError::not_found(format!("no test item {}", answer.item_id)))?;
+        let note = self.store(|store| Self::store_test_answer(store, answer, given, &item))?;
+        self.finish_test_answer(&answer.workspace_id, given, &item.title, &note).await
+    }
+
+    fn store_test_answer(
+        store: &bastion_store::Store,
+        answer: &pb::AnswerTestItem,
+        given: TestAnswer,
+        item: &ReviewItem,
+    ) -> bastion_store::Result<String> {
         let now = now_ms();
         let note = match given {
             TestAnswer::DoesNotWork => cut(&answer.note, TEST_NOTE_MAX_BYTES),
             _ => String::new(),
         };
         match given {
-            TestAnswer::Open => self.store(|s| s.remove_test_answer(&workspace.workspace_id, &item.id))?,
+            TestAnswer::Open => store.remove_test_answer(&answer.workspace_id, &item.id)?,
             _ => {
                 let row = TestAnswerRow {
-                    workspace_id: workspace.workspace_id.clone(),
+                    workspace_id: answer.workspace_id.clone(),
                     item_id: item.id.clone(),
                     answer: given,
                     note: note.clone(),
@@ -779,12 +803,16 @@ impl Engine {
                         _ => 0,
                     },
                 };
-                self.store(|s| s.set_test_answer(&row))?;
+                store.set_test_answer(&row)?;
             }
         }
-        self.publish_progress_now(&workspace.workspace_id).await;
+        Ok(note)
+    }
+
+    async fn finish_test_answer(&self, workspace_id: &str, given: TestAnswer, title: &str, note: &str) -> Result<(), EngineError> {
+        self.publish_progress_now(workspace_id).await;
         if given == TestAnswer::DoesNotWork {
-            self.ask_to_fix(&workspace.workspace_id, &fix_prompt(&item.title, &note)).await?;
+            self.ask_to_fix(workspace_id, &fix_prompt(title, note)).await?;
         }
         Ok(())
     }

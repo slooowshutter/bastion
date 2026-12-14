@@ -54,6 +54,8 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     public var work: WorkState
     var toolServers: [String: PhoneToolServer]?
     var machineTerminalAvailable = false
+    // Command generations belong to one Connection. The UI revision spans replacements.
+    var commandGeneration = 0
     /// True from a (re)connection until the `resume_reset` of its `host`
     /// stream is applied (section 10, "Catching up…").
     public var catchingUp: Bool
@@ -488,6 +490,8 @@ public final class PhoneModel {
     /// Called after each message of a `host` stream is folded, after each new
     /// state of a connection, and after `stop()`. Card A710's notifier.
     @ObservationIgnored var notifyChanged: (@MainActor () -> Void)?
+    /// A snapshot can replace the baseline without changing the epoch.
+    @ObservationIgnored var notifyReviewReset: (@MainActor (_ recordID: String, _ progress: [BNWorkspaceProgress]?) -> Void)?
     /// Called with every event of a `session:` stream of a current
     /// connection, of the chat on screen or not, before the model reads it.
     @ObservationIgnored var notifyChatEvent: (@MainActor (_ recordID: String, _ event: ChatEvent) -> Void)?
@@ -679,6 +683,7 @@ extension PhoneModel {
             },
         ]
         links[recordID] = link
+        hosts[index].commandGeneration = 0
         // A Ship sheet open over a connection that was replaced follows its workspace on the new one.
         for workspaceID in watchedGits(of: recordID) { link.queue.send(.watchGit(workspaceID)) }
         phoneBridge?.apply(to: connection)
@@ -999,6 +1004,7 @@ extension PhoneModel {
             modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
             previousStarts = previousStarts.filter { $0.key.recordID != recordID }
             modelListsConnection[recordID, default: 0] += 1
+            hosts[index].commandGeneration += 1
             connectionReady?(recordID)
             ideasReady?(recordID)
         }
@@ -1060,13 +1066,15 @@ extension PhoneModel {
         host.receiveTools(message, previousSequence: previousSequence, effect: effect)
         if effect == .subscribeAgain {
             // The connection subscribes again by itself after a gap.
+            notifyReviewReset?(recordID, nil)
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }
         WorkStore.reduce(&host.work, message)
         // An entry added, edited or removed: its list is asked again.
         if let agent = modelLists.apply(message, host: recordID) { modelListsAsked.remove("\(recordID)/\(agent)") }
         var gone = false
-        if case .resumeReset(let reset)? = message.body, case .host? = reset.state {
+        if case .resumeReset(let reset)? = message.body, case .host(let initial)? = reset.state {
+            notifyReviewReset?(recordID, initial.snapshot.workspaceProgress)
             host.catchingUp = false
             gone = true
         }

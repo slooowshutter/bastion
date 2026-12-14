@@ -339,6 +339,7 @@ impl Engine {
             });
             lock(&shared.sent).remove(workspace_id);
             lock(&shared.reviews).remove(workspace_id);
+            self.inner.push.forget_review(workspace_id);
             return None;
         };
         let due = lock(&shared.sent)
@@ -346,6 +347,7 @@ impl Engine {
             .map(|at| *at + PROGRESS_EVERY)
             .filter(|due| *due > Instant::now());
         let (mut waits, mut published) = (None, false);
+        let mut review = None;
         self.registry().publish(|snapshot| {
             // Removed or archived since its facts were read.
             let has = snapshot
@@ -353,6 +355,7 @@ impl Engine {
                 .iter()
                 .any(|workspace| workspace.workspace_id == workspace_id && has_progress_state(workspace));
             if !has {
+                self.inner.push.forget_review(workspace_id);
                 snapshot.workspace_progress.retain(|old| old.workspace_id != workspace_id);
                 return None;
             }
@@ -365,6 +368,7 @@ impl Engine {
                 return None;
             }
             computed.updated_ms = now_ms();
+            review = self.inner.push.review_changed(snapshot, &computed);
             match old {
                 Some(at) => snapshot.workspace_progress[at] = computed.clone(),
                 None => snapshot.workspace_progress.push(computed.clone()),
@@ -372,6 +376,9 @@ impl Engine {
             published = true;
             Some(Event::WorkspaceProgressUpserted(computed))
         });
+        if let Some(review) = review {
+            review.send(self);
+        }
         if published {
             lock(&shared.sent).insert(workspace_id.to_string(), Instant::now());
             // Part 30 (CONTRACTS-30.md section 6): Chief's cards hear of it.

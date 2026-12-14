@@ -38,12 +38,13 @@ struct PhoneHomeValues: Equatable, Sendable {
     var attention: [PhoneHomeNeedsChat] = []
     /// The Dashboard also shows work in review, without counting it as ready.
     var shipping: [PhoneDrawerRow]
+    var shippingTargets: [PhoneGitKey: NeedsYouShipping]?
     var ship: [PhoneDrawerRow] {
         shipping.filter { row in
             if canShip(row) { return true }
             // A standalone snapshot can report a ready stage without a machine list.
             // Only a matching live machine may enable the button.
-            guard waiting == nil, syncedRecordIDs == nil, row.fromSyncedHost,
+            guard shippingTargets == nil, waiting == nil, syncedRecordIDs == nil, row.fromSyncedHost,
                   !machines.contains(where: { $0.recordID == row.recordID }) else { return false }
             return row.stage == .readyForPr || row.stage == .readyToMerge
         }
@@ -61,6 +62,9 @@ struct PhoneHomeValues: Equatable, Sendable {
     func canShip(_ row: PhoneDrawerRow) -> Bool {
         guard row.stage == .readyForPr || row.stage == .readyToMerge,
             machines.first(where: { $0.recordID == row.recordID })?.link == .connected else { return false }
+        if let shippingTargets {
+            guard let key = row.archive?.id, shippingTargets[key]?.row == row else { return false }
+        }
         return syncedRecordIDs?.contains(row.recordID) ?? (waiting?.stale != true)
     }
 
@@ -96,8 +100,10 @@ struct PhoneHomeValues: Equatable, Sendable {
     }
 
     static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false,
-                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil, attention: [PhoneHomeNeedsChat] = []) -> PhoneHomeValues {
+                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil, attention: [PhoneHomeNeedsChat] = [],
+                   shippingTargets: [PhoneGitKey: NeedsYouShipping]? = nil) -> PhoneHomeValues {
         var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
+        values.shippingTargets = shippingTargets
         values.projects = projects
         if let hosts { values.organizations = PhoneHomeOrganizations(hosts, rows: rows) }
         values.attention = attention
@@ -434,7 +440,8 @@ struct PhoneHomeScreen: View {
                                     Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                                         .lineLimit(shipping ? 2 : 1)
                                     let stage = row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail
-                                    let number = row.stage == .inReview ? review?.number : row.menu?.pull
+                                    let number = row.stage == .inReview ? review?.number
+                                        : (values.shippingTargets == nil || values.canShip(row) ? row.menu?.pull : nil)
                                     let pull = shipping ? number.map { " · PR #\($0)" } : nil
                                     Text(verbatim: stage + (pull ?? ""))
                                         .phoneFont(H.detailSize)
@@ -461,7 +468,10 @@ struct PhoneHomeScreen: View {
                         .accessibilityIdentifier("home.row.\(row.id)")
                         // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
                         if shipping && values.canShip(row), let word = Self.shipWord(row.stage) {
-                            shipButton(row, word: word) { actions.ship(row) }
+                            shipButton(row, word: word) {
+                                guard shown, browser == nil, !showingActivity, !showingMemory else { return }
+                                actions.ship(row)
+                            }
                         } else if let review, review.available, let view = actions.viewReview {
                             shipButton(row, word: "View", review: review.number) {
                                 guard shown, browser == nil, !showingActivity, !showingMemory else { return }

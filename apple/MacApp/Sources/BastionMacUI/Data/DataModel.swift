@@ -99,7 +99,11 @@ final class DataModel: ObservableObject {
     @Published var filterOpen = false {
         didSet { if filterOpen != oldValue { filterPanelID = UUID() } }
     }
-    @Published var count: String?
+    // Paging and filtering can change the displayed result without changing
+    // the total. Keep both facts from the same explicit count response.
+    @Published private var exactCount: (rows: String, elapsedMs: UInt32)?
+    var count: String? { exactCount?.rows }
+    var countElapsedMs: UInt32? { exactCount?.elapsedMs }
     @Published var rowIndex: Int?
     @Published var columnIndex: Int?
     @Published private(set) var selectedRows = IndexSet()
@@ -341,7 +345,6 @@ final class DataModel: ObservableObject {
     private func clearTable() {
         object = nil
         rows = nil
-        count = nil
         sortColumn = ""
         descending = false
         filters = []
@@ -492,7 +495,7 @@ final class DataModel: ObservableObject {
         tableInCurrentSchema = false
         previousTable = nil
         rowColumns = nil
-        if count != nil { count = nil }
+        if exactCount != nil { exactCount = nil }
         if structure == nil { resetStructureTarget() } else { structure = nil }
     }
 
@@ -747,13 +750,13 @@ final class DataModel: ObservableObject {
         ask(.runDataQuery(query), run: query.runID, explain: explain) { model, answer in
             guard case .dataResult(var result) = answer else { throw DataModel.unexpected }
             if isCount {
-                guard !result.more, result.rows.count == 1, let row = result.rows.first,
+                guard !result.more, result.columns.count == 1, result.rows.count == 1, let row = result.rows.first,
                       row.cells.count == 1, let value = row.cells.first, !value.isNull, !value.cut,
-                      let total = UInt64(value.text) else {
+                      let total = UInt64(value.text), String(total) == value.text else {
                     model.error = "The count did not return a complete number."
                     return
                 }
-                model.count = String(total)
+                model.exactCount = (value.text, result.elapsedMs)
             } else if let explain, result.hasError {
                 let offset = UInt32(DataExplainRequest.prefix.unicodeScalars.count)
                 result.error.position = result.error.position > offset ? result.error.position - offset : 0
@@ -781,7 +784,7 @@ final class DataModel: ObservableObject {
         tableInCurrentSchema = false
         previousTable = nil
         rowColumns = nil
-        if count != nil { count = nil }
+        if exactCount != nil { exactCount = nil }
         resetStructureTarget()
         clearCells()
     }

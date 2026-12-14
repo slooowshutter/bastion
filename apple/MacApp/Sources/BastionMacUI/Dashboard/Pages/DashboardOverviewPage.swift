@@ -44,7 +44,7 @@ struct DashboardOverviewPage: View {
     private var classic: some View {
         GeometryReader { proxy in
             let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
-            ScrollView(.vertical) {
+            NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     MissionTop(model: model)
                     SinceYouLooked(model: model)
@@ -74,6 +74,9 @@ struct DashboardOverviewPage: View {
             }
             .scrollIndicators(.automatic)
         }
+        .background(NeedsYouCoverWatch(model: model))
+        .onChange(of: model.forward) { model.restartNeedsYouDelays() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.page.overview")
     }
 }
@@ -600,6 +603,7 @@ private struct Inbox: View {
                 HStack(spacing: 8) {
                     DashboardGlyph(icon: .check, size: 14, color: look.muted)
                     Text("Nothing needs you right now").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                        .accessibilityIdentifier("dashboard.needs.empty")
                 }
                 .frame(maxWidth: .infinity, minHeight: 96)
             } else {
@@ -617,6 +621,7 @@ private struct Inbox: View {
         .padding(.horizontal, 4)
         .padding(.bottom, 4)
         .background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(look.well))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.inbox")
     }
 
@@ -638,17 +643,72 @@ private struct Inbox: View {
     }
 }
 
+extension DashboardModel {
+    /// Only the background watch has a checked send at the head of the command queue.
+    /// Reuse its card without reading any more of the chat or opening a pane.
+    func inboxApproval(for agent: DashboardAgent) -> NeedsYouItem? {
+        guard page == .overview, layout() == .classic, titleProject == nil,
+              agent.status == .needsYou, filter.matches(agent.status),
+              let target = destination(for: agent),
+              inbox.contains(where: { destination(for: $0) == target && $0.status == agent.status }) else { return nil }
+        let matches = state.asks.filter { $0.agent.id == agent.id && $0.agent.hostID == agent.hostID }
+        guard matches.count == 1, let item = matches.first, item.waits, item.offReason == nil,
+              destination(for: item.agent) == target, item.follow != nil,
+              let key = item.frontKey, needsYouProjectAllows(key), let approval = item.approval,
+              HomeOverviewData.buttons(item, request: HomeOverviewData.request(approval)).contains(where: \.isOn)
+        else { return nil }
+        return item
+    }
+}
+
 /// What waits, as a card: what the agent works on, why it waits or what failed, and since when. A click opens
 /// its chat, where the owner answers.
 private struct InboxItem: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     @State private var hovering = false
+    @State private var review: UUID?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            openChat
+            if let item = model.inboxApproval(for: agent), let visit = item.follow?.visit, let key = item.frontKey {
+                let expanded = review == visit
+                Button {
+                    guard model.inboxApproval(for: agent)?.follow == item.follow,
+                          !model.needsYouAnswer(key).sending else { return }
+                    review = expanded ? nil : visit
+                } label: {
+                    Label(expanded ? "Hide request" : "Review", systemImage: expanded ? "chevron.down" : "chevron.right")
+                        .font(model.look.ui(DashboardMetrics.bodyFont, .medium))
+                        .foregroundStyle(model.look.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.needsYouAnswer(key).sending)
+                .accessibilityLabel("Review request from \(agent.name)")
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("dashboard.needs.\(agent.id).review")
+                if expanded {
+                    HomeAgentCard(model: model, item: item) {
+                        review == visit && model.inboxApproval(for: agent)?.follow == item.follow
+                    }
+                    .notionTokens(model.look.tokens)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("dashboard.needs.\(agent.id).request")
+                }
+            }
+        }
+        .dashboardCard(model.look, radius: model.look.innerRadius, lifted: hovering)
+        .onDisappear { review = nil }
+    }
+
+    private var openChat: some View {
         let look = model.look
         let failed = agent.status == .failed
-        Button {
+        return Button {
             model.openChat(agent)
         } label: {
             HStack(alignment: .top, spacing: 12) {
@@ -681,7 +741,6 @@ private struct InboxItem: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .dashboardCard(look, radius: look.innerRadius, lifted: hovering)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

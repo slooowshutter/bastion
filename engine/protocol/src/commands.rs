@@ -126,6 +126,10 @@ impl Body {
             Body::SetAccountChange(_) => v2("set_account_change").stored().app_only(),
             Body::ListOwnerMemories(_) => v2("list_owner_memories").app_only(),
             Body::ChangeOwnerMemory(_) => v2("change_owner_memory").stored().app_only(),
+            Body::ReadPhoneAlerts(_) => v2("read_phone_alerts").app_only(),
+            Body::ChangePhoneAlerts(_) => v2("change_phone_alerts").stored().app_only(),
+            Body::ReadReviewAlerts(_) => v2("read_review_alerts").app_only(),
+            Body::ChangeReviewAlerts(_) => v2("change_review_alerts").stored().app_only(),
             Body::CreateGitLogin(_) => v1("create_git_login").stored(),
             Body::CheckGitLogin(_) => v1("check_git_login").beside(),
             // Part 3 (CONTRACTS-3.md section 11.1). A process that does not
@@ -281,6 +285,7 @@ impl Body {
             Body::ReadLogFile(_) => v2("read_log_file").app_only(),
             // Part 17 (CONTRACTS-17.md 7.4): the owner's tests are his own.
             Body::AnswerTestItem(_) => v2("answer_test_item").app_only(),
+            Body::AnswerCurrentTest(_) => v2("answer_current_test").app_only(),
             // Part 18 (CONTRACTS-18.md, "Protocol rules" and "The approver
             // rule"): the keys of the Vault and the sign-in to X are the Mac
             // app's; the rest is the owner's, by the rule of part 10. A sync

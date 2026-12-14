@@ -32,6 +32,8 @@ final class FollowedChat {
     /// one is stopped and its watch with it: the chat is followed again on
     /// the new one, and nothing is answered on the old.
     let connection: Connection
+    /// A replay or a replacement watch must retire every drawn Dashboard approval.
+    var approvalVisit = UUID()
     /// Why the last answer sent from outside its pane failed; nil when it did not.
     var lastError: String?
 
@@ -304,7 +306,8 @@ extension ChatController {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
         guard changedNow else { return }
-        if follows.chats[key] != nil {
+        if let followed = follows.chats[key] {
+            if behind { followed.approvalVisit = UUID() }
             changed()
         } else if !behind {
             caughtUp(key)
@@ -330,7 +333,9 @@ extension ChatController {
             changed()
         case .reset(let chatID, _), .event(let chatID, _):
             let key = ChatKey(hostID: hostID, chatID: chatID)
-            guard let model = follows.chats[key]?.model else { return }
+            guard let followed = follows.chats[key] else { return }
+            if case .reset = event { followed.approvalVisit = UUID() }
+            let model = followed.model
             // Only what the pages show, not the whole state: a second hold
             // on it would copy the rows and the streamed text at each delta.
             let approvals = model.state.approvals

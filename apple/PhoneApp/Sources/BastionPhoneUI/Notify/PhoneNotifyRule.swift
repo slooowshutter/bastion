@@ -90,10 +90,18 @@ public enum PhoneNotifyRule {
     public static func step(
         _ memory: inout PhoneNotifyMemory, chats: [PhoneNotifyChat], onScreenChatID: String?, appActive: Bool, now: Date
     ) -> [ChatNotification] {
+        step(&memory, chats: chats, onScreenChatID: onScreenChatID, appActive: appActive, now: now, allowing: { _ in true })
+    }
+
+    static func step(
+        _ memory: inout PhoneNotifyMemory, chats: [PhoneNotifyChat], onScreenChatID: String?, appActive: Bool, now: Date,
+        allowing: (ChatNotification.Kind) -> Bool
+    ) -> [ChatNotification] {
         let ids = Set(chats.map(\.info.id))
         memory.lastShown = memory.lastShown.filter { ids.contains($0.key) }
         memory.shownBefore = memory.shownBefore.filter { ids.contains($0.key) }
-        memory.due = memory.due.filter { ids.contains($0.key) }
+        let needsYou = allowing(.needsYou)
+        memory.due = needsYou ? memory.due.filter { ids.contains($0.key) } : [:]
         guard let previous = memory.previous else {
             memory.previous = Dictionary(chats.map { ($0.info.id, dot(of: $0)) }, uniquingKeysWith: { first, _ in first })
             memory.due = [:]
@@ -118,10 +126,12 @@ public enum PhoneNotifyRule {
                 lastNotified: memory.lastShown, now: now
             ).first
             if let note = made {
+                guard allowing(note.kind) else { continue }
                 if note.kind != .needsYou && !chat.followed { continue }
                 record(note, in: &memory, now: now, into: &out)
                 continue
             }
+            guard needsYou else { continue }
             let withoutGap = NotifyRule.notifications(
                 previous: previous, current: [info], onScreenChatID: onScreenChatID, appActive: appActive, lastNotified: [:], now: now
             ).first

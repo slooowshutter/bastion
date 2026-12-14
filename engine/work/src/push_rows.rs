@@ -45,6 +45,21 @@ use bastion_term::registry::Caller;
 use crate::helpers::lock;
 use crate::push::{Notification, NotifyKind};
 
+mod alerts;
+mod reviews;
+
+#[derive(Clone, Copy)]
+enum Delivery<'a> {
+    Chat(&'a Notification),
+    Review(&'a reviews::Review, &'a (dyn Fn() -> bool + Sync)),
+}
+
+impl<'a> From<&'a Notification> for Delivery<'a> {
+    fn from(note: &'a Notification) -> Self {
+        Self::Chat(note)
+    }
+}
+
 /// The error of `register_push` and `remove_push` from a caller that is not
 /// a keyed device on the WebSocket (7.3), as a `FAILED_PRECONDITION`.
 pub const NOT_A_PHONE: &str = "Push is for a paired phone.";
@@ -129,7 +144,9 @@ pub trait PushSender: Send + Sync {
 /// (7.3 rule 4). A restart forgets it. Made once with the engine.
 #[derive(Default)]
 pub struct PushState {
-    _private: (),
+    /// Standalone, in-memory senders do not belong to a host folder.
+    alerts_folder: Option<std::path::PathBuf>,
+    alert_changes: Mutex<()>,
     /// Held for a few map operations only, never across an `await`.
     inner: Mutex<Inner>,
 }
@@ -138,6 +155,7 @@ pub struct PushState {
 struct Inner {
     /// The last `set_presence` of each open connection, by its number.
     presence: HashMap<u64, Presence>,
+    reviews: HashMap<String, reviews::Review>,
     /// When `(device_id, chat_id)` last got a push. An entry older than
     /// `NOTIFY_MIN_GAP` is dropped at the next `deliver`.
     last_push: HashMap<(String, String), Instant>,
@@ -525,6 +543,18 @@ pub async fn deliver<S: PushSender>(
     notification: &Notification,
     now: Instant,
 ) {
+    send_to_phones(sender, state, store, devices, host_id, Delivery::Chat(notification), now).await;
+}
+
+async fn send_to_phones<S: PushSender>(
+    sender: &S,
+    state: &PushState,
+    store: &SharedStore,
+    devices: &DeviceStore,
+    host_id: &str,
+    notification: Delivery<'_>,
+    now: Instant,
+) {
     let (read_store, read_devices) = (store.clone(), devices.clone());
     let read = blocking(store, "the push rows", move || {
         let (rows, bad) = locked(&read_store, |store| store.read_push_targets())?;
@@ -555,12 +585,12 @@ pub async fn deliver<S: PushSender>(
 
 /// `deliver` after its read: `rows` and `entries` are what it read.
 #[allow(clippy::too_many_arguments)] // The arguments of `deliver`, and what it read.
-async fn deliver_read<S: PushSender>(
+async fn deliver_read<'a, S: PushSender>(
     sender: &S,
     state: &PushState,
     store: &SharedStore,
     host_id: &str,
-    notification: &Notification,
+    notification: impl Into<Delivery<'a>>,
     now: Instant,
     rows: Vec<PushTargetRow>,
     entries: &[DeviceEntry],
@@ -582,10 +612,21 @@ async fn deliver_read<S: PushSender>(
         .inner()
         .last_push
         .retain(|_, last| now.saturating_duration_since(*last) < NOTIFY_MIN_GAP);
-    let body = payload(host_id, notification);
-    let collapse_id = format!("{}:{}", notification.chat_id, notification.kind.name());
+    let delivery = notification.into();
+    let (body, key, collapse_id) = match delivery {
+        Delivery::Chat(note) => (
+            payload(host_id, note),
+            note.chat_id.clone(),
+            format!("{}:{}", note.chat_id, note.kind.name()),
+        ),
+        Delivery::Review(review, _) => (review.payload(), review.thread(), review.thread()),
+    };
     for row in kept {
-        if !state.inner().take_turn(&row.device_id, &notification.chat_id, now, &standing) {
+        let permitted = match delivery {
+            Delivery::Chat(note) => state.permits_alert(store, &row.device_id, note.kind).await,
+            Delivery::Review(review, current) => state.permits_review(store, &row.device_id, review.ready()).await && current(),
+        };
+        if !permitted || !state.inner().take_turn(&row.device_id, &key, now, &standing) {
             continue;
         }
         let push = Push {
@@ -598,7 +639,7 @@ async fn deliver_read<S: PushSender>(
         };
         let answer = sender.send(push).await;
         if answer != Ok(PushAnswer::Sent) {
-            state.inner().give_back(&row.device_id, &notification.chat_id, now);
+            state.inner().give_back(&row.device_id, &key, now);
         }
         match answer {
             Ok(PushAnswer::Sent) => {}
@@ -1433,5 +1474,443 @@ mod tests {
         forget_push_of_revoked(&world.store, &world.devices).expect("the start goes on");
         assert_eq!(bad_count(&world), 0, "removed at the start");
         assert_eq!(world.rows().len(), 1);
+    }
+
+    fn alert_world() -> World {
+        let mut host = world();
+        host.state = PushState::for_host(host._dir.path().join("state"));
+        host
+    }
+
+    fn mute(revision: &str, needs: bool, finished: bool, failed: bool) -> pb::ChangePhoneAlerts {
+        pb::ChangePhoneAlerts {
+            expected_revision: revision.into(),
+            mute_needs_you: Some(needs),
+            mute_finished: Some(finished),
+            mute_failed: Some(failed),
+        }
+    }
+
+    #[test]
+    fn e3720_choices_require_a_current_key_and_complete_revision_checked_values() -> Result<(), Box<dyn std::error::Error>> {
+        let host = alert_world();
+        let a = host.phone();
+        let b = host.phone();
+        let caller = ws(&a, 1);
+        let read = |who: &Caller, change| host.state.phone_alerts(&host.devices, who, change);
+        assert_eq!(read(&caller, None)?, pb::PhoneAlerts::default());
+        let mut local = caller.clone();
+        local.local = true;
+        for denied in [local, ws(&a, 0), ws(CLI_DEVICE_ID, 4), ws(&new_id(), 1)] {
+            assert!(read(&denied, None).is_err());
+            assert!(read(&denied, Some(mute("", false, false, false))).is_err());
+        }
+        let mut incomplete = mute("", true, false, true);
+        incomplete.mute_finished = None;
+        assert!(read(&caller, Some(incomplete)).is_err());
+        let saved = read(&caller, Some(mute("", true, false, true)))?;
+        assert!(saved.mute_needs_you && saved.mute_failed && !saved.mute_finished);
+        assert!(bastion_protocol::ids::is_valid_id(&saved.revision));
+        assert!(read(&caller, Some(mute("", false, true, false))).is_err());
+        assert_eq!(read(&ws(&b, 2), None)?, pb::PhoneAlerts::default());
+        let restart = PushState::for_host(host._dir.path().join("state"));
+        assert_eq!(restart.phone_alerts(&host.devices, &caller, None)?, saved);
+        host.devices.revoke(&a)?;
+        assert!(read(&caller, None).is_err());
+        assert!(read(&caller, Some(mute(&saved.revision, false, true, false))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e3720_mute_applies_to_one_device_before_the_gap_and_survives_token_rotation() -> Result<(), Box<dyn std::error::Error>> {
+        let host = alert_world();
+        let a = host.registered(&token(1));
+        let b = host.registered(&token(2));
+        let sender = Recorder::default();
+        let now = Instant::now();
+        let phone = ws(&a, 1);
+        let both = sorted(vec![a.clone(), b.clone()]);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let deliver = |chat: &str, kind| runtime.block_on(host.deliver(&sender, &note(chat, kind), now));
+        let saved = host.state.phone_alerts(&host.devices, &phone, Some(mute("", true, true, false)))?;
+        register_push(&host.store, &host.devices, &phone, &register(&token(3)), 2)?;
+        assert_eq!(deliver("a", NotifyKind::NeedsYou), vec![b.clone()]);
+        assert_eq!(deliver("b", NotifyKind::Finished), vec![b.clone()]);
+        assert_eq!(deliver("a", NotifyKind::Failed), vec![a.clone()]);
+        assert_eq!(deliver("c", NotifyKind::Failed), both);
+        host.state
+            .phone_alerts(&host.devices, &phone, Some(mute(&saved.revision, false, false, true)))?;
+        assert_eq!(deliver("d", NotifyKind::Failed), vec![b.clone()]);
+        assert_eq!(deliver("d", NotifyKind::Finished), vec![a.clone()]);
+        assert_eq!(deliver("e", NotifyKind::NeedsYou), both);
+        set_presence(&host.state, &phone, &presence(true, "f"));
+        assert!(deliver("f", NotifyKind::Finished).is_empty());
+        assert_eq!(deliver("g", NotifyKind::Finished), vec![b]);
+        Ok(())
+    }
+
+    #[test]
+    fn e3720_corruption_isolated_and_never_replaced_or_followed() -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let host = alert_world();
+        let a = host.registered(&token(1));
+        let b = host.registered(&token(2));
+        let caller = ws(&a, 1);
+        let write = |revision: &str| {
+            host.state
+                .phone_alerts(&host.devices, &caller, Some(mute(revision, true, true, true)))
+        };
+        let saved = write("")?;
+        let path = host.file.with_file_name(format!("phone-alerts-{a}.pb"));
+        let target = path.with_extension("other");
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        assert!(write(&saved.revision).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        fs::hard_link(&path, &target)?;
+        assert!(write(&saved.revision).is_err());
+        fs::remove_file(&path)?;
+        symlink(&target, &path)?;
+        assert!(write(&saved.revision).is_err());
+        fs::remove_file(&path)?;
+        let mut bytes = fs::read(&target)?;
+        bytes.push(0);
+        fs::rename(&target, &path)?;
+        fs::write(&path, &bytes)?;
+        assert!(write(&saved.revision).is_err());
+        assert_eq!(fs::read(&path)?, bytes);
+        fs::write(&path, [])?;
+        assert!(write("").is_err());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let sender = Recorder::default();
+        let received = runtime.block_on(host.deliver(&sender, &note("a", NotifyKind::NeedsYou), Instant::now()));
+        assert_eq!(received, vec![b]);
+        assert_eq!(host.rows().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn e3720_two_writers_cannot_accept_the_same_revision() -> Result<(), Box<dyn std::error::Error>> {
+        let host = Arc::new(alert_world());
+        let a = host.phone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let launch = |setting| {
+            let host = host.clone();
+            let caller = ws(&a, 1);
+            runtime.spawn_blocking(move || {
+                host.state
+                    .phone_alerts(&host.devices, &caller, Some(mute("", false, setting, false)))
+            })
+        };
+        let first = launch(true);
+        let second = launch(false);
+        let (left, right) = runtime.block_on(async { tokio::join!(first, second) });
+        let (left, right) = (left?, right?);
+        assert_ne!(left.is_ok(), right.is_ok());
+        let actual = host.state.phone_alerts(&host.devices, &ws(&a, 1), None)?;
+        assert_eq!(actual, left.or(right)?);
+        Ok(())
+    }
+
+    #[test]
+    fn e3739_review_choices_are_opt_in_independent_and_only_for_the_live_phone() -> Result<(), Box<dyn std::error::Error>> {
+        let host = alert_world();
+        let a = host.phone();
+        let b = host.phone();
+        let first = ws(&a, 1);
+        let mut local = first.clone();
+        local.local = true;
+        let change = pb::ChangeReviewAlerts {
+            expected_revision: String::new(),
+            ready_to_merge: Some(true),
+            merged: Some(false),
+        };
+        let request = |caller: &Caller, update| host.state.review_alerts(&host.devices, caller, update);
+        for denied in [local, ws(&a, 0), ws(CLI_DEVICE_ID, 4), ws(&new_id(), 1)] {
+            assert!(request(&denied, None).is_err());
+            assert!(request(&denied, Some(change.clone())).is_err());
+        }
+        let incomplete = pb::ChangeReviewAlerts {
+            merged: None,
+            ..change.clone()
+        };
+        assert!(request(&first, Some(incomplete)).is_err());
+        assert_eq!(request(&first, None)?, pb::ReviewAlerts::default());
+        let alerts = host.state.phone_alerts(&host.devices, &first, Some(mute("", false, true, true)))?;
+        let saved = request(&first, Some(change.clone()))?;
+        assert!(saved.ready_to_merge && !saved.merged);
+        assert!(bastion_protocol::ids::is_valid_id(&saved.revision));
+        assert!(request(&first, Some(change)).is_err());
+        assert_eq!(request(&ws(&b, 2), None)?, pb::ReviewAlerts::default());
+        let next = pb::ChangeReviewAlerts {
+            expected_revision: saved.revision.clone(),
+            ready_to_merge: Some(false),
+            merged: Some(true),
+        };
+        let restart = PushState::for_host(host._dir.path().join("state"));
+        assert_eq!(restart.review_alerts(&host.devices, &first, None)?, saved);
+        let updated = request(&first, Some(next.clone()))?;
+        assert_ne!(saved.revision, updated.revision);
+        assert!(updated.merged && !updated.ready_to_merge);
+        assert_eq!(request(&first, None)?, updated);
+        assert_eq!(host.state.phone_alerts(&host.devices, &first, None)?, alerts);
+        host.devices.revoke(&a)?;
+        assert!(request(&first, None).is_err());
+        assert!(
+            request(
+                &first,
+                Some(pb::ChangeReviewAlerts {
+                    expected_revision: updated.revision,
+                    ..next
+                })
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn e3739_untrusted_files_are_neither_read_nor_replaced() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let host = alert_world();
+        let id = host.phone();
+        let caller = ws(&id, 1);
+        let path = host._dir.path().join("state").join(format!("review-alerts-{id}.pb"));
+        let other = host._dir.path().join("other");
+        let change = pb::ChangeReviewAlerts {
+            expected_revision: String::new(),
+            ready_to_merge: Some(true),
+            merged: Some(true),
+        };
+        let request = |update| host.state.review_alerts(&host.devices, &caller, update);
+        let saved = request(Some(change.clone()))?;
+        let valid = std::fs::read(&path)?;
+        assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        let again = pb::ChangeReviewAlerts {
+            expected_revision: saved.revision,
+            ..change
+        };
+        let refuses = || {
+            assert!(request(None).is_err());
+            assert!(request(Some(again.clone())).is_err());
+        };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        refuses();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::hard_link(&path, &other)?;
+        refuses();
+        std::fs::remove_file(&path)?;
+        symlink(&other, &path)?;
+        refuses();
+        assert_eq!(std::fs::read(&other)?, valid);
+        std::fs::remove_file(&path)?;
+        for invalid in [Vec::new(), vec![0xff], [valid.as_slice(), &[0u8]].concat()] {
+            std::fs::write(&path, &invalid)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            refuses();
+            assert_eq!(std::fs::read(&path)?, invalid);
+        }
+        Ok(())
+    }
+
+    fn review_snapshot() -> pb::HostSnapshot {
+        let project_id = new_id();
+        pb::HostSnapshot {
+            projects: vec![pb::Project {
+                project_id: project_id.clone(),
+                origin_url: "git@github.com:private-team/secret-name.git".to_owned(),
+                created_ms: 1,
+                kind: pb::ProjectKind::Git as i32,
+                ..Default::default()
+            }],
+            workspaces: vec![pb::Workspace {
+                workspace_id: new_id(),
+                project_id,
+                name: "private-name".to_owned(),
+                state: pb::WorkspaceState::Ready as i32,
+                created_ms: 2,
+                branch: "private-branch".to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn review_progress(snapshot: &pb::HostSnapshot, stage: pb::WorkspaceStage, updated_ms: u64) -> pb::WorkspaceProgress {
+        let review = pb::PullRequest {
+            number: 9,
+            url: "https://github.com/private-team/secret-name/pull/9".to_owned(),
+            state: if stage == pb::WorkspaceStage::Merged {
+                pb::PullRequestState::Merged
+            } else {
+                pb::PullRequestState::Open
+            } as i32,
+            review_decision: if stage == pb::WorkspaceStage::InReview {
+                "REVIEW_REQUIRED"
+            } else {
+                "APPROVED"
+            }
+            .to_owned(),
+            merge_state: "CLEAN".to_owned(),
+            ..Default::default()
+        };
+        let row = crate::progress::progress(&crate::progress::Facts {
+            workspace: snapshot.workspaces[0].clone(),
+            git: Some(pb::GitState {
+                pull_request: Some(review),
+                ..Default::default()
+            }),
+            now_ms: updated_ms,
+            ..Default::default()
+        });
+        assert_eq!(row.stage(), stage);
+        row
+    }
+
+    #[test]
+    fn e3740_only_a_verified_transition_of_the_same_review_can_send_an_alert() {
+        use pb::WorkspaceStage::{InReview, Merged, ReadyToMerge};
+        let state = PushState::default();
+        let mut snapshot = review_snapshot();
+        let first = review_progress(&snapshot, InReview, 10);
+        let ready = review_progress(&snapshot, ReadyToMerge, 11);
+        let merged = review_progress(&snapshot, Merged, 12);
+        assert!(state.review_changed(&snapshot, &ready).is_none());
+        assert!(state.review_changed(&snapshot, &first).is_none());
+        snapshot.workspace_progress = vec![first.clone()];
+        assert!(state.review_changed(&snapshot, &ready).is_some());
+        snapshot.workspace_progress = vec![ready.clone()];
+        assert!(state.review_changed(&snapshot, &ready).is_none());
+        assert!(state.review_changed(&snapshot, &merged).is_some());
+        snapshot.workspace_progress = vec![merged.clone()];
+        assert!(state.review_changed(&snapshot, &merged).is_none());
+        let reset = |snapshot: &mut pb::HostSnapshot| {
+            assert!(state.review_changed(snapshot, &first).is_none());
+            snapshot.workspace_progress = vec![first.clone()];
+        };
+        for edit in [
+            |row: &mut pb::WorkspaceProgress| row.updated_ms = 9,
+            |row: &mut pb::WorkspaceProgress| row.left.push(row.left[0].clone()),
+            |row: &mut pb::WorkspaceProgress| row.left.retain(|step| step.id != "merge"),
+            |row: &mut pb::WorkspaceProgress| row.left[0].state = pb::LeftState::NotDone as i32,
+            |row: &mut pb::WorkspaceProgress| {
+                for step in &mut row.left {
+                    step.url = step.url.replace("pull/9", "pull/10");
+                }
+            },
+            |row: &mut pb::WorkspaceProgress| {
+                for step in &mut row.left {
+                    step.url = step.url.replace("github.com", "github.com.example");
+                }
+            },
+        ] {
+            reset(&mut snapshot);
+            let mut invalid = ready.clone();
+            edit(&mut invalid);
+            assert!(state.review_changed(&snapshot, &invalid).is_none());
+        }
+
+        for edit in [
+            |host: &mut pb::HostSnapshot| host.workspaces[0].branch.push('2'),
+            |host: &mut pb::HostSnapshot| host.workspaces[0].created_ms += 1,
+            |host: &mut pb::HostSnapshot| host.workspaces[0].move_id = new_id(),
+            |host: &mut pb::HostSnapshot| host.workspaces[0].state = pb::WorkspaceState::Archived as i32,
+            |host: &mut pb::HostSnapshot| host.projects[0].chief = true,
+            |host: &mut pb::HostSnapshot| host.projects[0].origin_url = "https://github.com/different/repo".to_owned(),
+            |host: &mut pb::HostSnapshot| host.projects.push(host.projects[0].clone()),
+            |host: &mut pb::HostSnapshot| host.workspace_progress.push(host.workspace_progress[0].clone()),
+        ] {
+            reset(&mut snapshot);
+            let mut changed = snapshot.clone();
+            edit(&mut changed);
+            assert!(state.review_changed(&changed, &ready).is_none());
+        }
+        reset(&mut snapshot);
+        state.forget_review(&ready.workspace_id);
+        assert!(state.review_changed(&snapshot, &ready).is_none());
+        reset(&mut snapshot);
+        assert!(state.review_changed(&snapshot, &merged).is_some());
+    }
+
+    #[test]
+    fn e3740_reviews_need_consent_at_delivery_and_never_own_a_chat_gap() -> Result<(), Box<dyn std::error::Error>> {
+        use pb::WorkspaceStage::{InReview, Merged, ReadyToMerge};
+        let host = alert_world();
+        let a = host.registered(&token(1));
+        let b = host.registered(&token(2));
+        let phone = ws(&a, 1);
+        let mut snapshot = review_snapshot();
+        let first = review_progress(&snapshot, InReview, 10);
+        let ready = review_progress(&snapshot, ReadyToMerge, 11);
+        let merged = review_progress(&snapshot, Merged, 12);
+        assert!(host.state.review_changed(&snapshot, &first).is_none());
+        snapshot.workspace_progress = vec![first];
+        let event = host.state.review_changed(&snapshot, &ready).ok_or("no ready event")?;
+        snapshot.workspace_progress = vec![ready];
+        let last = host.state.review_changed(&snapshot, &merged).ok_or("no merged event")?;
+        let now = Instant::now();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let recorder = Recorder::default();
+        let send = |review: &reviews::Review, current: bool, at| {
+            runtime.block_on(send_to_phones(
+                &recorder,
+                &host.state,
+                &host.store,
+                &host.devices,
+                "owner",
+                Delivery::Review(review, &|| current),
+                at,
+            ));
+            std::mem::take(&mut *lock(&recorder.0))
+        };
+        assert!(send(&event, true, now).is_empty());
+        let allow = pb::ChangeReviewAlerts {
+            expected_revision: String::new(),
+            ready_to_merge: Some(true),
+            merged: Some(false),
+        };
+        let saved = host.state.review_alerts(&host.devices, &phone, Some(allow.clone()))?;
+        set_presence(&host.state, &phone, &presence(true, ""));
+        assert!(send(&event, true, now).is_empty());
+        set_presence(&host.state, &phone, &presence(false, ""));
+        assert!(send(&event, false, now).is_empty());
+        let delivered = send(&event, true, now);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].device_id, a);
+        assert_eq!(delivered[0].collapse_id, event.thread());
+        let body: serde_json::Value = serde_json::from_str(&delivered[0].payload)?;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "aps": {"alert":{"title":"Bastion", "body":"A pull request is ready to merge."}, "sound":"default", "thread-id":event.thread()},
+                "pw": {"v":2,"k":"readyToMerge"}
+            })
+        );
+
+        assert!(send(&event, true, now).is_empty());
+        assert!(send(&last, true, now).is_empty());
+        assert_eq!(
+            runtime.block_on(host.deliver(&recorder, &note(&snapshot.workspaces[0].workspace_id, NotifyKind::Finished), now)),
+            sorted(vec![a.clone(), b])
+        );
+        host.state.review_alerts(
+            &host.devices,
+            &phone,
+            Some(pb::ChangeReviewAlerts {
+                expected_revision: saved.revision,
+                merged: Some(true),
+                ..allow
+            }),
+        )?;
+        let sent = send(&last, true, now);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].device_id, a);
+        assert!(sent[0].payload.contains("was merged."));
+        host.devices.revoke(&a)?;
+        assert!(send(&last, true, now + NOTIFY_MIN_GAP).is_empty());
+        assert!(host.rows().iter().all(|row| row.device_id != a));
+        Ok(())
     }
 }

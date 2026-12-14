@@ -835,8 +835,67 @@ struct PhoneLiveRoot: View {
         }
     }
 
+    @State private var ideaRequest: PhoneIdeaLink?
+    @State private var ideaSource: PhoneIdeaLink.Target?
+    @State private var ideaUnavailable = false
+
+    private var canShowLinkedIdea: Bool {
+        loaded && !flow.isOpen && showing == nil && ideaFlow.sheet == nil && ideaFlow.viewing == nil
+            && !talk.isRunning && !dictation.isRunning && !drawerOpen && archiveUndo.confirmation == nil
+    }
+
+    private func receive(_ url: URL) {
+        guard let link = PhoneIdeaLink(url) else {
+            ideaRequest = nil
+            ideaSource = nil
+            opening.cancel()
+            PhoneRoot.open(url, flow: flow)
+            return
+        }
+        guard ideaRequest == nil else { return }
+        ideaSource = link.target(model, ideas: ideas)
+        ideaRequest = link
+    }
+
+    private func confirmIdea(_ link: PhoneIdeaLink) {
+        guard scenePhase == .active, canShowLinkedIdea,
+              let current = link.target(model, ideas: ideas),
+              ideaSource == nil || current == ideaSource else {
+            ideaUnavailable = true
+            return
+        }
+        opening.cancel()
+        ideasFilter = ideasFilter.next(.all)
+        ideaPath = [.idea(link.ideaID)]
+        tab = .ideas
+    }
+
+    private var linkedContent: some View {
+        // Keep the presentation anchor when the launch screen becomes a chat.
+        ZStack { liveRoutes }
+            .onOpenURL { receive($0) }
+            .alert("Open this idea?", isPresented: Binding(
+                get: { ideaRequest != nil && loaded && !opening.pending && scenePhase == .active },
+                set: { if !$0 { ideaRequest = nil } }
+            ), presenting: ideaRequest) { link in
+                Button("Cancel", role: .cancel) {}
+                if canShowLinkedIdea {
+                    Button("Open in Ideas") { confirmIdea(link) }
+                }
+            } message: { _ in
+                Text(canShowLinkedIdea
+                    ? "This link can only open a saved idea on the Mac that holds your ideas."
+                    : "Finish the open task, then try the link again.")
+            }
+            .alert("Idea unavailable", isPresented: $ideaUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Check your connection and use a link from the Mac that holds your ideas.")
+            }
+    }
+
     var body: some View {
-        liveRoutes
+        linkedContent
         .onChange(of: showing) { _, sheet in
             if sheet != nil { archiveUndo.clear() }
         }
@@ -845,10 +904,6 @@ struct PhoneLiveRoot: View {
         }
         .onChange(of: PhoneArchiveTarget.pruned(needsPath, hosts: model.hosts, sheet: showing)) { _, kept in
             if kept != needsPath { needsPath = kept }
-        }
-        .onOpenURL {
-            opening.cancel()
-            PhoneRoot.open($0, flow: flow)
         }
         // Card A1903: a Mac that goes away while it restarts, and comes back, is seen with the sheet closed too.
         .onChange(of: values.machines, initial: true) { _, machines in
@@ -929,8 +984,10 @@ struct PhoneLiveRoot: View {
     /// workspaces' path is its first screen, so a chat opens with ☰ and no back button; with no route, the
     /// Dashboard.
     private var stack: some View {
-        let needs = needsValues
         let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
+        let shipping = NeedsYouShipping.live(rows, model: model)
+        let needs = NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date(),
+                                      shipping: shipping, model: model)
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
         let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
@@ -955,7 +1012,7 @@ struct PhoneLiveRoot: View {
                             let home = PhoneHomeValues.of(
                                 rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
                                 projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
-                                attention: PhoneHomeNeedsChat.live(rows, model: model))
+                                attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
                             PhoneHomeScreen(
                                 values: home,
                                 actions: PhoneHomeActions(
@@ -968,7 +1025,10 @@ struct PhoneLiveRoot: View {
                                     },
                                     current: { [model] in $0.current(model) },
                                     openMachines: { showing = .machines },
-                                    ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) },
+                                    ship: { row in
+                                        guard onDashboard, let id = row.archive?.id, let target = shipping[id], target.row == row else { return }
+                                        showShipping(target)
+                                    },
                                     reviewSources: contents.groupHosts,
                                     viewReview: { [versions = model.modelListsConnection] review in
                                         let row = review.row
@@ -1024,7 +1084,7 @@ struct PhoneLiveRoot: View {
                 .phoneTab(shown: tab == .chief)
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
-                        values: needs, actions: needsActions,
+                        values: needs, actions: needsActions(shipping), answers: answers,
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen ? notifier : nil,
                         review: { ref, workspaceID in
                             let route = PhoneLiveRoute.chat(recordID: ref.recordID, workspaceID: workspaceID)
@@ -1146,6 +1206,7 @@ struct PhoneLiveRoot: View {
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
                     hubRetry: hubRetry,
                     toolsModel: model,
+                    alerts: notifier.alerts,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
                 ) {
@@ -1487,16 +1548,26 @@ struct PhoneLiveRoot: View {
         drawerOpen = false
     }
 
-    /// Card A1713. The Needs you tab of every paired Mac.
-    private var needsValues: NeedsYouValues {
-        NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date())
+    private func showShipping(_ target: NeedsYouShipping) {
+        guard scenePhase == .active, !drawerOpen, showing == nil,
+              ideaFlow.sheet == nil, ideaFlow.viewing == nil, let sheet = target.sheet(in: model) else { return }
+        opening.cancel()
+        showing = sheet
     }
 
     /// A chat opens over the Needs you tab, watched first as a notification
     /// opens one; a workspace whose setup failed opens its screen; an answer
     /// goes to the item's Mac.
-    private var needsActions: NeedsYouActions {
-        NeedsYouActions(
+    private func needsActions(_ shipping: [PhoneGitKey: NeedsYouShipping]) -> NeedsYouActions {
+        let inspect: @MainActor @Sendable (NeedsYouShipping) -> Void = { item in
+            guard tab == .needsYou, needsPath.isEmpty, shipping[item.id] == item else { return }
+            showShipping(item)
+        }
+        let permits: @MainActor @Sendable (NeedsYouTest) -> Bool = { test in
+            tab == .needsYou && loaded && scenePhase == .active && needsPath.isEmpty && !drawerOpen && showing == nil
+                && ideaFlow.sheet == nil && ideaFlow.viewing == nil && answers.canAnswer(test, model: model)
+        }
+        return NeedsYouActions(
             openChat: { [model, $needsPath, $chiefPath, $tab] ask in
                 guard PhoneRoot.canOpen(workspaceID: ask.workspaceID, recordID: ask.recordID, in: model.hosts) else { return }
                 if model.chatRecordID != ask.recordID || model.chat?.chatID != ask.chatID { model.watchChat(ask.chatID, on: ask.recordID) }
@@ -1512,17 +1583,23 @@ struct PhoneLiveRoot: View {
                 guard PhoneRoot.canOpen(workspaceID: setup.workspaceID, recordID: setup.recordID, in: model.hosts) else { return }
                 $needsPath.wrappedValue = [.chat(recordID: setup.recordID, workspaceID: setup.workspaceID)]
             },
-            answer: { [model, answers] test, answer, note in answers.send(answer, note: note, for: test, model: model) },
+            answer: { [model, answers] test, answer, note in
+                guard permits(test) else { return }
+                answers.send(answer, note: note, for: test, model: model)
+            },
+            permitsAnswer: permits,
             // Card A3012: an answer to an item of Chief goes to its Mac; the workspace it names opens over this tab.
             answerChief: { [model, answers] chief, choiceID, note in answers.answerChief(chief, choiceID: choiceID, note: note, model: model) },
             openWorkspace: { [model, $needsPath] recordID, workspaceID in
                 guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }
                 $needsPath.wrappedValue = [.chat(recordID: recordID, workspaceID: workspaceID)]
             },
-            showShip: { [model, $showing] row in
-                guard row.current(on: model.hosts), $showing.wrappedValue == nil else { return }
-                $showing.wrappedValue = .ship(row.id)
-            })
+            showShip: { row in
+                guard tab == .needsYou, needsPath.isEmpty, let target = shipping[row.id], target.row.stage == .readyToMerge,
+                      target.row.archive == row.target, target.row.review?.number == row.number else { return }
+                showShipping(target)
+            },
+            showProposal: inspect, showReview: inspect)
     }
 
     @ViewBuilder private func ideasDestination(_ route: IdeasRoute) -> some View {
@@ -1537,7 +1614,7 @@ struct PhoneLiveRoot: View {
         switch route {
         case .idea(let ideaID):
             PhoneIdeaLive(
-                ideas: ideas, flow: ideaFlow, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) },
+                model: model, ideas: ideas, flow: ideaFlow, ideaID: ideaID, back: back, openTalk: { [$ideaPath] in $ideaPath.wrappedValue.append(.talk($0)) },
                 showAsks: showAsks)
         case .post(let postID):
             if let values = ideas.x.values(ofPost: postID, now: Date()) {
@@ -1732,6 +1809,7 @@ private struct PhoneTalkLive: View {
 /// One idea: what the list has at once, then the whole idea with its
 /// transcript (`IdeasStore.read`), asked again when the host becomes ready.
 private struct PhoneIdeaLive: View {
+    let model: PhoneModel
     let ideas: IdeasStore
     /// Card A1501: Edit, the photos and their viewer.
     let flow: IdeaFlow
@@ -1754,6 +1832,17 @@ private struct PhoneIdeaLive: View {
         var ready: Bool
     }
 
+    private func copyAction(_ idea: PhoneIdea) -> (@MainActor @Sendable () -> Void)? {
+        #if os(iOS)
+        guard let target = PhoneIdeaLink.copyTarget(idea, model: model, ideas: ideas) else { return nil }
+        return { [model, ideas] in
+            PhoneIdeaLink.copy(target, idea: idea, model: model, ideas: ideas, write: PhoneIdeaLink.write)
+        }
+        #else
+        return nil
+        #endif
+    }
+
     var body: some View {
         Group {
             // The version that waits, or the newest of the list and the whole idea read (CONTRACTS-15.md 4.3).
@@ -1768,7 +1857,8 @@ private struct PhoneIdeaLive: View {
                     openPhoto: { [flow] index in flow.open(idea.photos, at: index) },
                     loadPhoto: { [flow] in await flow.pictures.load($0, .large) },
                     // An idea that waits is not on the host yet: Build it has nothing to start from.
-                    build: ideas.isPending(ideaID) ? nil : { @MainActor @Sendable [$building] in $building.wrappedValue = true })
+                    build: ideas.isPending(ideaID) ? nil : { @MainActor @Sendable [$building] in $building.wrappedValue = true },
+                    copyLink: copyAction(idea))
                 .sheet(isPresented: $building) {
                     BuildItSheet(
                         source: .idea(id: ideaID, title: idea.title), choices: ideas.x.buildChoices,

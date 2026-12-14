@@ -34,7 +34,7 @@ struct NeedsYouFront: View {
                 NeedsYouDrawn(model: model, key: key, card: .approval(approval)) { token in
                     PermissionCard(model: model, item: item, approval: approval, key: key, token: token)
                 }
-                .id(key)
+                .id(item.drawingID(key))
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large).padding(.top, 2)

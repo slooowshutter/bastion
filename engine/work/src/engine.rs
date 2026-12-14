@@ -514,6 +514,7 @@ impl Engine {
     /// with short waits and the role it checks. Card E419 adds the start of
     /// part 4 (21.4).
     pub async fn start_with(options: EngineOptions, waits: Waits, role: EngineRole) -> Result<Engine, EngineError> {
+        let push = crate::push_rows::PushState::for_host(options.paths.state());
         let engine = Engine {
             inner: Arc::new(Inner {
                 options,
@@ -539,7 +540,7 @@ impl Engine {
                 devices: DeviceTools::new(),
                 phones: PhoneTools::new(),
                 run_locks: Mutex::new(HashSet::new()),
-                push: crate::push_rows::PushState::default(),
+                push,
                 apns: std::sync::OnceLock::new(),
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
                 talks: Default::default(),
@@ -1371,6 +1372,30 @@ impl Engine {
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
             Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
+            Body::ReadPhoneAlerts(_) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.read_phone_alerts(&phone))
+                    .await
+                    .map(Outcome::PhoneAlerts)
+            }
+            Body::ChangePhoneAlerts(change) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.change_phone_alerts(&phone, change))
+                    .await
+                    .map(done)
+            }
+            Body::ReadReviewAlerts(_) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.review_alerts(&phone, None))
+                    .await
+                    .map(Outcome::ReviewAlerts)
+            }
+            Body::ChangeReviewAlerts(change) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.review_alerts(&phone, Some(change)))
+                    .await
+                    .map(|_| done(()))
+            }
             Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
             Body::ChangeOwnerMemory(change) => self
                 .store_blocking(move |engine| engine.change_owner_memory(change))
@@ -1419,6 +1444,7 @@ impl Engine {
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
+            Body::AnswerCurrentTest(answer) => self.answer_current_test(answer).await.map(done),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
             Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::ConfigureElevenlabs(_))) => {
                 self.configure_elevenlabs(change, caller).await.map(Outcome::Vault)

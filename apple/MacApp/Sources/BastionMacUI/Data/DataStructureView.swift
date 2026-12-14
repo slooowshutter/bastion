@@ -220,10 +220,11 @@ private struct DataStructureDocument: View {
                 if object.kind != .view {
                     HStack(spacing: 8) {
                         if let count = model.count {
-                            Text("Exactly \(count) \(count == "1" ? "row" : "rows")")
+                            DataCountLabel(summary: "Exactly \(count) \(count == "1" ? "row" : "rows")",
+                                           elapsedMs: model.countElapsedMs)
                                 .accessibilityIdentifier("data.structure.count")
                         } else if object.hasEstimate_p {
-                            Text("About \(object.rowEstimate.formatted()) rows")
+                            Text("About \(object.rowEstimate.formatted()) \(object.rowEstimate == 1 ? "row" : "rows")")
                         }
                         if model.canCountStructure { DataCountAction(model: model) }
                     }

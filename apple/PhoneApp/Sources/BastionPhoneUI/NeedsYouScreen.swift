@@ -13,7 +13,7 @@ import os
 // 2. "To test": each OPEN item that an agent wrote in `.context/review.json`
 //    (CONTRACTS-17.md 7.4). A tap opens its link in Safari, over the Mac's
 //    tailnet address; "Works", "Does not work" with a note, and "Later"
-//    answer it (`answer_test_item`).
+//    answer it (`answer_current_test`).
 // 3. "To do": each workspace whose setup failed. A tap opens the workspace.
 //
 // The red count of the tab is group 1 alone: the items that stop an agent
@@ -218,6 +218,8 @@ struct NeedsYouTest: Identifiable, Equatable, Sendable {
     var failure: String?
 
     var id: String { recordID + "/" + workspaceID + "/" + itemID }
+    var target: NeedsYouTestTarget?
+    var canAnswer = true
     var key: NeedsYouAnswerKey { NeedsYouAnswerKey(recordID: recordID, workspaceID: workspaceID, itemID: itemID) }
 }
 
@@ -264,12 +266,15 @@ struct NeedsYouValues: Equatable, Sendable {
     var tests: [NeedsYouTest] = []
     var setups: [NeedsYouSetup] = []
     var merges: [NeedsYouMerge] = []
+    var proposals: [NeedsYouShipping] = []
+    var reviews: [NeedsYouShipping] = []
     var projects: [PhoneGitKey: PhoneProject] = [:]
 
     /// The red count of the tab: Chief's items (CONTRACTS-30.md 10.4 rule
     /// 1) and the items that stop an agent.
     var count: Int { chief.count + asks.count }
-    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && merges.isEmpty }
+    var shippingCount: Int { merges.count + proposals.count }
+    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && shippingCount == 0 && reviews.isEmpty }
 
     /// The line under the title: "2 things from Chief · 1 agent is stopped
     /// on you · 3 more things can wait".
@@ -302,7 +307,9 @@ struct NeedsYouValues: Equatable, Sendable {
     /// workspace that the list does not show (archived, restoring) has no
     /// item; one that moves has no chat that asks (the move stopped them).
     @MainActor
-    static func of(hosts: [PhoneHost], facts: [String: PhoneChatFacts], answers: NeedsYouAnswerState, now: Date) -> NeedsYouValues {
+    static func of(hosts: [PhoneHost], facts: [String: PhoneChatFacts], answers: NeedsYouAnswerState, now: Date,
+                   proposals: [NeedsYouShipping] = [], shipping: [PhoneGitKey: NeedsYouShipping]? = nil,
+                   model: PhoneModel? = nil) -> NeedsYouValues {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
         func age(since ms: UInt64) -> String { PhoneFormat.age(seconds: Int((nowMs > ms ? nowMs - ms : 0) / 1000)) }
         var asks: [(since: UInt64, ask: NeedsYouAsk)] = []
@@ -342,12 +349,20 @@ struct NeedsYouValues: Equatable, Sendable {
                 guard let progress = host.work.progress[space.workspaceID] else { continue }
                 for (place, item) in progress.tests.enumerated() where isOpen(item) {
                     let key = NeedsYouAnswerKey(recordID: host.id, workspaceID: space.workspaceID, itemID: item.id)
-                    if answers.hides(key, progressMs: progress.updatedMs) { continue }
-                    let test = NeedsYouTest(
+                    var test = NeedsYouTest(
                         recordID: host.id, workspaceID: space.workspaceID, itemID: item.id, title: item.title, workspace: name, project: project,
                         link: NeedsYouLink.of(item.url, record: host.record, machine: machine.name), steps: item.steps.filter { !$0.isEmpty },
-                        expect: item.expect, machine: machine, progressMs: progress.updatedMs, sending: answers.sending[key],
-                        failure: answers.failed[key])
+                        expect: item.expect, machine: machine, progressMs: progress.updatedMs)
+                    if let model {
+                        test.target = NeedsYouTestTarget(test, model: model)
+                        test.canAnswer = test.target != nil
+                        if !test.canAnswer { test.failure = "Check this test on the connected Mac before answering." }
+                    }
+                    if model == nil || (test.target != nil && test.target == answers.targets[key]) {
+                        if answers.hides(key, progressMs: progress.updatedMs) { continue }
+                        test.sending = answers.sending[key]
+                        test.failure = answers.failed[key]
+                    }
                     tests.append((space.createdMs, place, test))
                 }
             }
@@ -355,14 +370,24 @@ struct NeedsYouValues: Equatable, Sendable {
         asks.sort { ($0.since, $0.ask.id) < ($1.since, $1.ask.id) }
         tests.sort { ($0.created, $0.test.recordID, $0.test.workspaceID, $0.place) < ($1.created, $1.test.recordID, $1.test.workspaceID, $1.place) }
         setups.sort { ($0.created, $0.setup.id) < ($1.created, $1.setup.id) }
-        let merges = hosts.flatMap(NeedsYouMerge.rows)
+        let merges = hosts.flatMap(NeedsYouMerge.rows).filter { row in
+            guard let shipping else { return true }
+            return shipping[row.id]?.row.stage == .readyToMerge
+        }
+        let proposals = shipping.map { targets in
+            targets.values.filter { $0.row.stage == .readyForPr }.sorted { $0.row.id < $1.row.id }
+        } ?? proposals
+        let reviews = shipping?.values.filter { $0.review != nil }.sorted { $0.row.id < $1.row.id } ?? []
         let first = hosts.first
         let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs)
-        let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID)).union(merges.map(\.id.recordID))
+        let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
+            .union(merges.map(\.id.recordID)).union(proposals.map(\.id.recordID))
+            .union(reviews.map(\.id.recordID))
         return NeedsYouValues(
             host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
             hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
-            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup), merges: merges, projects: assignments)
+            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup),
+            merges: merges, proposals: proposals, reviews: reviews, projects: assignments)
     }
 
     /// The agent of `chat` waits on the owner: the "needs you" of its dot
@@ -401,6 +426,8 @@ struct NeedsYouAnswerKey: Hashable, Sendable {
 struct NeedsYouAnswerState: Equatable, Sendable {
     /// On their way: the item shows "Sending…" and takes no other answer.
     var sending: [NeedsYouAnswerKey: BNTestAnswer] = [:]
+    /// Pending and completed answers do not carry over to new questions with a reused item ID.
+    var targets: [NeedsYouAnswerKey: NeedsYouTestTarget] = [:]
     /// Not taken: the item says why, and takes an answer again.
     var failed: [NeedsYouAnswerKey: String] = [:]
     /// Taken (`done`): `updated_ms` of the item's progress when it was
@@ -421,59 +448,66 @@ struct NeedsYouAnswerState: Equatable, Sendable {
     }
 }
 
-/// Sends the answers of the test items (`answer_test_item`, CONTRACTS-17.md
+/// Sends the answers of the test items (`answer_current_test`, CONTRACTS-17.md
 /// 7.4.4) on the connection of their Mac, one at a time for each item.
 @MainActor
 @Observable
 final class NeedsYouAnswers {
     /// Set here, and by Chief's answers (NeedsYouChief.swift).
     var state = NeedsYouAnswerState()
+    /// A disconnected card can disappear. Keep its outcome separate from any replacement.
+    var interruption: String?
 
     /// What the item says when the answer did not reach its Mac.
     static func notSent(_ machine: String) -> String { "Your answer did not reach \(machine). Try again." }
 
-    /// `answer` for `test`, with `note` for "Does not work". A second answer
-    /// while one is on its way does nothing. The answer waits for the
-    /// connection when the Mac is not connected now.
-    func send(_ answer: BNTestAnswer, note: String, for test: NeedsYouTest, model: PhoneModel) {
+    func canAnswer(_ test: NeedsYouTest, model: PhoneModel) -> Bool {
+        guard let target = test.target, target == NeedsYouTestTarget(test, model: model) else { return false }
         let key = test.key
-        guard state.sending[key] == nil else { return }
-        guard let connection = model.connection(ofRecord: test.recordID) else {
-            needsYouLog.error("answer_test_item not sent: no connection to its Mac")
-            state.failed[key] = Self.notSent(test.machine.name)
-            return
-        }
+        return state.targets[key] != target || (state.sending[key] == nil && !state.hides(key, progressMs: test.progressMs))
+    }
+
+    /// The note is an instruction to the agent. Only the original question can receive it.
+    func send(_ answer: BNTestAnswer, note: String, for test: NeedsYouTest, model: PhoneModel) {
+        guard canAnswer(test, model: model), let target = test.target,
+              answer == .doesNotWork || ((answer == .works || answer == .later) && note.isEmpty),
+              let connection = model.connection(ofRecord: test.recordID) else { return }
+        let key = test.key
+        state.targets[key] = target
         state.sending[key] = answer
+        state.answered[key] = nil
         state.failed[key] = nil
-        var command = BNAnswerTestItem()
-        command.workspaceID = test.workspaceID
-        command.itemID = test.itemID
-        command.answer = answer
-        if answer == .doesNotWork { command.note = note }
-        let progressMs = test.progressMs
-        let machine = test.machine.name
+        var command = target.request
+        command.answer.answer = answer
+        command.answer.note = note
         Task {
-            var failure: String?
-            do {
-                let result = try await connection.run(.answerTestItem(command))
-                switch result.result {
-                case .done?: break
-                case .error(let error)?:
-                    needsYouLog.error("answer_test_item refused: \(error.message, privacy: .public)")
-                    failure = error.message.isEmpty ? Self.notSent(machine) : "Not taken: \(error.message)"
-                default:
-                    needsYouLog.error("answer_test_item: the host answered with a result of another kind")
-                    failure = Self.notSent(machine)
-                }
-            } catch {
-                needsYouLog.error("answer_test_item failed: \(String(describing: error), privacy: .public)")
-                failure = Self.notSent(machine)
+            guard self.state.targets[key] == target else { return }
+            defer {
+                if self.state.targets[key] == target { self.state.sending[key] = nil }
             }
-            self.state.sending[key] = nil
-            if let failure {
-                self.state.failed[key] = failure
-            } else {
-                self.state.answered[key] = progressMs
+            guard target == NeedsYouTestTarget(test, model: model) else {
+                self.interruption = "The test changed before your answer could be sent."
+                return
+            }
+            do {
+                try await connection.answerCurrentTest(command, generation: target.source.commandGeneration,
+                                                       expectedHostID: target.source.source.hostID)
+                guard self.state.targets[key] == target else { return }
+                self.state.answered[key] = test.progressMs
+            } catch {
+                guard self.state.targets[key] == target else { return }
+                if let refusal = error as? CommandError {
+                    needsYouLog.error("Test answer not confirmed, host code \(refusal.code.rawValue)")
+                } else {
+                    needsYouLog.error("Test answer not confirmed on the original connection")
+                }
+                let message = "Answer unconfirmed. Check the latest test on this Mac before trying again."
+                // The connection can report a drop before the main actor receives the new host state.
+                if error is CommandError, target == NeedsYouTestTarget(test, model: model) {
+                    self.state.failed[key] = message
+                } else {
+                    self.interruption = message
+                }
             }
         }
     }
@@ -485,6 +519,7 @@ struct NeedsYouActions: Sendable {
     var openSetup: @MainActor @Sendable (NeedsYouSetup) -> Void
     /// The answer, and the note of "Does not work".
     var answer: @MainActor @Sendable (NeedsYouTest, BNTestAnswer, String) -> Void
+    var permitsAnswer: (@MainActor @Sendable (NeedsYouTest) -> Bool)?
     /// Card A3012. An answer to an item of Chief: its choice (empty: the
     /// owner's words alone), and his words.
     var answerChief: @MainActor @Sendable (NeedsYouChief, String, String) -> Void = { _, _, _ in }
@@ -493,6 +528,8 @@ struct NeedsYouActions: Sendable {
     var openWorkspace: (@MainActor @Sendable (_ recordID: String, _ workspaceID: String) -> Void)?
 
     var showShip: (@MainActor @Sendable (NeedsYouMerge) -> Void)?
+    var showProposal: (@MainActor @Sendable (NeedsYouShipping) -> Void)?
+    var showReview: (@MainActor @Sendable (NeedsYouShipping) -> Void)?
 
     static let none = NeedsYouActions(openChat: { _ in }, openSetup: { _ in }, answer: { _, _, _ in })
 }
@@ -555,6 +592,7 @@ struct NeedsYouChatActions: View {
 struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
+    var answers: NeedsYouAnswers?
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
 
@@ -573,9 +611,13 @@ struct NeedsYouScreen: View {
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
-            NeedsYouHead(values: values)
+            NeedsYouHead(values: values, shipping: matches.visible.shippingCount)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
-            NeedsYouResponse(response: $response)
+            if let answers, response == nil {
+                NeedsYouResponse(response: Binding(get: { answers.interruption }, set: { answers.interruption = $0 }))
+            } else {
+                NeedsYouResponse(response: $response)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let stopped, stopped.matches(filter), let source, let review {
@@ -622,7 +664,9 @@ struct NeedsYouScreen: View {
         .sheet(item: $noting) { noting in
             switch noting {
             case .test(let test):
-                NeedsYouNoteSheet(words: .doesNotWork(test)) { note in actions.answer(test, .doesNotWork, note) }
+                NeedsYouNoteSheet(words: .doesNotWork(test), available: {
+                    phase == .active && (actions.permitsAnswer?(test) ?? test.canAnswer)
+                }) { note in actions.answer(test, .doesNotWork, note) }
             case .chief(let chief, let choiceID):
                 NeedsYouNoteSheet(words: NeedsYouChiefWords.note(chief, choiceID: choiceID)) { note in
                     actions.answerChief(chief, choiceID, note)
@@ -695,11 +739,45 @@ struct NeedsYouScreen: View {
         if !values.merges.isEmpty {
             WorkspaceGroupHead(title: "Ready to merge", count: values.merges.count, first: !chief && !heads.contains(true))
             ForEach(Array(values.merges.enumerated()), id: \.element.id) { index, row in
-                Button { actions.showShip?(row) } label: { NeedsYouMergeRow(row: row) }
+                Button {
+                    if noting == nil { actions.showShip?(row) }
+                } label: { NeedsYouMergeRow(row: row) }
                     .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == values.merges.count - 1))
                     .disabled(actions.showShip == nil)
                     .accessibilityHint("Opens the review sheet before merging")
                     .accessibilityIdentifier("needsYou.merge.\(row.id.recordID).\(row.id.workspaceID)")
+            }
+        }
+        if !values.proposals.isEmpty {
+            WorkspaceGroupHead(title: "Ready for PR", count: values.proposals.count, first: !chief && !heads.contains(true) && values.merges.isEmpty)
+            ForEach(Array(values.proposals.enumerated()), id: \.element.id) { index, item in
+                Button {
+                    guard noting == nil else { return }
+                    actions.showProposal?(item)
+                } label: {
+                    NeedsYouStageRow(name: item.row.workspace.name, stage: .readyForPr, number: nil,
+                                     detail: item.detail, changes: item.row.menu?.changes ?? "")
+                }
+                .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == values.proposals.count - 1))
+                .disabled(actions.showProposal == nil)
+                .accessibilityHint("Opens Ship to review before creating a pull request")
+                .accessibilityIdentifier("needsYou.proposal.\(item.id.recordID).\(item.id.workspaceID)")
+            }
+        }
+        if !values.reviews.isEmpty {
+            WorkspaceGroupHead(title: "Waiting on review", count: values.reviews.count,
+                               first: !chief && !heads.contains(true) && values.shippingCount == 0)
+            ForEach(Array(values.reviews.enumerated()), id: \.element.id) { index, item in
+                if let review = item.review {
+                    Button {
+                        guard noting == nil else { return }
+                        actions.showReview?(item)
+                    } label: { NeedsYouReviewRow(item: item, review: review) }
+                    .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == values.reviews.count - 1))
+                    .disabled(actions.showReview == nil)
+                    .accessibilityHint("Opens the review in Ship")
+                    .accessibilityIdentifier("needsYou.review.\(item.id.recordID).\(item.id.workspaceID)")
+                }
             }
         }
     }
@@ -727,6 +805,7 @@ extension NeedsYouScreen {
 
 private struct NeedsYouHead: View {
     var values: NeedsYouValues
+    let shipping: Int
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -756,6 +835,12 @@ private struct NeedsYouHead: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(values.stale ? values.summary + " · " + NeedsYouValues.notUpToDate : values.summary)
                     .accessibilityIdentifier("needsYou.summary")
+                if shipping > 0 {
+                    Text("\(shipping) ready to ship")
+                        .phoneFont(W.orgMetaSize, .medium)
+                        .foregroundStyle(C.accent)
+                        .accessibilityIdentifier("needsYou.shipping")
+                }
             }
             .padding(.leading, W.orgGap)
             Spacer(minLength: W.orgGap)
@@ -915,7 +1000,7 @@ private struct TestCard: View {
 
     @Environment(\.openURL) private var openURL
 
-    private var sending: Bool { test.sending != nil }
+    private var sending: Bool { test.sending != nil || !test.canAnswer }
 
     /// The identifier of the card; its parts add ".open", ".works" and so on.
     private var ids: String { "needsYou.test.\(test.recordID).\(test.workspaceID).\(test.itemID)" }
@@ -1256,6 +1341,7 @@ struct NeedsYouNoteWords: Equatable, Sendable {
 /// his answer to a question of a plan, with their own `words`.
 struct NeedsYouNoteSheet: View {
     var words: NeedsYouNoteWords
+    var available: @MainActor () -> Bool = { true }
     var send: @MainActor (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -1288,7 +1374,7 @@ struct NeedsYouNoteSheet: View {
                         .padding(.top, N.noteFieldTop)
                         .accessibilityLabel(words.field)
                         .accessibilityIdentifier("needsYou.note.field")
-                    Text(words.hint)
+                    Text(available() ? words.hint : "This test is no longer available. Copy your note before closing.")
                         .phoneFont(N.noteHintSize, lineHeight: N.noteHintLine)
                         .foregroundStyle(C.mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1327,6 +1413,7 @@ struct NeedsYouNoteSheet: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Button {
+                guard available() else { return }
                 send(trimmed)
                 dismiss()
             } label: {
@@ -1340,7 +1427,7 @@ struct NeedsYouNoteSheet: View {
             }
             .buttonStyle(PhonePlainStyle())
             .tapTarget(height: N.noteSendHeight)
-            .disabled(trimmed.isEmpty)
+            .disabled(trimmed.isEmpty || !available())
             .accessibilityIdentifier("needsYou.note.send")
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
@@ -1404,6 +1491,7 @@ enum NeedsYouFixture {
     /// the engine of card E1712 computes it (CONTRACTS-17.md 7.2, 7.3).
     static func progress(nowMs: UInt64) -> [BNWorkspaceProgress] {
         let early = (row("agent_done", .done), row("committed", .done), row("questions", .done))
+        let ready = PhoneShipSample.git(of: PhoneShipSample.readyID).pullRequest.url
         return [
             make(
                 "ws-tie", .building, .you, next: "next: the agent finishes",
@@ -1471,8 +1559,8 @@ enum NeedsYouFixture {
             make(
                 "ws-glossary", .readyToMerge, .you, next: "next: you merge",
                 left: [
-                    early.0, early.1, early.2, row("pr_open", .done, url: pr + "199"), row("ci", .done, url: pr + "199/checks"),
-                    row("tested", .done), row("up_to_date", .done), row("merge", .notDone, .you, "Merge it", url: pr + "199"),
+                    early.0, early.1, early.2, row("pr_open", .done, url: ready), row("ci", .done, url: ready + "/checks"),
+                    row("tested", .done), row("up_to_date", .done), row("merge", .notDone, .you, "Merge it", url: ready),
                 ],
                 tests: [item("search", "Search a term in French", url: "/glossary?q=garde%20%C3%A0%20vue", steps: [], expect: "", answer: .works)]),
             make(
