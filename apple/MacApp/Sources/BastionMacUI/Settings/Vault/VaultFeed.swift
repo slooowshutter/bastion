@@ -288,6 +288,7 @@ final class VaultFeed: ObservableObject {
     private var vault: BNVault?
     private var sawPoolSupport = false
     private var sawCheckedProviderEdits = false
+    private var sawCheckedOrder = false
     private var listError: String?
     private var account: BNXAccount?
     private var accountError: String?
@@ -437,6 +438,7 @@ final class VaultFeed: ObservableObject {
         vault = nil
         sawPoolSupport = false
         sawCheckedProviderEdits = false
+        sawCheckedOrder = false
         listError = nil
         reading = nil
         account = nil
@@ -854,7 +856,24 @@ final class VaultFeed: ObservableObject {
         order.previousIds = pool.keys.map(\.keyID)
         order.keyIds = order.previousIds
         order.keyIds.swapAt(index, target)
-        changePool(.order(order), pool: pool, hostID: hostID)
+        guard let vault else { return }
+        if vault.checkedOrder {
+            guard vault.matchesActive(pool), !pool.providerID.isEmpty,
+                  pool.providerID == "azure" ? pool.azureResource != nil : pool.endpoint.isEmpty else {
+                poolErrors[pool.statusID] = "Refresh the Vault before changing key priority."
+                publish()
+                return
+            }
+            var checked = BNCheckedVaultOrder()
+            checked.expected = pool
+            checked.order = order
+            changePool(.checkedOrder(checked), pool: pool, hostID: hostID)
+        } else if sawCheckedOrder {
+            poolErrors[pool.statusID] = "This host can no longer verify key priority. Refresh the Vault."
+            publish()
+        } else {
+            changePool(.order(order), pool: pool, hostID: hostID)
+        }
     }
 
     private func changePool(_ action: BNChangeVaultPool.OneOf_Action, pool: BNVaultPool, hostID: String) {
@@ -871,13 +890,13 @@ final class VaultFeed: ObservableObject {
             case .save(let save): checked.save = save
             case .removeID(let id): checked.removeID = id
             case .removeInactiveID(let id): checked.removeInactiveID = id
-            case .order, .checked, .removeCustom, .removeOriginal, .configureElevenlabs, .configureProvider, .verify: return
+            case .order, .checkedOrder, .checked, .removeCustom, .removeOriginal, .configureElevenlabs, .configureProvider, .verify: return
             }
             command.checked = checked
         }
         let refreshOnFailure: Bool
         switch command.action {
-        case .checked, .order: refreshOnFailure = true
+        case .checked, .order, .checkedOrder: refreshOnFailure = true
         default: refreshOnFailure = false
         }
         poolBusy = pool.statusID
@@ -1192,6 +1211,7 @@ final class VaultFeed: ObservableObject {
                 self.applied = number
                 self.vault = vault
                 if vault.checkedProviderEdits { self.sawCheckedProviderEdits = true }
+                if vault.checkedOrder { self.sawCheckedOrder = true }
                 if vault.checkedProviderEdits || !vault.pools.isEmpty || !vault.inactivePools.isEmpty {
                     self.sawPoolSupport = true
                 }

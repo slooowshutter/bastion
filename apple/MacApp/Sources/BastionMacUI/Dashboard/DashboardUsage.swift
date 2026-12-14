@@ -115,6 +115,7 @@ final class DashboardUsage: ObservableObject {
     @Published private(set) var split: WindowSplit?
     private var splitTask: Task<Void, Never>?
     let orderChange = UsageChange<ClaudePreference>()
+    let move = DashboardUsageMove()
     @Published private(set) var chosen: UsageChange<ClaudePreference>.Target?
 
     /// The Dashboard's existing clock redraws the page. Check expiration
@@ -180,6 +181,7 @@ final class DashboardUsage: ObservableObject {
         if source == nil, switchingApp?.work.isConnected(data.hostID) != true { limitReport = nil }
         if limitOwners != owners { limitOwners = owners }
         if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
+        move.updated(in: self)
         syncDaily()
     }
 
@@ -219,7 +221,7 @@ final class DashboardUsage: ObservableObject {
 
     /// There is one pending order for the page, even when several cards can change it.
     func choose(_ target: UsageChange<ClaudePreference>.Target) async {
-        guard !target.policy.first, !orderChange.busy, !orderChange.prepared,
+        guard move.pending == nil, !target.policy.first, !orderChange.busy, !orderChange.prepared,
               preference(for: target.policy.account.name) == target else { return }
         chosen = target
         _ = await orderChange.prepare(target, current: { self.preference(for: target.policy.account.name) })
@@ -244,6 +246,35 @@ final class DashboardUsage: ObservableObject {
     func wait(id: String, order: [String]) -> UsageWaitAction.Target? {
         guard let rows = verifiedHost()?.waiting.rows, rows.map(\.policy.id) == order else { return nil }
         return rows.first { $0.policy.id == id }
+    }
+
+    /// Hit testing can trigger layout. Only check for covers when acting, never
+    /// when building a SwiftUI row.
+    func moveSource(checkCover: Bool) -> DashboardUsageMove.Source? {
+        guard let source = verifiedHost(), source.unambiguous, let dashboard, let app = switchingApp,
+              !app.stopping, !orderChange.busy, !orderChange.prepared,
+              let owner = dashboard.owner, let board = owner.dashboard, board.model === dashboard,
+              !data.loadingLimits, data.summary.error.isEmpty, let report = limitReport,
+              let generation = report.generation, report.matches(source.work.organizations),
+              let stream = app.dashboardGeneration(source.id),
+              let rows = source.waiting.rows, rows == waiting?.rows else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first,
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
+              host.work == source.work else { return nil }
+        if checkCover {
+            guard let window = owner.window, board.view.window === window, !board.view.isHiddenOrHasHiddenAncestor,
+                  !app.anySheetOpen(), !owner.root.hasSheet, !owner.palette.isOpen, dashboard.activeAtWorkMenu == nil,
+                  owner.dock.draggedPanel == nil, owner.dock.renaming == nil, window.attachedSheet == nil,
+                  NSApp.modalWindow == nil, !PageCover.isCovered(board.view) else { return nil }
+        }
+        let visit = DashboardUsageMove.Visit(host: host.record, welcome: host.welcomeHostID, epoch: epoch,
+                                             generation: generation, stream: stream, app: ObjectIdentifier(app),
+                                             registration: dashboard.appGeneration, forward: dashboard.forward,
+                                             home: board.isInHome, revision: asks, offset: host.clockOffset)
+        return .init(visit: visit, work: host.work, rows: rows, report: report,
+                     now: app.usage.now().addingTimeInterval(host.clockOffset))
     }
 
     private func verifiedHost() -> Source? {
@@ -301,6 +332,7 @@ final class DashboardUsage: ObservableObject {
         let host = controller?.host()
         let changed = host?.id != data.hostID || connection !== host?.connection
         guard changed || !data.isLoading else { return }
+        move.clear()
         clearDaily()
         closeSplit()
         asks += 1

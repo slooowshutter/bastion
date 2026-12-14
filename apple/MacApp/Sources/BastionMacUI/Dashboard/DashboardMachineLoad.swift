@@ -27,6 +27,8 @@ final class DashboardMachineLoad: ObservableObject {
         let build: String
         let epoch: UInt32
         let connection: ObjectIdentifier
+        let connectionGeneration: Int
+        let clockOffset: TimeInterval
         let dashboard: ObjectIdentifier
         let appGeneration: Int
         let forward: Int
@@ -39,7 +41,13 @@ final class DashboardMachineLoad: ObservableObject {
     private var generation: Int?
     private var request: Task<Void, Never>?
     private(set) var visit = UUID()
-    @Published private(set) var phase: Phase = .unavailable
+    private var reading: MachineMeterReading?
+    @Published private(set) var phase: Phase = .unavailable {
+        didSet {
+            // Reduce the history once per report. Starting a refresh retires its sample immediately.
+            if case .report(let series) = phase { reading = MachineMeterReading(series) } else { reading = nil }
+        }
+    }
     // Both checks share a verified host but have independent buttons and replies.
     private var detailsRequest: Task<Void, Never>?
     private(set) var detailsVisit = UUID()
@@ -55,12 +63,14 @@ final class DashboardMachineLoad: ObservableObject {
     private func live() -> Target? {
         guard let selected, let source, let host = source.verifiedHost(selected),
               let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
+              let connectionGeneration = source.app?.dashboardGeneration(selected),
               let controller = (source.app?.host as? DockAppHost)?.controller,
               let dashboard = controller.dashboard, dashboard.model === source.owner,
               dashboard.isInHome || dashboard.isInFront else { return nil }
         return Target(record: host.record, welcome: host.welcomeHostID, system: host.welcomeOS,
                       build: host.welcomeBuild, epoch: epoch,
-                      connection: ObjectIdentifier(host.connection), dashboard: ObjectIdentifier(dashboard),
+                      connection: ObjectIdentifier(host.connection), connectionGeneration: connectionGeneration,
+                      clockOffset: host.clockOffset, dashboard: ObjectIdentifier(dashboard),
                       appGeneration: dashboard.model.appGeneration, forward: dashboard.model.forward, home: dashboard.isInHome)
     }
 
@@ -155,6 +165,15 @@ final class DashboardMachineLoad: ObservableObject {
     func state(for id: String) -> Phase {
         guard selected?.utf8.elementsEqual(id.utf8) == true, target != nil, live() == target else { return .unavailable }
         return phase
+    }
+
+    func meter(for id: String, at now: Date) -> (reading: MachineMeterReading, localDate: Date, dates: [Date])? {
+        guard let reading, let (target, _, _) = checked(id),
+              let host = LiveMachineTarget.resolve(id, in: source?.app),
+              host.welcome.utf8.elementsEqual(target.welcome.utf8) else { return nil }
+        let dates = reading.schedule(from: now, offset: target.clockOffset)
+        guard !dates.isEmpty else { return nil }
+        return (reading, reading.at.addingTimeInterval(-target.clockOffset), dates)
     }
 
     func detailsState(for id: String) -> Details {

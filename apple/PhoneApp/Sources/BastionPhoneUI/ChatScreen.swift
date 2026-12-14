@@ -125,12 +125,21 @@ struct ChatScreen: View {
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
             if let dock {
-                dock
-                    .id(dock.key)
-                    .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, PhoneTheme.Composer.side)
-                    .padding(.bottom, PhoneTheme.Composer.bottom)
+                // Keep the chat mounted without offering the covered
+                // approval to VoiceOver while inspecting the agent.
+                Group {
+                    if railCovered && !enabled {
+                        dock.accessibilityRepresentation { EmptyView() }
+                            .accessibilityHidden(true)
+                    } else {
+                        dock
+                    }
+                }
+                .id(dock.key)
+                .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PhoneTheme.Composer.side)
+                .padding(.bottom, PhoneTheme.Composer.bottom)
             } else if let info, shipRoute != nil {
                 PhoneShipBar(info: info, availableHeight: height) { sheet in
                     openShip(sheet, from: info)
@@ -486,6 +495,17 @@ struct ChatComposer {
               editingDraft(chat: chat) == nil, !chiefText.contains(chat) else { return nil }
         return text(of: chat)
     }
+
+    mutating func draftPrompt(_ choice: ChatDraftStarter, in live: ChatLive, hasFiles: Bool, blocked: Bool) -> Bool {
+        let values = live.values
+        guard !blocked, ordinaryText(chat: values.chatID, hasFiles: hasFiles) == "",
+              values.draftStarters.contains(choice),
+              PhoneChatStarter.canSend(values, route: live.actions.attachmentTarget?.route, composer: self, hasFiles: hasFiles),
+              live.actions.canDraftPrompt(values, choice) else { return false }
+        edit(choice.prompt, chat: values.chatID)
+        return true
+    }
+
     func stopWasAsked(chat: String) -> Bool { stopAsked.contains(chat) }
     /// Stop was tapped while the host was not connected: `stopFailedLine` shows.
     func showsStopError(chat: String) -> Bool { stopFailed.contains(chat) }
@@ -1532,6 +1552,34 @@ private struct Composer: View {
         return PhoneChatStarter.canSend(live.values, route: target?.route, composer: composer, hasFiles: !attachments.chips(for: target).isEmpty)
     }
 
+    private var editorIsEmpty: Bool {
+        // A marked composition may not have reached the SwiftUI binding yet.
+        #if os(iOS)
+        func input(in view: UIView) -> (any UITextInput)? {
+            if view.isFirstResponder { return view as? any UITextInput }
+            for child in view.subviews {
+                if let active = input(in: child) { return active }
+            }
+            return nil
+        }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes where scene.activationState == .foregroundActive {
+            if let window = scene.keyWindow, let active = input(in: window) {
+                return !active.hasText && active.markedTextRange == nil
+            }
+        }
+        #endif
+        return !focused
+    }
+
+    private func draft(_ choice: ChatDraftStarter) {
+        guard let live else { return }
+        let blocked = creating || startingChat || dictationPhase != .idle || pickedModel != nil || pickedEffort != nil
+            || showingSettings || slashSheet != nil || !editorIsEmpty
+        if composer.draftPrompt(choice, in: live, hasFiles: !attachments.chips(for: target).isEmpty, blocked: blocked) {
+            focused = true
+        }
+    }
+
     private func submit(starter: PhoneChatStarter? = nil) {
         if editing != nil {
             sendDraft()
@@ -1566,7 +1614,7 @@ private struct Composer: View {
         let menu = slash
         VStack(spacing: 0) {
             if let live, PhoneChatStarter.shows(live.values) {
-                PhoneNewChat(values: live.values, available: allowsStarter) { choice in
+                PhoneNewChat(values: live.values, available: allowsStarter, draft: { draft($0) }) { choice in
                     guard allowsStarter, live.actions.canStartPrompt(choice) else { return }
                     composer.edit(choice.rawValue, chat: chat)
                     submit(starter: choice)

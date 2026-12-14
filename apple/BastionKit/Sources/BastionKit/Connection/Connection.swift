@@ -730,6 +730,66 @@ public actor Connection {
         return value
     }
 
+    /// Fetch only the ended calls of a turn selected on this host and connection.
+    public func agentTurnCalls(
+        _ request: AgentTurnCalls.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnCalls {
+        guard request.hostID.utf8.elementsEqual(expectedHostID.utf8) else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(request.query), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let message = error.code == .invalidArgument
+                ? "This Mac does not support recorded tool calls."
+                : "This Mac could not read recorded tool calls."
+            throw CommandError(code: error.code, message: message)
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let value = AgentTurnCalls(report, request: request) else {
+            throw CommandError(code: .failedPrecondition, message: "The tool call report was incomplete.")
+        }
+        return value
+    }
+
+    /// One explicit read. A preview must not follow the user to another host or session.
+    public func agentTurnPreview(
+        _ request: AgentTurnCalls.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnPreview {
+        guard request.hostID.utf8.elementsEqual(expectedHostID.utf8) else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        guard let target = AgentTurnPreview.target(request) else { throw Self.otherKind }
+        let reply = try await enqueue(.readTurnPreview(target), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read the recorded turn.")
+        }
+        guard case .turnPreview(let raw) = reply.result,
+              let value = AgentTurnPreview(raw, request: request) else {
+            throw CommandError(code: .failedPrecondition, message: "The recorded turn could not be verified.")
+        }
+        return value
+    }
+
+    /// Read only the local refs of the observed workspace on the selected Mac.
+    public func branchHistory(
+        _ request: BranchHistory.Request, generation: Int, expectedHostID: String
+    ) async throws -> BranchHistory {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readBranchCommits(request.target), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let reason = error.code == .invalidArgument
+                ? "This Mac does not support branch history."
+                : "This Mac could not verify the current branch."
+            throw CommandError(code: error.code, message: reason)
+        }
+        guard case .branchCommits(let commits) = reply.result else { throw Self.otherKind }
+        guard let report = try BranchHistory(commits, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The branch history did not match this workspace.")
+        }
+        return report
+    }
+
     /// One on-demand chart for the same Usage period, pairing and connection.
     public func dailyAccountSpend(
         _ request: DailyAccountSpend.Request, generation: Int, expectedHostID: String
@@ -745,6 +805,30 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "The host did not return a complete daily spending report.")
         }
         return value
+    }
+
+    /// One explicitly requested, complete report on the current host connection.
+    public func hourlyToolActivity(
+        _ window: HourlyToolActivity.Window, generation: Int, expectedHostID: String
+    ) async throws -> HourlyToolActivity.Counts {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        var query = BNUsageQuery()
+        query.fromMs = window.fromMs
+        query.toMs = window.toMs
+        query.groupBy = [.dayHour, .source]
+        query.utcOffsetMinutes = Int32(clamping: window.offsetMinutes)
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not read tool activity.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let counts = HourlyToolActivity.Counts(report, window: window) else {
+            throw CommandError(code: .failedPrecondition, message: "The Mac returned an incomplete tool activity report.")
+        }
+        return counts
     }
 
     /// One explicitly requested, workspace-scoped set of turn totals. Never retry
@@ -1029,6 +1113,36 @@ public actor Connection {
             throw CommandError(code: error.code, message: "The Mac declined the change. Check the waiting chat.")
         }
         return reply
+    }
+
+    /// Restore the drawer selection only on the connection that showed it. The caller
+    /// rechecks the archive timestamp before dispatch since the wire takes just an ID.
+    public func restoreWorkspace(_ expected: BNWorkspace, generation: Int, expectedHostID: String) async throws -> BNWorkspace {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard !expected.workspaceID.isEmpty, !expected.projectID.isEmpty,
+              !expected.workspaceID.contains(where: \.isWhitespace), !expected.projectID.contains(where: \.isWhitespace),
+              expected.archivedMs > 0, !expected.branch.isEmpty,
+              expected.movedToHostID.isEmpty, expected.movedMs == 0, expected.moveID.isEmpty,
+              expected.state == .archived || (expected.state == .restoring && expected.hasError) else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest archive on this Mac.")
+        }
+        var request = BNRestoreWorkspace()
+        request.workspaceID = expected.workspaceID
+        let reply = try await enqueue(.restoreWorkspace(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not confirm the restore. Check the workspace.")
+        }
+        guard case .workspace(let workspace) = reply.result,
+              workspace.workspaceID.utf8.elementsEqual(expected.workspaceID.utf8),
+              workspace.projectID.utf8.elementsEqual(expected.projectID.utf8),
+              workspace.createdMs == expected.createdMs,
+              workspace.branch.utf8.elementsEqual(expected.branch.utf8),
+              workspace.state == .ready, !workspace.hasError, workspace.archivedMs == 0,
+              workspace.movedToHostID.isEmpty, workspace.movedMs == 0, workspace.moveID.isEmpty else { throw Self.otherKind }
+        return workspace
     }
 
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.

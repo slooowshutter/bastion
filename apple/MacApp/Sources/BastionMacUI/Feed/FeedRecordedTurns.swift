@@ -27,7 +27,7 @@ extension WorkspaceFeed {
             if let cost = record.costUSD { detail.append(WorkspaceSpend.dollars(cost)) }
             if detail.count == 1 { detail.append("Usage amounts unavailable") }
             events.append(Event(id: "recorded/\(record.id)", ms: record.endMs, filter: .agents, symbol: "chart.bar",
-                                title: chat.title, detail: detail.joined(separator: " · "), agent: agent, chatID: record.chatID))
+                                title: chat.title, detail: detail.joined(separator: " · "), agent: agent, chatID: record.chatID, turn: record))
             endings[record.chatID, default: []].insert(record.endMs)
         }
         guard !events.isEmpty else { return self }

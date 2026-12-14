@@ -7,6 +7,7 @@ struct AgentsTurnsTarget: Equatable {
     let access: AgentsAccessTarget
     let mac: LiveMachineTarget
     let epoch: UInt32
+    let welcomeGeneration: Int
     let day: UInt64
     let zone: TimeZone
     private let appID: ObjectIdentifier
@@ -18,6 +19,7 @@ struct AgentsTurnsTarget: Equatable {
               !mac.welcome.isEmpty, !mac.welcome.contains(where: \.isWhitespace),
               ObjectIdentifier(mac.connection) == access.identity.connection,
               let host = app.hosts[agent.hostID], let epoch = host.state.epoch,
+              let welcomeGeneration = app.dashboardGeneration(agent.hostID),
               access.identity.projectCreated > 0, access.identity.workspaceCreated > 0,
               access.identity.chatCreated > 0, BastionID.isValid(agent.id), BastionID.isValid(agent.workspaceID),
               BastionID.isValid(access.identity.project.projectID)
@@ -25,6 +27,7 @@ struct AgentsTurnsTarget: Equatable {
         self.access = access
         self.mac = mac
         self.epoch = epoch
+        self.welcomeGeneration = welcomeGeneration
         self.appID = ObjectIdentifier(app)
         zone = model.timeZone
         day = DashboardUsage.startOfDay(model.clock(), timeZone: zone)
@@ -32,7 +35,8 @@ struct AgentsTurnsTarget: Equatable {
 
     @MainActor func connected(in model: DashboardModel) -> Bool {
         guard let app = model.registeredApp(), ObjectIdentifier(app) == appID,
-              app.hosts[mac.record.id]?.state.epoch == epoch else { return false }
+              app.hosts[mac.record.id]?.state.epoch == epoch,
+              app.dashboardGeneration(mac.record.id) == welcomeGeneration else { return false }
         return LiveMachineTarget.resolve(mac.record.id, in: app) == mac
     }
 
@@ -70,7 +74,7 @@ struct AgentsRecordedTurns: View {
     @State private var revision = UUID()
     @State private var ready: (visit: Visit, generation: Int)?
     @State private var reading: Read?
-    @State private var result: AgentTurnReport?
+    @State private var result: (read: Read, report: AgentTurnReport)?
     @State private var failure: String?
     @State private var visible = false
 
@@ -105,11 +109,14 @@ struct AgentsRecordedTurns: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let result {
-                    AgentTurnChart(report: result)
-                        .environment(\.timeZone, target.zone)
-                        .foregroundStyle(look.ink)
-                        .padding(DashboardAgentsMetrics.cardPadding)
-                        .dashboardCard(look)
+                    AgentTurnChart(report: result.report) { request in
+                        try await calls(request, for: result.read, from: target)
+                    }
+                    .id(result.read.id)
+                    .environment(\.timeZone, target.zone)
+                    .foregroundStyle(look.ink)
+                    .padding(DashboardAgentsMetrics.cardPadding)
+                    .dashboardCard(look)
                 } else if let failure {
                     Text(verbatim: failure).foregroundStyle(look.amber)
                         .fixedSize(horizontal: false, vertical: true)
@@ -167,6 +174,39 @@ struct AgentsRecordedTurns: View {
         failure = nil
     }
 
+    // A refresh can return an identical report. Only controls from the
+    // current read may act, even when the time window hasn't changed.
+    private func current(_ read: Read, from target: AgentsTurnsTarget) async -> Bool {
+        let generation = await target.mac.connection.chatActionGeneration
+        guard !Task.isCancelled, visible, ready?.visit == read.visit, revision == read.visit.revision,
+              reading?.id == read.id || result?.read.id == read.id,
+              let latest = target.request(agent, in: model, link: link),
+              latest.fromMs == read.request.fromMs, latest.toMs >= read.request.toMs else { return false }
+        guard generation == read.generation else {
+            clear()
+            revision = UUID()
+            return false
+        }
+        return true
+    }
+
+    private func calls(_ request: AgentTurnCalls.Request, for read: Read, from target: AgentsTurnsTarget) async throws -> AgentTurnCalls {
+        guard await current(read, from: target), let result, result.read.id == read.id,
+              AgentTurnCalls.Request(turn: request.turn, in: result.report) == request else { throw CancellationError() }
+        link.pageMoved()
+        let calls: AgentTurnCalls
+        do {
+            calls = try await target.mac.connection.agentTurnCalls(
+                request, generation: read.generation, expectedHostID: target.mac.welcome)
+        } catch {
+            guard await current(read, from: target) else { throw CancellationError() }
+            throw error
+        }
+        guard await current(read, from: target) else { throw CancellationError() }
+        link.pageMoved()
+        return calls
+    }
+
     private func read(_ read: Read, from target: AgentsTurnsTarget) async {
         defer {
             if reading?.id == read.id {
@@ -175,25 +215,13 @@ struct AgentsRecordedTurns: View {
             }
         }
         let mac = target.mac
-        @MainActor func current() async -> Bool {
-            let generation = await mac.connection.chatActionGeneration
-            guard !Task.isCancelled, visible, reading?.id == read.id, ready?.visit == read.visit,
-                  let latest = target.request(agent, in: model, link: link),
-                  latest.fromMs == read.request.fromMs, latest.toMs >= read.request.toMs else { return false }
-            guard generation == read.generation else {
-                clear()
-                revision = UUID()
-                return false
-            }
-            return true
-        }
-        guard await current() else { return }
+        guard await current(read, from: target) else { return }
         do {
             let report = try await mac.connection.agentTurns(read.request, generation: read.generation, expectedHostID: mac.welcome)
-            guard await current() else { return }
-            result = report
+            guard await current(read, from: target) else { return }
+            result = (read, report)
         } catch {
-            guard await current() else { return }
+            guard await current(read, from: target) else { return }
             failure = (error as? CommandError)?.code == .invalidArgument
                 ? "This Mac does not support detailed turn reports."
                 : "This Mac could not provide a complete turn report."

@@ -308,6 +308,7 @@ fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
         pools,
         inactive_pools,
         checked_provider_edits: true,
+        checked_order: true,
     })
 }
 

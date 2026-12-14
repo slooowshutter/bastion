@@ -578,12 +578,13 @@ struct NeedsYouChatActions: View {
     let open: @MainActor () -> Void
     let report: @MainActor (String) -> Void
     var review: NeedsYouSteps.Review?
+    var inspector: NeedsYouSteps.Inspector?
 
     var body: some View {
         if let chat = ask.stoppedAtLimit {
             NeedsYouLimitCard(ask: ask, chat: chat, model: source?.model, open: open, report: report)
         } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model) {
-            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review)
+            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review, inspector: inspector)
                 .id(target)
         }
     }
@@ -595,6 +596,7 @@ struct NeedsYouScreen: View {
     var answers: NeedsYouAnswers?
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
+    var inspector: NeedsYouSteps.Inspector?
 
     @Environment(\.scenePhase) private var phase
     @State private var response: String?
@@ -625,9 +627,9 @@ struct NeedsYouScreen: View {
                             Text(verbatim: stopped.context)
                                 .phoneFont(N.stepSize, .medium)
                                 .foregroundStyle(C.text)
-                            NeedsYouStepsView(run: stopped) {
+                            NeedsYouStepsView(run: stopped, review: review, inspector: inspector) { route in
                                 guard phase == .active, noting == nil, stopped.matches(filter) else { return }
-                                stopped.open(in: source.model, review: review)
+                                stopped.open(in: source.model, review: route)
                             }
                         }
                         .padding(PhoneTheme.Metric.side)
@@ -709,7 +711,7 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
                     NeedsYouChatActions(
                         ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
-                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review)
+                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review, inspector: inspector)
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }

@@ -15,6 +15,7 @@ struct PhoneAgentTurnsSource {
     let machine: PhoneMachineLink.ID
     let current: @MainActor () -> (BNChat, Date)?
     let query: @Sendable (AgentTurnReport.Request) async throws -> AgentTurnReport
+    var callQuery: (@Sendable (AgentTurnCalls.Request) async throws -> AgentTurnCalls)?
 
     @MainActor func request(in zone: TimeZone) -> Request? {
         guard let (chat, now) = current(), now.timeIntervalSince1970 > 0, now < .distantFuture else { return nil }
@@ -55,6 +56,27 @@ struct PhoneAgentTurnsSource {
         guard !Task.isCancelled, valid(request, in: request.zone) else { return nil }
         return result
     }
+
+    /// The chart owns the selected turn. This screen owns the visit to that
+    /// report, including refreshes that happen to return identical data.
+    @MainActor func readCalls(_ item: AgentTurnCalls.Request, in report: AgentTurnReport, visit: Request,
+                              visible: @MainActor () -> Bool) async throws -> AgentTurnCalls {
+        func currentVisit() -> Bool {
+            !Task.isCancelled && visible() && valid(visit, in: visit.zone)
+        }
+        guard let callQuery, currentVisit(), report.request == visit.query,
+              report.hostID.utf8.elementsEqual(machine.source.hostID.utf8),
+              AgentTurnCalls.Request(turn: item.turn, in: report) == item else { throw CancellationError() }
+        let response: AgentTurnCalls
+        do {
+            response = try await callQuery(item)
+        } catch {
+            guard currentVisit() else { throw CancellationError() }
+            throw error
+        }
+        guard currentVisit(), response.request == item else { throw CancellationError() }
+        return response
+    }
 }
 
 struct PhoneAgentTurns: View {
@@ -85,7 +107,16 @@ struct PhoneAgentTurns: View {
             if valid {
                 switch response {
                 case .success(let report):
-                    AgentTurnChart(report: report)
+                    if let visit = asked, source.callQuery != nil {
+                        AgentTurnChart(report: report) { item in
+                            try await source.readCalls(item, in: report, visit: visit) {
+                                phase == .active && asked == visit && zone == visit.zone && response == .success(report)
+                            }
+                        }
+                        .id(visit.id)
+                    } else {
+                        AgentTurnChart(report: report)
+                    }
                     Button("Refresh", action: load)
                         .accessibilityIdentifier("inspect.turns.refresh")
                 case .failure(let problem):

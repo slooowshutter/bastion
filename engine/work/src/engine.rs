@@ -1283,6 +1283,10 @@ impl Engine {
             Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
             Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
+            Body::ReadTurnPreview(target) => self
+                .store_blocking(move |engine| engine.read_turn_preview(target))
+                .await
+                .map(Outcome::TurnPreview),
             Body::ListCheckpoints(list) => self.list_checkpoints(&list.workspace_id).map(Outcome::Checkpoints),
             Body::RestoreCheckpoint(restore) => self.restore_checkpoint_checked(restore).await,
             // The third version of CONTRACTS-3.md (sections 15 and 16).
@@ -1300,6 +1304,7 @@ impl Engine {
             Body::ReadFile(read) => self.read_file(read).await.map(Outcome::File),
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
+            Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
@@ -2083,6 +2088,11 @@ impl Engine {
         // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
+        }
+        // A preview belongs to this request alone. Never share it with a
+        // concurrent caller that happens to supply the same command ID.
+        if matches!(body, Body::ReadTurnPreview(_)) {
+            return answer(self.run(body, caller, &command_id).await);
         }
         let stored = Engine::is_stored(&body);
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;

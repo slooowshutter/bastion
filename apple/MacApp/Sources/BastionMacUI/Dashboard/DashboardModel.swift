@@ -50,11 +50,16 @@ final class DashboardModel: ObservableObject {
     let style: StyleModel
     private let defaults: UserDefaults
     let savedWorkspaceViews: HomeSavedViews
+    let announcements = DashboardAnnouncements()
     @Published private(set) var look: DashboardLook
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID?
     @Published var page: DashboardPageID {
         didSet {
+            if oldValue != page {
+                needsYou.pendingQuestion = nil
+                announcements.restart(self)
+            }
             activeAtWorkMenu = nil
             if titleProject != nil {
                 if page == .overview && oldValue != .overview { return }
@@ -109,6 +114,7 @@ final class DashboardModel: ObservableObject {
     }
 
     @objc private func layoutChanged(_ note: Notification) {
+        announcements.restart(self)
         objectWillChange.send()
     }
 
@@ -120,12 +126,15 @@ final class DashboardModel: ObservableObject {
     func appRegistered() {
         activeAtWorkMenu = nil
         appGeneration += 1
+        announcements.restart(self)
     }
 
     /// Card A1002. The tab came forward.
     func cameForward() {
         activeAtWorkMenu = nil
+        needsYou.pendingQuestion = nil
         forward += 1
+        announcements.restart(self)
     }
 
     // MARK: The window (part 22, card A2207)
@@ -156,10 +165,12 @@ final class DashboardModel: ObservableObject {
         let targets = next.leads.isEmpty ? [:] : agentDestinations()
         if targets != agentTargets { agentTargets = targets }
         if next != state { state = next }
+        announcements.refresh(self)
         // An empty project can disappear without changing any entry in the queue.
         if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
             syncNeedsYouProject(NeedsYouProjects(work.source.hosts()))
         }
+        advanceAnsweredQuestion()
         let time = clock()
         // The clock of the page moves by the minute: a draw a second would be for nothing.
         if Int(time.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) { now = time }

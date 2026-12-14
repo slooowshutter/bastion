@@ -732,6 +732,8 @@ message Command {
     AnswerCurrentTest answer_current_test = 360;
     ReadReviewAlerts read_review_alerts = 361;
     ChangeReviewAlerts change_review_alerts = 362;
+    ReadBranchCommits read_branch_commits = 363;
+    ReadTurnPreview read_turn_preview = 364;
   }
 }
 
@@ -914,6 +916,8 @@ message CommandResult {
     MachineFacts machine_facts = 222;
     PhoneAlerts phone_alerts = 223;
     ReviewAlerts review_alerts = 224;
+    BranchCommits branch_commits = 225;
+    TurnPreview turn_preview = 226;
   }
 }
 
@@ -2569,6 +2573,11 @@ enum UsageKey {
   USAGE_KEY_TURN_STATUS = 14;
   USAGE_KEY_COST_REPORTED = 15;
   USAGE_KEY_DURATION_REPORTED = 16;
+  USAGE_KEY_TOOL_ITEM = 17;
+  USAGE_KEY_TOOL_TURN = 18;
+  USAGE_KEY_TOOL_STATUS = 19;
+  USAGE_KEY_TOOL_APPROVAL = 20;
+  USAGE_KEY_TOOL_DURATION_REPORTED = 21;
 }
 
 message UsageFilter {
@@ -2609,6 +2618,7 @@ message UsageRow {
   // Turns that overlapped a turn of another chat on the same account.
   uint64 shared_turns = 13;
   // For a row of one turn (TURN in group_by): its end, its chat and turn.
+  // CHAT and TOOL_ITEM together in group_by: call end and its chat and turn.
   uint64 ts_ms = 14;
   string chat_id = 15;
   string turn_id = 16;
@@ -5074,6 +5084,8 @@ message Vault {
   repeated VaultPool inactive_pools = 3;
   // This host checks the original and the dormant alternatives before and after a provider check.
   bool checked_provider_edits = 4;
+  // This host checks the entire masked pool before changing its priority.
+  bool checked_order = 5;
 }
 
 message VaultPool {
@@ -5096,6 +5108,11 @@ message CheckedVaultEdit {
     string remove_id = 4;
     string remove_inactive_id = 5;
   }
+}
+
+message CheckedVaultOrder {
+  VaultPool expected = 1;
+  VaultKeyOrder order = 2;
 }
 
 message VaultKeyOrder {
@@ -5145,6 +5162,7 @@ message ChangeVaultPool {
     VaultPool remove_original = 10;
     VerifyVaultKey verify = 11;
     ConfigureVoiceProvider configure_provider = 12;
+    CheckedVaultOrder checked_order = 13;
   }
 }
 
@@ -6162,4 +6180,52 @@ message MachineFacts {
   string os_version = 6;
   optional bool on_battery = 7; // False means AC, absent means unknown.
   optional uint32 battery_percent = 8;
+}
+
+// CONTRACTS-feed.md. Local history of one ready workspace, on explicit request.
+message ReadBranchCommits {
+  string workspace_id = 1;
+  string project_id = 2;
+  uint64 workspace_created_ms = 3;
+  string branch = 4;
+  string base_branch = 5;
+}
+
+message BranchCommit {
+  string sha = 1;
+  uint64 committed_ms = 2;
+  string subject = 3;
+  uint32 files = 4;
+  uint64 lines_added = 5;
+  uint64 lines_removed = 6;
+  bool subject_cut = 7;
+}
+
+message BranchCommits {
+  ReadBranchCommits target = 1;
+  string head = 2;
+  string base = 3;
+  bool remote_base = 4;
+  repeated BranchCommit commits = 5;
+  bool cut = 6;
+}
+
+// CONTRACTS-turn-preview.md. Explicit, read-only view of one recorded turn.
+message ReadTurnPreview {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  string turn_id = 4;
+  uint64 usage_ms = 5;
+  TurnStatus outcome = 6;
+}
+
+message TurnPreview {
+  ReadTurnPreview target = 1;
+  string prompt = 2;
+  bool prompt_cut = 3;
+  string response = 4;
+  bool response_cut = 5;
+  string failure = 6;
+  bool failure_cut = 7;
 }

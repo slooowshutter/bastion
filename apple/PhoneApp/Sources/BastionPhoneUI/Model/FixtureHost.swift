@@ -396,6 +396,7 @@ actor FixtureWorld {
                 var git = PhoneShipSample.git(of: space.workspaceID)
                 git.branch = space.branch
                 if space.workspaceID == FixtureChanges.id {
+                    if FixtureChanges.historyEnabled { git.ahead = 2 }
                     git.linesAdded = UInt32(FixtureChanges.summary.added)
                     git.linesRemoved = UInt32(FixtureChanges.summary.removed)
                 }
@@ -1371,8 +1372,9 @@ enum FixtureContent {
         organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
-        project.projectID = turns ? BastionID.make() : "proj-fixture"
-        if turns { project.createdMs = firstTurnMs }
+        project.projectID = turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
+        if turns || FixtureChanges.historyEnabled { project.createdMs = firstTurnMs }
+        if FixtureChanges.historyEnabled { project.settings.baseBranch = "main" }
         project.name = "bastion"
         project.organizationID = organization.organizationID
         project.kind = .git
@@ -1423,7 +1425,7 @@ enum FixtureContent {
         // the host gives them, `created` days after a fixed day.
         for sample in PhoneSample.workspaces {
             var space = BNWorkspace()
-            space.workspaceID = sample.id
+            space.workspaceID = sample.id == FixtureChanges.sampleID ? FixtureChanges.id : sample.id
             space.projectID = project.projectID
             space.name = sample.name
             space.branch = sample.branch
@@ -1441,13 +1443,21 @@ enum FixtureContent {
                 let events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
                 stored[tab.id] = events
                 var record = chat(
-                    id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
+                    id: tab.id, workspace: space.workspaceID, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
                 record.account = account.name
                 if tab.id == "tab-review" && ProcessInfo.processInfo.arguments.contains("--fixture-agent-family") {
                     record.parentChatID = "tab-rule"
                 }
                 snapshot.chats.append(record)
             }
+        }
+        if FixtureChanges.historyEnabled,
+           var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == FixtureChanges.sampleID }) {
+            // This branch uses a real workspace ID. Keep its progress bound to that same ID.
+            progress.workspaceID = FixtureChanges.id
+            progress.linesAdded = UInt32(FixtureChanges.summary.added)
+            progress.linesRemoved = UInt32(FixtureChanges.summary.removed)
+            snapshot.workspaceProgress.append(progress)
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-checks-pending"),
            var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == "ws-f1" }) {
@@ -2046,6 +2056,13 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.organization = organization
             return [.message(reply)] + hostEvents([event])
+        case .readBranchCommits(let request) where FixtureChanges.historyEnabled:
+            guard request.workspaceID == FixtureChanges.id,
+                  let history = FixtureChanges.history(request, in: await world.hostState().snapshot) else {
+                return failed(command, .failedPrecondition, "The fixture branch changed.")
+            }
+            reply.commandResult.branchCommits = history
+            return [.message(reply)]
         case .diffWorkspace(let request):
             do {
                 reply.commandResult.diff = try await world.changes(request.workspaceID)
@@ -2138,14 +2155,37 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
-        case .usageQuery(let query) where query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported]
-            && ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+        case .usageQuery(let query) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
+            && (query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported] ||
+                query.groupBy == [.workspace, .chat, .toolTurn, .toolItem, .tool, .toolStatus, .toolApproval, .toolDurationReported]):
             let snapshot = await world.hostState().snapshot
-            guard query.filter.map(\.key) == [.workspace, .chat], query.fromMs < query.toMs,
+            let calls = query.groupBy.contains(.toolItem)
+            let keys: [BNUsageKey] = calls ? [.workspace, .chat, .toolTurn] : [.workspace, .chat]
+            guard query.filter.map(\.key) == keys, query.fromMs < query.toMs,
                   let chat = snapshot.chats.first(where: { query.filter[1].values == [$0.chatID] }),
                   query.filter[0].values == [chat.workspaceID], query.fromMs >= chat.createdMs,
                   BastionID.isValid(chat.chatID), BastionID.isValid(chat.workspaceID) else {
                 return failed(command, .invalidArgument, "Missing agent turn scope.")
+            }
+            if calls {
+                guard query.filter[2].values == ["t1"] else { return failed(command, .invalidArgument, "Unknown turn.") }
+                var report = BNUsageReport()
+                if chat.parentChatID.isEmpty {
+                    var call = BNUsageRow()
+                    call.chatID = chat.chatID
+                    call.turnID = "t1"
+                    call.tsMs = query.toMs - 1
+                    call.calls = 1
+                    call.durationMs = 375
+                    let scope = [chat.workspaceID, chat.chatID, call.turnID]
+                    call.keys = scope + ["one", "Read", "completed", "allow_once", "reported"]
+                    report.rows.append(call)
+                    call.durationMs = 0
+                    call.keys = scope + ["two", "Edit", "declined", "deny", "missing"]
+                    report.rows.append(call)
+                }
+                reply.commandResult.usageReport = report
+                return [.message(reply)]
             }
             var turn = BNUsageRow()
             turn.chatID = chat.chatID

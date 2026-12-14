@@ -91,11 +91,19 @@ struct AgentTurnChartState {
 public struct AgentTurnChart: View {
     private typealias Display = AgentTurnChartState
     private let report: AgentTurnReport
+    private let readCalls: (@MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls)?
     @State private var display: AgentTurnChartState
     @Environment(\.timeZone) private var zone
 
     public init(report: AgentTurnReport) {
         self.report = report
+        readCalls = nil
+        _display = State(initialValue: Display(report))
+    }
+
+    public init(report: AgentTurnReport, readCalls: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls) {
+        self.report = report
+        self.readCalls = readCalls
         _display = State(initialValue: Display(report))
     }
 
@@ -118,6 +126,9 @@ public struct AgentTurnChart: View {
                     Text(verbatim: detail(turn))
                         .monospacedDigit()
                         .accessibilityIdentifier("agent.turns.detail")
+                    if let readCalls, let request = AgentTurnCalls.Request(turn: turn, in: report) {
+                        AgentTurnCallsView(request: request, read: readCalls)
+                    }
                     if report.costUSD == nil || report.durationMs == nil {
                         Text("Totals require a report for every recorded turn.")
                             .foregroundStyle(.secondary)

@@ -176,6 +176,9 @@ public final class ReviewController {
     public private(set) var git: BNGitState?
     private var gitEnded = ""
     private var pageGitSource: EditorFileSource?
+    weak var feedApp: AppModel?
+    private var feedSource: FeedReview.Source?
+    private var feedRevision = UUID()
 
     public private(set) var listing: FileListing? {
         didSet {
@@ -279,6 +282,7 @@ public final class ReviewController {
             watched = false
             git = nil
             pageGitSource = nil
+            feedSource = nil
             gitEnded = ""
             listing = nil
             filesError = ""
@@ -356,8 +360,11 @@ public final class ReviewController {
         case .state(let workspaceID, let state):
             guard let key, key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
             let source = fileSource(key)
-            guard git != state || pageGitSource != source else { return }
+            let origin = ready.flatMap { FeedReview.Source($0, in: feedApp) }
+            guard git != state || pageGitSource != source || feedSource != origin else { return }
             pageGitSource = source
+            feedSource = origin
+            feedRevision = UUID()
             git = state
             changed()
         case .ended(let workspaceID, _, let message):
@@ -365,6 +372,7 @@ public final class ReviewController {
             // The connection let go of the stream. It is asked again at the
             // next connection or on "Try again", never by itself.
             pageGitSource = nil
+            feedSource = nil
             gitEnded = message.isEmpty ? "the host ended the stream" : message
             watched = false
             changed()
@@ -933,6 +941,14 @@ public final class ReviewController {
         guard !fresh || git?.branch.utf8.elementsEqual(branch.utf8) != false else { return nil }
         let changes = !diffLoading && diffError.isEmpty && (sample != nil || source == diffSource) ? diff : nil
         return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil, diff: changes)
+    }
+
+    func feedReview(for selection: WorkSelection, visit: UUID) -> FeedReview? {
+        guard sample == nil, let key, let git, gitEnded.isEmpty, !selection.workspace.branch.isEmpty,
+              let pageGitSource, pageGitSource == fileSource(key),
+              let feedSource, feedSource == FeedReview.Source(selection, in: feedApp),
+              let page = chatPageReview(for: selection) else { return nil }
+        return FeedReview(git, page: page, visit: visit, revision: feedRevision)
     }
 
     func chatFiles(for workspace: Key) -> ChatFileListing? {

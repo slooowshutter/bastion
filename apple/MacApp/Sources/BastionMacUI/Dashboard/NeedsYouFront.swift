@@ -173,20 +173,24 @@ private struct NeedsYouSeen: View {
 /// anew, so the second click of a double click that ran a row of the bar and closed it never lands on a button.
 struct NeedsYouCoverWatch: NSViewRepresentable {
     let model: DashboardModel
+    var onRestart: (@MainActor () -> Void)? = nil
 
     func makeNSView(context: Context) -> NeedsYouCoverView {
         let view = NeedsYouCoverView()
         view.model = model
+        view.onRestart = onRestart
         return view
     }
 
     func updateNSView(_ view: NeedsYouCoverView, context: Context) {
         view.model = model
+        view.onRestart = onRestart
     }
 }
 
 final class NeedsYouCoverView: NSView {
     weak var model: DashboardModel?
+    var onRestart: (@MainActor () -> Void)? = nil
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -196,7 +200,10 @@ final class NeedsYouCoverView: NSView {
             cover.stop()
             return
         }
-        cover.restart = { [weak model] in model?.restartNeedsYouDelays() }
+        cover.restart = { [weak model, weak self] in
+            model?.restartNeedsYouDelays()
+            self?.onRestart?()
+        }
         cover.watch(self)
     }
 

@@ -58,6 +58,11 @@ extension BNVault {
         case "elevenlabs", "openrouter": guard pool.endpoint.isEmpty else { return false }
         default: return false
         }
+        return matchesActive(pool)
+    }
+
+    /// Check the entire masked list before authorizing an operation from an old row.
+    func matchesActive(_ pool: BNVaultPool) -> Bool {
         let current = pools.filter { $0.providerID == pool.providerID }
         guard current.count == 1, let offered = current.first, offered == pool,
               offered.providerID.utf8.elementsEqual(pool.providerID.utf8),

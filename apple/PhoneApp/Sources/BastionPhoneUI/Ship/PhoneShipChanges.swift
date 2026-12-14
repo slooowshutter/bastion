@@ -39,6 +39,7 @@ struct PhoneShipChanges: Equatable, Sendable {
             else { return nil }
             return PhoneChangesSource(
                 key: key, connectionID: source.connectionID, machine: source.machine,
+                history: source.history,
                 list: {
                     let diff = try await shown.read(on: model, source.list)
                     guard diff.base.utf8.elementsEqual(shown.base.utf8)

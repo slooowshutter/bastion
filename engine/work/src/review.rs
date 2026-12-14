@@ -17,6 +17,8 @@ use bastion_store::ProjectRow;
 use crate::engine::{Engine, check_folder_access, failed, workspace_env, workspace_folder};
 use crate::{diff, files, git, pulls, search, shared};
 
+mod commits;
+
 /// The cause of a git failure that the app is told (CONTRACTS-17.md 2.2
 /// rule 3): the last line that is not empty of what git printed, with the
 /// worktree folder written as "the workspace" and the home folder as `~`,

@@ -36,6 +36,14 @@ struct DashboardView: View {
         }
         .background(Color(model.look.tokens.work))
         .environment(\.colorScheme, .dark)
+        .onAppear { model.announcements.mount(model) }
+        .onDisappear { model.announcements.unmount() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if let window = note.object as? NSWindow, window === model.owner?.window { model.announcements.clear() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if let window = note.object as? NSWindow, window === model.owner?.window { model.announcements.restart(model) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: AppearanceSettings.layoutDidChange)) { _ in
             layoutChanges += 1
         }
