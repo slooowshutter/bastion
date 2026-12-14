@@ -111,7 +111,7 @@ struct DataResultGrid: View {
                         title(column, primary: (columns?[i].keyPosition ?? 0) > 0)
                             .background(reference == nil ? Color.clear : DataLook.selected)
                             .overlay(alignment: .bottom) {
-                                if reference != nil { Color.accentColor.frame(height: 3) }
+                                if reference != nil { Color(Theme.style.accent).frame(height: 3) }
                             }
                     }
                     .help([reference, comment.isEmpty ? nil : comment, action].compactMap { $0 }.joined(separator: "\n"))
