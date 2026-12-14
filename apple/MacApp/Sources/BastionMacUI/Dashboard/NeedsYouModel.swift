@@ -90,7 +90,30 @@ final class NeedsYouModel {
 
     /// The item in front: the one the owner picked, or the one drawn in front first.
     var picked: String?
-    var projectID: AgentsProject.ID?
+    var projectID: AgentsProject.ID? {
+        didSet { if oldValue != projectID { pendingQuestion = nil } }
+    }
+
+    /// Only the page knows the order after grouping and both filters.
+    struct Position: Equatable {
+        let id: String
+        let request: String
+        let next: String
+    }
+
+    struct PendingQuestion {
+        var position: Position
+        let tag: Int
+        let target: DashboardAgentTarget
+        let generation: Int?
+        let card: NeedsYouCard
+        let follow: NeedsYouFollow?
+        var removed = false
+    }
+
+    var position: Position?
+    var pendingQuestion: PendingQuestion?
+    var advancedTag: Int?
     var sidebarProjectID: AgentsProject.ID?
     var sidebar: @MainActor () -> SidebarView? = { nil }
     /// The items set aside for now, the last one last: each goes to the end of the list.
@@ -212,6 +235,7 @@ extension DashboardModel {
 
     func pickNeedsYou(_ id: String) {
         objectWillChange.send()
+        needsYou.pendingQuestion = nil
         needsYou.picked = id
         needsYou.refusal = nil
     }
@@ -328,6 +352,7 @@ extension DashboardModel {
         let hidden = !visible
         if needsYou.windowHidden != hidden {
             needsYou.windowHidden = hidden
+            if hidden { needsYou.pendingQuestion = nil }
             announcements.restart(self)
             objectWillChange.send()
         }
@@ -351,6 +376,7 @@ extension DashboardModel {
         let next = nextNeedsYou(after: item.id)
         guard needsYou.projectID == nil || next != nil else { return }
         objectWillChange.send()
+        needsYou.pendingQuestion = nil
         needsYou.later.removeAll { $0 == item.id }
         needsYou.later.append(item.id)
         needsYou.picked = next
@@ -396,6 +422,7 @@ extension DashboardModel {
         let mono = needsYou.uptime()
         needsYou.nextTag += 1
         let tag = needsYou.nextTag
+        needsYou.pendingQuestion = nil
         guard case .approval(let requestID, let answer) = action else {
             // A notice's button: no other click for a second, then its card is as the chat has it.
             needsYou.answers[key] = NeedsYouModel.Answered(done: nil, state: .sending(mono), hold: NeedsYouModel.noticeHold, tag: tag)
@@ -405,6 +432,12 @@ extension DashboardModel {
         }
         let row = drawn.approval.flatMap { $0.requestID == requestID ? $0 : nil }
         let title = row.map { NeedsYouItem.buttons(of: $0, offReason: nil) }?.first { $0.action == action }?.title ?? ""
+        if page == .needsYou, needsYou.picked == drawn.id, let position = needsYou.position,
+           position.id == drawn.id, position.request == key, let target = destination(for: drawn.agent) {
+            needsYou.pendingQuestion = .init(
+                position: position, tag: tag, target: target,
+                generation: registeredApp()?.dashboardGeneration(drawn.agent.hostID), card: card, follow: drawn.follow)
+        }
         pruneNeedsYou(now: time)
         needsYou.answers[key] = NeedsYouModel.Answered(
             done: NeedsYouDone(id: key, title: row.map(NeedsYouItem.words(of:)) ?? live.title, how: Self.how(answer, title: title), at: time),
@@ -430,6 +463,39 @@ extension DashboardModel {
         } else {
             needsYou.answers[key]?.state = .sent(at)
         }
+        advanceAnsweredQuestion()
+    }
+
+    /// The request stream and the command reply can arrive in either order. The
+    /// ordinary page fallback can pin the first row in between. An explicit
+    /// selection always cancels this handoff, even if it picks that first row.
+    func advanceAnsweredQuestion() {
+        guard let pending = needsYou.pendingQuestion else { return }
+        let item = pending.position
+        let shown = pending.target.shown
+        guard page == .needsYou, !needsYou.windowHidden, !needsYou.cover.covered,
+              let answer = needsYou.answers[item.request], answer.tag == pending.tag,
+              needsYouAnswer(item.request).sending,
+              registeredApp()?.dashboardGeneration(shown.hostID) == pending.generation,
+              let agent = AgentsData.agent(shown.chatID, in: state), destination(for: agent) == pending.target else {
+            needsYou.pendingQuestion = nil
+            return
+        }
+        if let current = state.asks.first(where: { $0.id == item.id }) {
+            if pending.removed || current.frontCard != pending.card || current.follow != pending.follow {
+                needsYou.pendingQuestion = nil
+            }
+            return
+        }
+        guard !agent.status.needsOwner else {
+            needsYou.pendingQuestion = nil
+            return
+        }
+        needsYou.pendingQuestion?.removed = true
+        guard case .sent = answer.state else { return }
+        needsYou.pendingQuestion = nil
+        needsYou.picked = item.next
+        needsYou.advancedTag = pending.tag
     }
 
     private func refuseNeedsYou(_ key: String, _ text: String) {

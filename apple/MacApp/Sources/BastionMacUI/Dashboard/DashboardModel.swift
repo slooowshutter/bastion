@@ -56,7 +56,10 @@ final class DashboardModel: ObservableObject {
     @Published var titleProject: AgentsProject.ID?
     @Published var page: DashboardPageID {
         didSet {
-            if oldValue != page { announcements.restart(self) }
+            if oldValue != page {
+                needsYou.pendingQuestion = nil
+                announcements.restart(self)
+            }
             activeAtWorkMenu = nil
             if titleProject != nil {
                 if page == .overview && oldValue != .overview { return }
@@ -129,6 +132,7 @@ final class DashboardModel: ObservableObject {
     /// Card A1002. The tab came forward.
     func cameForward() {
         activeAtWorkMenu = nil
+        needsYou.pendingQuestion = nil
         forward += 1
         announcements.restart(self)
     }
@@ -166,6 +170,7 @@ final class DashboardModel: ObservableObject {
         if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
             syncNeedsYouProject(NeedsYouProjects(work.source.hosts()))
         }
+        advanceAnsweredQuestion()
         let time = clock()
         // The clock of the page moves by the minute: a draw a second would be for nothing.
         if Int(time.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) { now = time }

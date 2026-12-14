@@ -84,6 +84,7 @@ private struct NeedsYouDetail: Equatable {
 
 private struct NeedsYouAdvance: Equatable {
     let detail: NeedsYouDetail?
+    let answered: Int?
     let done: String?
     let later: String?
     let kind: HomeNeedKind?
@@ -104,10 +105,17 @@ private struct NeedsYouPageBody: View {
         reader.scrollTo(NeedsYouDetail.Anchor.top, anchor: .top)
     }
 
+    private func position(of front: NeedsYouEntry?, in rows: [NeedsYouEntry]) -> NeedsYouModel.Position? {
+        guard case .agent(let item) = front, item.approval != nil, let key = item.frontKey,
+              let next = NeedsYouEntry.next(after: item.id, in: rows) else { return nil }
+        return .init(id: item.id, request: key, next: next)
+    }
+
     var body: some View {
         let projects = NeedsYouProjects(work.source.hosts())
         let filter = projects.filter(NeedsYouEntry.all(model: model, work: work), projectID: model.needsYou.projectID, kind: kind)
-        let front = model.needsYouFrontEntry(in: filter.rows)
+        let rows = filter.rows
+        let front = model.needsYouFrontEntry(in: rows)
         let detail = front.map(NeedsYouDetail.init)
         GeometryReader { proxy in
             let inner = max(0, min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset)
@@ -147,7 +155,8 @@ private struct NeedsYouPageBody: View {
                     .dashboardColumn()
                 } else {
                     // A narrow tab: the item under the list, the page scrolling; the stages under the item.
-                    let advance = NeedsYouAdvance(detail: detail, done: work.done.first?.id, later: model.needsYou.later.last,
+                    let advance = NeedsYouAdvance(detail: detail, answered: model.needsYou.advancedTag,
+                                                  done: work.done.first?.id, later: model.needsYou.later.last,
                                                   kind: kind, project: model.needsYou.projectID)
                     NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                         VStack(spacing: NeedsYouMetrics.gap) {
@@ -181,7 +190,10 @@ private struct NeedsYouPageBody: View {
                         // programmatic pick or a change of filter should leave the list alone.
                         guard detailVisible, let previous = old.detail, new.detail != nil, old.detail != new.detail,
                               old.kind == new.kind, old.project == new.project else { return }
-                        let answered = previous.request.map { key in model.needsYouDone.contains { $0.id == key } } ?? false
+                        let answered = old.answered != new.answered || previous.request.map { key in
+                            guard case .sent? = model.needsYou.answers[key]?.state else { return false }
+                            return model.needsYouDone.contains { $0.id == key }
+                        } == true
                         let finished = old.done != new.done && new.done?.hasPrefix(previous.id + "#") == true
                         let later = old.later != new.later && new.later == previous.id
                         if answered || finished || later { showDetail() }
@@ -189,14 +201,29 @@ private struct NeedsYouPageBody: View {
                 }
             }
         }
-        .background(NeedsYouCoverWatch(model: model))
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model] in model?.needsYou.pendingQuestion = nil }))
+        .onChange(of: position(of: front, in: rows), initial: true) { _, position in
+            model.needsYou.position = position
+            if let pending = model.needsYou.pendingQuestion, !pending.removed {
+                if let position, position.request == pending.position.request {
+                    model.needsYou.pendingQuestion?.position = position
+                } else {
+                    model.needsYou.pendingQuestion = nil
+                }
+            }
+        }
+        .onChange(of: kind) { model.needsYou.pendingQuestion = nil }
         // Pin only what is drawn. An empty filter must also release the previous pin.
         .onChange(of: front?.id, initial: true) { _, id in model.pinNeedsYou(id) }
         .onChange(of: projects.choices) { _, _ in model.syncNeedsYouProject(projects) }
         .onChange(of: model.layout()) { _, _ in model.followNeedsYouProject(work) }
         .onChange(of: ObjectIdentifier(work), initial: true) { _, _ in model.followNeedsYouProject(work) }
         .onAppear { work.watch(true) }
-        .onDisappear { work.watch(false) }
+        .onDisappear {
+            model.needsYou.position = nil
+            model.needsYou.pendingQuestion = nil
+            work.watch(false)
+        }
         // Card A3003: each part a container, so the IDs of its rows and buttons stay theirs (an ID on a plain stack
         // goes to every element in it).
         .accessibilityElement(children: .contain)
