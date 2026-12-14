@@ -58,6 +58,7 @@ final class SidebarView: FlippedView {
     var hostID: String? {
         didSet {
             guard hostID != oldValue else { return }
+            workspaceVisit += 1
             groupLook?.dismiss()
             projectID = nil
             groupUndo.clear()
@@ -79,6 +80,7 @@ final class SidebarView: FlippedView {
     private(set) var projectID: String? {
         didSet {
             guard projectID != oldValue else { return }
+            workspaceVisit += 1
             groupLook?.dismiss()
             if ownerForm?.creationSource != nil { ownerForm = nil }
             createdGroupID = nil
@@ -127,6 +129,7 @@ final class SidebarView: FlippedView {
     var byOwner = false {
         didSet {
             guard byOwner != oldValue else { return }
+            workspaceVisit += 1
             groupLook?.dismiss()
             ownerForm = nil
             ownerError = nil
@@ -203,16 +206,17 @@ final class SidebarView: FlippedView {
     private var revealingCreation: String?
 
     /// Show the new row without changing a saved fold. The host can publish it after the command returns.
-    func showCreated(_ id: String) {
+    func showCreated(_ id: String, groupID: String = "") {
         createdWorkspaceID = id
         revealingCreation = id
-        foldedGroups.remove("")
+        if byOwner { foldedGroups.remove(groupID) }
         invalidate()
     }
 
     var selectedWorkspaceID: String? {
         didSet {
             guard selectedWorkspaceID != oldValue else { return }
+            workspaceVisit += 1
             if revealingCreation != selectedWorkspaceID { revealingCreation = nil }
             if selectedWorkspaceID != createdWorkspaceID {
                 createdWorkspaceID = nil
@@ -416,6 +420,7 @@ final class SidebarView: FlippedView {
     @objc private func homeChanged(_ note: Notification) {
         guard let on = note.userInfo?[HomeEvents.onKey] as? Bool, on != isHomeOn else { return }
         isHomeOn = on
+        workspaceVisit += 1
         homeRow.isActive = on
         invalidate()
     }
@@ -425,6 +430,7 @@ final class SidebarView: FlippedView {
     @objc private func chiefChanged(_ note: Notification) {
         guard let on = note.userInfo?[ChiefEvents.onKey] as? Bool, on != isChiefOn else { return }
         isChiefOn = on
+        workspaceVisit += 1
         chiefRow.isActive = on
         invalidate()
     }
@@ -515,9 +521,27 @@ final class SidebarView: FlippedView {
 
     // MARK: New workspace
 
-    /// The project ID belongs to the item. The Mac that offered it belongs to the menu.
+    /// A menu or a delayed reply expires even if the owner switches away and back.
+    private(set) var workspaceVisit = 0
+    var workspaceConnection: ObjectIdentifier? {
+        didSet { if workspaceConnection != oldValue { workspaceVisit += 1 } }
+    }
+    var workspaceTarget: ((String) -> SidebarWorkspaceTarget?)?
+
     private final class NewWorkspaceMenu: NSMenu {
         var hostID: String?
+        var visit = 0
+        var targets: [String: SidebarWorkspaceTarget] = [:]
+    }
+
+    private func offers(_ id: String, visit: Int, target: SidebarWorkspaceTarget?) -> Bool {
+        guard !ownerBusy else { return false }
+        guard visit == workspaceVisit, target == workspaceTarget?(id),
+              newWorkspaceProjects.count(where: { $0.id == id }) == 1 else {
+            ownerError = "The Mac, project or selection changed. Open New workspace again."
+            return false
+        }
+        return true
     }
 
     var newWorkspaceProjects: [ProjectSection] {
@@ -530,6 +554,7 @@ final class SidebarView: FlippedView {
     func newWorkspaceMenu(in group: BNWorkspaceGroup? = nil) -> NSMenu {
         let menu = NewWorkspaceMenu()
         menu.hostID = hostID
+        menu.visit = workspaceVisit
         if let group {
             menu.autoenablesItems = false
             menu.title = "New workspace in " + group.name
@@ -537,10 +562,11 @@ final class SidebarView: FlippedView {
         }
         for project in newWorkspaceProjects {
             let item: NSMenuItem
+            let target = workspaceTarget?(project.id)
             if let group {
-                item = DockMenuAction.item(project.name) { [weak self, projectID, owner, id = project.id] in
-                    guard let self, byOwner, self.projectID == projectID, owner.groups.contains(group),
-                          newWorkspaceProjects.contains(where: { $0.id == id }) else { return }
+                item = DockMenuAction.item(project.name) { [weak self, workspaceVisit, owner, id = project.id] in
+                    guard let self, byOwner, owner.groups.contains(group),
+                          offers(id, visit: workspaceVisit, target: target) else { return }
                     sendGroup(.createWorkspace(.with {
                         $0.projectID = id
                         $0.groupID = group.groupID
@@ -548,6 +574,7 @@ final class SidebarView: FlippedView {
                 }
                 item.isEnabled = !ownerBusy && owner.groups.contains(group)
             } else {
+                menu.targets[project.id] = target
                 item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = project.id
@@ -580,7 +607,8 @@ final class SidebarView: FlippedView {
 
     @objc private func pickProject(_ item: NSMenuItem) {
         guard let menu = item.menu as? NewWorkspaceMenu, menu.hostID == hostID,
-              let projectID = item.representedObject as? String, newWorkspaceProjects.contains(where: { $0.id == projectID }) else { return }
+              let projectID = item.representedObject as? String,
+              offers(projectID, visit: menu.visit, target: menu.targets[projectID]) else { return }
         onAction?(.newWorkspace(projectID: projectID))
     }
 
