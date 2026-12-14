@@ -244,12 +244,13 @@ struct AgentsMonitor: View {
     var body: some View {
         let look = model.look
         let agent = detail.agent
+        let callout = detail.request != nil && model.layout() == .notion
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: agent.id, look: look)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
-                    Text(role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
+                    Text(callout ? agent.model : role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
                     if let project = agent.project {
                         HStack(spacing: 5) {
                             project.mark
@@ -257,7 +258,7 @@ struct AgentsMonitor: View {
                         }
                         .font(look.ui(DashboardMetrics.smallFont))
                         .foregroundStyle(look.body)
-                        .help(project.title)
+                        .help(callout ? project.name : project.title)
                         .accessibilityIdentifier("\(AgentsID.monitor).project")
                     }
                 }
@@ -265,7 +266,9 @@ struct AgentsMonitor: View {
                 DashboardBadge(status: agent.status, look: look)
             }
             if let request = detail.request {
-                AgentsRequestBox(model: model, request: request)
+                let machine = callout ? request.verifiedMachine(for: agent, in: model, link: link) : nil
+                AgentsRequestBox(model: model, request: request, machine: machine)
+                    .onChange(of: machine) { link.pageMoved() }
                     .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
                         link.saw(.request, $0.frame, in: $0.visible)
                     }
@@ -387,13 +390,15 @@ struct AgentsMonitor: View {
         if link.chat == nil {
             // Before the page finds its window's chats (its first drawing): no word that may not hold.
             EmptyView()
-        } else if detail.request?.follow != nil, let machine = detail.agent.project?.machine {
-            // A narrow header can truncate the machine name just before the decision.
-            Text("Waiting for your answer on \(machine).")
-                .font(look.ui(12.5))
-                .foregroundStyle(look.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("\(AgentsID.monitor).waitingHost")
+        } else if detail.request?.follow != nil {
+            if model.layout() != .notion, let machine = detail.agent.project?.machine {
+                // A narrow header can truncate the machine name just before the decision.
+                Text("Waiting for your answer on \(machine).")
+                    .font(look.ui(12.5))
+                    .foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(AgentsID.monitor).waitingHost")
+            }
         } else if !detail.known || source == nil {
             Text("Open its chat in a group beside this tab to see its steps.")
                 .font(look.ui(12.5))
@@ -436,15 +441,44 @@ struct AgentsStepMark: View {
 struct AgentsRequestBox: View {
     @ObservedObject var model: DashboardModel
     let request: AgentsRequest
+    var machine: String? = nil
     /// The height of the input's text laid out at the box's width.
     @State private var textHeight: CGFloat = 0
 
     var body: some View {
         let look = model.look
+        if model.layout() == .notion {
+            NotionCallout(tone: .orange) {
+                Image(systemName: "hand.raised")
+            } content: {
+                contents(look, callout: true)
+            }
+            .notionTokens(look.tokens)
+        } else {
+            contents(look, callout: false)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(look.well))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+        }
+    }
+
+    private func contents(_ look: DashboardLook, callout: Bool) -> some View {
         let summary = request.summary
-        VStack(alignment: .leading, spacing: 6) {
-            if request.readOnly || summary.body != nil || summary.box.isEmpty || summary.box.contains("\n") {
-                head(look, inline: false)
+        return VStack(alignment: .leading, spacing: 6) {
+            if callout || request.readOnly || summary.body != nil || summary.box.isEmpty || summary.box.contains("\n") {
+                if callout {
+                    if let machine {
+                        Text(verbatim: "\(request.title) on \(machine)")
+                            .fontWeight(.medium)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("\(AgentsID.monitor).waitingHost")
+                    } else {
+                        Text(verbatim: request.title).fontWeight(.medium)
+                    }
+                    timestamp(look)
+                } else {
+                    head(look, inline: false)
+                }
                 if let detail = summary.detail { detailLine(detail, look) }
                 if request.readOnly {
                     Text("Its input is too long to show here (\(request.lineCount) lines): read it whole in its chat, and answer it there.")
@@ -482,9 +516,6 @@ struct AgentsRequestBox: View {
                 Text(verbatim: note).font(look.ui(12)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(look.well))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
     }
 
     /// The agent's words about the call, under the title.
@@ -520,9 +551,14 @@ struct AgentsRequestBox: View {
             } else {
                 Spacer(minLength: 0)
             }
-            if let at = request.atMs {
-                Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000))).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
-            }
+            timestamp(look)
+        }
+    }
+
+    @ViewBuilder private func timestamp(_ look: DashboardLook) -> some View {
+        if let at = request.atMs {
+            Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000)))
+                .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
         }
     }
 
