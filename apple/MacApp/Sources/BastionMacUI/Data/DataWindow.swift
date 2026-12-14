@@ -69,6 +69,17 @@ struct DataWindowButton: View {
         window.close()
     }
 
+    func hosts(_ browser: NSView, for owner: NSWindow) -> Bool {
+        parent === owner && window.delegate === self && window.contentView === browser
+            && browser.window === window && !browser.isHiddenOrHasHiddenAncestor
+    }
+
+    func allowsInteraction(with browser: NSView, for owner: NSWindow) -> Bool {
+        hosts(browser, for: owner) && owner.isVisible && !owner.isMiniaturized
+            && window.isVisible && !window.isMiniaturized && window.attachedSheet == nil
+            && owner.attachedSheet == nil && NSApp.modalWindow == nil
+    }
+
     @objc func bringForward() {
         guard parent?.isVisible == true, window.delegate === self else { return }
         window.makeKeyAndOrderFront(nil)

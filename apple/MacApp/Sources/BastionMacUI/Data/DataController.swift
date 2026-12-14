@@ -130,6 +130,11 @@ final class DataController {
         }
     }
 
+    private func tabActive(_ owner: DockWindowController) -> Bool {
+        guard let group = owner.dock.model.group(holding: Self.panelID), group.active == Self.panelID else { return false }
+        return owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id
+    }
+
     private func present(_ next: DataModel) {
         presentation?.window.close()
         placement = UUID()
@@ -139,13 +144,20 @@ final class DataController {
         let current: @MainActor () -> (DockWindowController, ReviewController, ReviewController.Key)? = { [weak self, weak next] in
             guard let self, let next, model === next, let owner, owner.data === self,
                   let window = owner.window, window.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
-                  let group = owner.dock.model.group(holding: Self.panelID), group.active == Self.panelID,
-                  owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id,
+                  owner.dock.panel(Self.panelID)?.view === slot,
+                  owner.dock.model.group(holding: Self.panelID) != nil,
                   let key, let selection = owner.work?.selected, selection.workspace.state == .ready,
                   selection.hostID == key.hostID, selection.workspace.workspaceID == key.workspaceID,
                   let review = owner.review, review.key == key, review.movedReason(key) == nil,
                   let currentConnection, review.connection(key.hostID) === currentConnection, review.isReady(key.hostID)
             else { return nil }
+            if let presentation {
+                guard !owner.root.isHome, owner.root.chiefHost == nil,
+                      presentation.allowsInteraction(with: view, for: window) else { return nil }
+            } else {
+                guard tabActive(owner), view.window === window, view.superview === slot,
+                      !view.isHiddenOrHasHiddenAncestor else { return nil }
+            }
             return (owner, review, key)
         }
         model.explainConnection = { [weak next] in
@@ -157,8 +169,9 @@ final class DataController {
             guard let (_, review, key) = current() else { return nil }
             return DataStructureCode.Source(key: key, listing: review.chatFiles(for: key), open: review.openChatFile)
         }
-        model.attachmentChat = {
-            guard let (owner, review, key) = current(), let chat = owner.chat,
+        model.attachmentChat = { [weak self] in
+            // An attachment still requires the original active tab and its current chat.
+            guard let self, let (owner, review, key) = current(), tabActive(owner), let chat = owner.chat,
                   let link = review.connection(key.hostID), chat.connection(key.hostID) === link,
                   chat.selection() == owner.work?.selected else { return nil }
             return chat

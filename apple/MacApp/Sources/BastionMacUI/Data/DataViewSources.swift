@@ -60,7 +60,9 @@ struct DataViewSources {
         ObjectIdentifier(model) == owner && model.hostID.utf8.elementsEqual(host.utf8)
             && model.workspaceID.utf8.elementsEqual(workspace.utf8)
             && model.currentNavigation(grid: grid, revision: revision) && model.page == page && !model.busy
-            && model.currentDiscovery && !model.cut && model.schema?.cut == false
+            // A cached workspace must reopen its schema on the new connection
+            // before it can have an open catalog and a current Structure reply.
+            && !model.cut && model.schema?.cut == false
             && model.connectionState(model.selectedID) == .open && model.selected == source
             && model.selectedID.utf8.elementsEqual(source.connectionID.utf8)
     }
