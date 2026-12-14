@@ -579,12 +579,13 @@ struct NeedsYouChatActions: View {
     let report: @MainActor (String) -> Void
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
+    var recent: NeedsYouApproval.Recent?
 
     var body: some View {
         if let chat = ask.stoppedAtLimit {
             NeedsYouLimitCard(ask: ask, chat: chat, model: source?.model, open: open, report: report)
         } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model) {
-            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review, inspector: inspector)
+            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review, inspector: inspector, recent: recent)
                 .id(target)
         }
     }
@@ -597,6 +598,7 @@ struct NeedsYouScreen: View {
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
+    var recent: NeedsYouApproval.Recent?
 
     @Environment(\.scenePhase) private var phase
     @State private var response: String?
@@ -711,7 +713,7 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
                     NeedsYouChatActions(
                         ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
-                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review, inspector: inspector)
+                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review, inspector: inspector, recent: recent)
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }

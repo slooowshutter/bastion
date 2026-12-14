@@ -1461,8 +1461,17 @@ enum FixtureContent {
                     event.itemCompleted.item = item
                     events.append(event)
                 }
+                var state = PhoneAgentState.unread
+                if id == lead, ProcessInfo.processInfo.arguments.contains("--fixture-review-approval"),
+                   var ask = Self.pending(try conversation()).first, let last = events.last {
+                    ask.seq = last.seq + 1
+                    ask.tsMs = last.tsMs
+                    ask.approvalRequested.requestID = "review-activity"
+                    events.append(ask)
+                    state = .needsYou
+                }
                 stored[id] = events
-                var record = chat(id: id, workspace: space.workspaceID, title: title, state: .unread, activeMs: nowMs, events: events)
+                var record = chat(id: id, workspace: space.workspaceID, title: title, state: state, activeMs: nowMs, events: events)
                 record.createdMs = space.createdMs
                 if id != lead { record.parentChatID = lead }
                 snapshot.chats.append(record)

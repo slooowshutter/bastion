@@ -1124,6 +1124,11 @@ struct PhoneLiveRoot: View {
                                 opening.cancel()
                                 showing = .needsAgent(selected.target)
                             }
+                        }, recent: { ask, card, displayed in
+                            card.recentSource(for: ask, in: homeValues(), model: model, controls: agentControls) {
+                                displayed() && tab == .needsYou && scenePhase == .active && needsPath.isEmpty
+                                    && !drawerOpen && showing == nil && ideaFlow.sheet == nil && ideaFlow.viewing == nil
+                            }
                         })
                         .phoneHidesNavigationBar()
                         .navigationDestination(for: PhoneLiveRoute.self) { route in
