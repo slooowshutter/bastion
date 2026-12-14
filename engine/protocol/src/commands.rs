@@ -128,6 +128,8 @@ impl Body {
             Body::ChangeOwnerMemory(_) => v2("change_owner_memory").stored().app_only(),
             Body::ReadPhoneAlerts(_) => v2("read_phone_alerts").app_only(),
             Body::ChangePhoneAlerts(_) => v2("change_phone_alerts").stored().app_only(),
+            Body::ReadReviewAlerts(_) => v2("read_review_alerts").app_only(),
+            Body::ChangeReviewAlerts(_) => v2("change_review_alerts").stored().app_only(),
             Body::CreateGitLogin(_) => v1("create_git_login").stored(),
             Body::CheckGitLogin(_) => v1("check_git_login").beside(),
             // Part 3 (CONTRACTS-3.md section 11.1). A process that does not

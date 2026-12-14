@@ -730,6 +730,8 @@ message Command {
     ChangePhoneAlerts change_phone_alerts = 359;
     // Protocol 2, app only. Reject a replacement test even when the ID is reused.
     AnswerCurrentTest answer_current_test = 360;
+    ReadReviewAlerts read_review_alerts = 361;
+    ChangeReviewAlerts change_review_alerts = 362;
   }
 }
 
@@ -911,6 +913,7 @@ message CommandResult {
     MachineLoad machine_load = 221;
     MachineFacts machine_facts = 222;
     PhoneAlerts phone_alerts = 223;
+    ReviewAlerts review_alerts = 224;
   }
 }
 
@@ -6089,6 +6092,21 @@ message ChangePhoneAlerts {
   optional bool mute_needs_you = 2;
   optional bool mute_finished = 3;
   optional bool mute_failed = 4;
+}
+
+// CONTRACTS-notifications.md. Review alerts are separately opt-in per pairing.
+message ReadReviewAlerts {}
+
+message ReviewAlerts {
+  string revision = 1;
+  bool ready_to_merge = 2;
+  bool merged = 3;
+}
+
+message ChangeReviewAlerts {
+  string expected_revision = 1;
+  optional bool ready_to_merge = 2;
+  optional bool merged = 3;
 }
 
 // CONTRACTS-load.md. An explicit read, independent of load history.

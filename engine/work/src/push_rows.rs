@@ -1579,4 +1579,105 @@ mod tests {
         assert_eq!(actual, left.or(right)?);
         Ok(())
     }
+
+    #[test]
+    fn e3739_review_choices_are_opt_in_independent_and_only_for_the_live_phone() -> Result<(), Box<dyn std::error::Error>> {
+        let host = alert_world();
+        let a = host.phone();
+        let b = host.phone();
+        let first = ws(&a, 1);
+        let mut local = first.clone();
+        local.local = true;
+        let change = pb::ChangeReviewAlerts {
+            expected_revision: String::new(),
+            ready_to_merge: Some(true),
+            merged: Some(false),
+        };
+        let request = |caller: &Caller, update| host.state.review_alerts(&host.devices, caller, update);
+        for denied in [local, ws(&a, 0), ws(CLI_DEVICE_ID, 4), ws(&new_id(), 1)] {
+            assert!(request(&denied, None).is_err());
+            assert!(request(&denied, Some(change.clone())).is_err());
+        }
+        let incomplete = pb::ChangeReviewAlerts {
+            merged: None,
+            ..change.clone()
+        };
+        assert!(request(&first, Some(incomplete)).is_err());
+        assert_eq!(request(&first, None)?, pb::ReviewAlerts::default());
+        let alerts = host.state.phone_alerts(&host.devices, &first, Some(mute("", false, true, true)))?;
+        let saved = request(&first, Some(change.clone()))?;
+        assert!(saved.ready_to_merge && !saved.merged);
+        assert!(bastion_protocol::ids::is_valid_id(&saved.revision));
+        assert!(request(&first, Some(change)).is_err());
+        assert_eq!(request(&ws(&b, 2), None)?, pb::ReviewAlerts::default());
+        let next = pb::ChangeReviewAlerts {
+            expected_revision: saved.revision.clone(),
+            ready_to_merge: Some(false),
+            merged: Some(true),
+        };
+        let restart = PushState::for_host(host._dir.path().join("state"));
+        assert_eq!(restart.review_alerts(&host.devices, &first, None)?, saved);
+        let updated = request(&first, Some(next.clone()))?;
+        assert_ne!(saved.revision, updated.revision);
+        assert!(updated.merged && !updated.ready_to_merge);
+        assert_eq!(request(&first, None)?, updated);
+        assert_eq!(host.state.phone_alerts(&host.devices, &first, None)?, alerts);
+        host.devices.revoke(&a)?;
+        assert!(request(&first, None).is_err());
+        assert!(
+            request(
+                &first,
+                Some(pb::ChangeReviewAlerts {
+                    expected_revision: updated.revision,
+                    ..next
+                })
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn e3739_untrusted_files_are_neither_read_nor_replaced() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let host = alert_world();
+        let id = host.phone();
+        let caller = ws(&id, 1);
+        let path = host._dir.path().join("state").join(format!("review-alerts-{id}.pb"));
+        let other = host._dir.path().join("other");
+        let change = pb::ChangeReviewAlerts {
+            expected_revision: String::new(),
+            ready_to_merge: Some(true),
+            merged: Some(true),
+        };
+        let request = |update| host.state.review_alerts(&host.devices, &caller, update);
+        let saved = request(Some(change.clone()))?;
+        let valid = std::fs::read(&path)?;
+        assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        let again = pb::ChangeReviewAlerts {
+            expected_revision: saved.revision,
+            ..change
+        };
+        let refuses = || {
+            assert!(request(None).is_err());
+            assert!(request(Some(again.clone())).is_err());
+        };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        refuses();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::hard_link(&path, &other)?;
+        refuses();
+        std::fs::remove_file(&path)?;
+        symlink(&other, &path)?;
+        refuses();
+        assert_eq!(std::fs::read(&other)?, valid);
+        std::fs::remove_file(&path)?;
+        for invalid in [Vec::new(), vec![0xff], [valid.as_slice(), &[0u8]].concat()] {
+            std::fs::write(&path, &invalid)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            refuses();
+            assert_eq!(std::fs::read(&path)?, invalid);
+        }
+        Ok(())
+    }
 }

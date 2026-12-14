@@ -1384,6 +1384,18 @@ impl Engine {
                     .await
                     .map(done)
             }
+            Body::ReadReviewAlerts(_) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.review_alerts(&phone, None))
+                    .await
+                    .map(Outcome::ReviewAlerts)
+            }
+            Body::ChangeReviewAlerts(change) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.review_alerts(&phone, Some(change)))
+                    .await
+                    .map(|_| done(()))
+            }
             Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
             Body::ChangeOwnerMemory(change) => self
                 .store_blocking(move |engine| engine.change_owner_memory(change))
