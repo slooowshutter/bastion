@@ -280,7 +280,11 @@ final class DashboardIdeas: ObservableObject {
     /// Card A1102. The idea a link opened: the list shows its row once it holds it.
     @Published var reveal: DashboardRowKey?
     /// Card A1802. The item the owner picked, an idea or a post; nil: the newest.
-    @Published private(set) var selection: DashboardIdeasItem.ID?
+    @Published private(set) var selection: DashboardIdeasItem.ID? {
+        didSet { buildVisit = UUID() }
+    }
+    private(set) var buildVisit = UUID()
+    var canOpenBuild: Bool { ideasVisible && newIdea == nil && deletePrompt == nil }
     /// Card A1802. The post a link opened: the list shows its row once it holds it.
     @Published var revealPost: DashboardRowKey?
     /// Card A1802. What the list shows, and the words searched.

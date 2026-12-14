@@ -699,7 +699,9 @@ private struct IdeaFront: View {
                         .accessibilityIdentifier("ideas.delete.hint")
                 }
                 if let state = asks.builds[.idea(row.id)] {
-                    DashboardBuildLine(state: state, look: look) { asks.openAsks() }.padding(.top, 12)
+                    DashboardBuildLine(state: state, look: look, receipt: asks.receipt(for: .idea(row.id))) {
+                        asks.openAsks()
+                    }.padding(.top, 12)
                 }
                 Text(DashboardIdeaRow(id: row.id, idea: idea).title)
                     .font(look.ui(18, .medium)).foregroundStyle(look.strong)
