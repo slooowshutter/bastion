@@ -323,7 +323,7 @@ final class DockRootView: NSView {
         let afterSearch = commandCenter.isHidden ? bounds.midX : commandCenter.frame.maxX
         settingsButton.place(after: afterSearch, before: controlsStart)
         resetButton.place(after: afterSearch, before: settingsButton.frame.minX, allowed: !isPlace && !settingsButton.isHidden)
-        projectButton.place(detail: detailRect, end: titleTextEnd)
+        projectButton.place(detail: trailingDetailRect, end: titleTextEnd)
         if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
     }
@@ -367,9 +367,10 @@ final class DockRootView: NSView {
         let name = nameText(tokens)
         let nameSize = name.size()
         let end = titleTextEnd
-        drawTitlePart(name, x: DockMetrics.titleLead, end: end)
+        let start = DockMetrics.titleLead + projectButton.leadingWidth
+        drawTitlePart(name, x: start, end: end)
         if !branch.isEmpty {
-            var x = DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing
+            var x = start + ceil(nameSize.width) + DockMetrics.titleSpacing
             if isBranch {
                 guard x + DockMetrics.branchGlyph + DockMetrics.branchSpacing + DockMetrics.branchFont <= end else { return }
                 let glyph = CGRect(
@@ -380,7 +381,7 @@ final class DockRootView: NSView {
             drawTitlePart(branchText(tokens), x: x, end: end)
         }
         if !projectButton.isHidden {
-            projectButton.drawPort()
+            projectButton.drawSeparators()
         } else if let rect = detailRect {
             // A long one is cut with "…" before the chips at the right.
             let paragraph = NSMutableParagraphStyle()
@@ -457,11 +458,16 @@ final class DockRootView: NSView {
         }
     }
 
+    var detailRect: CGRect? {
+        guard !isPlace, !detail.isEmpty else { return nil }
+        return projectButton.leadingWidth > 0 ? projectButton.frame : trailingDetailRect
+    }
+
     /// Card A919. Where the project and the port go: `titleSpacing` after
     /// the branch (after the title with no branch), as the web's header
     /// spaces its parts, and no further than `titleSpacing` before the
     /// chips at the right. `nil` with no detail, or no room for it.
-    var detailRect: CGRect? {
+    private var trailingDetailRect: CGRect? {
         guard !detail.isEmpty, !isPlace else { return nil }
         let tokens = style.tokens
         var x = DockMetrics.titleLead + ceil(nameText(tokens).size().width) + DockMetrics.titleSpacing

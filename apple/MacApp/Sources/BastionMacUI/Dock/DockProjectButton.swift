@@ -16,6 +16,8 @@ final class DockProjectButton: HoverControl {
     private(set) var project: Destination?
     private var pressed: Destination?
     private var showsMark = false
+    private(set) var leadingWidth: CGFloat = 0
+    private var portX: CGFloat = 0
 
     init(style: StyleModel) {
         self.style = style
@@ -47,8 +49,8 @@ final class DockProjectButton: HoverControl {
         let next = destination(root)
         guard project != next else { return }
         project = next
-        toolTip = next.map { "Open project \($0.name) in Home" }
-        setAccessibilityLabel(toolTip)
+        toolTip = next.map { "\($0.name): its repositories and tools" }
+        setAccessibilityLabel(next.map { "Open project \($0.name) in Home" })
         needsDisplay = true
         root.needsLayout = true
         root.needsDisplay = true
@@ -95,26 +97,37 @@ final class DockProjectButton: HoverControl {
 
     /// Keep the port separate from the button. Drop the mark before shortening a name that already fits.
     func place(detail: CGRect?, end: CGFloat) {
+        leadingWidth = 0
         guard let detail, let project else {
             frame = .zero
             isHidden = true
             return
         }
         let gap = DockMetrics.branchSpacing
-        let room = end - detail.minX - (project.port.isEmpty ? 0 : PaletteText.width(line(project.port)) + gap)
+        let port = project.port.isEmpty ? 0 : PaletteText.width(line(project.port))
+        let room = end - detail.minX - port - (port == 0 ? 0 : gap)
         let name = PaletteText.width(line(project.name))
         let mark = SidebarMetrics.iconBox + gap
-        showsMark = room >= name + mark
+        let prefix = name + mark + gap + PaletteText.width(line("/")) + gap
+        if detail.minX + prefix + port <= end {
+            leadingWidth = prefix
+        }
+        showsMark = leadingWidth > 0 || room >= name + mark
         let width = min(room, name + (showsMark ? mark : 0))
         let side = DockMetrics.headerButton
         isHidden = width < min(name, side)
-        frame = isHidden ? .zero : CGRect(x: detail.minX, y: (DockMetrics.titleBar - side) / 2, width: width, height: side)
+        let x = leadingWidth > 0 ? DockMetrics.titleLead : detail.minX
+        frame = isHidden ? .zero : CGRect(x: x, y: (DockMetrics.titleBar - side) / 2, width: width, height: side)
+        portX = leadingWidth > 0 ? detail.minX + leadingWidth : frame.maxX + gap
     }
 
     /// Drawn in the title's coordinates, beyond the button's hit area.
-    func drawPort() {
+    func drawSeparators() {
+        if leadingWidth > 0 {
+            PaletteText.draw(line("/"), x: frame.maxX + DockMetrics.branchSpacing, midY: frame.midY)
+        }
         guard let project, !project.port.isEmpty else { return }
-        PaletteText.draw(line(project.port), x: frame.maxX + DockMetrics.branchSpacing, midY: frame.midY)
+        PaletteText.draw(line(project.port), x: portX, midY: frame.midY)
     }
 
     override func draw(_ dirtyRect: NSRect) {
