@@ -1322,8 +1322,6 @@ extension PhoneModel {
             }
         }
         switch event.body {
-        case .turnStarted? where stored:
-            updateFacts(of: chat) { facts, _ in facts.lastTurnFailed = false }
         case .turnCompleted(let completed)? where stored:
             updateFacts(of: chat) { facts, _ in facts.lastTurnFailed = completed.status == .failed }
         case .approvalRequested?, .approvalResolved?, .sessionExited?:

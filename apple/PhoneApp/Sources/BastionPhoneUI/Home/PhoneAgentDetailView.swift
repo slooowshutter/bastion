@@ -133,7 +133,7 @@ struct PhoneAgentDetailView: View {
             } else if let access, showing == access.id {
                 Text(verbatim: agent.chat.title).font(.headline)
             }
-            if let access {
+            if let access, agent.target.exitedFailure == nil {
                 PhoneToolAccess(source: access, showing: Binding(
                     get: { showing == access.id },
                     set: { presented in
@@ -163,6 +163,10 @@ struct PhoneAgentDetailView: View {
                     PhoneAgentApprovalButton(review: review)
                         .id(agent.target)
                 }
+                if let failure = agent.failure, let controls, let access, let approvalRoute {
+                    PhoneAgentSetAsideButton(failure: failure, controls: controls, access: access, route: approvalRoute)
+                        .id(failure.id)
+                }
                 Button("Open chat", action: open)
                     .frame(minHeight: PhoneTheme.Metric.tap)
                     .accessibilityIdentifier("inspect.chat")
@@ -179,8 +183,12 @@ struct PhoneAgentDetailView: View {
                         .id(agent.target)
                 }
             }
-            if let access, let source = controls?.recordedTurns(access),
+            if agent.target.exitedFailure == nil, let access, let source = controls?.recordedTurns(access),
                source.agent == family?.id, source.agent.target == agent.target {
+                if let family, let approvalRoute,
+                   let usage = PhoneAgentBranchSource(source, family: family, access: access, route: approvalRoute) {
+                    Section { PhoneAgentBranchUsage(source: usage, family: family).id(source.agent) }
+                }
                 Section { PhoneAgentTurns(source: source).id(source.agent) }
                 if let target = source.recentTarget() {
                     Section {

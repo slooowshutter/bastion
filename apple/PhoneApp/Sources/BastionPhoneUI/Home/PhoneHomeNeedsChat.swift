@@ -101,9 +101,11 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
                     let outcome = host.displayTurn(chat, in: space)
                     guard let status = status(chat, outcome: outcome, failure: failed[ref]) else { continue }
                     if status == .failed && chat.hasLastTurn {
-                        guard source.current, source.connectionID != nil, row.fromSyncedHost,
+                        guard chat.failureFlag(for: outcome, in: space) != true,
+                              source.current, source.connectionID != nil, row.fromSyncedHost,
                               row.chats.contains(where: {
-                                  $0.id.utf8.elementsEqual(chat.chatID.utf8) && $0.createdMs == chat.createdMs && $0.outcome == outcome
+                                  $0.id.utf8.elementsEqual(chat.chatID.utf8) && $0.createdMs == chat.createdMs
+                                      && $0.outcome == outcome && $0.failureSetAside != true
                               }) else { continue }
                     }
                     let card = Self(row: row, source: source, project: project.name, chatID: chat.chatID,

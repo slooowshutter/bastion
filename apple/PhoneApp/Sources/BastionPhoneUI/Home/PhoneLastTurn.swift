@@ -17,12 +17,12 @@ struct PhoneLastTurn: Equatable, Sendable {
         switch event.body {
         case .turnStarted?: completion = nil
         case .turnCompleted(let turn)?:
-            completion = .with {
-                $0.seq = event.seq
-                $0.status = turn.status
-                $0.completedMs = event.tsMs
-                if turn.hasDurationMs { $0.durationMs = turn.durationMs }
-            }
+            var outcome = BNChatTurnOutcome()
+            outcome.seq = event.seq
+            outcome.status = turn.status
+            outcome.completedMs = event.tsMs
+            if turn.hasDurationMs { outcome.durationMs = turn.durationMs }
+            completion = outcome
         default: return nil
         }
         guard event.seq > 0, let owner = host.record.firstHostID, !owner.isEmpty, let version = host.host.epoch,
@@ -82,26 +82,40 @@ extension PhoneHost {
     }
 }
 
+extension BNChat {
+    /// Only the exact recorded failure can carry the mark. A newer session
+    /// failure may already be visible while the host still reports the old one.
+    func failureFlag(for outcome: BNChatTurnOutcome?, in space: BNWorkspace) -> Bool? {
+        guard hasFailureSetAside, outcome == lastTurn, space.state == .ready, space.createdMs > 0,
+              space.archivedMs == 0, space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
+              canSetFailureAside || failureIsSetAside else { return nil }
+        return failureSetAside
+    }
+}
+
 extension PhoneDrawerChat {
-    /// Ship, read receipts and chat routing keep their own authorization checks.
-    var displayState: PhoneAgentState { outcome?.status == .failed ? .failed : state }
+    var displayState: PhoneAgentState { outcome?.status == .failed && failureSetAside != true ? .failed : state }
+    var outcomeLine: String? { failureSetAside == true ? "Failure set aside" : outcome?.outcomeLine }
 }
 
 extension PhoneDrawerRow {
     var displayWorkspace: PhoneWorkspace {
-        workspace.displaying(chats.compactMap(\.outcome), singleChat: chats.count == 1, hasNextStep: hasNextStep)
+        workspace.displaying(chats.compactMap { $0.failureSetAside == true ? nil : $0.outcome },
+                             singleChat: chats.count == 1, hasNextStep: hasNextStep,
+                             setAside: chats.first?.failureSetAside == true)
     }
 }
 
 extension PhoneWorkspace {
-    func displaying(_ outcomes: [BNChatTurnOutcome], singleChat: Bool, hasNextStep: Bool) -> Self {
+    func displaying(_ outcomes: [BNChatTurnOutcome], singleChat: Bool, hasNextStep: Bool, setAside: Bool = false) -> Self {
         guard state == .idle || state == .unread || state == .failed else { return self }
         var copy = self
         if let failure = outcomes.first(where: { $0.status == .failed }) {
             copy.state = .failed
             copy.detail = singleChat ? failure.outcomeLine ?? "Failed" : "Last turn failed"
-        } else if state != .failed, singleChat, !hasNextStep, let line = outcomes.first?.outcomeLine {
-            copy.detail = line
+        } else if state != .failed, singleChat, !hasNextStep {
+            if setAside { copy.detail = "Failure set aside" }
+            else if let line = outcomes.first?.outcomeLine { copy.detail = line }
         }
         return copy
     }

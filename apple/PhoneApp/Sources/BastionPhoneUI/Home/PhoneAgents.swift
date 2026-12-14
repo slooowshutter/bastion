@@ -484,7 +484,7 @@ struct PhoneAgentsTree: View {
                         HStack {
                             Circle().fill(chat.displayState.color).frame(width: PhoneTheme.Drawer.chatDot, height: PhoneTheme.Drawer.chatDot)
                                 .accessibilityHidden(true)
-                            Text(verbatim: chat.outcome?.outcomeLine ?? chat.state.spoken)
+                            Text(verbatim: chat.outcomeLine ?? chat.state.spoken)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                             if match?.turnStarted == nil { Text(chat.age).foregroundStyle(.secondary) }

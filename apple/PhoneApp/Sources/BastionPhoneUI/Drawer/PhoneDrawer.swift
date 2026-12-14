@@ -85,6 +85,7 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var agentID = ""
     var replySequence: UInt64 = 0
     var outcome: BNChatTurnOutcome?
+    var failureSetAside: Bool?
 }
 
 /// One workspace of the drawer, with its project and its chats.

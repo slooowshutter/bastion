@@ -39,6 +39,9 @@ struct PhoneAgentDetails {
         let chat: Session
         let parent: Session?
         let start: Start?
+        // An ordinary exit still closes a live inspector. Only a separate,
+        // verified terminal failure can be opened as an exited destination.
+        var exitedFailure: BNChatTurnOutcome?
     }
 
     struct Agent: Identifiable {
@@ -55,6 +58,7 @@ struct PhoneAgentDetails {
         let queued: UInt32
         var turnStarted: Date?
         var lastTurn: BNChatTurnOutcome?
+        var failure: PhoneAgentSetAside?
 
         var pending: String {
             let requests = approvals == 1 ? "1 pending approval" : "\(approvals) pending approvals"
@@ -114,7 +118,7 @@ struct PhoneAgentDetails {
                 }
                 let chats = Dictionary(grouping: row.chats, by: \.id)
                 let parents = PhoneAgentsTreeRow.parents(in: row.chats)
-                func session(_ chat: PhoneDrawerChat, failedStart: Bool = false) -> Session? {
+                func session(_ chat: PhoneDrawerChat, failedExit: Bool = false) -> Session? {
                     guard !chat.id.isEmpty, chats[chat.id]?.count == 1, records[chat.id]?.count == 1,
                           let record = records[chat.id]?.first, record.chatID.utf8.elementsEqual(chat.id.utf8),
                           record.workspaceID.utf8.elementsEqual(id.utf8), record.createdMs > 0, record.createdMs == chat.createdMs,
@@ -124,17 +128,24 @@ struct PhoneAgentDetails {
                           agents[record.agent]?.count == 1, let agent = agents[record.agent]?.first,
                           agent.agentID.utf8.elementsEqual(record.agent.utf8), !agent.agentID.isEmpty,
                           record.agent.utf8.elementsEqual(chat.agentID.utf8), AgentKinds.name(of: agent) == chat.agent,
-                          failedStart || Self.status(record.state) != nil else { return nil }
+                          failedExit || Self.status(record.state) != nil else { return nil }
                     return Session(id: chat.id, created: chat.createdMs, native: record.nativeSessionID, parent: chat.parentID,
                                    agent: record.agent, kind: agent.kind.rawValue)
                 }
                 for chat in row.chats {
                     guard let record = records[chat.id]?.first else { continue }
+                    let outcome = host.displayTurn(record, in: space)
+                    let flag = record.failureFlag(for: outcome, in: space)
+                    let drawn = flag != nil && flag == chat.failureSetAside && chat.outcome == outcome
+                        && chat.activeMs == record.activeMs && chat.replySequence == record.lastSeq
                     let state: String
-                    let start: Start?
+                    var start: Start?
+                    var exitedFailure: BNChatTurnOutcome?
                     if let status = Self.status(record.state) {
-                        state = status
-                        start = nil
+                        state = drawn && flag == true ? "Failure set aside" : status
+                    } else if record.state == .exited, drawn {
+                        state = flag == true ? "Failure set aside" : "Exited"
+                        exitedFailure = outcome
                     } else if record.state == .exited,
                               let retry = retries[PhoneChatRef(recordID: host.id, chatID: chat.id)],
                               PhoneAgentTurn(row, chat: chat, host: host, source: source,
@@ -142,22 +153,25 @@ struct PhoneAgentDetails {
                         state = "Couldn’t start"
                         start = Start(retry)
                     } else { continue }
-                    guard let current = session(chat, failedStart: start != nil) else { continue }
+                    guard let current = session(chat, failedExit: start != nil || exitedFailure != nil) else { continue }
                     let parent = parents[chat.id].flatMap { session($0) }
                     guard chat.parentID.isEmpty || parent != nil else { continue }
                     let key = PhoneAgentsTreeRow.ID(recordID: host.id, projectID: row.projectID, workspaceID: id, chatID: chat.id)
                     let target = Target(id: key, pairing: pairing, connection: connection, epoch: epoch,
                                         generation: generations[host.id, default: 0], organization: project.organizationID,
                                         projectCreated: project.createdMs, workspaceCreated: space.createdMs,
-                                        branch: space.branch, chat: current, parent: parent, start: start)
+                                        branch: space.branch, chat: current, parent: parent, start: start,
+                                        exitedFailure: exitedFailure)
                     let active = AgentDot.of(chat: record, seenSeq: record.lastSeq, lastTurnFailed: false) == .working
                     let timed = active && space.archivedMs == 0 && space.movedMs == 0 && space.moveID.isEmpty
                         && space.movedToHostID.isEmpty && record.createdMs >= space.createdMs
+                    let failure = drawn && flag == false && source.recordGeneration == target.generation
+                        ? PhoneAgentSetAside(target: target, source: source, expected: record, workspace: space) : nil
                     let agent = Agent(target: target, row: row, chat: chat, project: project.name, machine: source.machine,
                                       state: state, isWorking: active, modelID: record.model,
                                       approvals: record.pendingApprovals, queued: record.queued,
                                       turnStarted: timed ? clock?.start(record) : nil,
-                                      lastTurn: start == nil ? host.displayTurn(record, in: space) : nil)
+                                      lastTurn: start == nil ? outcome : nil, failure: failure)
                     workspaces[PhoneGitKey(recordID: host.id, workspaceID: id), default: []].append(agent)
                     if active { working[host.id, default: []].append(agent) }
                 }

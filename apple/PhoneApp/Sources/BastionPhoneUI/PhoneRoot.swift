@@ -2495,8 +2495,17 @@ extension PhoneRoot {
                 let own = chats[space.workspaceID] ?? []
                 let progress = host.work.progress[space.workspaceID]
                 let item = workspace(space, on: host, chats: own, facts: facts, now: now, progress: progress)
-                let turns = own.compactMap { outcomes[$0.chatID] }
-                rows.append((host.id, item.displaying(turns, singleChat: own.count == 1, hasNextStep: progress?.next.isEmpty == false)))
+                var setAside = false
+                let turns = own.compactMap { chat -> BNChatTurnOutcome? in
+                    let outcome = outcomes[chat.chatID]
+                    if chat.failureFlag(for: outcome, in: space) == true {
+                        setAside = true
+                        return nil
+                    }
+                    return outcome
+                }
+                rows.append((host.id, item.displaying(turns, singleChat: own.count == 1,
+                                                      hasNextStep: progress?.next.isEmpty == false, setAside: setAside)))
             }
         }
         rows.sort { before($0, $1) }
@@ -3103,7 +3112,21 @@ extension PhoneRoot {
     static func dot(of chat: BNChat, facts: [String: PhoneChatFacts], on host: PhoneHost? = nil) -> AgentDot {
         let known = facts[chat.chatID]
         let marked = host?.drawerReads[chat.chatID].flatMap { $0.matches(chat) ? $0.lastSeq : nil }
-        let watchedFailure = known?.lastTurnFailed == true && (!chat.hasLastTurn || chat.recordedTurnOutcome?.status == .failed)
+        var watchedFailure = known?.lastTurnFailed == true && (!chat.hasLastTurn || chat.recordedTurnOutcome?.status == .failed)
+        // A start suppresses the previous badge without claiming a successful completion.
+        if watchedFailure, let host, let start = host.sessionTurns[chat.chatID],
+           start.completion == nil, !chat.hasLastTurn || start.seq > chat.lastTurn.seq,
+           let space = host.work.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
+           start.matches(chat, space: space, host: host) {
+            watchedFailure = false
+        }
+        if watchedFailure, chat.failureIsSetAside, let host,
+           let space = host.work.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
+           host.work.workspaces.count(where: { $0.workspaceID == chat.workspaceID }) == 1,
+           host.work.chats.count(where: { $0.chatID == chat.chatID }) == 1,
+           chat.failureFlag(for: host.displayTurn(chat, in: space), in: space) == true {
+            watchedFailure = false
+        }
         return AgentDot.of(chat: chat, seenSeq: max(known?.seenSeq ?? 0, marked ?? 0), lastTurnFailed: watchedFailure)
     }
 

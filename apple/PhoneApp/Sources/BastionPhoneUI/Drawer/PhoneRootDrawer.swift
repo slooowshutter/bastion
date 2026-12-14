@@ -38,7 +38,8 @@ extension PhoneRoot {
                                 agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID,
                                 activeMs: chat.activeMs, unread: state == .unread ? PhoneWorkspaceRead(chat) : nil,
                                 createdMs: chat.createdMs, agentID: chat.agent, replySequence: chat.lastSeq,
-                                outcome: outcomes[chat.chatID])
+                                outcome: outcomes[chat.chatID],
+                                failureSetAside: chat.failureFlag(for: outcomes[chat.chatID], in: space))
                         }, archive: space.state == .ready ? PhoneArchiveTarget(space, on: host) : nil, groupID: space.groupID,
                         menu: menu, face: ProjectFace.of(project), fromSyncedHost: synced,
                         review: valid ? PhoneDrawerReview(progress, menu: menu, project: project, epoch: host.host.epoch) : nil,

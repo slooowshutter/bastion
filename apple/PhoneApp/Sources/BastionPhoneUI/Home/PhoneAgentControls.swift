@@ -76,6 +76,18 @@ struct PhoneAgentTurn: Equatable {
 final class PhoneAgentControls {
     private let model: PhoneModel
     private var calls: [PhoneChatRef: Call] = [:]
+    struct Acknowledgement {
+        let id: PhoneAgentSetAside.ID
+        var message: String
+        var rejected: BNChat?
+
+        func status(for failure: PhoneAgentSetAside) -> String? {
+            guard id == failure.id, rejected == nil || rejected == failure.expected else { return nil }
+            return message
+        }
+    }
+
+    private var acknowledgements: [PhoneChatRef: Acknowledgement] = [:]
 
     private struct Call {
         let id = UUID()
@@ -266,6 +278,36 @@ final class PhoneAgentControls {
         guard let call = calls[turn.ref], call.turn == turn, published(turn),
               turn.retry == nil || retry(for: turn.ref) == turn.retry else { return nil }
         return call.message
+    }
+
+    func status(_ failure: PhoneAgentSetAside) -> String? {
+        acknowledgements[failure.ref]?.status(for: failure)
+    }
+
+    func canSetAside(_ failure: PhoneAgentSetAside, access: PhoneToolAccess.Source, route: PhoneAgentApproval.Route) -> Bool {
+        failure.current(in: model, access: access, route: route)
+    }
+
+    func setAside(_ failure: PhoneAgentSetAside, access: PhoneToolAccess.Source, route: PhoneAgentApproval.Route) async -> Bool {
+        guard !Task.isCancelled, status(failure) == nil,
+              canSetAside(failure, access: access, route: route) else { return false }
+        let ref = failure.ref
+        var call = Acknowledgement(id: failure.id, message: "Sending request…")
+        acknowledgements[ref] = call
+        do {
+            try await access.connection.setFailureAside(failure.expected, generation: failure.source.commandGeneration,
+                                                        expectedHostID: failure.target.pairing)
+            call.message = "Waiting for the Mac to confirm."
+        } catch {
+            if let rejection = error as? CommandError,
+               [.failedPrecondition, .staleEpoch, .notFound].contains(rejection.code) {
+                call.rejected = failure.expected
+            }
+            call.message = PhoneAgentSetAside.failure(error)
+        }
+        // A receipt can arrive after a later turn's request. Never overwrite it.
+        if acknowledgements[ref]?.id == failure.id { acknowledgements[ref] = call }
+        return true
     }
 
     func prepare(_ turn: PhoneAgentTurn, item: PhoneAgentsTreeRow) async -> Confirmation? {
