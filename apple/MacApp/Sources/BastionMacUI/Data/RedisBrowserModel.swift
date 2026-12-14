@@ -6,7 +6,7 @@ import Foundation
 /// Neither source selection nor a filter edit starts an operation.
 @MainActor
 final class RedisBrowserModel: ObservableObject {
-    static let kinds = ["", "string", "hash", "list", "set", "zset", "stream"]
+    static let kinds = ["", "string", "hash", "list", "set", "zset", "stream", "ReJSON-RL"]
 
     private let workspace: BNWorkspace
     private let connection: Connection

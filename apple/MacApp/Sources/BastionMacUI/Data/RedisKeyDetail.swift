@@ -78,6 +78,11 @@ struct RedisKeyDetail: View {
                     } else {
                         Text("String value unavailable").accessibilityIdentifier("data.redis.unavailable")
                     }
+                } else if !missing, key.kind == "ReJSON-RL" {
+                    Divider()
+                    RedisJSONView(key: key)
+                        .id(key.request.key)
+                        .id(readAt)
                 } else if !missing, let browser {
                     RedisCollectionView(model: browser, key: key)
                 }

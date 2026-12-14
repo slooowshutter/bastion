@@ -88,99 +88,27 @@ struct RedisStringPreview {
     /// Keep the original tokens, including duplicate fields and the spelling of
     /// numbers. Re-encoding a Foundation object could silently change both.
     var json: String? {
-        guard !cut, let text else { return nil }
-        enum Need { case value, key, colon, separator }
-        var need = Need.value
-        var stack = [UInt8]()
-        let inputBacking = Array(text.utf8)
-        var input = inputBacking[...]
+        guard !cut, text != nil else { return nil }
         var output = [UInt8]()
-        func space(_ byte: UInt8) -> Bool { byte == 32 || byte == 9 || byte == 10 || byte == 13 }
+        var depth = 0
         func newline() {
             output.append(10)
             // Bound decorative whitespace even for adversarial nesting.
-            if output.count + stack.count * 2 <= Limits.dataResultBytes {
-                output.append(contentsOf: repeatElement(32, count: stack.count * 2))
+            if output.count + depth * 2 <= Limits.dataResultBytes {
+                output.append(contentsOf: repeatElement(32, count: depth * 2))
             }
         }
-        func codeUnit() -> UInt16? {
-            guard input.count >= 4, input.prefix(4).allSatisfy({ UnicodeScalar($0).properties.isASCIIHexDigit }),
-                  let unit = UInt16(String(decoding: input.prefix(4), as: UTF8.self), radix: 16) else { return nil }
-            input.removeFirst(4)
-            return unit
-        }
-        func string() -> Bool {
-            let start = input.startIndex
-            input.removeFirst()
-            while let byte = input.popFirst() {
-                guard byte >= 32 else { return false }
-                if byte == UInt8(ascii: "\"") {
-                    output += inputBacking[start..<input.startIndex]
-                    return true
-                }
-                if byte == UInt8(ascii: "\\") {
-                    guard let next = input.popFirst() else { return false }
-                    if next == UInt8(ascii: "u") {
-                        guard let unit = codeUnit(), !UTF16.isTrailSurrogate(unit) else { return false }
-                        if UTF16.isLeadSurrogate(unit) {
-                            guard input.popFirst() == UInt8(ascii: "\\"), input.popFirst() == UInt8(ascii: "u"),
-                                  let pair = codeUnit(), UTF16.isTrailSurrogate(pair) else { return false }
-                        }
-                    } else if !"\"\\/bfnrt".utf8.contains(next) { return false }
-                }
-            }
-            return false
-        }
-        while true {
-            while let byte = input.first, space(byte) { input.removeFirst() }
-            guard let byte = input.first else { break }
-            switch need {
-            case .value:
-                if byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[") {
-                    output.append(input.removeFirst())
-                    let end = byte == UInt8(ascii: "{") ? UInt8(ascii: "}") : UInt8(ascii: "]")
-                    while let next = input.first, space(next) { input.removeFirst() }
-                    if input.first == end {
-                        output.append(input.removeFirst())
-                    } else {
-                        stack.append(end)
-                        need = byte == UInt8(ascii: "{") ? .key : .value
-                        newline()
-                        continue
-                    }
-                } else if byte == UInt8(ascii: "\"") {
-                    guard string() else { return nil }
-                } else {
-                    let token = input.prefix { !space($0) && $0 != UInt8(ascii: ",") && $0 != UInt8(ascii: "]") && $0 != UInt8(ascii: "}") }
-                    let word = String(decoding: token, as: UTF8.self)
-                    guard ["true", "false", "null"].contains(word) || Self.numeric(word) else { return nil }
-                    output += token
-                    input.removeFirst(token.count)
-                }
-                need = .separator
-            case .key:
-                guard byte == UInt8(ascii: "\""), string() else { return nil }
-                need = .colon
-            case .colon:
-                guard byte == UInt8(ascii: ":") else { return nil }
-                output.append(input.removeFirst())
-                output.append(32)
-                need = .value
-            case .separator:
-                guard let end = stack.last else { return nil }
-                if byte == end {
-                    stack.removeLast()
-                    newline()
-                    output.append(input.removeFirst())
-                } else {
-                    guard byte == UInt8(ascii: ",") else { return nil }
-                    output.append(input.removeFirst())
-                    newline()
-                    need = end == UInt8(ascii: "}") ? .key : .value
-                }
+        let valid = BNRedisKey.validateJSON(bytes) { token, value in
+            if token == .close { depth -= 1; newline() }
+            output += value
+            switch token {
+            case .open: depth += 1; newline()
+            case .comma: newline()
+            case .colon: output.append(32)
+            default: break
             }
         }
-        guard stack.isEmpty, need == .separator else { return nil }
+        guard valid else { return nil }
         return Self.escaped(String(decoding: output, as: UTF8.self), key: false)
     }
 }

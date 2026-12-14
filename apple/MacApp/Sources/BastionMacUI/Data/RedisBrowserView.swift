@@ -115,6 +115,15 @@ struct RedisBrowserView: View {
         .accessibilityIdentifier("data.redis.source")
     }
 
+    nonisolated static func typeTitle(_ kind: String) -> String {
+        switch kind {
+        case "": "All types"
+        case "zset": "Sorted set"
+        case "ReJSON-RL": "JSON"
+        default: kind.capitalized
+        }
+    }
+
     private func filters(_ revision: UUID) -> some View {
         let match = model.match
         return VStack(alignment: .leading, spacing: 6) {
@@ -134,7 +143,7 @@ struct RedisBrowserView: View {
                     model.setKind($0, revision: revision)
                 })) {
                     ForEach(RedisBrowserModel.kinds, id: \.self) { kind in
-                        Text(kind.isEmpty ? "All types" : kind == "zset" ? "Sorted set" : kind.capitalized).tag(kind)
+                        Text(verbatim: Self.typeTitle(kind)).tag(kind)
                     }
                 }
                 .labelsHidden()

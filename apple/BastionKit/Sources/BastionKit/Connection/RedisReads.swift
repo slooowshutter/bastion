@@ -18,7 +18,7 @@ extension BNScanRedis {
               pattern.utf8.count <= Limits.dataFilterValueMaxBytes,
               !pattern.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return false }
         switch kind {
-        case "", "string", "hash", "set", "zset", "list", "stream": return true
+        case "", "string", "hash", "set", "zset", "list", "stream", "ReJSON-RL": return true
         default: return false
         }
     }
@@ -116,6 +116,9 @@ extension BNRedisKey {
               try serializedData().count <= Limits.dataResultBytes else { return false }
         if kind == "none" { return ttlMs == -2 && !hasMemoryBytes && !hasValue && !cut }
         guard ttlMs >= -1 else { return false }
+        if kind == "ReJSON-RL" {
+            return hasValue && !cut && value.count <= Limits.dataCellFullMaxBytes && Self.validateJSON(value)
+        }
         if kind != "string" { return !hasValue && !cut }
         return hasValue && value.count <= Limits.dataCellFullMaxBytes && (!cut || value.count == Limits.dataCellFullMaxBytes)
     }
@@ -155,5 +158,120 @@ extension BNRedisEntries {
         if score == "inf" || score == "+inf" || score == "-inf" { return true }
         // Double alone also accepts hexadecimal floats.
         return score.utf8.allSatisfy { "0123456789.+-eE".utf8.contains($0) } && Double(score)?.isFinite == true
+    }
+}
+
+extension BNRedisKey {
+    public enum JSONToken: Sendable { case open, close, field, colon, comma, value }
+
+    /// Validate without converting numbers or collecting an object graph.
+    /// The visitor gets original tokens in order. Discard its work on failure.
+    public static func validateJSON(
+        _ bytes: Data, visit: (JSONToken, ArraySlice<UInt8>) -> Void = { _, _ in }
+    ) -> Bool {
+        guard !bytes.isEmpty, bytes.count <= Limits.dataResultBytes,
+              String(decoding: bytes, as: UTF8.self).utf8.elementsEqual(bytes) else { return false }
+        enum Need { case value, key, colon, separator }
+        var need = Need.value
+        var stack = [UInt8]()
+        let backing = Array(bytes)
+        var input = backing[...]
+        func space(_ byte: UInt8) -> Bool { byte == 32 || byte == 9 || byte == 10 || byte == 13 }
+        func codeUnit() -> UInt16? {
+            guard input.count >= 4, input.prefix(4).allSatisfy({ UnicodeScalar($0).properties.isASCIIHexDigit }),
+                  let unit = UInt16(String(decoding: input.prefix(4), as: UTF8.self), radix: 16) else { return nil }
+            input.removeFirst(4)
+            return unit
+        }
+        func string() -> Bool {
+            input.removeFirst()
+            while let byte = input.popFirst() {
+                guard byte >= 32 else { return false }
+                if byte == UInt8(ascii: "\"") { return true }
+                if byte == UInt8(ascii: "\\") {
+                    guard let next = input.popFirst() else { return false }
+                    if next == UInt8(ascii: "u") {
+                        guard let unit = codeUnit(), !UTF16.isTrailSurrogate(unit) else { return false }
+                        if UTF16.isLeadSurrogate(unit) {
+                            guard input.popFirst() == UInt8(ascii: "\\"), input.popFirst() == UInt8(ascii: "u"),
+                                  let pair = codeUnit(), UTF16.isTrailSurrogate(pair) else { return false }
+                        }
+                    } else if !"\"\\/bfnrt".utf8.contains(next) { return false }
+                }
+            }
+            return false
+        }
+        func digits() -> Bool {
+            let start = input.startIndex
+            while let byte = input.first, (48...57).contains(byte) { input.removeFirst() }
+            return input.startIndex > start
+        }
+        func number() -> Bool {
+            if input.first == UInt8(ascii: "-") { input.removeFirst() }
+            if input.first == UInt8(ascii: "0") { input.removeFirst() }
+            else if !digits() { return false }
+            if input.first == UInt8(ascii: ".") {
+                input.removeFirst()
+                guard digits() else { return false }
+            }
+            if input.first == UInt8(ascii: "e") || input.first == UInt8(ascii: "E") {
+                input.removeFirst()
+                if input.first == UInt8(ascii: "-") || input.first == UInt8(ascii: "+") { input.removeFirst() }
+                guard digits() else { return false }
+            }
+            return true
+        }
+        while true {
+            while let byte = input.first, space(byte) { input.removeFirst() }
+            guard let byte = input.first else { break }
+            let start = input.startIndex
+            switch need {
+            case .value:
+                if byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[") {
+                    input.removeFirst()
+                    let end = byte == UInt8(ascii: "{") ? UInt8(ascii: "}") : UInt8(ascii: "]")
+                    while let next = input.first, space(next) { input.removeFirst() }
+                    if input.first == end {
+                        input.removeFirst()
+                        visit(.value, [byte, end][...])
+                        need = .separator
+                    } else {
+                        visit(.open, backing[start...start])
+                        stack.append(end)
+                        need = byte == UInt8(ascii: "{") ? .key : .value
+                    }
+                    continue
+                } else if byte == UInt8(ascii: "\"") {
+                    guard string() else { return false }
+                } else if input.starts(with: "true".utf8) || input.starts(with: "null".utf8) {
+                    input.removeFirst(4)
+                } else if input.starts(with: "false".utf8) {
+                    input.removeFirst(5)
+                } else if !number() { return false }
+                visit(.value, backing[start..<input.startIndex])
+                need = .separator
+            case .key:
+                guard byte == UInt8(ascii: "\""), string() else { return false }
+                visit(.field, backing[start..<input.startIndex])
+                need = .colon
+            case .colon:
+                guard byte == UInt8(ascii: ":") else { return false }
+                visit(.colon, input.prefix(1))
+                input.removeFirst()
+                need = .value
+            case .separator:
+                guard let end = stack.last else { return false }
+                if byte == end {
+                    stack.removeLast()
+                    visit(.close, input.prefix(1))
+                } else {
+                    guard byte == UInt8(ascii: ",") else { return false }
+                    visit(.comma, input.prefix(1))
+                    need = end == UInt8(ascii: "}") ? .key : .value
+                }
+                input.removeFirst()
+            }
+        }
+        return stack.isEmpty && need == .separator
     }
 }
