@@ -14,6 +14,8 @@ public struct AgentToolDiagram: View {
     @FocusState private var focus: Int?
     @AccessibilityFocusState private var spoken: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    private var allowsMotion = true
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.layoutDirection) private var direction
     @ScaledMetric(relativeTo: .body) private var nodeWidth: CGFloat = 120
@@ -38,6 +40,13 @@ public struct AgentToolDiagram: View {
         self.accent = accent
         self.rowPrefix = rowPrefix
         self.open = open
+    }
+
+    /// A host app can further reduce motion without overriding accessibility settings.
+    public func toolMotion(_ moves: Bool) -> Self {
+        var diagram = self
+        diagram.allowsMotion = moves
+        return diagram
     }
 
     private static func count(_ n: Int) -> String {
@@ -185,7 +194,7 @@ public struct AgentToolDiagram: View {
                         Text(verbatim: "\(row.source) · \(row.status)").font(.footnote).foregroundStyle(.secondary)
                         Text(verbatim: value)
                             .font(.caption.weight(.medium)).monospacedDigit()
-                            .foregroundStyle(tool.running > 0 ? Color.blue : tool.calls?.first?.failed == true ? .red : .primary)
+                            .foregroundStyle(enabled && row.available && tool.running > 0 ? Color.blue : tool.calls?.first?.failed == true ? .red : .primary)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -225,12 +234,18 @@ public struct AgentToolDiagram: View {
         }
     }
 
-    @ViewBuilder private func branch(_ tool: AgentToolMap.Tool, from node: CGRect, to card: CGRect, wide: Bool) -> some View {
+    enum Indicator: Equatable { case none, endpoint, glint }
+
+    func indicator(_ tool: AgentToolMap.Tool, enabled: Bool, reduced: Bool) -> Indicator {
+        guard enabled, Self.canOpen(tool), tool.running > 0 else { return .none }
+        return reduced || !allowsMotion ? .endpoint : .glint
+    }
+
+    static func link(from node: CGRect, to card: CGRect, wide: Bool, direction: LayoutDirection) -> Path {
         let left = wide ? card.midX < node.midX : direction == .rightToLeft
         let end = CGPoint(x: left ? card.maxX : card.minX, y: card.midY)
         let x = end.x + (left ? 12 : -12)
-        let color = tool.access.available ? accent : Color.secondary
-        Path { line in
+        return Path { line in
             if wide {
                 let start = CGPoint(x: left ? node.minX : node.maxX, y: node.midY)
                 line.move(to: start)
@@ -241,17 +256,31 @@ public struct AgentToolDiagram: View {
                 line.addQuadCurve(to: end, control: CGPoint(x: x, y: end.y))
             }
         }
-        .stroke(color.opacity(0.72), style: StrokeStyle(lineWidth: 1.5, lineCap: .round,
-                                                      dash: tool.access.available ? [] : [3, 4]))
-        if tool.running > 0 {
-            let marker = Circle().fill(color).frame(width: 7, height: 7)
-            if reduceMotion {
-                marker.position(end)
-            } else {
-                marker.phaseAnimator([false, true]) { dot, bright in
-                    dot.scaleEffect(bright ? 1.35 : 1).opacity(bright ? 0.6 : 1)
-                }
-                .position(end)
+    }
+
+    /// The prototype's 12% dash enters at the agent and leaves at the tool.
+    nonisolated static func glint(on line: Path, at phase: CGFloat) -> Path {
+        guard phase > 0, phase < 1 else { return Path() }
+        let length: CGFloat = 0.12
+        let head = phase * (1 + length)
+        return line.trimmedPath(from: max(0, head - length), to: min(1, head))
+    }
+
+    @ViewBuilder private func branch(_ tool: AgentToolMap.Tool, from node: CGRect, to card: CGRect, wide: Bool) -> some View {
+        let line = Self.link(from: node, to: card, wide: wide, direction: direction)
+        let color = tool.access.available ? accent : Color.secondary
+        let marker = indicator(tool, enabled: enabled, reduced: reduceMotion)
+        line.stroke(color.opacity(marker == .glint ? 0.45 : 0.72),
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: tool.access.available ? [] : [3, 4]))
+        if marker == .endpoint, let end = line.currentPoint {
+            Circle().fill(color).frame(width: 7, height: 7).position(end)
+        } else if marker == .glint {
+            KeyframeAnimator(initialValue: CGFloat.zero, repeating: true) { phase in
+                Self.glint(on: line, at: phase)
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+            } keyframes: { _ in
+                MoveKeyframe(0)
+                LinearKeyframe(1, duration: 1.4)
             }
         }
     }

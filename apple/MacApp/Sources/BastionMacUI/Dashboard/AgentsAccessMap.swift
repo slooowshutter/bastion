@@ -135,6 +135,7 @@ struct AgentsAccessMap: View {
             ) { row in
                 choose(row, id: id, watch: watch, layout: layout, chip: false)
             }
+            .toolMotion(Motion.moves)
             .onAppear { if let restore { reader.scrollTo("\(prefix).\(restore.row)") } }
         }
     }
