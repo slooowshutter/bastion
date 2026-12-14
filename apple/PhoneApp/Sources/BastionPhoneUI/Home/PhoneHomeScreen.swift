@@ -153,7 +153,11 @@ struct PhoneHomeScreen: View {
     @State private var selectedAgent: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
-    @State private var showingMemory = false
+    private enum Library: Identifiable {
+        case memory, habits
+        var id: Self { self }
+    }
+    @State private var library: Library?
     @Environment(\.phoneUsageMachine) private var usageMachine
     @State private var spending: [String: PhoneToday.Spend] = [:]
 
@@ -270,10 +274,17 @@ struct PhoneHomeScreen: View {
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
-        .onChange(of: shown) { if !shown { showingMemory = false } }
-        .sheet(isPresented: $showingMemory) {
-            if let memoryModel, shown && showingMemory {
-                PhoneMemorySheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue)
+        .onChange(of: shown) { if !shown { library = nil } }
+        .sheet(item: $library) { page in
+            if let memoryModel, shown && library == page {
+                switch page {
+                case .memory:
+                    PhoneMemorySheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue)
+                case .habits:
+                    PhoneHabitSheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue) {
+                        shown && library == .habits
+                    }
+                }
             }
         }
         .onChange(of: selectedAgent.map { details.current($0) == nil }) {
@@ -292,7 +303,7 @@ struct PhoneHomeScreen: View {
         }
     }
 
-    private var available: Bool { shown && browser == nil && !showingActivity && !showingMemory }
+    private var available: Bool { shown && browser == nil && !showingActivity && library == nil }
 
     private func header(includingTalk: Bool) -> some View {
         HStack {
@@ -330,23 +341,35 @@ struct PhoneHomeScreen: View {
             .foregroundStyle(C.text)
             .accessibilityAddTraits(.isHeader)
         if memoryModel != nil {
-            let memory = Button {
-                actions.interacted()
-                showingMemory = true
-            } label: {
-                Label("Memory", systemImage: "book.closed")
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: PhoneTheme.Metric.tap)
-            }
-            .disabled(!available)
-            .accessibilityIdentifier("home.memory")
+            let memory = libraryButton(.memory, "Memory", "book.closed", "home.memory")
+            let habits = libraryButton(.habits, "Habits", "calendar", "home.habits")
             ViewThatFits(in: .horizontal) {
-                HStack { title.fixedSize(); Spacer(); memory.fixedSize() }
-                VStack(alignment: .leading) { title; memory }
+                HStack { title.fixedSize(); Spacer(); memory.fixedSize(); habits.fixedSize() }
+                VStack(alignment: .leading) {
+                    title
+                    ViewThatFits(in: .horizontal) {
+                        HStack { memory.fixedSize(); habits.fixedSize() }
+                        VStack(alignment: .leading) { memory; habits }
+                    }
+                }
             }
         } else {
             title
         }
+    }
+
+    private func libraryButton(_ page: Library, _ label: String, _ symbol: String, _ id: String) -> some View {
+        Button {
+            guard available else { return }
+            actions.interacted()
+            library = page
+        } label: {
+            Label(label, systemImage: symbol)
+                .font(.subheadline.weight(.medium))
+                .frame(minHeight: PhoneTheme.Metric.tap)
+        }
+        .disabled(!available)
+        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder private func waitingChats(clear: Bool) -> some View {
@@ -532,12 +555,12 @@ struct PhoneHomeScreen: View {
                         // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
                         if shipping && values.canShip(row), let word = Self.shipWord(row.stage) {
                             shipButton(row, word: word) {
-                                guard shown, browser == nil, !showingActivity, !showingMemory else { return }
+                                guard available else { return }
                                 actions.ship(row)
                             }
                         } else if let review, review.available, let view = actions.viewReview {
                             shipButton(row, word: "View", review: review.number) {
-                                guard shown, browser == nil, !showingActivity, !showingMemory else { return }
+                                guard available else { return }
                                 view(review)
                             }
                         }

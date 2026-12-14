@@ -337,6 +337,8 @@ actor FixtureWorld {
     private var chiefFailedTold = false
     private var memory: BNOwnerMemories?
     private(set) var memoryReads = 0
+    private var habitBook: BNHabitBook?
+    private(set) var habitReads = 0
     private let terminalSample: Result<Data, any Error>
     let usage: FixtureUsage?
     /// Set when the sample cannot be built: the dial fails with it.
@@ -349,6 +351,7 @@ actor FixtureWorld {
     /// `ChiefSamples` dated from `now`.
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
+         habits: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-habits"),
          machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
          phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled,
          usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move"),
@@ -359,12 +362,14 @@ actor FixtureWorld {
         self.phoneAlerts = phoneAlerts
         self.terminalSample = terminalSample
         if ownerMemory { memory = BNOwnerMemories() }
+        if habits { habitBook = BNHabitBook() }
         xNow = now
         xAccount = PhoneXSample.account(now: now)
         asks = FixtureContent.asks(now: now)
         xMarks = FixtureContent.xMarks(now: now)
         do {
-            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait, workspacePins: workspacePins)
+            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait,
+                                                  workspacePins: workspacePins, habits: habits)
             usage = FixtureUsage(content)
             base = content.snapshot
             if FixtureTransport.artifactFixture, let project = content.snapshot.projects.first,
@@ -513,6 +518,19 @@ actor FixtureWorld {
 
     /// A `host` event of Chief with its number.
     typealias ChiefEvent = (seq: UInt64, event: BNHostEvent.OneOf_Event)
+
+    func listHabits() -> BNHabitBook? {
+        habitReads += 1
+        guard var result = habitBook else { return nil }
+        result.checkedMs = Self.ms(Date())
+        return result
+    }
+
+    func changeHabit(_ request: BNChangeHabit) -> Bool {
+        guard var book = habitBook, book.applyFixtureChange(request, to: base, now: Self.ms(Date())) else { return false }
+        habitBook = book
+        return true
+    }
 
     func listMemory() -> BNOwnerMemories? {
         memoryReads += 1
@@ -1456,7 +1474,8 @@ enum FixtureContent {
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
 
-    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false, workspacePins: Bool = false) throws -> Made {
+    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false,
+                     workspacePins: Bool = false, habits: Bool = false) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = BNHostSnapshot()
         snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
@@ -1491,8 +1510,8 @@ enum FixtureContent {
         organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
-        project.projectID = turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
-        if turns || FixtureChanges.historyEnabled { project.createdMs = firstTurnMs }
+        project.projectID = habits || turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
+        if habits || turns || FixtureChanges.historyEnabled { project.createdMs = firstTurnMs }
         if FixtureChanges.historyEnabled { project.settings.baseBranch = "main" }
         project.name = "bastion"
         project.organizationID = organization.organizationID
@@ -2242,6 +2261,18 @@ actor FixtureTransport: Transport {
                 return failed(command, .invalidArgument, "Unknown fixture agent or account.")
             }
             reply.commandResult.agentStatus = status
+            return [.message(reply)]
+        case .listHabits:
+            guard let list = await world.listHabits() else {
+                return failed(command, .invalidArgument, "Habits are unavailable on this fixture.")
+            }
+            reply.commandResult.habitBook = list
+            return [.message(reply)]
+        case .changeHabit(let request):
+            guard await world.changeHabit(request) else {
+                return failed(command, .failedPrecondition, "The fixture habits changed.")
+            }
+            reply.commandResult.done = BNDone()
             return [.message(reply)]
         case .listOwnerMemories:
             guard let list = await world.listMemory() else {

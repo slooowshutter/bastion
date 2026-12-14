@@ -1,0 +1,112 @@
+import BastionKit
+import SwiftUI
+
+struct PhoneHabitSelection {
+    let source: PhoneMemorySource
+    let link: PhoneMachineLink.ID
+    let projects: [BNProject]
+
+    @MainActor init?(_ model: PhoneModel, machines: [PhoneMachineRow], selectedID: String?) {
+        guard let selectedID, machines.count(where: { $0.id == selectedID }) == 1,
+              let row = machines.first(where: { $0.id.utf8.elementsEqual(selectedID.utf8) }),
+              let source = PhoneMemorySource.live(model, recordID: selectedID),
+              let live = PhoneMachineLink(selectedID, hosts: model.hosts, connection: source.target.connection,
+                                          generation: source.generation), live.matches(row) else { return nil }
+        self.source = source
+        link = live.id
+        projects = live.host.work.projects
+    }
+}
+
+struct PhoneHabitSheet: View {
+    let model: PhoneModel
+    let machines: [PhoneMachineRow]
+    let visible: @MainActor () -> Bool
+    @State private var selectedID: String?
+    @State private var opened: PhoneMachineLink.ID?
+    @State private var book: HabitBook?
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: PhoneModel, machines: [PhoneMachineRow], selectedID: String?,
+         visible: @escaping @MainActor () -> Bool = { true }) {
+        self.model = model
+        self.machines = machines
+        self.visible = visible
+        _selectedID = State(initialValue: selectedID ?? (machines.count == 1 ? machines.first?.id : nil))
+    }
+
+    private var live: PhoneHabitSelection? {
+        guard phase == .active, visible() else { return nil }
+        return PhoneHabitSelection(model, machines: machines, selectedID: selectedID)
+    }
+
+    var body: some View {
+        let selection = live
+        let selected = machines.first { $0.id == selectedID }
+        VStack(spacing: 0) {
+            VStack(alignment: .leading) {
+                HStack {
+                    Text("Habits").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done") { close(); dismiss() }
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .accessibilityIdentifier("habits.done")
+                }
+                if !machines.isEmpty && (machines.count > 1 || selected == nil) {
+                    PhoneUsageSheet.machineMenu(selected, in: machines) { id in
+                        guard id != selectedID else { return }
+                        close()
+                        selectedID = id
+                    }
+                    .accessibilityIdentifier("habits.machine")
+                } else if let selected {
+                    Label(selected.machine.name, systemImage: "desktopcomputer")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Selected Mac, \(selected.machine.name)")
+                        .accessibilityIdentifier("habits.machine")
+                }
+            }
+            .padding()
+            Divider()
+            if let selection, opened == selection.link, let book {
+                HabitBoard(book: book, target: selection.source.target, machine: selection.source.name,
+                           projects: selection.projects, current: { current(selection, book) })
+                    .padding()
+                    .id(ObjectIdentifier(book))
+            } else if selection != nil {
+                ProgressView("Opening Habits…").frame(maxHeight: .infinity)
+            } else {
+                Text(machines.isEmpty ? "Pair a Mac to use Habits." :
+                     selected == nil ? "Choose a Mac to see its habits." :
+                     "Habits are unavailable. Check the Mac’s connection.")
+                    .padding()
+                    .frame(maxHeight: .infinity)
+                    .accessibilityIdentifier("habits.unavailable")
+            }
+        }
+        .task(id: selection?.link) {
+            guard !Task.isCancelled, live?.link == selection?.link else { return }
+            close()
+            guard let selection else { return }
+            let fresh = HabitBook()
+            opened = selection.link
+            book = fresh
+            await fresh.load(selection.source.target, current: { current(selection, fresh) })
+        }
+        .onDisappear { close() }
+    }
+
+    // A delayed action from a prior visit cannot follow the owner back to the same Mac.
+    private func current(_ selection: PhoneHabitSelection, _ visit: HabitBook) -> HabitBook.Target? {
+        guard book === visit, opened == selection.link, let live, live.link == selection.link,
+              live.source == selection.source else { return nil }
+        return live.source.target
+    }
+
+    private func close() {
+        book?.close()
+        book = nil
+        opened = nil
+    }
+}
