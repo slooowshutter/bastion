@@ -834,6 +834,38 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// Reads only this phone's choices, from the Mac named by its current pairing.
+    public func phoneAlerts(generation: Int, expectedHostID: String) async throws -> BNPhoneAlerts {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readPhoneAlerts(.init()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac couldn’t read the alert settings. Check the pairing and Mac version.")
+        }
+        guard case .phoneAlerts(let alerts) = reply.result, alerts.unknownFields.data.isEmpty,
+              BastionID.isValid(alerts.revision) || alerts == BNPhoneAlerts() else { throw Self.otherKind }
+        return alerts
+    }
+
+    /// The receipt carries no switch values. Read them back on the same connection.
+    public func changePhoneAlerts(_ change: BNChangePhoneAlerts, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard change.unknownFields.data.isEmpty, change.expectedRevision.isEmpty || BastionID.isValid(change.expectedRevision),
+              change.hasMuteNeedsYou, change.hasMuteFinished, change.hasMuteFailed else {
+            throw CommandError(code: .invalidArgument, message: "Refresh these alerts before changing them.")
+        }
+        let reply = try await enqueue(.changePhoneAlerts(change), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "Check the current alert settings on this Mac before trying again.")
+        }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
     private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if let expectedHostID {
