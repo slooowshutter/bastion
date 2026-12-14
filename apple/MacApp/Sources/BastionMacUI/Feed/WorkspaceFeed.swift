@@ -28,7 +28,7 @@ struct WorkspaceFeed: Equatable {
 
     struct Event: Identifiable, Equatable {
         let id: String
-        let ms: UInt64
+        var ms: UInt64
         let filter: Filter
         let symbol: String
         let title: String
@@ -36,6 +36,7 @@ struct WorkspaceFeed: Equatable {
         var agent: DashboardAgent?
         var chatID: String?
         var pending = false
+        var request: FeedWait?
 
         var date: Date? {
             guard ms >= DashboardState.knownFrom else { return nil }

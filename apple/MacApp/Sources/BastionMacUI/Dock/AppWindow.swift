@@ -16,6 +16,7 @@ public enum AppWindow {
         let dock = DockAppHost(style: style, store: DockStore(directory: layouts))
         dock.controller.dataHistoryURL = layouts.deletingLastPathComponent().appendingPathComponent("data-history.json")
         let app = model(dock)
+        dock.controller.feed.attach(app)
         dock.controller.paletteActions = paletteActions(of: app)
         // Card A955. The Dashboard reads the app again after each change of it, while its tab is open, and its
         // "Show the usage" opens the app's usage, as the command bar's does.

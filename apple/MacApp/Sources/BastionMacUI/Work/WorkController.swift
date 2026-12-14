@@ -371,6 +371,20 @@ public final class WorkController: ObservableObject {
                 self?.send(action)
             }
             view.sidebar.onAction = { [weak self] action in self?.send(action) }
+            view.sidebar.onManageProjects = { [weak self, weak view] in
+                guard let self, let view, self.panel === view, self.isListOpen,
+                      view.sidebar.hostID == self.currentHostID, view.window != nil else { return }
+                let matches = self.hosts().filter { $0.chip.id == view.sidebar.hostID }
+                guard matches.count <= 1 else { return }
+                if let id = view.sidebar.projectID {
+                    guard let host = matches.first else { return }
+                    let projects = host.work.projects.filter { $0.projectID == id }
+                    guard projects.count == 1, projects.first?.chief == false else { return }
+                    self.send(.projectSettings(projectID: id))
+                } else {
+                    self.openSettings(.projects)
+                }
+            }
             view.sidebar.onGrouping = { [weak self] value in self?.groupByOwner = value }
             view.sidebar.onOwnerChange = { [weak self] source, command in
                 self?.changeGroup(source, command)

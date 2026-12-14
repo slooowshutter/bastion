@@ -119,8 +119,11 @@ struct PhoneHomeActions {
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    var reviewSources: [PhoneDrawerGroups] = []
+    var viewReview: (@MainActor (PhoneHomeReview) -> Void)?
     var usageSource: (@MainActor (String) -> PhoneUsageSource?)?
     var openSettings: @MainActor () -> Void = {}
+    var interacted: @MainActor () -> Void = {}
 }
 
 struct PhoneHomeScreen: View {
@@ -161,7 +164,10 @@ struct PhoneHomeScreen: View {
                 }
                 Spacer()
                 ForEach(PhoneAgentsPage.allCases) { page in
-                    Button(page.rawValue) { browser = page }
+                    Button(page.rawValue) {
+                        actions.interacted()
+                        browser = page
+                    }
                         .font(.subheadline.weight(.medium))
                         .frame(minHeight: PhoneTheme.Metric.tap)
                         .padding(.horizontal, 4)
@@ -177,7 +183,9 @@ struct PhoneHomeScreen: View {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
                     dashboard
                     TimelineView(.everyMinute) { context in
-                        let cards = values.continuations(at: context.date)
+                        // The timeline's minute boundary predates chats updated during this minute.
+                        let now = Date()
+                        let cards = values.continuations(at: now)
                         let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0)
                         VStack(alignment: .leading, spacing: 0) {
                             PhoneHomeOverviewHeader(date: context.date, active: overview.active)
@@ -190,10 +198,15 @@ struct PhoneHomeScreen: View {
                             PhoneCommandCard()
                             talk
                             waitingChats(clear: overview.clear)
-                            if !cards.isEmpty {
-                                heading("Continue")
-                                PhoneHomeContinue(cards: cards, now: context.date, shown: shown, open: actions.openAgent)
-                            }
+                            PhoneHomeWorkspaces(
+                                cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
+                                openWorkspace: { workspace in
+                                    guard available, let live = controls?.details(in: values).current(workspace),
+                                          actions.openAgent(live.row, nil) else {
+                                        response = "This workspace is no longer available."
+                                        return
+                                    }
+                                }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
                         }
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
@@ -221,6 +234,7 @@ struct PhoneHomeScreen: View {
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
                             let activity = PhoneActivity(home: values, now: now)
                             PhoneActivityCard(activity: activity, toolHosts: hosts) {
+                                actions.interacted()
                                 showingActivity = true
                             }
                             if activity.count > 0 {
@@ -268,7 +282,10 @@ struct PhoneHomeScreen: View {
             .foregroundStyle(C.text)
             .accessibilityAddTraits(.isHeader)
         if memoryModel != nil {
-            let memory = Button { showingMemory = true } label: {
+            let memory = Button {
+                actions.interacted()
+                showingMemory = true
+            } label: {
                 Label("Memory", systemImage: "book.closed")
                     .font(.subheadline.weight(.medium))
                     .frame(minHeight: PhoneTheme.Metric.tap)
@@ -306,7 +323,7 @@ struct PhoneHomeScreen: View {
             }
         }
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
-            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, open: actions.openNeedsYou)
+            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, open: actions.openNeedsYou)
         }
     }
 
@@ -389,9 +406,10 @@ struct PhoneHomeScreen: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func inspect(_ agent: PhoneAgentDetails.Agent) {
+    private func inspect(_ agent: PhoneAgentDetails.Agent, workingOnly: Bool = true) {
         guard shown, browser == nil, !showingActivity else { return }
-        guard let current = controls?.details(in: values).current(agent.target), current.isWorking else {
+        actions.interacted()
+        guard let current = controls?.details(in: values).current(agent.target), !workingOnly || current.isWorking else {
             response = "This agent is no longer available."
             return
         }
@@ -407,6 +425,7 @@ struct PhoneHomeScreen: View {
             heading(title)
             VStack(spacing: 0) {
                 ForEach(rows) { row in
+                    let review = shipping ? PhoneHomeReview(row, in: actions.reviewSources) : nil
                     stack {
                         Button { actions.open(row) } label: {
                             HStack(spacing: H.gap) {
@@ -415,7 +434,8 @@ struct PhoneHomeScreen: View {
                                     Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                                         .lineLimit(shipping ? 2 : 1)
                                     let stage = row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail
-                                    let pull = shipping ? row.menu?.pull.map { " · PR #\($0)" } : nil
+                                    let number = row.stage == .inReview ? review?.number : row.menu?.pull
+                                    let pull = shipping ? number.map { " · PR #\($0)" } : nil
                                     Text(verbatim: stage + (pull ?? ""))
                                         .phoneFont(H.detailSize)
                                         .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
@@ -440,7 +460,14 @@ struct PhoneHomeScreen: View {
                         .buttonStyle(PhonePlainStyle())
                         .accessibilityIdentifier("home.row.\(row.id)")
                         // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
-                        if shipping && values.canShip(row) { shipButton(row) }
+                        if shipping && values.canShip(row), let word = Self.shipWord(row.stage) {
+                            shipButton(row, word: word) { actions.ship(row) }
+                        } else if let review, review.available, let view = actions.viewReview {
+                            shipButton(row, word: "View", review: review.number) {
+                                guard shown, browser == nil, !showingActivity, !showingMemory else { return }
+                                view(review)
+                            }
+                        }
                         if let details {
                             PhoneAgentDetailButton(agents: details.agents(row).filter(\.isWorking),
                                                    id: "working." + row.id, context: row.workspace.name, choose: { inspect($0) })
@@ -467,27 +494,27 @@ struct PhoneHomeScreen: View {
         }
     }
 
-    @ViewBuilder private func shipButton(_ row: PhoneDrawerRow) -> some View {
-        if let word = PhoneHomeScreen.shipWord(row.stage) {
-            let merge = row.stage == .readyToMerge
-            let machine = values.machines.count > 1 ? ", " + row.workspace.machine.name : ""
-            Button { actions.ship(row) } label: {
-                Text(word)
-                    .phoneFont(13.5, .semibold)
-                    .foregroundStyle(merge ? Color.white : C.text)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 32)
-                    .background(Capsule().fill(merge ? C.accent : C.hover))
-                    .tapTarget(height: 32)
-            }
-            .buttonStyle(PhonePlainStyle())
-            .fixedSize()
-            .frame(minHeight: textSize.isAccessibilitySize ? PhoneTheme.Metric.tap : nil)
-            .padding(.bottom, textSize.isAccessibilitySize ? H.gap : 0)
-            .padding(.trailing, H.gap)
-            .accessibilityLabel("\(word), \(row.workspace.name)\(machine)")
-            .accessibilityIdentifier("home.ship.\(row.id)")
+    private func shipButton(_ row: PhoneDrawerRow, word: String, review: UInt32? = nil,
+                            open: @escaping @MainActor () -> Void) -> some View {
+        let merge = row.stage == .readyToMerge
+        let machine = values.machines.count > 1 || review != nil ? ", " + row.workspace.machine.name : ""
+        let title = review.map { "View review, pull request \($0)" } ?? word
+        return Button { open() } label: {
+            Text(word)
+                .phoneFont(13.5, .semibold)
+                .foregroundStyle(merge ? Color.white : C.text)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .background(Capsule().fill(merge ? C.accent : C.hover))
+                .tapTarget(height: 32)
         }
+        .buttonStyle(PhonePlainStyle())
+        .fixedSize()
+        .frame(minHeight: textSize.isAccessibilitySize ? PhoneTheme.Metric.tap : nil)
+        .padding(.bottom, textSize.isAccessibilitySize ? H.gap : 0)
+        .padding(.trailing, H.gap)
+        .accessibilityLabel("\(title), \(row.workspace.name)\(machine)")
+        .accessibilityIdentifier(review == nil ? "home.ship.\(row.id)" : "home.review.\(row.id)")
     }
 
     private func machines(_ details: PhoneAgentDetails) -> some View {

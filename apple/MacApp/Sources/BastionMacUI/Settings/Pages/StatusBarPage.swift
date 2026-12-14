@@ -20,6 +20,7 @@ final class StatusBarSettings: ObservableObject {
     /// The app's: in the app's defaults in the real app, in memory anywhere else (card A944: `SettingsDefaults`).
     static let shared = StatusBarSettings(defaults: SettingsDefaults.app())
     nonisolated static let didChange = Notification.Name("bastion.statusBar.settingsChanged")
+    nonisolated static let didPreviewStyle = Notification.Name("bastion.statusBar.stylePreview")
     nonisolated static let showKey = "statusBar.show"
     nonisolated static let styleKey = "statusBar.style"
 
@@ -45,6 +46,34 @@ final class StatusBarSettings: ObservableObject {
         set { write(Self.styleKey, newValue, default: StatusBarCatalog.styles[0].id) }
     }
 
+    /// Only the latest picker owns the highlight. Preview notifications go
+    /// straight to the bars, never through the presenter that shows them.
+    private(set) var stylePreview: (id: UUID, style: String?)?
+
+    func beginStylePreview() -> UUID {
+        let id = UUID()
+        changePreview((id, nil))
+        return id
+    }
+
+    func previewStyle(_ style: String?, id: UUID) {
+        guard stylePreview?.id == id else { return }
+        changePreview((id, style))
+    }
+
+    func endStylePreview(_ id: UUID) {
+        guard stylePreview?.id == id else { return }
+        changePreview(nil)
+    }
+
+    private func changePreview(_ next: (id: UUID, style: String?)?) {
+        let before = stylePreview?.style
+        stylePreview = next
+        if before != next?.style {
+            NotificationCenter.default.post(name: Self.didPreviewStyle, object: self)
+        }
+    }
+
     /// True when the bar shows `id`: the owner's choice, else "Calm"'s.
     func isOn(_ id: StatusBarItem.ID) -> Bool {
         defaults.object(forKey: Self.itemKey(id)) as? Bool ?? StatusBarCatalog.entry(id).on
@@ -67,6 +96,7 @@ final class StatusBarSettings: ObservableObject {
 
     /// Turns the preset's items on and every other one off, with one change.
     func apply(_ preset: StatusBarPreset) {
+        stylePreview = nil
         objectWillChange.send()
         for entry in StatusBarCatalog.entries {
             store(Self.itemKey(entry.id), preset.items.contains(entry.id), default: entry.on)
@@ -75,6 +105,7 @@ final class StatusBarSettings: ObservableObject {
     }
 
     private func write<Value: Equatable>(_ key: String, _ value: Value, default fallback: Value) {
+        stylePreview = nil
         objectWillChange.send()
         store(key, value, default: fallback)
         NotificationCenter.default.post(name: Self.didChange, object: self)
@@ -99,6 +130,7 @@ extension StatusBarSettings: SettingsStore {
         if !show { show = true }
         if style != StatusBarCatalog.styles[0].id { style = StatusBarCatalog.styles[0].id }
         for entry in StatusBarCatalog.entries where isOn(entry.id) != entry.on { set(entry.id, on: entry.on) }
+        changePreview(nil)
     }
 }
 

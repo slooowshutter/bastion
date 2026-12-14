@@ -8,8 +8,51 @@ public struct ChatToolAccess: Sendable, Equatable {
         public let source: String
         public let status: String
         public let available: Bool
+        let callFamily: CallFamily?
     }
 
+    enum CallFamily: Sendable, Equatable {
+        case builtin(String)
+        case mcpHub
+        case openCodeHub
+
+        func allows(_ family: String) -> Bool {
+            switch self {
+            case .builtin(let expected): expected == family
+            case .mcpHub: family == "claude" || family == "codex"
+            case .openCodeHub: family == "opencode"
+            }
+        }
+
+        init?(_ tool: BNToolEntry) {
+            switch tool.origin {
+            case .builtIn, .agentMcp:
+                guard ChatToolAccess.builtin(tool) else { return nil }
+                let parts = tool.key.split(separator: ":", maxSplits: 2)
+                if tool.origin == .agentMcp {
+                    let prefix = "mcp__\(tool.server)__"
+                    guard tool.server != "bastion", !tool.server.contains("__"),
+                          tool.name.hasPrefix(prefix), tool.name != prefix else { return nil }
+                } else if tool.name.hasPrefix("mcp__") { return nil }
+                self = .builtin(String(parts[1]))
+            case .engine, .outside:
+                guard tool.key.hasPrefix("hub:") else { return nil }
+                let hub = String(tool.key.dropFirst("hub:".count))
+                guard hub.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil else { return nil }
+                if tool.origin == .outside {
+                    let prefix = "\(tool.server)__"
+                    guard !tool.server.contains("__"), hub.hasPrefix(prefix), hub != prefix else { return nil }
+                } else if hub.contains("__") { return nil }
+                if tool.name == "mcp__bastion__\(hub)" { self = .mcpHub }
+                else if tool.name == "bastion_\(hub)" { self = .openCodeHub }
+                else { return nil }
+            default:
+                return nil
+            }
+        }
+    }
+
+    let chatID: String
     public let summary: String
     public let rows: [Row]
     public let incomplete: Bool
@@ -28,7 +71,7 @@ public struct ChatToolAccess: Sendable, Equatable {
         return snapshot
     }
 
-    private static func validID(_ value: String) -> Bool {
+    static func validID(_ value: String) -> Bool {
         !value.isEmpty && !value.unicodeScalars.contains {
             $0.properties.isWhitespace || $0.properties.isBidiControl || $0.properties.generalCategory == .control
         }
@@ -54,6 +97,7 @@ public struct ChatToolAccess: Sendable, Equatable {
     /// The server-level setting is a heading, not another tool.
     init?(_ reply: BNChatTools, chatID: String) {
         guard Self.validID(chatID), reply.chatID.utf8.elementsEqual(chatID.utf8) else { return nil }
+        self.chatID = chatID
         let tools = reply.tools.filter { $0.origin != .outside || $0.key != "server:\($0.server)" }
         var keys: [String: Int] = [:]
         var names: [String: Int] = [:]
@@ -101,7 +145,9 @@ public struct ChatToolAccess: Sendable, Equatable {
             }
             if known && tool.nextPrompt { status += " · Changes apply at the next prompt" }
             items.append(Row(id: index, name: name ?? "Hidden tool", source: source ?? "Unverified source",
-                             status: status, available: enabled))
+                             status: status, available: enabled,
+                             callFamily: known && name == tool.name && (tool.server.isEmpty || server == tool.server)
+                                ? CallFamily(tool) : nil))
         }
         rows = items
         incomplete = reply.cut || !reply.builtinKnown || unknown

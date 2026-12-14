@@ -17,13 +17,17 @@ struct PhoneDrawerReview: Equatable, Sendable {
         else { return nil }
         self.epoch = epoch
         stage = progress.stage
-        // Ship extracted the number. For the drawer every reported address must also match this repository.
-        if let pull = menu.pull, let repository = GitHubOrigin.repository(project.originURL),
-           steps.allSatisfy({ $0.url.isEmpty || $0.url.utf8.elementsEqual("https://github.com/\(repository)/pull/\(pull)".utf8) }) {
-            number = pull
-        } else {
-            number = nil
+        number = Self.verified(menu.pull, in: progress, project: project)
+    }
+
+    /// Every address of the pull itself must match the repository shown in the drawer.
+    static func verified(_ number: UInt32?, in progress: BNWorkspaceProgress, project: BNProject) -> UInt32? {
+        guard let number, let repository = GitHubOrigin.repository(project.originURL) else { return nil }
+        let address = "https://github.com/\(repository)/pull/\(number)"
+        for step in progress.left where step.id == "pr_open" || step.id == "merge" {
+            if !step.url.isEmpty && !step.url.utf8.elementsEqual(address.utf8) { return nil }
         }
+        return number
     }
 
     var title: String { number.map { "In review, #\($0)" } ?? "In review" }

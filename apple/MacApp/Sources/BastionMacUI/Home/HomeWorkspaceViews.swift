@@ -52,7 +52,8 @@ struct HomeWorkspaceViews: View {
 
     @State private var hovered: String?
 
-    @State private var filter = HomeWorkspaceFilter()
+    @ObservedObject var selection = HomeWorkspaceSelection()
+    private var filter: HomeWorkspaceFilter { selection.filter }
 
     var body: some View {
         let hosts = work.source.hosts()
@@ -89,10 +90,10 @@ struct HomeWorkspaceViews: View {
             let layout = HomeWorkspaceLayout(hosts: hosts, workspaces: rows, filter: filter,
                                              nowMs: model.nowMs, timeZone: model.timeZone)
             VStack(alignment: .leading, spacing: M.lineGap) {
-                HomeWorkspaceFilters(filter: $filter, layout: layout, grouping: presentation != .calendar && presentation != .timeline)
+                HomeWorkspaceFilters(filter: $selection.filter, layout: layout, grouping: presentation != .calendar && presentation != .timeline)
                 if layout.rows.isEmpty {
                     Text("Nothing matches this view.").foregroundStyle(Color(tokens.soft))
-                    Button("Show all") { filter.clear() }
+                    Button("Show all") { selection.filter.clear() }
                         .accessibilityIdentifier("home.filter.all")
                 } else {
                     switch presentation {

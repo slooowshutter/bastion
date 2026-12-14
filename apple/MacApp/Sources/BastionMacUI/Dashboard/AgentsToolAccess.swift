@@ -9,6 +9,12 @@ struct AgentsAccessTarget: Equatable {
     let visit: UUID
     let app: Int
     let forward: Int
+    // A replacement under the same agent ID must not reinterpret a checked profile.
+    private struct Family: Equatable {
+        let kind: BNAgentKind
+        let flavor: String
+    }
+    private let families: [Family]
 
     @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) {
         guard model.page == .agents, let identity = model.destination(for: agent), link.isPinned(identity.shown),
@@ -16,6 +22,10 @@ struct AgentsAccessTarget: Equatable {
               link.projectID == nil || link.projectID == identity.project,
               chat.isReady(agent.hostID), !chat.isBehind(ofChat: agent.id, onHost: agent.hostID) else { return nil }
         if let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID), !identity.matches(held.chat) { return nil }
+        let hosts = chat.hosts().filter { $0.chip.id == agent.hostID }
+        guard hosts.count == 1, let host = hosts.first else { return nil }
+        families = host.work.agents.filter { $0.agentID == AgentKinds.orClaude(identity.kind) }
+            .map { Family(kind: $0.kind, flavor: $0.flavor) }
         self.identity = identity
         filter = link.projectID
         visit = link.accessVisit
@@ -23,12 +33,23 @@ struct AgentsAccessTarget: Equatable {
         forward = model.forward
     }
 
-    /// Check both live stores and the currently drawn selection after every suspension.
+    /// Actions and their replies must check the window even before the watcher updates.
     @MainActor func current(in model: DashboardModel, link: AgentsLink) -> Connection? {
+        guard let dashboard = model.owner?.dashboard, !PageCover.isCovered(dashboard.view) else { return nil }
+        return matchingConnection(in: model, link: link)
+    }
+
+    /// Hit testing while SwiftUI builds the detail would lay out this same view recursively.
+    @MainActor func displayedConnection(in model: DashboardModel, link: AgentsLink) -> Connection? {
+        guard link.accessCover?.covered == false else { return nil }
+        return matchingConnection(in: model, link: link)
+    }
+
+    @MainActor private func matchingConnection(in model: DashboardModel, link: AgentsLink) -> Connection? {
         let address = identity.shown
         guard let owner = model.owner, let dashboard = owner.dashboard,
               dashboard.isInFront || dashboard.isInHome, link.arming.onScreen,
-              !model.needsYou.windowHidden, owner.window?.attachedSheet == nil, !PageCover.isCovered(dashboard.view),
+              !model.needsYou.windowHidden, owner.window?.attachedSheet == nil,
               let chat = owner.chat, chat === link.chat, chat.movedReason(of: address) == nil,
               let connection = chat.connection(address.hostID), ObjectIdentifier(connection) == identity.connection,
               model.agentDestinations()[address.chatID] == identity,
@@ -63,6 +84,7 @@ struct AgentsToolAccess: View {
     @State private var displayed: Display?
     @State private var request: UUID?
     @State private var result: ChatToolAccess?
+    @State private var reportID = UUID()
     @State private var failure: String?
     @State private var visible = false
 
@@ -96,8 +118,8 @@ struct AgentsToolAccess: View {
                 Text("A connected Mac and a verified chat are required.").foregroundStyle(look.muted)
             } else if let failure {
                 Text(verbatim: failure).foregroundStyle(look.amber)
-            } else if let result {
-                report(result, look: look)
+            } else if let result, let ready {
+                report(result, source: ready, ticket: reportID, look: look)
             }
         }
         .font(look.ui(DashboardMetrics.bodyFont))
@@ -163,14 +185,17 @@ struct AgentsToolAccess: View {
         guard await current() else { return }
         let outcome: Result<ChatToolAccess, any Error>
         do {
-            outcome = .success(try await ChatToolAccess.read(chatID: source.target.identity.shown.chatID,
-                                                              on: source.connection, generation: source.generation))
+            outcome = .success(try await source.connection.checkToolAccess(
+                chatID: source.target.identity.shown.chatID, generation: source.generation
+            ))
         } catch {
             outcome = .failure(error)
         }
         guard await current() else { return }
         switch outcome {
-        case .success(let status): result = status
+        case .success(let status):
+            reportID = ticket
+            result = status
         case .failure(let error):
             failure = error is CommandError
                 ? "The Mac couldn’t verify tool access for this chat."
@@ -178,7 +203,7 @@ struct AgentsToolAccess: View {
         }
     }
 
-    private func report(_ access: ChatToolAccess, look: DashboardLook) -> some View {
+    private func report(_ access: ChatToolAccess, source: Display, ticket: UUID, look: DashboardLook) -> some View {
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.toolGap) {
             Text(verbatim: "Reported by \(agent.project?.machine ?? "the connected Mac")")
                 .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
@@ -187,22 +212,19 @@ struct AgentsToolAccess: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("dashboard.agents.access.summary")
             if !access.rows.isEmpty {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: DashboardAgentsMetrics.toolGap) {
-                        ForEach(access.rows) { row in
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(verbatim: row.name).foregroundStyle(look.strong)
-                                Text(verbatim: "\(row.source) · \(row.status)")
-                                    .font(look.ui(DashboardMetrics.smallFont))
-                                    .foregroundStyle(row.available ? look.body : look.soft)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel("\(row.name), \(row.source), \(row.status)")
-                        }
+                AgentsAccessMap(model: model, link: link, agent: agent, access: access, target: source.target) {
+                    let generation = await source.connection.chatActionGeneration
+                    guard !Task.isCancelled, visible, reportID == ticket, request == nil, result != nil,
+                          displayed?.target == source.target, source.target.current(in: model, link: link) === source.connection
+                    else { return false }
+                    guard generation == source.generation else {
+                        clear()
+                        revision = UUID()
+                        return false
                     }
+                    return true
                 }
-                .frame(minHeight: DashboardAgentsMetrics.toolTile, maxHeight: DashboardAgentsMetrics.boxMost)
+                .id(ticket)
             }
         }
         .padding(DashboardAgentsMetrics.cardPadding)

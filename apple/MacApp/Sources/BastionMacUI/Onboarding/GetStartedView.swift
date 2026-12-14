@@ -59,12 +59,17 @@ public final class GetStartedView: NSView {
     public var tourIsBuilt = false {
         didSet { if tourIsBuilt != oldValue { show(model) } }
     }
-    private let column = FlippedView()
+    private let column = GetStartedChecklist()
+    private var headingWidth: CGFloat = 0
     private let scroll = NSScrollView()
     private let page = FlippedView()
     private var columnStack = GSStack()
     private var foot = gsParagraph("", 12.5, color: GS.mute, line: 19)
     private var pageStack = GSStack()
+    weak var owner: GetStartedController?
+    private var expand: GSButton?
+    private weak var currentAction: GSButton?
+    private weak var sleepCard: GetStartedSleepCard?
 
     public init() {
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: 1100, height: 800)))
@@ -83,6 +88,30 @@ public final class GetStartedView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override public var isFlipped: Bool { true }
+
+    override public func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { removeExpansion() }
+        needsLayout = true
+        owner?.refreshSleep()
+    }
+
+    override public func viewDidHide() {
+        super.viewDidHide()
+        removeExpansion()
+        owner?.refreshSleep()
+    }
+
+    override public func viewDidUnhide() {
+        super.viewDidUnhide()
+        needsLayout = true
+        owner?.refreshSleep()
+    }
+
+    func updateSleep() {
+        sleepCard?.show(owner?.sleepRow)
+        needsLayout = true
+    }
 
     /// Draws the tab for `model`, in the theme in front.
     public func show(_ model: GetStartedModel) {
@@ -105,30 +134,75 @@ public final class GetStartedView: NSView {
         show(model)
     }
 
+    private func columnWidth(_ width: CGFloat) -> CGFloat {
+        min(GS.columnWidth, max(380, width * 0.32))
+    }
+
+    func fitsColumns(_ width: CGFloat) -> Bool { width >= columnWidth(width) + GS.columnWidth }
+
+    private func removeExpansion() {
+        expand?.onPress = nil
+        expand?.removeFromSuperview()
+        expand = nil
+    }
+
+    private func updateExpansion() {
+        guard owner?.expansionDock != nil else { return removeExpansion() }
+        guard expand == nil else { return }
+        let button = GSButton("Expand setup", kind: .secondary, size: .small, id: "getStarted.expand")
+        button.focusRingType = .exterior
+        button.setAccessibilityHelp("Show the checklist and this step side by side.")
+        button.onPress = { [weak self, weak button] in
+            guard let self, let button, self.expand === button, !button.isHiddenOrHasHiddenAncestor,
+                  let window = button.window, let owner = self.owner, let dock = owner.expansionDock,
+                  window.attachedSheet == nil, !dock.controller.root.hasSheet, !dock.controller.palette.isOpen else { return }
+            let focused = window.firstResponder === button
+            dock.openGetStarted(owner.panel, alone: true)
+            guard focused else { return }
+            dock.controller.root.layoutSubtreeIfNeeded()
+            if let action = self.currentAction, action.window === window, !action.isOff,
+               window.attachedSheet == nil, !dock.controller.root.hasSheet, !dock.controller.palette.isOpen {
+                window.makeFirstResponder(action)
+            }
+        }
+        let height = button.height(forWidth: button.width)
+        button.frame = NSRect(x: GS.columnPadX, y: (GS.columnTop - height) / 2, width: button.width, height: height)
+        column.addSubview(button)
+        expand = button
+    }
+
     override public func layout() {
         super.layout()
-        let width = min(GS.columnWidth, max(380, bounds.width * 0.32))
-        column.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        let width = min(columnWidth(bounds.width), max(headingWidth, bounds.width))
+        let narrow = !fitsColumns(bounds.width)
+        // A small group can always scroll to the full page, even in a small window.
+        let container: NSView = narrow ? page : self
+        if column.superview !== container { container.addSubview(column) }
+        if scroll.hasHorizontalScroller != narrow { scroll.hasHorizontalScroller = narrow }
+        updateExpansion()
         let inner = width - 2 * GS.columnPadX
         let footHeight = foot.height(forWidth: inner)
-        foot.frame = NSRect(x: GS.columnPadX, y: bounds.height - GS.columnBottom - footHeight, width: inner, height: footHeight)
-        columnStack.frame = NSRect(x: GS.columnPadX, y: GS.columnTop, width: inner, height: columnStack.height(forWidth: inner))
+        let checklist = columnStack.height(forWidth: inner)
+        let columnHeight = narrow ? max(bounds.height, GS.columnTop + checklist + GS.columnPadX + footHeight + GS.columnBottom) : bounds.height
+        column.frame = NSRect(x: 0, y: 0, width: width, height: columnHeight)
+        foot.frame = NSRect(x: GS.columnPadX, y: columnHeight - GS.columnBottom - footHeight, width: inner, height: footHeight)
+        columnStack.frame = NSRect(x: GS.columnPadX, y: GS.columnTop, width: inner, height: checklist)
 
-        scroll.frame = NSRect(x: width, y: 0, width: max(0, bounds.width - width), height: bounds.height)
-        let room = scroll.frame.width
+        scroll.frame = narrow ? bounds : NSRect(x: width, y: 0, width: bounds.width - width, height: bounds.height)
         let maxWidth = model.progress.current == .welcome ? GS.pictureWidth : GS.pageWidth
+        let offset = narrow ? width : 0
+        let room = narrow ? maxWidth : scroll.frame.width
         let pageWidth = min(maxWidth, room)
         let inner2 = pageWidth - 2 * GS.pagePadX
         let height = pageStack.height(forWidth: inner2)
-        page.frame = NSRect(x: 0, y: 0, width: room, height: max(scroll.contentSize.height, GS.pageTop + height + GS.pageBottom))
-        pageStack.frame = NSRect(x: ((room - pageWidth) / 2).rounded() + GS.pagePadX, y: GS.pageTop, width: inner2, height: height)
+        let extent = narrow ? columnHeight : scroll.contentSize.height
+        page.frame = NSRect(x: 0, y: 0, width: offset + room, height: max(extent, GS.pageTop + height + GS.pageBottom))
+        pageStack.frame = NSRect(x: offset + ((room - pageWidth) / 2).rounded() + GS.pagePadX, y: GS.pageTop, width: inner2, height: height)
     }
 
     override public func draw(_ dirtyRect: NSRect) {
         GS.work.setFill()
         bounds.fill()
-        GS.line.setFill()
-        NSRect(x: column.frame.maxX - 1, y: 0, width: 1, height: bounds.height).fill()
     }
 
     private func send(_ action: GetStartedAction) {
@@ -146,6 +220,7 @@ public final class GetStartedView: NSView {
     private func checklist() -> GSStack {
         let title = gsLabel(GetStartedText.title, 22, .semibold, color: GS.text)
         let length = gsLabel(GetStartedText.length, 13.5, color: GS.mute)
+        headingWidth = max(fittedSize(title).width, fittedSize(length).width) + 2 * GS.columnPadX
         let progress = GSProgress(done: model.doneCount, of: GetStartedStep.allCases.count)
         progress.identifier = NSUserInterfaceItemIdentifier(GetStartedID.progress)
         var views: [NSView] = [title, length, progress]
@@ -181,7 +256,9 @@ public final class GetStartedView: NSView {
         let mark = GSStepMark(.now)
         let label = gsLabel(step.label, 14.5, .medium, color: GS.text)
         let body = gsParagraph(bodyText(step), 13.5, color: GS.soft, line: 21)
-        let actions = GSRowOfButtons(buttons: currentButtons(step))
+        let buttons = currentButtons(step)
+        currentAction = buttons.first { !$0.isOff }
+        let actions = GSRowOfButtons(buttons: buttons)
         let block = GSCurrentBlock(mark: mark, label: label, body: body, actions: actions)
         block.identifier = NSUserInterfaceItemIdentifier(GetStartedID.current)
         return block
@@ -225,6 +302,7 @@ public final class GetStartedView: NSView {
             start.toolTip = GetStartedText.tourLater
         }
         let skip = button(GetStartedText.tourSkip, .quiet, id: GetStartedID.tourSkip, .skipTour)
+        currentAction = start.isOff ? skip : start
         let buttons = GSRowOfButtons(buttons: [start, skip])
         let block = GSFinishedBlock(line: line, actions: buttons)
         block.identifier = NSUserInterfaceItemIdentifier(GetStartedID.tour)
@@ -283,6 +361,12 @@ public final class GetStartedView: NSView {
             card.onPress = { [weak self] in self?.send(.choose(machineID: machine.id)) }
             card.setAccessibilityLabel("\(machine.name), \(machine.isReady ? "ready" : "not ready")\(on ? ", chosen" : "")")
             cards.append(card)
+            if on, let owner, owner.app != nil {
+                let sleep = GetStartedSleepCard(machine: machine)
+                sleep.show(owner.sleepRow)
+                sleepCard = sleep
+                cards.append(sleep)
+            }
         }
         let title = GSTitleWithTag(title: GetStartedText.otherTitle, tag: GetStartedText.otherTag)
         let detail = gsParagraph(GetStartedText.otherDetail, 13, color: GS.soft, line: 19.5)
@@ -677,6 +761,8 @@ final class GSFinishedBlock: FlippedView, GSSized {
 final class GSHeader: FlippedView, GSSized {
     let title: NSTextField
     let aside: NSView?
+    private let line: CGFloat = 24
+    private let gap: CGFloat = 16
 
     init(title: NSTextField, aside: NSView?) {
         self.title = title
@@ -689,18 +775,25 @@ final class GSHeader: FlippedView, GSSized {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func height(forWidth width: CGFloat) -> CGFloat { 24 }
+    private var asideSize: NSSize {
+        guard let aside else { return .zero }
+        return (aside as? NSTextField).map(fittedSize) ?? aside.frame.size
+    }
+
+    func height(forWidth width: CGFloat) -> CGFloat {
+        aside != nil && fittedSize(title).width + gap + asideSize.width > width ? line * 2 : line
+    }
 
     override func layout() {
         super.layout()
-        var right = bounds.width
-        if let aside {
-            let size = (aside as? NSTextField).map(fittedSize) ?? aside.frame.size
-            aside.frame = NSRect(x: bounds.width - size.width, y: ((24 - size.height) / 2).rounded(), width: size.width, height: size.height)
-            right = aside.frame.minX - 16
-        }
         let size = fittedSize(title)
-        title.frame = NSRect(x: 0, y: ((24 - size.height) / 2).rounded(), width: max(0, min(size.width, right)), height: size.height)
+        title.frame = NSRect(x: 0, y: ((line - size.height) / 2).rounded(), width: min(size.width, bounds.width), height: size.height)
+        if let aside {
+            let size = asideSize
+            let below = height(forWidth: bounds.width) > line
+            let y = (below ? line : 0) + ((line - size.height) / 2).rounded()
+            aside.frame = NSRect(x: below ? 0 : bounds.width - size.width, y: y, width: min(size.width, bounds.width), height: size.height)
+        }
     }
 }
 

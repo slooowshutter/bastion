@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 struct FeedLanes: View {
@@ -8,9 +9,12 @@ struct FeedLanes: View {
     let days: [WorkspaceFeed.Day]
     @Binding var filter: WorkspaceFeed.Filter
     let look: DashboardLook
+    let now: Date
     let reader: ScrollViewProxy
     let show: (DashboardAgent) -> Void
-    let openTest: (WorkspaceFeed.Event) -> Void
+    let openPending: (WorkspaceFeed.Event) -> Void
+    let calendar: Calendar
+    let report: WorkspaceTurnReport?
     @State private var picked: Choice?
 
     var body: some View {
@@ -28,8 +32,15 @@ struct FeedLanes: View {
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
             }
             .onChange(of: day.id) { _, date in picked = Choice(date: date) }
+            if let date = day.id, let report, let interval = calendar.dateInterval(of: .day, for: date),
+               interval.start < Date(timeIntervalSince1970: Double(report.toMs) / 1_000),
+               interval.end > Date(timeIntervalSince1970: Double(report.fromMs) / 1_000),
+               let totals = report.figures(on: date, calendar: calendar) {
+                FeedFigureLine(totals: totals, look: look)
+                    .accessibilityIdentifier("feed.usage.day")
+            }
             FeedStrip(day: day, lanes: day.lanes, visible: day.events.filter(filter.includes),
-                      filter: $filter, look: look, reader: reader, show: show, openTest: openTest)
+                      filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending)
                 .id(day.id)
         }
     }
@@ -55,9 +66,10 @@ private struct FeedStrip: View {
     let visible: [Event]
     @Binding var filter: WorkspaceFeed.Filter
     let look: DashboardLook
+    let now: Date
     let reader: ScrollViewProxy
     let show: (DashboardAgent) -> Void
-    let openTest: (Event) -> Void
+    let openPending: (Event) -> Void
     @State private var hovered: String?
     @State private var selected: Event?
     @State private var reveal: Event?
@@ -195,14 +207,20 @@ private struct FeedStrip: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(event.title).lineLimit(2)
                 if !event.detail.isEmpty { Text(event.detail).font(look.ui(11)).foregroundStyle(look.soft) }
+                if let ask = event.request {
+                    Text(ask.age(now: now)).font(look.ui(11)).foregroundStyle(look.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 0)
-            if let agent = event.agent {
+            if event.request != nil {
+                FeedAnswer(event: event, open: openPending)
+            } else if let agent = event.agent {
                 Button { show(agent) } label: { Image(systemName: "arrow.up.right") }
                     .help("Open chat").accessibilityLabel("Open chat")
                     .accessibilityIdentifier("feed.open." + event.id)
             } else if event.pending && event.filter == .checks {
-                Button("Needs you") { openTest(event) }.accessibilityIdentifier("feed.check." + event.id)
+                Button("Needs you") { openPending(event) }.accessibilityIdentifier("feed.check." + event.id)
             }
         }
         .buttonStyle(.link)

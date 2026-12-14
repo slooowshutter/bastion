@@ -75,6 +75,8 @@ public final class GetStartedController {
     public static let doneKey = "bastion.getStarted.done"
 
     public let view = GetStartedView()
+    weak var app: AppModel?
+    var sleepRow: DashboardMachineSleep?
     public private(set) var model = GetStartedModel()
     public var source = GetStartedSource() {
         didSet { refresh() }
@@ -117,6 +119,7 @@ public final class GetStartedController {
 
     public init(defaults: UserDefaults?) {
         self.defaults = defaults
+        view.owner = self
         view.onAction = { [weak self] action in self?.send(action) }
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: nil)
     }
@@ -180,6 +183,7 @@ public final class GetStartedController {
             if opensAtFirstStart, defaults?.bool(forKey: Self.doneKey) != true, facts.workspaceCount == 0 { dock?.openGetStarted(panel, alone: true) }
         }
         if view.model != model { view.show(model) }
+        refreshSleep()
     }
 
     /// "github.com/owner/name" of an origin, for people.

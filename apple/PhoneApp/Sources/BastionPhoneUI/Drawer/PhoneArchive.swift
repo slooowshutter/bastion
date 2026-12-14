@@ -46,12 +46,19 @@ struct PhoneArchiveTarget: Hashable, Identifiable, Sendable {
             let number = PhoneShip.reference(in: progress) {
             parts.append("PR #\(number)")
         }
-        let seconds = now.timeIntervalSince1970 - Double(archivedMs) / 1000
-        if archivedMs > 0, seconds >= 0, seconds < Double(Int.max) {
-            let age = PhoneFormat.age(seconds: Int(seconds))
-            parts.append(age == "now" ? "Just archived" : "\(age) ago")
-        }
+        if let age = archiveAge(now) { parts.append(age) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    func archiveAge(_ now: Date) -> String? {
+        let seconds = now.timeIntervalSince1970 - Double(archivedMs) / 1000
+        guard archivedMs > 0, seconds >= 0, seconds < Double(Int.max) else { return nil }
+        let age = PhoneFormat.age(seconds: Int(seconds))
+        return age == "now" ? "Just archived" : "\(age) ago"
+    }
+
+    var restoreMessage: String {
+        "\(project) · \(branch)\nChanges return unstaged. Approved setup commands can run again."
     }
 
     func confirmed(_ reply: BNWorkspace, state: BNWorkspaceState) throws -> Self {

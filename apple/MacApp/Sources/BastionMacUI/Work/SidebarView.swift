@@ -19,6 +19,7 @@ enum SidebarID {
     static let needsYou = "sidebar.needsYou"
     static let needsYouCount = "sidebar.needsYouCount"
     static let newWorkspace = "sidebar.newWorkspace"
+    static let manageProjects = "sidebar.manageProjects"
     static let list = "sidebar.list"
     static func group(_ id: String) -> String { "sidebar.group.\(id)" }
     static func groupCount(_ id: String) -> String { "sidebar.groupCount.\(id)" }
@@ -74,6 +75,7 @@ final class SidebarView: FlippedView {
 
     /// Only the Sidebar's list is filtered. The host's workspace selection stays as it was.
     var onProjectChange: (() -> Void)?
+    var onManageProjects: (() -> Void)?
     private(set) var projectID: String? {
         didSet {
             guard projectID != oldValue else { return }
@@ -475,7 +477,21 @@ final class SidebarView: FlippedView {
                 add(label, count: count, id: project.id)
             }
         }
+        if onManageProjects != nil {
+            menu.addItem(.separator())
+            let manage = menu.addItem(withTitle: "Manage projects", action: #selector(manageProjects(_:)), keyEquivalent: "")
+            manage.target = self
+            manage.representedObject = ProjectChoice(hostID: hostID, projectID: projectID)
+            manage.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            manage.identifier = NSUserInterfaceItemIdentifier(SidebarID.manageProjects)
+        }
         return menu
+    }
+
+    @objc private func manageProjects(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID, choice.projectID == projectID,
+              !isHiddenOrHasHiddenAncestor else { return }
+        onManageProjects?()
     }
 
     private func showProjectMenu() {

@@ -592,7 +592,8 @@ enum TerminalContent: Equatable, Sendable {
 /// the fields that `TerminalScreen` reads in card A701, plus `catchingUp`,
 /// the terminal, its size, its notice and its end.
 struct TerminalValues: Equatable, Sendable {
-    var workspace: PhoneWorkspace
+    /// A Machines visit opens the home folder and has no workspace.
+    var workspace: PhoneWorkspace?
     /// The terminals of the workspace, as tabs; the selected one is on screen.
     var tabs: [PhoneTerminalTab]
     var content: TerminalContent

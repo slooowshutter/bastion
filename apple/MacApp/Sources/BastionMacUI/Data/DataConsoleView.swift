@@ -78,6 +78,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
     @Published private(set) var explanation: DataExplainRequest?
     @Published private(set) var checking: UUID?
     @Published private(set) var focused = false
+    @Published private(set) var history: History?
     @Published private(set) var suggestion: DataSQLSuggestion? {
         didSet { drawUnderlines() }
     }
@@ -311,6 +312,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
                 notice("This statement is already formatted.")
                 return
             }
+            let previous = history
             textView.breakUndoCoalescing()
             textView.insertText(edit.sql, replacementRange: edit.range)
             textView.breakUndoCoalescing()
@@ -320,6 +322,11 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
             textView.setSelectedRange(next)
             textView.scrollRangeToVisible(next)
             _ = code.takeKeyboard()
+            // Format preserves the panel. Its old buttons cannot act on the replacement text.
+            if let previous, previous.owner == ObjectIdentifier(model), previous.selection == selection,
+               history == nil || history?.id == previous.id {
+                openHistory(model, grid: previous.grid, revision: previous.revision)
+            }
         } catch {
             notice((error as? DataSQLFormatter.Failure)?.rawValue ?? "Couldn’t format this statement.")
         }
@@ -328,6 +335,49 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
     private func notice(_ message: String) {
         formatMessage = message
         AccessibilityNotification.Announcement(message).post()
+    }
+
+    struct History {
+        let id = UUID()
+        let owner: ObjectIdentifier
+        let grid: UUID
+        let revision: UUID
+        let draft: String
+        let selection: NSRange
+        let items: [String]
+    }
+
+    private func historyEditor(_ source: DataModel, grid: UUID, revision: UUID) -> NSTextView? {
+        guard available, model === source, source.page == .console, !source.busy,
+              explanation == nil, checking == nil, completion == nil,
+              source.currentNavigation(grid: grid, revision: revision), formatPage == grid, formatSource == revision,
+              let textView, textView.isEditable, textView.selectedRanges.count == 1,
+              source.sql.utf8.elementsEqual(textView.string.utf8) else { return nil }
+        return textView
+    }
+
+    func openHistory(_ source: DataModel, grid: UUID, revision: UUID) {
+        guard let editor = historyEditor(source, grid: grid, revision: revision) else { return }
+        dismissAdvice()
+        history = History(owner: ObjectIdentifier(source), grid: grid, revision: revision, draft: source.sql,
+                          selection: editor.selectedRange(), items: source.statements)
+    }
+
+    func closeHistory() {
+        if history != nil { history = nil }
+    }
+
+    func recall(_ list: History, at index: Int) {
+        // A retained action must not dismiss a newer list or move SQL between editors.
+        guard history?.id == list.id else { return }
+        closeHistory()
+        guard let model, ObjectIdentifier(model) == list.owner,
+              let editor = historyEditor(model, grid: list.grid, revision: list.revision),
+              editor.selectedRange() == list.selection, model.sql.utf8.elementsEqual(list.draft.utf8) else { return }
+        let current = model.statements
+        guard current.count == list.items.count, current.indices.contains(index),
+              current[index].utf8.elementsEqual(list.items[index].utf8) else { return }
+        recall(current[index])
     }
 
     /// Keep a draft intact. Selecting the recalled SQL also lets Run send
@@ -457,7 +507,6 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
 private struct DataCode: NSViewRepresentable {
     let editor: DataSQLEditor
     @ObservedObject var model: DataModel
-    @Binding var showingHistory: Bool
 
     func makeNSView(context: Context) -> DataSQLEditor { editor }
 
@@ -472,11 +521,11 @@ private struct DataCode: NSViewRepresentable {
             if view.formatMessage != nil { view.formatMessage = nil }
             model?.sql = view.code.text
         }
-        view.onRun = { [weak model, weak view, id = model.selectedID, history = $showingHistory] statement in
+        view.onRun = { [weak model, weak view, id = model.selectedID] statement in
             guard let model, model.selectedID == id, model.page == .console, !model.busy,
                   let selection = view?.textView?.selectedRange(),
                   statement.matches(model.sql, selection: selection) else { return }
-            history.wrappedValue = false
+            view?.closeHistory()
             model.run(statement.sql, source: statement)
         }
         let position = model.console?.error.position ?? 0
@@ -491,12 +540,19 @@ private struct DataCode: NSViewRepresentable {
 struct DataConsoleView: View {
     @ObservedObject var model: DataModel
     @StateObject private var editor = DataSQLEditor()
-    @State private var showingHistory = false
     @State private var showingPlan = false
     @State private var selection: NSRange?
 
+    private var visibleHistory: DataSQLEditor.History? {
+        guard let list = editor.history, list.owner == ObjectIdentifier(model), model.page == .console,
+              !model.busy, model.currentNavigation(grid: list.grid, revision: list.revision) else { return nil }
+        return list
+    }
+
+    private var showingHistory: Bool { visibleHistory != nil }
+
     private var suggestionSource: DataSQLSuggestion.Source? {
-        guard editor.focused, editor.checking == nil, editor.explanation == nil else { return nil }
+        guard !showingHistory, editor.focused, editor.checking == nil, editor.explanation == nil else { return nil }
         return DataSQLSuggestion.Source(model, selection: selection)
     }
 
@@ -527,7 +583,7 @@ struct DataConsoleView: View {
                     .accessibilityIdentifier("data.console.format.message")
             }
             VSplitView {
-                DataCode(editor: editor, model: model, showingHistory: $showingHistory)
+                DataCode(editor: editor, model: model)
                     .frame(minHeight: 100, maxHeight: .infinity)
                     .overlay {
                         if let run = model.consoleRun,
@@ -550,25 +606,27 @@ struct DataConsoleView: View {
         .font(DataLook.ui())
         .foregroundStyle(DataLook.text)
         .buttonStyle(.plain)
-        .onChange(of: model.selectedID) { showingHistory = false }
+        .onChange(of: ObjectIdentifier(model)) { editor.closeHistory() }
         .task(id: suggestionSource) { await editor.lookUpTable(suggestionSource) }
         .onAppear { selection = editor.textView?.selectedRange() }
         .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification, object: editor.textView)) { _ in
             selection = editor.textView?.selectedRanges.count == 1 ? editor.textView?.selectedRange() : nil
+            if selection != editor.history?.selection { editor.closeHistory() }
         }
-        .onChange(of: model.structureID) { editor.formatMessage = nil; editor.cancelExplanation() }
-        .onChange(of: model.gridID) { editor.cancelExplanation() }
-        .onChange(of: editor.explanation?.id) { _, id in if id != nil { showingHistory = false } }
-        .onChange(of: model.busy) { editor.formatMessage = nil; editor.cancelExplanation() }
+        .onChange(of: model.structureID) { editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
+        .onChange(of: model.gridID) { editor.closeHistory(); editor.cancelExplanation() }
+        .onChange(of: editor.explanation?.id) { _, id in if id != nil { editor.closeHistory() } }
+        .onChange(of: model.busy) { editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
         .onChange(of: model.sql) {
+            if let list = editor.history, !model.sql.utf8.elementsEqual(list.draft.utf8) { editor.closeHistory() }
             if editor.explanation?.statement.matchesDocument(model.sql) == false { editor.cancelExplanation() }
         }
         .onChange(of: model.consolePlan?.id) { _, id in
             showingPlan = id != nil
-            if id != nil { showingHistory = false }
+            if id != nil { editor.closeHistory() }
         }
-        .onDisappear { editor.cancelExplanation() }
-        .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { showingHistory = false } }
+        .onDisappear { editor.closeHistory(); editor.cancelExplanation() }
+        .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { editor.closeHistory() } }
     }
 
     private var explainUnavailable: String? {
@@ -642,19 +700,20 @@ struct DataConsoleView: View {
             HStack(spacing: 16) {
                 HStack(spacing: 2) {
                     DataSegment(title: "Results", selected: !showingHistory && !showingPlan) {
-                        showingHistory = false
+                        editor.closeHistory()
                         showingPlan = false
                     }
                     if model.consolePlan != nil {
                         DataSegment(title: "Plan", selected: showingPlan) {
-                            showingHistory = false
+                            editor.closeHistory()
                             showingPlan = true
                         }
                     }
-                    DataSegment(title: "History", selected: showingHistory) {
-                        showingHistory = true
-                        showingPlan = false
+                    DataSegment(title: "History", selected: showingHistory) { [grid = model.gridID, revision = model.structureID] in
+                        editor.openHistory(model, grid: grid, revision: revision)
+                        if showingHistory { showingPlan = false }
                     }
+                    .disabled(model.busy || editor.checking != nil)
                 }
                 .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
                 if let run = model.consoleRun {
@@ -663,8 +722,8 @@ struct DataConsoleView: View {
                         Text(verbatim: run.runningLabel).monospacedDigit()
                             .accessibilityIdentifier("data.console.running")
                     }
-                } else if showingHistory {
-                    Text("\(model.statements.count) queries")
+                } else if let list = visibleHistory {
+                    Text("\(list.items.count) queries")
                 } else if let result = model.console {
                     Text(verbatim: Self.summary(result))
                         .monospacedDigit().textSelection(.enabled)
@@ -672,8 +731,8 @@ struct DataConsoleView: View {
                 Spacer(minLength: 0)
             }
             .foregroundStyle(DataLook.mute).padding(.horizontal, 16).frame(height: 44)
-            if showingHistory {
-                history
+            if let list = visibleHistory {
+                history(list).id(list.id)
             } else if let stopped = model.stoppedQuery {
                 DataConsoleStopped(stopped: stopped, editor: editor, sql: model.sql,
                                    hasPrevious: model.console != nil)
@@ -713,8 +772,8 @@ struct DataConsoleView: View {
         return facts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
 
-    @ViewBuilder private var history: some View {
-        let items = model.statements
+    @ViewBuilder private func history(_ list: DataSQLEditor.History) -> some View {
+        let items = list.items
         if items.isEmpty {
             Text("No history for this connection").foregroundStyle(DataLook.mute)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -723,8 +782,7 @@ struct DataConsoleView: View {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(items.indices, id: \.self) { i in
                         Button {
-                            editor.recall(items[i])
-                            showingHistory = false
+                            editor.recall(list, at: i)
                         } label: {
                             Text(verbatim: items[i]).font(DataLook.mono()).lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -732,6 +790,7 @@ struct DataConsoleView: View {
                                 .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 9))
                         }
                         .help("Put it in the editor")
+                        .accessibilityIdentifier("data.console.history.\(i)")
                     }
                 }
                 .padding(.horizontal, 8)

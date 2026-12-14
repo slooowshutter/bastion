@@ -2416,6 +2416,7 @@ extension AppModel {
             NSPasteboard.general.setString(text, forType: .string)
         }
         getStarted.opensAtFirstStart = config.opensGetStarted
+        getStarted.app = self
         getStarted.source = source
         getStarted.dock = dock
     }

@@ -49,6 +49,7 @@ final class DashboardModel: ObservableObject {
 
     let style: StyleModel
     private let defaults: UserDefaults
+    let savedWorkspaceViews: HomeSavedViews
     @Published private(set) var look: DashboardLook
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID?
@@ -99,6 +100,7 @@ final class DashboardModel: ObservableObject {
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
         self.style = style
         self.defaults = defaults
+        savedWorkspaceViews = HomeSavedViews(defaults: defaults)
         look = DashboardLook(style.tokens)
         page = defaults.string(forKey: Self.pageKey).flatMap(DashboardPageID.init(rawValue:)) ?? .overview
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)

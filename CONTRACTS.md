@@ -181,6 +181,8 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 
 Part 4 adds the limits of CONTRACTS-4.md section 16.
 
+Machine load (CONTRACTS-load.md) keeps at most `MACHINE_LOAD_HISTORY` (30 days, the Month range). Samples reuse `HOT_SAMPLE_EVERY` from CONTRACTS-8 §19. No timers or files are added.
+
 ## 6. Streams
 
 ### 6.1 The six rules

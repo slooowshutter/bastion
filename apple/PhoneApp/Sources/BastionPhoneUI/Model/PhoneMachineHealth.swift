@@ -86,6 +86,39 @@ final class PhoneMachineHealth {
         entries[recordID] ?? Entry()
     }
 
+    struct LoadTarget: Equatable {
+        let link: PhoneMachineLink.ID
+        let healthID: UUID
+    }
+
+    func loadTarget(_ mac: PhoneMachineRow) -> LoadTarget? {
+        let shown = entry(mac.recordID)
+        guard connected[mac.recordID] == true, let healthID = shown.healthID, shown.health?.os == "macos",
+              !shown.reading, !shown.busy, shown.error == nil,
+              !shown.track.phase(name: mac.machine.name, at: clock()).isActive,
+              let live = currentConnection?(mac.recordID), live.matches(mac), live.id == shown.link else { return nil }
+        return LoadTarget(link: live.id, healthID: healthID)
+    }
+
+    enum Report {
+        case history(MachineLoadSeries)
+        case facts(MachineFacts)
+    }
+
+    func report(_ mac: PhoneMachineRow, target: LoadTarget, details: Bool) async throws -> Report {
+        guard !Task.isCancelled, loadTarget(mac) == target,
+              let live = currentConnection?(mac.recordID), live.id == target.link else { throw ConnectionError.stopped }
+        let source = target.link.source
+        let report: Report
+        if details {
+            report = .facts(try await live.connection.machineFacts(generation: source.generation, expectedHostID: source.hostID))
+        } else {
+            report = .history(try await live.connection.machineLoad(generation: source.generation, expectedHostID: source.hostID))
+        }
+        guard !Task.isCancelled, loadTarget(mac) == target else { throw ConnectionError.stopped }
+        return report
+    }
+
     func sleepStatus(_ mac: PhoneMachineRow, from shown: Entry) -> MachineSleepStatus? {
         guard mac.link == .connected, entry(mac.recordID) == shown, let health = shown.health,
               shown.keepAwake != nil, !shown.busy, !shown.track.phase(name: mac.machine.name, at: clock()).isActive else { return nil }

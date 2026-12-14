@@ -323,6 +323,7 @@ public actor Connection {
         var snapshotLeft: UInt64 = 0
         var snapshotSeen: UInt64 = 0
         var input = InputQueue()
+        var visit: (id: UUID, epoch: UInt32, created: UInt64)?
     }
 
     /// What the connection knows about one chat that the app watches
@@ -495,6 +496,8 @@ public actor Connection {
     /// `Welcome.host_id` and the clock of the host minus the clock of this
     /// Mac, both from the `welcome` of this connection.
     private var welcomeHostID = ""
+    private var welcomeBuild: String?
+    private var supportsTerminals = false
     private var hostOffset: TimeInterval = 0
     private var unansweredPings = 0
     private var pongCount = 0
@@ -706,6 +709,103 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// One explicitly requested, workspace-scoped set of turn totals. Never retry
+    /// on a replacement host or relax the filter after a refusal.
+    public func workspaceTurns(
+        workspaceID: String, fromMs: UInt64, toMs: UInt64, generation: Int, expectedHostID: String
+    ) async throws -> WorkspaceTurnReport {
+        guard WorkspaceTurnReport.valid(workspaceID, fromMs: fromMs, toMs: toMs) else { throw Self.otherKind }
+        var filter = BNUsageFilter()
+        filter.key = .workspace
+        filter.values = [workspaceID]
+        var query = BNUsageQuery()
+        query.filter = [filter]
+        query.groupBy = [.workspace, .turn]
+        query.fromMs = fromMs
+        query.toMs = toMs
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The host could not read usage for this workspace.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard !report.cut else {
+            throw CommandError(code: .failedPrecondition, message: "The host returned only part of this workspace’s usage.")
+        }
+        guard let value = WorkspaceTurnReport(report, hostID: expectedHostID, workspaceID: workspaceID, fromMs: fromMs, toMs: toMs)
+        else { throw Self.otherKind }
+        return value
+    }
+
+    /// A selected agent may no longer be the same target after reconnection.
+    public func checkToolAccess(chatID: String, generation: Int) async throws -> ChatToolAccess {
+        try Task.checkCancellation()
+        guard ChatToolAccess.validID(chatID), chatActionGeneration == generation else {
+            throw ConnectionError.stopped
+        }
+        var check = BNListChatTools()
+        check.chatID = chatID
+        let reply = try await enqueue(.listChatTools(check), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The host could not check tool access.")
+        }
+        guard case .chatTools(let tools) = reply.result, let snapshot = ChatToolAccess(tools, chatID: chatID) else {
+            throw Self.otherKind
+        }
+        return snapshot
+    }
+
+    /// One explicit read on the Mac that supplied this welcome.
+    public func machineFacts(generation: Int, expectedHostID: String) async throws -> MachineFacts {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readMachineFacts(BNReadMachineFacts()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not report its details.")
+        }
+        guard case .machineFacts(let report) = reply.result, let facts = MachineFacts(report, engine: welcomeBuild) else {
+            throw Self.otherKind
+        }
+        return facts
+    }
+
+    /// A manual load read is for this exact paired machine and cannot follow a reconnect.
+    public func machineLoad(generation: Int, expectedHostID: String) async throws -> MachineLoadSeries {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readMachineLoad(BNReadMachineLoad()), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This host could not report its load.")
+        }
+        guard case .machineLoad(let report) = reply.result, let series = MachineLoadSeries(report) else {
+            throw Self.otherKind
+        }
+        return series
+    }
+
+    /// Settings has no workspace. Return only the safe projection for this built-in agent and default account.
+    public func checkAgent(_ agent: BNAgent, generation: Int, expectedHostID: String) async throws -> DashboardAgentCheck {
+        guard let kind = AgentKinds.all.first(where: { !$0.builtInID.isEmpty && $0.builtInID == agent.agentID }),
+              DashboardAgentCheck.read(kind, in: [agent], statuses: [:]) == .unchecked else { throw Self.otherKind }
+        var check = BNCheckAgent()
+        check.agentID = agent.agentID
+        check.account = AgentChoices.account(forNewChat: agent, accounts: [])
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.checkAgent(check), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not check this agent.")
+        }
+        guard case .agentStatus(let status) = reply.result, status.agentID == check.agentID,
+              status.account == check.account else { throw Self.otherKind }
+        return .read(kind, in: [agent], statuses: [check.agentID: status])
+    }
+
     public func ownerMemories(generation: Int, expectedHostID: String?) async throws -> BNOwnerMemories {
         try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(.listOwnerMemories(.init()), id: BastionID.make(), boundTo: generation)
@@ -878,12 +978,76 @@ public actor Connection {
         let reply = try await enqueue(.openTerminal(BNOpenTerminal()), id: BastionID.make(), boundTo: generation)
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
-        guard case .terminal(let terminal) = reply.result, BastionID.isValid(terminal.terminalID),
-              terminal.state == .running, terminal.workspaceID.isEmpty, terminal.name.isEmpty, terminal.folder.isEmpty,
-              !terminal.hasExit, terminal.restarts == 0, terminal.createdMs > 0 else {
+        guard case .terminal(let terminal) = reply.result, Self.newMachineTerminal(terminal) else {
             throw CommandError(code: .internal, message: "The host did not confirm a new terminal.")
         }
         return terminal
+    }
+
+    private static func newMachineTerminal(_ terminal: BNTerminalInfo) -> Bool {
+        BastionID.isValid(terminal.terminalID) && terminal.state == .running && terminal.workspaceID.isEmpty
+            && terminal.name.isEmpty && terminal.folder.isEmpty && !terminal.hasExit && terminal.restarts == 0
+            && terminal.createdMs > 0
+    }
+
+    /// An iPhone machine visit ends at disconnect, even if the same host comes back.
+    private func checkMachineTerminal(_ generation: Int, host: String) throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard supportsTerminals else {
+            throw CommandError(code: .failedPrecondition, message: "Terminals are unavailable on this Mac.")
+        }
+    }
+
+    public func openMachineTerminal(generation: Int, expectedHostID: String) async throws -> BNTerminalInfo {
+        try checkMachineTerminal(generation, host: expectedHostID)
+        let info = try await openMachineTerminal(generation: generation)
+        try checkMachineTerminal(generation, host: expectedHostID)
+        return info
+    }
+
+    public func watchMachineTerminal(_ terminal: BNTerminalInfo, generation: Int, expectedHostID: String, visit: UUID) throws {
+        try checkMachineTerminal(generation, host: expectedHostID)
+        let id = terminal.terminalID
+        guard Self.newMachineTerminal(terminal), watches[id] == nil else { throw ConnectionError.stopped }
+        var watch = Watch()
+        watch.visit = (visit, terminal.epoch, terminal.createdMs)
+        watches[id] = watch
+        subscribe(id)
+        guard watches[id]?.handle != nil else {
+            watches[id] = nil
+            throw ConnectionError.stopped
+        }
+    }
+
+    private func activeVisit(_ terminalID: String, _ visit: UUID) throws -> Watch {
+        try Task.checkCancellation()
+        guard state == .ready, let watch = watches[terminalID], let owner = watch.visit, owner.id == visit,
+              watch.handle != nil, watch.lastEpoch == owner.epoch else { throw ConnectionError.stopped }
+        return watch
+    }
+
+    public func sendMachineTerminalInput(_ bytes: Data, to terminalID: String, visit: UUID) throws {
+        _ = try activeVisit(terminalID, visit)
+        queueInput(bytes, to: terminalID)
+    }
+
+    public func resizeMachineTerminal(_ resize: BNResizeTerminal, visit: UUID) async throws {
+        let id = resize.terminalID
+        _ = try activeVisit(id, visit)
+        let reply = try await enqueue(.resizeTerminal(resize), id: BastionID.make(), boundTo: generation)
+        let current = try activeVisit(id, visit)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not resize this terminal.")
+        }
+        guard case .terminal(let terminal) = reply.result, Self.newMachineTerminal(terminal),
+              terminal.terminalID == id, terminal.epoch == current.visit?.epoch,
+              terminal.createdMs == current.visit?.created else { throw Self.otherKind }
+    }
+
+    public func unwatchMachineTerminal(_ terminalID: String, visit: UUID) {
+        guard watches[terminalID]?.visit?.id == visit else { return }
+        removeTerminalWatch(terminalID)
     }
 
     /// The first-message flow opts out of replay for these commands.
@@ -976,6 +1140,11 @@ public actor Connection {
     }
 
     public func unwatchTerminal(_ terminalID: String) {
+        guard watches[terminalID]?.visit == nil else { return }
+        removeTerminalWatch(terminalID)
+    }
+
+    private func removeTerminalWatch(_ terminalID: String) {
         guard let watch = watches.removeValue(forKey: terminalID) else { return }
         if let handle = watch.handle {
             handles[handle] = nil
@@ -1019,7 +1188,11 @@ public actor Connection {
 
     /// Input for a terminal, under the rules of CONTRACTS.md section 12.
     public func sendInput(_ bytes: Data, to terminalID: String) {
-        guard watches[terminalID] != nil else { return }
+        guard let watch = watches[terminalID], watch.visit == nil else { return }
+        queueInput(bytes, to: terminalID)
+    }
+
+    private func queueInput(_ bytes: Data, to terminalID: String) {
         watches[terminalID]?.input.enqueue(bytes, now: Self.now())
         flushInput(terminalID)
     }
@@ -1328,6 +1501,8 @@ public actor Connection {
         // Measured once for each connect (CONTRACTS-4.md 14.4 rule 10). A
         // host that sends no time gives no offset.
         welcomeHostID = welcome.hostID
+        welcomeBuild = MachineFacts.build(welcome.build)
+        supportsTerminals = welcome.features.contains("terminals")
         hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - Date().timeIntervalSince1970
         deviceHave = nil
 
@@ -1364,6 +1539,10 @@ public actor Connection {
         hostSeq = nil
         connectionVersion = nil
         for terminalID in watches.keys.sorted() {
+            if watches[terminalID]?.visit != nil {
+                watches[terminalID] = nil
+                continue
+            }
             streamEnded(terminalID)
             watches[terminalID]?.subscribedAfterFailure = false
         }
@@ -2078,6 +2257,12 @@ public actor Connection {
     /// holds until every snapshot byte arrived (CONTRACTS.md section 6.3).
     private func terminalReset(_ terminalID: String, epoch: UInt32, _ terminal: BNTerminalReset) {
         guard var watch = watches[terminalID] else { return }
+        if let visit = watch.visit, visit.epoch != epoch {
+            removeTerminalWatch(terminalID)
+            emit.yield(.terminalStreamFailed(terminalID: terminalID, code: .staleEpoch,
+                                             message: "The terminal has a new process."))
+            return
+        }
         // Input that was typed for the old process never reaches the new one.
         // The last epoch that this client saw counts, not the cursor: a
         // snapshot that was cut leaves no cursor, and the keys are still old.

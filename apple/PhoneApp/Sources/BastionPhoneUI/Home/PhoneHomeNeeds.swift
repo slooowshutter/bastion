@@ -140,6 +140,7 @@ struct PhoneHomeNeedsHeader: View {
 struct PhoneHomeNeedsList: View {
     let needs: PhoneHomeNeeds
     var expandInPlace = false
+    var interacted: @MainActor () -> Void = {}
     let open: @MainActor () -> Void
     @State private var expanded = false
 
@@ -155,6 +156,7 @@ struct PhoneHomeNeedsList: View {
             }
             if needs.more > 0 {
                 Button {
+                    interacted()
                     if expandInPlace { expanded.toggle() } else { open() }
                 } label: {
                     Text(expanded ? "Show fewer" : "\(needs.more) more").phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)

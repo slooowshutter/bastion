@@ -79,11 +79,17 @@ extension PhoneHomeUsageAccount {
         }
     }
 
+    func matchedAllowance(for name: String, now: Date) -> PhoneUsageWarning? {
+        guard organization != nil, usageNote == nil else { return nil }
+        let matches = windows.filter { $0.id.name == name }
+        guard matches.count == 1, let window = matches.first, window.id.kind == id.kind,
+              window.id.account.utf8.elementsEqual(id.name.utf8) else { return nil }
+        return PhoneUsageWarning(window, now: now)
+    }
+
     func warns(_ choice: PhoneAccountWindow, now: Date) -> Bool {
-        guard id.kind == AgentKinds.claude.id, organization != nil, usageNote == nil else { return false }
-        let matches = windows.filter { $0.id.name == choice.rawValue }
-        guard matches.count == 1, let window = matches.first, window.id.kind == id.kind, window.id.account == id.name,
-              let allowance = PhoneUsageWarning(window, now: now) else { return false }
+        guard id.kind == AgentKinds.claude.id,
+              let allowance = matchedAllowance(for: choice.rawValue, now: now) else { return false }
         if case .remaining = allowance { return false }
         return true
     }
@@ -177,7 +183,8 @@ struct PhoneAccountWindows: View {
                                 limit: limit, now: now,
                                 prominent: limit.id.name == choice.rawValue, scope: scope,
                                 settings: highlighted == limit.id ? settings : nil,
-                                allowance: showAllowances ? PhoneUsageWarning(limit, now: now) : nil)
+                                allowance: showAllowances ? PhoneUsageWarning(limit, now: now)
+                                    : settings == nil ? nil : account.matchedAllowance(for: limit.id.name, now: now))
                             if let revision = splitRevision, let source = host.split,
                                limit.id.name == choice.rawValue, account.usageNote == nil, account.organization != nil,
                                let target = source.target(limit, revision: revision, now: now) {

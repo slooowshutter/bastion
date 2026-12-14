@@ -280,7 +280,22 @@ struct PhoneAgentsScreen: View {
             .navigationTitle(page.rawValue)
             .navigationDestination(item: $inspecting) { target in
                 if let agent = current(target, details: details) {
-                    PhoneAgentDetailView(agent: agent, team: details.agents(agent.row), inspect: { inspect($0) }) {
+                    let family = PhoneAgentFamily(target, in: details)
+                    let access = family.flatMap { family in
+                        controls?.toolAccess(family.id, in: home) {
+                            inspecting == target && includes(agent.row) && !unavailable
+                                && (selection == nil || selection?.wrappedValue == target)
+                        }
+                    }
+                    PhoneAgentDetailView(agent: agent, family: family, access: access, inspect: { next in
+                        guard inspecting == target, let live = controls?.details(in: home),
+                              let current = PhoneAgentFamily(target, in: live), current.id == family?.id,
+                              current.members.contains(where: { $0.target == next.target }) else {
+                            unavailable = true
+                            return
+                        }
+                        inspect(next)
+                    }) {
                         guard let current = controls?.details(in: home).current(target), inspecting == target else {
                             unavailable = true
                             return

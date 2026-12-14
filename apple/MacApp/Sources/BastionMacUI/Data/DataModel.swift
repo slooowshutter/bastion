@@ -61,6 +61,7 @@ final class DataModel: ObservableObject {
         let sortColumn: String
         let descending: Bool
         let filterOpen: Bool
+        let relatedFilter: Bool
     }
     @Published private(set) var previousTable: PreviousTable?
     private var tableInCurrentSchema = false
@@ -86,8 +87,18 @@ final class DataModel: ObservableObject {
     }
     @Published var sortColumn = "" { didSet { if sortColumn != oldValue { exportID = UUID() } } }
     @Published var descending = false { didSet { if descending != oldValue { exportID = UUID() } } }
-    @Published var filters: [BNDataFilter] = [] { didSet { if filters != oldValue { clearCells() } } }
-    @Published var filterOpen = false
+    @Published var filters: [BNDataFilter] = [] {
+        didSet {
+            if !filters.elementsEqual(oldValue, by: DataRowFilter.same) { filterID = UUID(); clearCells() }
+            if filters.isEmpty && relatedFilter { relatedFilter = false }
+        }
+    }
+    private(set) var filterID = UUID()
+    @Published private(set) var relatedFilter = false
+    private var filterPanelID = UUID()
+    @Published var filterOpen = false {
+        didSet { if filterOpen != oldValue { filterPanelID = UUID() } }
+    }
     @Published var count: String?
     @Published var rowIndex: Int?
     @Published var columnIndex: Int?
@@ -100,6 +111,7 @@ final class DataModel: ObservableObject {
     }
     struct StructureTarget: Equatable {
         let part: DataStructureSection
+        var column: Int? = nil
         let id = UUID()
     }
 
@@ -116,7 +128,7 @@ final class DataModel: ObservableObject {
         guard structureReplyID == structureID, let structure, structure.hasObject, structure.object == object else { return nil }
         return structure
     }
-    private var readingStructure: (page: DataPage, part: DataStructureSection?)?
+    private var readingStructure: (page: DataPage, target: StructureTarget?)?
     private(set) var exportID = UUID()
     @Published var sql = "" { didSet { if page == .console { exportID = UUID() } } }
     @Published var console: BNDataResult? {
@@ -364,12 +376,13 @@ final class DataModel: ObservableObject {
         return true
     }
 
-    private func switchTable(to table: BNDataObject, in namespace: String) {
-        if tableInCurrentSchema, self.namespace.utf8.elementsEqual(namespace.utf8),
+    private func switchTable(to table: BNDataObject, in namespace: String, replacingFilters: Bool = false) {
+        if !replacingFilters, tableInCurrentSchema, self.namespace.utf8.elementsEqual(namespace.utf8),
            object?.name.utf8.elementsEqual(table.name.utf8) == true { return }
         let previous = tableInCurrentSchema ? object.map {
             PreviousTable(namespace: self.namespace, name: $0.name, page: page == .console ? .rows : page,
-                          filters: filters, sortColumn: sortColumn, descending: descending, filterOpen: filterOpen)
+                          filters: filters, sortColumn: sortColumn, descending: descending,
+                          filterOpen: filterOpen, relatedFilter: relatedFilter)
         } : nil
         stop()
         clearTable()
@@ -383,9 +396,10 @@ final class DataModel: ObservableObject {
         guard !busy, page != .console, currentNavigation(grid: grid, revision: revision),
               let previous = previousTable,
               let table = resolveTable(namespace: previous.namespace, name: previous.name) else { return }
-        switchTable(to: table, in: previous.namespace)
+        switchTable(to: table, in: previous.namespace, replacingFilters: true)
         previousTable = nil
         filters = previous.filters
+        relatedFilter = previous.relatedFilter
         sortColumn = previous.sortColumn
         descending = previous.descending
         filterOpen = previous.filterOpen
@@ -396,6 +410,36 @@ final class DataModel: ObservableObject {
     func showStructureFact(_ part: DataStructureSection, grid: UUID, revision: UUID) {
         guard currentNavigation(grid: grid, revision: revision), page == .structure, currentStructure != nil else { return }
         structureTarget = StructureTarget(part: part)
+    }
+
+    func enumSelection(column: Int, grid: UUID, revision: UUID, picker: UUID) -> DataEnumSelection? {
+        guard !busy, page == .structure, pickerID == picker,
+              currentNavigation(grid: grid, revision: revision), selected?.kind == .postgres, failures[selectedID] == nil,
+              let table = currentStructure?.object, table.columns.indices.contains(column),
+              catalogTable(namespace: namespace, name: table.name, in: browserNamespaces) == table else { return nil }
+        let catalog = DataEnumCatalog(browserNamespaces)
+        guard let item = catalog.resolve(table.columns[column].type, in: namespace) else { return nil }
+        let uses = catalog.uses(of: item)
+        guard uses.contains(where: { $0.namespace == namespace && $0.object == table.name && $0.index == column }) else {
+            return nil
+        }
+        return DataEnumSelection(grid: grid, revision: revision, picker: picker, column: column, item: item, uses: uses)
+    }
+
+    @discardableResult
+    func showEnumUse(_ index: Int, in selection: DataEnumSelection) -> Bool {
+        guard selection.uses.indices.contains(index), !busy, page == .structure, pickerID == selection.picker,
+              currentNavigation(grid: selection.grid, revision: selection.revision), currentStructure != nil,
+              selected?.kind == .postgres, failures[selectedID] == nil else { return false }
+        let use = selection.uses[index]
+        guard let table = catalogTable(namespace: use.namespace, name: use.object, in: browserNamespaces),
+              table.columns.indices.contains(use.index),
+              table.columns[use.index].name.utf8.elementsEqual(use.column.utf8),
+              DataEnumCatalog(browserNamespaces).resolve(table.columns[use.index].type, in: use.namespace) == selection.item
+        else { return false }
+        switchTable(to: table, in: use.namespace)
+        readStructure(table, destination: .structure, target: .columns, column: use.index)
+        return true
     }
 
     var browserNamespaces: [BNDataNamespace] {
@@ -428,7 +472,7 @@ final class DataModel: ObservableObject {
         return true
     }
 
-    private func catalogTable(namespace: String, name: String, in namespaces: [BNDataNamespace]) -> BNDataObject? {
+    func catalogTable(namespace: String, name: String, in namespaces: [BNDataNamespace]) -> BNDataObject? {
         guard !namespace.isEmpty, !name.isEmpty, !namespace.utf8.contains(0), !name.utf8.contains(0),
               namespaces.count(where: { $0.name == namespace }) == 1,
               let space = namespaces.first(where: { $0.name.utf8.elementsEqual(namespace.utf8) }),
@@ -483,17 +527,18 @@ final class DataModel: ObservableObject {
         if next == .rows, rows == nil { readRows() }
     }
 
-    private func readStructure(_ table: BNDataObject, destination: DataPage, target: DataStructureSection?) {
+    private func readStructure(_ table: BNDataObject, destination: DataPage, target: DataStructureSection?, column: Int? = nil) {
+        let jump = target.map { StructureTarget(part: $0, column: column) }
         // A switch during a read changes its destination, never the request.
         if let pending = readingStructure {
-            readingStructure = (destination, target ?? pending.part)
+            readingStructure = (destination, jump ?? pending.target)
             return
         }
         if currentStructure?.object == table {
             if busy { stop() }
             error = nil
             page = destination
-            if let target { structureTarget = StructureTarget(part: target) }
+            if let jump { structureTarget = jump }
             return
         }
         if destination == .structure { page = .structure }
@@ -514,9 +559,9 @@ final class DataModel: ObservableObject {
             }
             model.structure = details
             model.page = pending.page
-            if let target = pending.part { model.structureTarget = StructureTarget(part: target) }
+            if let target = pending.target { model.structureTarget = target }
         }
-        readingStructure = (destination, target)
+        readingStructure = (destination, jump)
     }
 
     func sort(_ column: String) {
@@ -526,7 +571,33 @@ final class DataModel: ObservableObject {
     }
 
     func apply(_ filters: [BNDataFilter]) {
+        guard !busy, currentNavigation(grid: gridID, revision: structureID),
+              !relatedFilter || filters.isEmpty else { return }
         readRows(filters: filters)
+    }
+
+    var filterSource: DataRowFilterSource {
+        DataRowFilterSource(grid: gridID, schema: structureID, panel: filterPanelID, request: pickerID,
+                            row: rowIndex, column: columnIndex, selection: selectedRows)
+    }
+
+    func acceptsFilters(from source: DataRowFilterSource, related: Bool = false) -> Bool {
+        guard filterOpen, !busy, page == .rows, relatedFilter == related, source == filterSource,
+              currentNavigation(grid: source.grid, revision: source.schema), failures[selectedID] == nil,
+              let object, catalogTable(namespace: namespace, name: object.name, in: browserNamespaces) == object
+        else { return false }
+        return true
+    }
+
+    func apply(_ filters: [BNDataFilter], from source: DataRowFilterSource, accepted: @escaping @MainActor () -> Void) {
+        guard acceptsFilters(from: source), let columns = object?.columns, filters.count <= Limits.dataFiltersMax,
+              filters.allSatisfy({ condition in
+                  DataRowFilter.operators.contains(condition.op) && !condition.column.isEmpty &&
+                  columns.count(where: { $0.name == condition.column }) == 1 &&
+                  columns.contains(where: { $0.name.utf8.elementsEqual(condition.column.utf8) }) &&
+                  condition.value.utf8.count <= Limits.dataFilterValueMaxBytes && !condition.value.utf8.contains(0)
+              }) else { return }
+        readRows(filters: filters, accepted: accepted)
     }
 
     func more() {
@@ -534,8 +605,38 @@ final class DataModel: ObservableObject {
         readRows(offset: UInt64(amount))
     }
 
-    private func readRows(sort: String? = nil, descending: Bool? = nil, filters: [BNDataFilter]? = nil, offset: UInt64 = 0) {
+    var keySelection: DataKeySelection? {
+        guard !busy, page == .rows, tableInCurrentSchema, !cut, schema?.cut == false,
+              currentNavigation(grid: gridID, revision: structureID), connectionState(selectedID) == .open,
+              let object, object.kind == .table, let rows, !rows.hasError, let rowColumns,
+              let i = rowIndex, let j = columnIndex, rows.rows.indices.contains(i), rowColumns.indices.contains(j),
+              selectedRows == IndexSet(integer: i),
+              rows.rows[i].cells.count == rowColumns.count else { return nil }
+        return .init(grid: gridID, revision: structureID, row: i, column: j)
+    }
+
+    func loadForeignKeys(_ selection: DataKeySelection) {
+        guard selection == keySelection, currentStructure == nil, let object else { return }
+        readStructure(object, destination: .rows, target: nil)
+    }
+
+    func followForeignKey(_ key: BNDataForeignKey, from selection: DataKeySelection) {
+        guard selection == keySelection, outgoingKeys(from: selection).contains(key),
+              let (target, conditions) = relatedTarget(key, from: selection) else { return }
+        // A self-reference also needs its own filters and a way back.
+        switchTable(to: target, in: key.toNamespace, replacingFilters: true)
+        filters = conditions
+        relatedFilter = true
+        readRows()
+    }
+
+    private func readRows(sort: String? = nil, descending: Bool? = nil, filters: [BNDataFilter]? = nil, offset: UInt64 = 0,
+                          accepted: (@MainActor () -> Void)? = nil) {
         guard page == .rows, let object else { return }
+        if relatedFilter {
+            guard tableInCurrentSchema, currentNavigation(grid: gridID, revision: structureID),
+                  connectionState(selectedID) == .open else { return }
+        }
         let read = BNReadDataRows.with {
             $0.workspaceID = workspaceID
             $0.connectionID = selectedID
@@ -561,6 +662,7 @@ final class DataModel: ObservableObject {
                 model.filters = read.filters
             }
             model.rows = page
+            accepted?()
         }
     }
 
@@ -810,6 +912,7 @@ final class DataModel: ObservableObject {
         if case .runDataQuery = body, page == .rows || page == .structure { counting = true }
         if case .readDataCell = body { readingCell = true }
         if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending) }
+        let protectedRead = relatedFilter && requestedSort != nil
         runID = run
         busy = true
         error = nil
@@ -830,7 +933,8 @@ final class DataModel: ObservableObject {
                 }
                 guard let self, ticket == current else { return }
                 if case .dataResult(let result) = answer, result.hasError, page != .console {
-                    self.error = result.error.message
+                    // A database error can include the literal used to filter the referenced row.
+                    self.error = protectedRead ? "The database rejected the foreign key filter." : result.error.message
                 } else {
                     try receive(self, answer)
                 }
@@ -838,7 +942,12 @@ final class DataModel: ObservableObject {
                 guard let self, ticket == current else { return }
                 let message = page == .console && error is ConnectionError ? AppModel.text(of: error)
                     : (error as? CommandError)?.message ?? error.localizedDescription
-                self.error = message
+                if protectedRead {
+                    let cause = (error as? CommandError).map { String(describing: $0.code) } ?? String(describing: type(of: error))
+                    self.error = "Unable to load the referenced row (\(cause))."
+                } else {
+                    self.error = message
+                }
                 if case .readDataSchema(let read) = body {
                     let code = (error as? CommandError)?.code
                     if code == .toolFailed || code == .notFound { unavailable.insert(read.connectionID) }

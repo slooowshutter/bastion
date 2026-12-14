@@ -97,6 +97,10 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
 struct MachinesSheet: View {
     var machines: [PhoneMachineRow]
     var actions = WorkspacesActions.none
+    var terminalModel: PhoneModel?
+    var terminalVisible: @MainActor () -> Bool = { false }
+    @Environment(\.scenePhase) private var phase
+    @State private var terminalOwner = PhoneMachineTerminalOwner()
 
     @Environment(\.dismiss) private var dismiss
     /// Part 20: the Network sheet is open over this one.
@@ -104,18 +108,36 @@ struct MachinesSheet: View {
     /// Part 26: the Phone Bridge sheet is open over this one.
     @State private var showingPhoneBridge = false
 
+    private var present: Bool {
+        phase == .active && !showingNetwork && !showingPhoneBridge && terminalVisible()
+    }
+
     var body: some View {
+        // Keep the sheet's lifecycle outside the list-to-terminal switch.
         VStack(spacing: 0) {
-            MachinesSheetHead { dismiss() }
-            ScrollView {
-                MachinesSheetList(
-                    machines: machines,
-                    actions: actions,
-                    openNetwork: { showingNetwork = true },
-                    openPhoneBridge: { showingPhoneBridge = true })
+            if let terminal = terminalOwner.session {
+                PhoneMachineTerminalScreen(session: terminal) { terminalOwner.back(from: terminal) }
+            } else {
+                VStack(spacing: 0) {
+                    MachinesSheetHead { terminalOwner.setActive(false); dismiss() }
+                    ScrollView {
+                        MachinesSheetList(
+                            machines: machines, actions: actions,
+                            openNetwork: { terminalOwner.setActive(false); showingNetwork = true },
+                            openPhoneBridge: { terminalOwner.setActive(false); showingPhoneBridge = true },
+                            terminalModel: terminalModel,
+                            openTerminal: { [ticket = terminalOwner.ticket] mac, target in
+                                guard let terminalModel, let health = actions.machineHealth else { return }
+                                terminalOwner.open(mac, in: terminalModel, health: health, target: target, ticket: ticket)
+                            })
+                    }
+                    .contentMargins(.bottom, W.listBottom, for: .scrollContent)
+                }
             }
-            .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
+        .onAppear { terminalOwner.setActive(present) }
+        .onChange(of: present) { terminalOwner.setActive(present) }
+        .onDisappear { terminalOwner.setActive(false) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.surface.ignoresSafeArea())
         // Card A1903: each connected Mac's health, read as the sheet opens.
@@ -169,6 +191,8 @@ struct MachinesSheetList: View {
     var openNetwork: @MainActor () -> Void = {}
     /// Part 26: "This iPhone" opens Phone Bridge when `actions.phoneBridge` is there.
     var openPhoneBridge: @MainActor () -> Void = {}
+    var terminalModel: PhoneModel?
+    var openTerminal: @MainActor (PhoneMachineRow, PhoneMachineHealth.LoadTarget) -> Void = { _, _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -188,6 +212,9 @@ struct MachinesSheetList: View {
                 }
                 if let health = actions.machineHealth {
                     MachineHealthPanel(store: health, mac: mac)
+                    if let terminalModel, mac.link == .connected {
+                        PhoneMachineTerminalButton(mac: mac, model: terminalModel, health: health, open: openTerminal)
+                    }
                 }
             }
             if actions.network != nil, !machines.isEmpty {

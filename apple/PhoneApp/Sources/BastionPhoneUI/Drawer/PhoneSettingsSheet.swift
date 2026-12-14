@@ -13,6 +13,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var limitsSource: @MainActor (String) -> PhoneUsageSource?
     var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
     var hubRetry: PhoneHubRetry?
+    var toolsModel: PhoneModel?
     @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
     @State var selectedID: String? = nil
@@ -20,6 +21,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
     @State private var showing: Shown?
 
     private enum Shown: String, Identifiable {
@@ -70,6 +72,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
                         if actions.network != nil {
                             row("Network", symbol: "wifi", id: "network", detail: networkCount) { showing = .network }
                         }
+                        opening
                         appearance
                         row("Notifications", symbol: "bell", id: "notifications", last: true, outside: true) { PhoneRoot.openSettings() }
                     }
@@ -89,7 +92,10 @@ struct PhoneSettingsSheet<Voice: View>: View {
             switch shown {
             case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker)
             case .tools:
-                if let tools { PhoneToolsSheet(machines: machines, source: tools, retry: self.shown ? hubRetry : nil, selectedID: selected?.id) }
+                if let tools {
+                    PhoneToolsSheet(machines: machines, source: tools, retry: self.shown ? hubRetry : nil,
+                                    model: self.shown ? toolsModel : nil, selectedID: selected?.id)
+                }
             case .voice: voice()
             case .machines: MachinesSheet(machines: machines, actions: actions)
             case .network:
@@ -115,6 +121,39 @@ struct PhoneSettingsSheet<Voice: View>: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var opening: some View {
+        let home = opensOnHome == true
+        return Menu {
+            Picker("Open on", selection: Binding(get: { home }, set: { opensOnHome = $0 ? true : nil })) {
+                Text("Home").tag(true)
+                Text("Last chat").tag(false)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "house").phoneFont(16).foregroundStyle(C.soft)
+                    .frame(width: 24).accessibilityHidden(true)
+                ViewThatFits(in: .horizontal) {
+                    HStack { openingText(home).fixedSize() }
+                    VStack(alignment: .leading) { openingText(home) }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").phoneFont(12.5, .semibold).foregroundStyle(C.faint)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .overlay(alignment: .bottom) { Rectangle().fill(C.line).frame(height: 1).padding(.leading, 50) }
+        .accessibilityLabel("Open on")
+        .accessibilityValue(home ? "Home" : "Last chat")
+        .accessibilityIdentifier("settings.opening")
+    }
+
+    @ViewBuilder private func openingText(_ home: Bool) -> some View {
+        Text("Open on").phoneFont(16).foregroundStyle(C.text)
+        Text(home ? "Home" : "Last chat").phoneFont(14.5).foregroundStyle(C.soft)
     }
 
     private var appearance: some View {

@@ -1,0 +1,230 @@
+import AppKit
+import BastionKit
+import SwiftUI
+
+/// The only data retained between Feed views is the last checked report
+/// for this visible workspace, from this session on its own host.
+@MainActor
+final class FeedFigures: ObservableObject {
+    struct Display {
+        var report: WorkspaceTurnReport?
+        var message: String?
+        var busy = false
+        var check: (@MainActor () -> Void)?
+    }
+
+    private struct Target: Equatable {
+        let view: ObjectIdentifier
+        let host: HostRecord
+        let connection: ObjectIdentifier
+        let welcome: String
+        let epoch: UInt32
+        let workspace: String
+        let from: UInt64
+        let project: String
+        let projectCreated: UInt64
+        let organization: String
+    }
+
+    @Published private(set) var display: Display?
+    private weak var app: AppModel?
+    private weak var owner: DockWindowController?
+    private var target: Target?
+    private var layout: WorkspaceFeed.Layout?
+    private var visit = UUID()
+    private var reportGeneration: Int?
+    private var task: Task<Void, Never>?
+
+    func attach(_ app: AppModel, owner: DockWindowController) {
+        guard self.app !== app else { return }
+        self.app = app
+        self.owner = owner
+        app.followChanges { [weak self] in self?.follow() }
+    }
+
+    private func live() -> Target? {
+        let id = WorkspaceFeedPanel.id
+        guard let owner, let panel = owner.root.feed, panel.figures === self, panel.visible,
+              let feed = panel.feed, let window = owner.window, panel.windowIsVisible,
+              !owner.root.isHome, owner.root.chiefHost == nil,
+              let group = owner.dock.model.group(holding: id), group.active == id,
+              owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id,
+              let view = owner.dock.panel(id)?.view, view.window === window, !view.isHiddenOrHasHiddenAncestor,
+              let app, !app.stopping, (app.host as? DockAppHost)?.controller === owner,
+              owner.work === app.work, owner.chat === app.chat, owner.review === app.review,
+              let selected = app.work.selected, selected.hostID.utf8.elementsEqual(feed.key.hostID.utf8),
+              selected.workspace.workspaceID == feed.key.workspaceID, selected.workspace.state == .ready,
+              selected.workspace.createdMs == feed.createdMs, feed.createdMs >= DashboardState.knownFrom,
+              BastionID.isValid(feed.key.workspaceID), let project = selected.project, !project.chief,
+              BastionID.isValid(project.projectID), project.projectID == selected.workspace.projectID,
+              app.review.key == feed.key, app.review.movedReason(feed.key) == nil else { return nil }
+
+        let facts = app.machineFacts.filter { $0.id == selected.hostID }
+        guard facts.count == 1, let fact = facts.first, fact.id.utf8.elementsEqual(selected.hostID.utf8),
+              let host = DashboardMachinesSource.readyHost(fact, in: app), let epoch = host.state.epoch,
+              !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
+              host.connection === app.work.connection(selected.hostID),
+              host.connection === app.review.connection(selected.hostID),
+              !host.work.isChiefWorkspace(feed.key.workspaceID),
+              host.work.workspaces.filter({ $0.workspaceID == feed.key.workspaceID }) == [selected.workspace],
+              host.work.projects.filter({ $0.projectID == project.projectID }) == [project] else { return nil }
+        return Target(view: ObjectIdentifier(view), host: host.record, connection: ObjectIdentifier(host.connection),
+                      welcome: host.welcomeHostID, epoch: epoch, workspace: feed.key.workspaceID, from: feed.createdMs,
+                      project: project.projectID, projectCreated: project.createdMs, organization: project.organizationID)
+    }
+
+    private var uncovered: Bool {
+        guard let owner, let app else { return false }
+        return !app.anySheetOpen() && !owner.root.hasSheet && !owner.palette.isOpen &&
+            owner.window?.attachedSheet == nil && NSApp.modalWindow == nil &&
+            owner.dock.draggedPanel == nil && owner.dock.renaming == nil
+    }
+
+    func follow() {
+        guard let panel = owner?.root.feed, panel.figures === self else { return }
+        let next = live()
+        guard target != next || layout != panel.layout else { return }
+        // Switching presentations keeps a completed report, never a pending read or old button.
+        let report = next == target ? display?.report : nil
+        target = next
+        layout = panel.layout
+        task?.cancel()
+        task = nil
+        visit = UUID()
+        display = nil
+        guard let next, let connection = app?.hosts[next.host.id]?.connection else { return }
+        let ticket = visit
+        // Local readiness only. A network read always requires a fresh press.
+        task = Task { [weak self] in
+            let version = await connection.connectionVersion
+            let generation = await connection.chatActionGeneration
+            guard let self, !Task.isCancelled, visit == ticket, live() == next else { return }
+            task = nil
+            guard let generation else { return }
+            guard version == Limits.protocolVersion else {
+                display = Display(message: "Update Bastion on this machine to check usage.")
+                return
+            }
+            present(generation, report: reportGeneration == generation ? report : nil)
+        }
+    }
+
+    private func present(_ generation: Int, report: WorkspaceTurnReport? = nil, message: String? = nil) {
+        visit = UUID()
+        let ticket = visit
+        reportGeneration = report == nil ? nil : generation
+        display = Display(report: report, message: message, check: { [weak self] in
+            self?.read(ticket, generation: generation)
+        })
+    }
+
+    private func read(_ ticket: UUID, generation: Int) {
+        guard visit == ticket, task == nil, let target, live() == target, uncovered,
+              layout == owner?.root.feed?.layout, let connection = app?.hosts[target.host.id]?.connection else { return }
+        visit = UUID()
+        let action = visit
+        display = Display(busy: true)
+        task = Task { [weak self] in
+            guard let self, !Task.isCancelled, action == visit else { return }
+            guard live() == target, uncovered, layout == owner?.root.feed?.layout else {
+                return reset()
+            }
+            guard let to = app?.chat.hostNowMs(target.host.id), to > target.from else {
+                task = nil
+                return present(generation, message: "Check the machine clock and try again.")
+            }
+            let report: WorkspaceTurnReport?
+            let message: String?
+            do {
+                report = try await connection.workspaceTurns(workspaceID: target.workspace, fromMs: target.from, toMs: to,
+                                                             generation: generation, expectedHostID: target.welcome)
+                message = nil
+            } catch {
+                report = nil
+                message = (error as? CommandError)?.code == .failedPrecondition
+                    ? "The host refused the check or returned incomplete usage. No totals shown."
+                    : "Couldn’t verify usage. Check the connection and try again."
+            }
+            let active = await connection.chatActionGeneration
+            guard !Task.isCancelled, visit == action else { return }
+            guard live() == target, active == generation, uncovered, layout == owner?.root.feed?.layout else {
+                return reset()
+            }
+            task = nil
+            present(generation, report: report, message: message)
+        }
+    }
+
+    private func reset() {
+        layout = nil
+        follow()
+    }
+}
+
+struct FeedFigureHeader: View {
+    let figures: FeedFigures.Display
+    let look: DashboardLook
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                let action = figures.report == nil ? "Check usage" : "Refresh usage"
+                Button(action) { figures.check?() }
+                    .controlSize(.small)
+                    .disabled(figures.check == nil)
+                    .fixedSize()
+                    .accessibilityLabel(action)
+                    .accessibilityHint("Check agent time, cost and tokens since this workspace was created")
+                    .accessibilityIdentifier("feed.usage.check")
+                if let report = figures.report {
+                    let end = Date(timeIntervalSince1970: Double(report.toMs) / 1_000)
+                    Text("Checked \(end.formatted(date: .abbreviated, time: .shortened)) local")
+                } else if figures.busy {
+                    Text("Checking…")
+                } else if figures.message == nil {
+                    Text("Since workspace creation")
+                }
+            }
+            if let message = figures.message {
+                Text(message).foregroundStyle(look.amber)
+                    .accessibilityIdentifier("feed.usage.status")
+            }
+            if let report = figures.report {
+                FeedFigureLine(totals: report.total, look: look)
+                    .accessibilityIdentifier("feed.usage.total")
+            }
+        }
+        .font(look.ui(11)).foregroundStyle(look.soft)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct FeedFigureLine: View {
+    let totals: WorkspaceTurnReport.Figures
+    let look: DashboardLook
+
+    static func words(_ totals: WorkspaceTurnReport.Figures) -> String {
+        guard totals.turns > 0 else { return "No turns reported." }
+        func amount(_ value: String?, _ partial: Bool) -> String {
+            guard let value else { return "not reported" }
+            return value + (partial ? " (partial)" : "")
+        }
+        let duration = totals.durationMs.map { ms in
+            let span = ChatRows.duration(ms)
+            return span == ChatRows.duration(0) ? "\(ms) ms" : span
+        }
+        let time = amount(duration, totals.durationPartial)
+        let cost = amount(totals.costUSD.map(WorkspaceSpend.dollars), totals.costPartial)
+        let tokens = amount(totals.tokens.map { UsageBoard.tokensText($0) }, totals.tokensPartial)
+        let chats = "\(totals.chats) \(totals.chats == 1 ? "chat" : "chats")"
+        let turns = "\(totals.turns) \(totals.turns == 1 ? "turn" : "turns")"
+        return "\(turns) in \(chats) · Agent time \(time)\nCost \(cost) · Tokens \(tokens)"
+    }
+
+    var body: some View {
+        Text(verbatim: Self.words(totals))
+            .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.body)
+            .fixedSize(horizontal: false, vertical: true)
+            .help("Agent time adds reported turn durations. Parallel turns can overlap.")
+    }
+}

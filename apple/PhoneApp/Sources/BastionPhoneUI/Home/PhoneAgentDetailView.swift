@@ -39,15 +39,40 @@ struct PhoneAgentDetailButton: View {
 
 struct PhoneAgentDetailView: View {
     let agent: PhoneAgentDetails.Agent
-    let team: [PhoneAgentDetails.Agent]
+    let family: PhoneAgentFamily?
+    let access: PhoneToolAccess.Source?
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     let open: @MainActor () -> Void
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
+    @State private var showing: PhoneToolAccess.Source.ID?
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let family, family.members.count > 1 {
+                PhoneAgentFamilyTabs(family: family, inspect: inspect)
+            } else if let access, showing == access.id {
+                Text(verbatim: agent.chat.title).font(.headline)
+            }
+            if let access {
+                PhoneToolAccess(source: access, showing: Binding(
+                    get: { showing == access.id },
+                    set: { presented in
+                        if presented { showing = access.id }
+                        else if showing == access.id { showing = nil }
+                    }), agentName: agent.chat.agent, detail: controls?.modelLabel(agent) ?? agent.state)
+                    .id(access.id)
+                    .padding(.horizontal, PhoneTheme.Home.gap)
+            }
+            if showing == nil || showing != access?.id { information }
+        }
+        .navigationTitle("Agent details")
+    }
+
+    private var information: some View {
+        let team = family?.members ?? []
         let parent = team.first { $0.target.chat == agent.target.parent }
         let children = team.filter { $0.target.parent == agent.target.chat }
-        List {
+        return List {
             Section {
                 Text(verbatim: agent.chat.title).font(.headline)
                     .accessibilityIdentifier("inspect.title")
@@ -83,7 +108,6 @@ struct PhoneAgentDetailView: View {
                 }
             }
         }
-        .navigationTitle("Agent details")
     }
 
     private func field(_ title: String, _ detail: String) -> some View {

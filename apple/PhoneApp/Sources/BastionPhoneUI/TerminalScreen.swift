@@ -15,7 +15,7 @@ struct TerminalLive {
 }
 
 struct TerminalScreen: View {
-    var workspace: PhoneWorkspace = PhoneSample.chatWorkspace
+    var workspace: PhoneWorkspace? = PhoneSample.chatWorkspace
     var tabs = PhoneTerminalSample.tabs
     /// What the terminal shows: the bytes of the session, or why there are none.
     var bytes: Result<Data, any Error> = PhoneTerminalSample.bytes
@@ -63,8 +63,9 @@ struct TerminalScreen: View {
     // MARK: Head and tabs
 
     var head: TerminalHead {
-        guard let live else { return TerminalHead(folder: workspace.folder, onBack: onBack) }
-        return TerminalHead(folder: workspace.folder, onBack: onBack, fit: fitTapped, fitOff: !Self.canFit(live.values) || area.width < 1 || area.height < 1)
+        let title = workspace?.folder ?? "Home folder"
+        guard let live else { return TerminalHead(folder: title, onBack: onBack) }
+        return TerminalHead(folder: title, onBack: onBack, fit: fitTapped, fitOff: !Self.canFit(live.values) || area.width < 1 || area.height < 1)
     }
 
     /// The button of the head: one resize, with the size of this view.

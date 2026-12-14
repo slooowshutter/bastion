@@ -9,9 +9,8 @@ import SwiftUI
 // workspaces and agents), the room this Mac reads of itself, and its chip menu
 // ("…"). Under them, "Add a phone" and "Add a machine…". A click on a card
 // shows that Mac in depth below: its facts, and its workspaces, a click on
-// one opening it. What no engine reports (the processor, another Mac's memory
-// and disk) is left out, and the page says so. The web's server, setup trail and
-// allow list have no part in the app yet.
+// one opening it. Load history is read separately, only on request.
+// The web's server, setup trail and allow list have no part in the app yet.
 
 extension DashboardPage {
     static let machines = DashboardPage(id: .machines, title: "Machines") { model in AnyView(DashboardMachinesPage(model: model)) }
@@ -31,9 +30,10 @@ enum DashboardMachinesID {
 enum DashboardMachinesWords {
     /// What the page does not show, and why.
     static let leftOut =
-        "A recent round trip includes processing at both ends and cannot identify the network route. No engine reports processor details. Only this Mac can show its memory and disk."
+        "A recent round trip includes processing at both ends and cannot identify the network route. Load history estimates processor use from matching processes. Only this Mac shows memory in use and free disk space in bytes."
+    static let usageUnavailable = "Usage unavailable"
     static let notKnown = "Not known until it connects"
-    static let notReported = "Not reported by its engine"
+    static let notReported = "Size unavailable"
     static let phone = "A phone holds no workspace: it is a screen for a Mac that stays on."
 
     static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String { "\(n) \(n == 1 ? one : many ?? "\(one)s")" }
@@ -74,7 +74,7 @@ struct DashboardMachinesPage: View {
     var body: some View {
         Group {
             if let source = DashboardMachinesSource.of(model) {
-                DashboardMachinesBody(model: model, source: source)
+                DashboardMachinesBody(model: model, source: source).id(ObjectIdentifier(source))
             } else {
                 // Card A974: no app yet, and not the fixture: nothing made up.
                 DashboardNotConnected(look: model.look)
@@ -126,6 +126,7 @@ private struct DashboardMachinesBody: View {
                         DashboardMachinesNone(look: look, source: source)
                     } else {
                         DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, columns: Self.columns(inner), width: inner, look: look, source: source) {
+                            source.load.show($0, from: source)
                             chosen = $0
                         }
                         DashboardMachinesActionsLine(look: look, source: source)
@@ -146,6 +147,8 @@ private struct DashboardMachinesBody: View {
                                 }
                             }
                             .padding(.top, 20)
+                            DashboardMachineLoadPanel(machine: shown, look: look, load: source.load)
+                                .padding(.top, DashboardMetrics.gap)
                         }
                         if !source.sleepRows.isEmpty {
                             Text("Keep awake prevents idle sleep during chat turns and terminal commands. The display can still turn off and lock.")
@@ -173,12 +176,23 @@ private struct DashboardMachinesBody: View {
         .onAppear {
             source.watch(true)
             source.readRoom()
+            source.load.show(shown?.id, from: source)
         }
+        .onChange(of: shown?.id) { _, id in source.load.show(id, from: source) }
         // This Mac's room, again with the page's minute.
         .onChange(of: model.now) { _, _ in source.readRoom() }
-        .onChange(of: model.forward) { _, _ in source.refreshSleep() }
-        .onChange(of: model.appGeneration) { _, _ in source.refreshSleep() }
-        .onDisappear { source.watch(false) }
+        .onChange(of: model.forward) { _, _ in
+            source.refreshSleep()
+            source.load.refresh()
+        }
+        .onChange(of: model.appGeneration) { _, _ in
+            source.refreshSleep()
+            source.load.refresh()
+        }
+        .onDisappear {
+            source.load.show(nil, from: source)
+            source.watch(false)
+        }
     }
 
     /// The web's grid: one card in a row, two from 600 wide, three from 860.
@@ -471,7 +485,7 @@ private struct DashboardMachinesMarks: View {
     }
 }
 
-/// This Mac's memory and disk as it reads them (the web's `Load`); another Mac's engine reports neither.
+/// This Mac's memory and disk, measured locally, separate from the history of percentages.
 private struct DashboardMachinesRoomView: View {
     let room: DashboardMachinesRoom?
     let look: DashboardLook
@@ -483,7 +497,7 @@ private struct DashboardMachinesRoomView: View {
                 DashboardMachinesLoad(label: "Disk", value: room.diskText, share: room.diskShare, look: look)
             }
         } else {
-            Text("Its load and room are not reported by its engine.")
+            Text("Memory and disk sizes are unavailable.")
                 .font(look.ui(DashboardMetrics.smallFont))
                 .foregroundStyle(look.faint)
                 .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
@@ -591,7 +605,7 @@ private struct DashboardMachinesFacts: View {
                 fact("Engine", machine.engine ?? DashboardMachinesWords.notKnown, known: machine.engine != nil)
                 fact("Workspaces", workspaces, known: machine.workspaces != nil)
                 fact("Agents", agents)
-                fact("Memory", room.map { "\($0.memoryText) in use" } ?? DashboardMachinesWords.notReported, known: room != nil)
+                fact("Memory", room.map { "\($0.memoryText) in use" } ?? DashboardMachinesWords.usageUnavailable, known: room != nil)
                 fact(
                     "Disk", room.map { "\(Int((Double($0.diskFree) / DashboardMachinesRoom.gigabyte).rounded())) of \(Int((Double($0.diskTotal) / DashboardMachinesRoom.gigabyte).rounded())) GB free" }
                         ?? DashboardMachinesWords.notReported, known: room != nil)
@@ -610,6 +624,7 @@ private struct DashboardMachinesFacts: View {
                 }
                 Spacer(minLength: 0)
             }
+            DashboardMachineFactsPanel(machine: machine, look: look, load: source.load)
         }
         .padding(DashboardMachinesMetrics.pad)
         .dashboardCard(look)

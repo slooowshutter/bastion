@@ -53,6 +53,7 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     /// The `host` stream, folded by `WorkStore.reduce`.
     public var work: WorkState
     var toolServers: [String: PhoneToolServer]?
+    var machineTerminalAvailable = false
     /// True from a (re)connection until the `resume_reset` of its `host`
     /// stream is applied (section 10, "Catching up…").
     public var catchingUp: Bool
@@ -388,6 +389,8 @@ public final class PhoneModel {
 
     /// The terminal on screen, from `watchTerminal` until `unwatchTerminal`.
     private(set) var terminal: PhoneTerminalModel?
+    // The Machines sheet owns this visit. It never follows a replacement record.
+    @ObservationIgnored weak var machineTerminal: PhoneMachineTerminal?
 
     /// Card A725. The hosts that sent something this build does not know
     /// (CONTRACTS-7.md 2.6): each shows the banner "Bastion on <host> is newer
@@ -702,6 +705,7 @@ extension PhoneModel {
     /// Ends the link of a record: its queue is finished at once, its readers
     /// end, and its connection stops.
     private func drop(_ recordID: String) {
+        if machineTerminal?.mac.recordID == recordID { machineTerminal?.end() }
         dashboardFailures = dashboardFailures.filter { $0.key.recordID != recordID }
         guard let link = links.removeValue(forKey: recordID) else { return }
         link.queue.finish()
@@ -718,6 +722,7 @@ extension PhoneModel {
     /// keeps that state and its row, so that `AppLife` does not start it
     /// again (10).
     public func stop() async {
+        machineTerminal?.end()
         if let session = pairingSession {
             pairingSession = nil
             await session.stop()
@@ -975,6 +980,8 @@ extension PhoneModel {
         }
         hosts[index].state = state
         hosts[index].row = row
+        hosts[index].machineTerminalAvailable = false
+        if machineTerminal?.mac.recordID == recordID { machineTerminal?.end() }
         switch state {
         case .rejected, .keyMissing: hosts[index].catchingUp = false
         // A held record is stopped on purpose: it does not catch up.
@@ -1006,6 +1013,11 @@ extension PhoneModel {
         case .state:
             break
         case .welcome(let welcome):
+            if let index = hosts.firstIndex(where: { $0.id == recordID }) {
+                let pinned = hosts[index].record.firstHostID
+                hosts[index].machineTerminalAvailable = welcome.protocol == Limits.protocolVersion &&
+                    welcome.features.contains("terminals") && pinned?.utf8.elementsEqual(welcome.hostID.utf8) == true
+            }
             clockOffsets[recordID] = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
         case .host(let message):
             noticeNewer(message, recordID: recordID)
@@ -1017,6 +1029,7 @@ extension PhoneModel {
         case .terminalReset, .terminalOutput, .terminalCatchingUp, .terminalClosed, .notice:
             if onTerminal { terminal?.receive(event) }
         }
+        machineTerminal?.receive(event, recordID: recordID, on: connection)
     }
 
     /// Card A725. Shows the banner of a newer host when `message` holds
@@ -1619,6 +1632,7 @@ extension PhoneModel {
     /// in its `host` messages go to it. Another terminal that was watched is
     /// unwatched first.
     func watchTerminal(_ terminalID: String, on recordID: String) {
+        machineTerminal?.end()
         if terminal != nil { unwatchTerminal() }
         guard let queue = links[recordID]?.queue else {
             modelLog.error("a terminal of a record with no connection is not watched: \(recordID, privacy: .public)")
