@@ -778,12 +778,18 @@ public final class ChatModel {
     public private(set) var isLoadingOlder = false
     @ObservationIgnored private let connection: Connection
     @ObservationIgnored private var approvalsCurrent = false
+    @ObservationIgnored private var transcriptCurrent = false
 
     /// The app also calls `watchChat` of the connection, and `unwatchChat`
     /// when the view goes.
     public init(chatID: String, connection: Connection) {
         self.chatID = chatID
         self.connection = connection
+    }
+
+    /// A matching reset on this connection established the identity of the displayed transcript.
+    public func holdsCurrentTranscript(on link: Connection) -> Bool {
+        connection === link && transcriptCurrent
     }
 
     /// A pane and a background watch can hand this model back and forth.
@@ -798,6 +804,7 @@ public final class ChatModel {
         switch event {
         case .reset(let id, let reset) where id == chatID:
             approvalsCurrent = id.utf8.elementsEqual(chatID.utf8) && reset.chat.chatID.utf8.elementsEqual(chatID.utf8)
+            transcriptCurrent = approvalsCurrent
             ChatStore.reset(&state, reset)
         case .event(let id, let event) where id == chatID:
             ChatStore.apply(&state, event)
@@ -828,12 +835,16 @@ public final class ChatModel {
         guard chat.chatID == previous.chatID else { return }
         // An upsert replaces the record without clearing a question from the
         // previous session. Only a fresh session reset can certify it again.
-        if approvalsCurrent, !state.approvals.isEmpty {
-            approvalsCurrent = previous.createdMs == chat.createdMs && previous.chatID.utf8.elementsEqual(chat.chatID.utf8)
+        if transcriptCurrent || (approvalsCurrent && !state.approvals.isEmpty) {
+            let same = previous.createdMs == chat.createdMs && previous.chatID.utf8.elementsEqual(chat.chatID.utf8)
                 && previous.workspaceID.utf8.elementsEqual(chat.workspaceID.utf8)
                 && previous.nativeSessionID.utf8.elementsEqual(chat.nativeSessionID.utf8)
                 && previous.parentChatID.utf8.elementsEqual(chat.parentChatID.utf8)
                 && previous.agent.utf8.elementsEqual(chat.agent.utf8)
+            if !same {
+                transcriptCurrent = false
+                if !state.approvals.isEmpty { approvalsCurrent = false }
+            }
         }
         ChatStore.upsert(&state, chat)
     }

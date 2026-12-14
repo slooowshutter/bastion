@@ -422,9 +422,7 @@ public final class PhoneModel {
 
     /// Host clock minus local clock in seconds; ignores missing timestamps or skew > 1 day so ring math never traps.
     nonisolated static func hostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval {
-        guard hostTimeMs > 0 else { return 0 }
-        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
-        return offset.isFinite && abs(offset) <= 86_400 ? offset : 0
+        Connection.verifiedHostClockOffset(hostTimeMs: hostTimeMs, now: now) ?? 0
     }
 
     /// `date` shifted onto `recordID`'s clock using the offset from its last welcome.

@@ -500,9 +500,7 @@ public final class AppModel {
     /// received at `now`. 0 for a host that sends no time (an engine before the field), or one more than a day
     /// off: this Mac's clock then. A host's number never makes the ring's arithmetic trap.
     nonisolated static func hostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval {
-        guard hostTimeMs > 0 else { return 0 }
-        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
-        return offset.isFinite && abs(offset) <= 86_400 ? offset : 0
+        Connection.verifiedHostClockOffset(hostTimeMs: hostTimeMs, now: now) ?? 0
     }
 
     /// The usage sheet (card A32b) and the archive of a workspace (cards

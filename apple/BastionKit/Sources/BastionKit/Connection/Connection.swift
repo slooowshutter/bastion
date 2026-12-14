@@ -499,6 +499,7 @@ public actor Connection {
     private var welcomeBuild: String?
     private var supportsTerminals = false
     private var hostOffset: TimeInterval = 0
+    private var verifiedOffset: TimeInterval?
     private var unansweredPings = 0
     private var pongCount = 0
     // Measure the most recent probe only. Older replies still count for liveness.
@@ -1255,6 +1256,34 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// The same one-day tolerance as the Chief clocks. Missing time differs from zero skew.
+    public static func verifiedHostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval? {
+        guard hostTimeMs > 0 else { return nil }
+        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
+        return offset.isFinite && abs(offset) <= 86_400 ? offset : nil
+    }
+
+    /// Synchronous on this actor. A pending replay, even of a single event, invalidates the displayed time.
+    public func liveChatTimeMs(_ chatID: String, sequence: UInt64, generation: Int, expectedHostID: String) -> UInt64? {
+        guard !expectedHostID.isEmpty, !expectedHostID.contains(where: \.isWhitespace),
+              expectedHostID.utf8.elementsEqual(welcomeHostID.utf8), let verifiedOffset,
+              currentChat(chatID, sequence: sequence, generation: generation) else { return nil }
+        let ms = (Date().timeIntervalSince1970 + verifiedOffset) * 1000
+        return UInt64(exactly: ms.rounded(.down))
+    }
+
+    private func currentChat(_ chatID: String, sequence: UInt64, generation: Int) -> Bool {
+        guard chatActionGeneration == generation, sequence > 0,
+              let watch = chats[chatID], let handle = watch.handle,
+              chatHandles[handle]?.utf8.elementsEqual(chatID.utf8) == true,
+              watch.epoch != nil, !watch.catchingUp, watch.replayEnd == nil,
+              watch.cursor.seq == sequence else { return false }
+        if let expected = deviceConfig?.expectedHostID {
+            guard !expected.isEmpty, expected.utf8.elementsEqual(welcomeHostID.utf8) else { return false }
+        }
+        return true
+    }
+
     /// A followed approval is actionable only while this very subscription
     /// still ends at the event the owner saw. An event may already be queued
     /// on the main actor when the click reaches the connection.
@@ -1262,14 +1291,7 @@ public actor Connection {
         _ requestID: String, in chatID: String, decision: BNApprovalOption, choiceID: String = "",
         generation: Int, sequence: UInt64
     ) async throws {
-        guard chatActionGeneration == generation, sequence > 0,
-              let watch = chats[chatID], let handle = watch.handle,
-              chatHandles[handle]?.utf8.elementsEqual(chatID.utf8) == true,
-              watch.epoch != nil, !watch.catchingUp, watch.replayEnd == nil,
-              watch.cursor.seq == sequence else { throw ConnectionError.stopped }
-        if let expected = deviceConfig?.expectedHostID {
-            guard !expected.isEmpty, expected.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
-        }
+        guard currentChat(chatID, sequence: sequence, generation: generation) else { throw ConnectionError.stopped }
         try await answerApproval(requestID, in: chatID, decision: decision, choiceID: choiceID, generation: generation)
     }
 
@@ -1726,7 +1748,9 @@ public actor Connection {
         welcomeHostID = welcome.hostID
         welcomeBuild = MachineFacts.build(welcome.build)
         supportsTerminals = welcome.features.contains("terminals")
-        hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - Date().timeIntervalSince1970
+        let now = Date()
+        hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - now.timeIntervalSince1970
+        verifiedOffset = Self.verifiedHostClockOffset(hostTimeMs: welcome.hostTimeMs, now: now)
         deviceHave = nil
 
         set(.ready)
