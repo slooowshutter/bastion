@@ -74,10 +74,7 @@ struct DashboardAgentsPage: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                         AgentsHead(model: model, link: link, state: state) { choose($0, visit: visit) }
-                        if state.all.isEmpty {
-                            AgentsEmpty(look: model.look, link: link,
-                                        project: state.emptyProjects.first(where: { $0.id == link.projectID }))
-                        } else if !stacked {
+                        if !stacked, front != nil || link.showsChief {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                                 tree(front, in: state)
                                 side(front, in: state, visible: visible).frame(width: DashboardAgentsMetrics.side)
@@ -132,9 +129,20 @@ struct DashboardAgentsPage: View {
 
     /// Puts an agent in front.
     private func choose(_ agent: DashboardAgent, visit: UUID, scroll: Bool = true) {
+        if agent.isChief {
+            guard let live = AgentsData.agent(agent.id, in: model.state), live.isChief,
+                  AgentsLink.shown(live) == AgentsLink.shown(agent) else { return }
+            return chooseChief(visit: visit)
+        }
         guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction,
               link.pin(agent, in: model.state) else { return }
         reveal(agent, scroll: scroll)
+    }
+
+    private func chooseChief(visit: UUID) {
+        guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction else { return }
+        link.selectChief()
+        clicks += 1
     }
 
     private func reveal(_ agent: DashboardAgent, scroll: Bool = true) {
@@ -146,7 +154,21 @@ struct DashboardAgentsPage: View {
 
     private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
         let visit = link.projectVisit
-        return AgentsTree(
+        return VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
+            AgentsChiefCard(look: model.look, chief: model.chief, selected: link.showsChief) {
+                chooseChief(visit: visit)
+            }
+            if state.leads.isEmpty {
+                AgentsEmpty(look: model.look, link: link,
+                            project: state.emptyProjects.first(where: { $0.id == link.projectID }))
+            } else {
+                leads(front, in: AgentsChief.ordinary(state), visit: visit)
+            }
+        }
+    }
+
+    private func leads(_ front: DashboardAgent?, in state: DashboardState, visit: UUID) -> some View {
+        AgentsTree(
             model: model, state: AgentsData.forTree(state, keeping: leadOrder), front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
             select: { choose($0, visit: visit) },
             fold: { id in
@@ -160,7 +182,9 @@ struct DashboardAgentsPage: View {
 
     @ViewBuilder
     private func side(_ front: DashboardAgent?, in state: DashboardState, visible: CGRect) -> some View {
-        if let front {
+        if link.showsChief {
+            AgentsChiefDetail(model: model, link: link)
+        } else if let front {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             let visit = link.projectVisit
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
@@ -169,7 +193,7 @@ struct DashboardAgentsPage: View {
                     AgentsRecordedTurns(model: model, link: link, agent: front, updates: work.objectWillChange)
                 }
                 // Keyboard navigation stays in the tool group, even in a stacked page.
-                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0, visit: visit, scroll: false) }
+                AgentsTools(model: model, link: link, state: AgentsChief.ordinary(state), front: front, detail: detail) { choose($0, visit: visit, scroll: false) }
             }
         }
     }

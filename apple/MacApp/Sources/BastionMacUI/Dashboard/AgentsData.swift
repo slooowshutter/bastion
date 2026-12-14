@@ -243,20 +243,23 @@ enum AgentsData {
         DashboardRowKey(hostID: lead.hostID, id: lead.id)
     }
 
+    static func urgency(_ status: DashboardAgent.Status) -> Int {
+        switch status {
+        case .needsYou: 0
+        case .failed: 1
+        case .running: 2
+        case .done: 3
+        case .idle: 4
+        }
+    }
+
     /// Cards already on screen keep their places while answers arrive. New arrivals
     /// start at the end in urgency order, retaining the rail order within a tier.
     static func forTree(_ state: DashboardState, keeping order: [DashboardRowKey]) -> DashboardState {
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         func position(_ agent: DashboardAgent) -> (Int, Int) {
             if let slot = rank[leadKey(agent)] { return (slot, 0) }
-            let urgency = switch agent.status {
-            case .needsYou: 0
-            case .failed: 1
-            case .running: 2
-            case .done: 3
-            case .idle: 4
-            }
-            return (order.count, urgency)
+            return (order.count, urgency(agent.status))
         }
         var result = state
         result.leads.sort { position($0) < position($1) }
@@ -404,6 +407,7 @@ final class AgentsLink: ObservableObject {
     }
     /// The agent in front: pinned when first drawn, or by a click.
     private(set) var pinned: String?
+    private(set) var showsChief = false
     private var pinnedChat: ShownChat?
     /// Also used by At work when the Agents page is already visible.
     @Published var runToReveal: ShownChat?
@@ -523,7 +527,8 @@ final class AgentsLink: ObservableObject {
     /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on. One the owner
     /// pinned stays pinned while its chat is gone for a moment (a reconnect): it comes back in front with it.
     func front(in state: DashboardState) -> DashboardAgent? {
-        let current = selection(in: state)
+        guard !showsChief else { return nil }
+        let current = selection(in: AgentsChief.ordinary(state))
         if let front, current.map({ Self.key(front.request.requestID, of: $0) }) != front.key {
             self.front = nil
             arming.restart()
@@ -557,7 +562,7 @@ final class AgentsLink: ObservableObject {
 
     /// A menu may have been open while the list changed or a chat moved to another host.
     func pin(_ agent: DashboardAgent, in state: DashboardState) -> Bool {
-        guard let live = AgentsData.agent(agent.id, in: visible(in: state)),
+        guard !agent.isChief, let live = AgentsData.agent(agent.id, in: visible(in: state)), !live.isChief,
               Self.shown(live) == Self.shown(agent), live.project?.id == agent.project?.id else { return false }
         pin(agent.id)
         pinnedChat = Self.shown(agent)
@@ -571,11 +576,25 @@ final class AgentsLink: ObservableObject {
     /// Puts an agent in front, the one in front too: its request waits its delay again (a double click that put it
     /// there, and scrolled to it, answers nothing).
     func pin(_ id: String) {
+        showsChief = false
         accessVisit = UUID()
         pinned = id
         pinnedChat = nil
         pinnedByOwner = true
         ownerGoneSince = nil
+        arming.restart()
+        objectWillChange.send()
+    }
+
+    func selectChief() {
+        showsChief = true
+        pinned = nil
+        pinnedChat = nil
+        pinnedByOwner = false
+        ownerGoneSince = nil
+        accessVisit = UUID()
+        projectVisit = UUID()
+        front = nil
         arming.restart()
         objectWillChange.send()
     }

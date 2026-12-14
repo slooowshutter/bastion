@@ -70,6 +70,7 @@ final class DashboardModel: ObservableObject {
     }
     @Published private(set) var state = DashboardState()
     @Published private(set) var agentTargets: [String: DashboardAgentTarget] = [:]
+    @Published private(set) var chief = AgentsChief()
     weak var activeAtWorkMenu: NSMenu?
     @Published private(set) var now = Date()
     @Published var filter = DashboardFilter.all
@@ -164,6 +165,8 @@ final class DashboardModel: ObservableObject {
         let next = read()
         let targets = next.leads.isEmpty ? [:] : agentDestinations()
         if targets != agentTargets { agentTargets = targets }
+        let threads = AgentsChief.read(next, in: self)
+        if threads != chief { chief = threads }
         if next != state { state = next }
         announcements.refresh(self)
         // An empty project can disappear without changing any entry in the queue.
