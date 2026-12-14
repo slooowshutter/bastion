@@ -63,6 +63,7 @@ struct MacTalkControls: View {
 struct MacTalkMicrophone: View {
     let started: ContinuousClock.Instant
     let action: MacTalkSession.MicrophoneAction?
+    var meter: DictationMeter? = nil
     let perform: @MainActor (MacTalkSession.MicrophoneAction) -> Void
 
     var body: some View {
@@ -76,7 +77,19 @@ struct MacTalkMicrophone: View {
                 .accessibilityIdentifier(action.mute ? "talk.mute" : "talk.unmute")
                 if !action.mute { Text("Muted").foregroundStyle(.secondary) }
             }
-            Spacer()
+            if let meter {
+                GeometryReader { space in
+                    if space.size.width >= Theme.Chat.dictationLevelMinWidth {
+                        MacTalkLevel(meter: meter)
+                            .id(ObjectIdentifier(meter))
+                            .frame(width: space.size.width, height: space.size.height)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(height: Theme.Chat.controlRowHeight)
+            } else {
+                Spacer()
+            }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let elapsed = max(Duration.zero, started.duration(to: .now))
                 Text(verbatim: elapsed.formatted(.time(pattern: .minuteSecond)))
@@ -86,4 +99,11 @@ struct MacTalkMicrophone: View {
             }
         }
     }
+}
+
+private struct MacTalkLevel: NSViewRepresentable {
+    let meter: DictationMeter
+
+    func makeNSView(context: Context) -> DictationMeter { meter }
+    func updateNSView(_ view: DictationMeter, context: Context) {}
 }

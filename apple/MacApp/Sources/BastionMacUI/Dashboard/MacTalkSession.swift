@@ -1,3 +1,4 @@
+import AppKit
 import BastionKit
 import Foundation
 import Observation
@@ -23,6 +24,7 @@ final class MacTalkSession {
     private let waitForTail: @MainActor () async throws -> Void
 
     private(set) var startedAt: ContinuousClock.Instant?
+    private(set) var meter: DictationMeter?
 
     struct Receipt: Equatable {
         fileprivate let target: LiveMachineTarget
@@ -311,6 +313,8 @@ final class MacTalkSession {
         // Each tap owns a bounded queue and must still be visible before sending.
         tap += 1
         let mine = tap
+        // Updating the tap’s own view keeps audio samples out of SwiftUI observation.
+        let meter = DictationMeter()
         let (pieces, sender) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(Limits.talkAudioQueue))
         input = sender
         capture = Task { [weak self] in
@@ -323,6 +327,7 @@ final class MacTalkSession {
                     self.end(id, Self.audioFailed)
                     return
                 }
+                meter.level = Dictation.level(of: pcm)
                 link.send(pcm)
             }
         }
@@ -331,13 +336,19 @@ final class MacTalkSession {
                 guard let self, self.tap == mine else { return }
                 self.end(id, Self.audioFailed)
             })
-            if valid(id) { phase = .listening }
+            if valid(id) {
+                self.meter = meter
+                phase = .listening
+            }
         } catch {
             end(id, Self.audioFailed)
         }
     }
 
     private func stopCapture() {
+        meter?.level = 0
+        meter?.isHidden = true
+        meter = nil
         input?.finish()
         input = nil
         capture?.cancel()

@@ -39,7 +39,7 @@ struct MacTalkPanel: View {
                 }, stop: session.stopAction)
                 let muted = session.microphoneAction?.mute == false
                 if let started = session.startedAt {
-                    MacTalkMicrophone(started: started, action: session.microphoneAction, perform: session.perform)
+                    MacTalkMicrophone(started: started, action: session.microphoneAction, meter: session.meter, perform: session.perform)
                 }
                 MacTalkHold(enabled: room.ready && !muted, holding: session.holding, focus: room.ready && !muted,
                             press: { room.start(session, held: true) },
