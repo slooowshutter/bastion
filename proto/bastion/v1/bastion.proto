@@ -5080,6 +5080,8 @@ message Vault {
   repeated VaultPool inactive_pools = 3;
   // This host checks the original and the dormant alternatives before and after a provider check.
   bool checked_provider_edits = 4;
+  // This host checks the entire masked pool before changing its priority.
+  bool checked_order = 5;
 }
 
 message VaultPool {
@@ -5102,6 +5104,11 @@ message CheckedVaultEdit {
     string remove_id = 4;
     string remove_inactive_id = 5;
   }
+}
+
+message CheckedVaultOrder {
+  VaultPool expected = 1;
+  VaultKeyOrder order = 2;
 }
 
 message VaultKeyOrder {
@@ -5151,6 +5158,7 @@ message ChangeVaultPool {
     VaultPool remove_original = 10;
     VerifyVaultKey verify = 11;
     ConfigureVoiceProvider configure_provider = 12;
+    CheckedVaultOrder checked_order = 13;
   }
 }
 

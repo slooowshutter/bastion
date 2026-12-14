@@ -222,6 +222,14 @@ impl Pool {
                 let action = self.checked(Some(primary), edit)?;
                 return self.apply(primary, action, full);
             }
+            Action::CheckedOrder(checked) => {
+                let expected = checked.expected.ok_or_else(selection_changed)?;
+                if !self.matches_listing(primary, &expected) {
+                    return Err(selection_changed());
+                }
+                let order = checked.order.ok_or_else(selection_changed)?;
+                return self.apply(primary, Action::Order(order), full);
+            }
             Action::Order(new) => {
                 let existing: HashSet<_> = self.order.iter().collect();
                 if self.order != new.previous_ids || existing.len() != new.key_ids.len() || existing != new.key_ids.iter().collect() {
@@ -321,6 +329,19 @@ impl Pool {
 }
 
 impl Pool {
+    // A damaged order can hide a backup from the masked listing.
+    fn matches_listing(&self, primary: &StoredKey, expected: &pb::VaultPool) -> bool {
+        let order: HashSet<_> = self.order.iter().map(String::as_str).collect();
+        let mut ids = HashSet::from([PRIMARY]);
+        self.order.len() == self.backups.len() + 1
+            && self
+                .backups
+                .iter()
+                .all(|key| !key.key_id.is_empty() && ids.insert(key.key_id.as_str()))
+            && ids == order
+            && self.listed(&primary.name, Some(primary)) == *expected
+    }
+
     fn listed(&self, name: &str, primary: Option<&StoredKey>) -> pb::VaultPool {
         pb::VaultPool {
             checked_edits: true,
@@ -368,7 +389,7 @@ fn selection_changed() -> EngineError {
 fn saved_key(paths: &Paths, expected: &pb::VaultPool, id: &str) -> Result<(Secret, VaultFile), EngineError> {
     let provider = expected.provider_id.as_str();
     let endpoint = expected.endpoint.as_str();
-    let name = provider_name(provider, endpoint).ok_or_else(|| EngineError::invalid("This provider cannot check keys."))?;
+    provider_name(provider, endpoint).ok_or_else(|| EngineError::invalid("This provider cannot check keys."))?;
     let vault = parsed(paths)
         .map_err(|_| EngineError::invalid("Could not read the Vault."))?
         .ok_or_else(|| EngineError::invalid("The Vault file is damaged."))?;
@@ -383,17 +404,7 @@ fn saved_key(paths: &Paths, expected: &pb::VaultPool, id: &str) -> Result<(Secre
         .iter()
         .filter(|pool| pool.provider_id == provider && pool.endpoint == endpoint);
     let pool = matching.next().unwrap_or(&default);
-    let order: HashSet<_> = pool.order.iter().map(String::as_str).collect();
-    let mut ids = HashSet::from([PRIMARY]);
-    if matching.next().is_some()
-        || pool.order.len() != pool.backups.len() + 1
-        || pool
-            .backups
-            .iter()
-            .any(|key| key.key_id.is_empty() || !ids.insert(key.key_id.as_str()))
-        || ids != order
-        || pool.listed(name, Some(primary)) != *expected
-    {
+    if matching.next().is_some() || !pool.matches_listing(primary, expected) {
         return Err(selection_changed());
     }
     let (_, _, entry) = pool
@@ -459,9 +470,14 @@ async fn verify_saved(
 
 fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb::Vault, EngineError> {
     let _guard = lock();
-    let mut vault = read(paths)?;
-    let current = Primaries::read(paths, &vault);
     let action = update.action.ok_or_else(|| EngineError::invalid("Choose a key action."))?;
+    let checked_order = matches!(action, Action::CheckedOrder(_));
+    let mut vault = if checked_order {
+        parsed(paths)?.ok_or_else(|| EngineError::invalid("The Vault file is damaged."))?
+    } else {
+        read(paths)?
+    };
+    let current = Primaries::read(paths, &vault);
     let index = vault
         .pools
         .iter()
@@ -473,6 +489,16 @@ fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb
             Some(i) => vault.pools.remove(i),
             None => Pool::new(update.provider_id, update.endpoint),
         };
+        if checked_order {
+            let owners = vault.keys.iter().filter(|key| key.key_id == pool.provider_id).count();
+            let valid_scope = match provider_name(&pool.provider_id, &pool.endpoint) {
+                Some(_) => owners == 0,
+                None => owners == 1 && bastion_protocol::ids::is_valid_id(&pool.provider_id),
+            };
+            if !valid_scope || selected(&vault, &pool.provider_id, &pool.endpoint).is_some() {
+                return Err(selection_changed());
+            }
+        }
         if let Action::RemoveCustom(expected) = action {
             let at = vault
                 .keys
@@ -756,6 +782,148 @@ mod e3152_tests {
             },
         )?;
         Ok(listed(paths)?.pools.remove(0))
+    }
+
+    fn priority(shown: &pb::VaultPool) -> pb::CheckedVaultOrder {
+        let previous_ids: Vec<_> = shown.keys.iter().map(|key| key.key_id.clone()).collect();
+        let mut key_ids = previous_ids.clone();
+        key_ids.swap(0, 1);
+        pb::CheckedVaultOrder {
+            expected: Some(shown.clone()),
+            order: Some(pb::VaultKeyOrder { previous_ids, key_ids }),
+        }
+    }
+
+    #[test]
+    fn e3815_priority_reaches_runtime_and_legacy_moves_still_work() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        installed(&paths)?;
+        let original = new_id();
+        azure(&paths, RESOURCE, &original)?;
+        let before = listed(&paths)?;
+        assert!(before.checked_order);
+        let backup = read(&paths)?.pools[0].backups[0].value.clone();
+        let command = request(AZURE, RESOURCE, Action::CheckedOrder(priority(&before.pools[0])));
+        let moved = change(&paths, command.clone(), true)?;
+        assert!(moved.checked_order);
+        let mut expected = before.clone();
+        expected.pools[0].keys.swap(0, 1);
+        assert_eq!(moved, expected);
+        let runtime = ordered_keys(&paths, AZURE, RESOURCE, &original)?;
+        assert!(runtime[0] == backup);
+        assert!(!format!("{command:?} {moved:?}").contains(backup.expose()));
+        assert!(change(&paths, command, true).is_err());
+        assert_eq!(listed(&paths)?, moved);
+        let legacy = priority(&moved.pools[0]).order.ok_or("missing order")?;
+        assert_eq!(change(&paths, request(AZURE, RESOURCE, Action::Order(legacy)), true)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn e3815_same_id_replacement_or_rename_invalidates_a_pending_move() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let initial = pool(&id, "");
+        let mut replacement = initial.backups[0].value.expose().to_owned();
+        replacement.insert_str(replacement.len() / 2, &new_id());
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![stored(&id, "Service", &new_id())],
+                pools: vec![initial],
+            },
+        )?;
+        for value in [replacement, String::new()] {
+            let shown = listed(&paths)?.pools.remove(0);
+            let pending = request(&id, "", Action::CheckedOrder(priority(&shown)));
+            let key = &shown.keys[1];
+            let save = pb::SetVaultKey {
+                key_id: key.key_id.clone(),
+                name: if value.is_empty() { "Updated".into() } else { key.name.clone() },
+                value,
+            };
+            let changed = change(&paths, request(&id, "", Action::Save(save)), true)?;
+            let updated = &changed.pools[0].keys[1];
+            assert_eq!(updated.key_id, key.key_id);
+            assert_eq!(updated.masked, key.masked);
+            assert!(change(&paths, pending, true).is_err());
+            assert_eq!(listed(&paths)?, changed);
+        }
+        let current = listed(&paths)?.pools.remove(0);
+        let moved = change(&paths, request(&id, "", Action::CheckedOrder(priority(&current))), true)?;
+        assert_eq!(moved.pools[0].keys[0].name, "Updated");
+        Ok(())
+    }
+
+    #[test]
+    fn e3815_requires_complete_matching_snapshot_scope_and_permutation() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        let before = std::fs::read(paths.vault_file())?;
+        let reject = |provider, endpoint, checked| {
+            assert!(change(&paths, request(provider, endpoint, Action::CheckedOrder(checked)), true).is_err());
+        };
+        let valid = priority(&shown);
+        const OTHER: &str = "https://other.example.com";
+        reject(OPENROUTER_ID, "", valid.clone());
+        reject(AZURE, OTHER, valid.clone());
+        let mut missing = valid.clone();
+        missing.expected = None;
+        reject(AZURE, RESOURCE, missing);
+        let mut missing = valid.clone();
+        missing.order = None;
+        reject(AZURE, RESOURCE, missing);
+        for modify in [
+            |p: &mut pb::VaultPool| p.provider_id = OPENROUTER_ID.into(),
+            |p: &mut pb::VaultPool| p.endpoint = OTHER.into(),
+            |p: &mut pb::VaultPool| p.name.clear(),
+            |p: &mut pb::VaultPool| p.keys[0].masked.clear(),
+            |p: &mut pb::VaultPool| p.keys.reverse(),
+            |p: &mut pb::VaultPool| p.keys.clear(),
+        ] {
+            let mut bad = valid.clone();
+            modify(bad.expected.as_mut().ok_or("missing snapshot")?);
+            reject(AZURE, RESOURCE, bad);
+        }
+        for modify in [
+            |o: &mut pb::VaultKeyOrder| o.previous_ids.reverse(),
+            |o: &mut pb::VaultKeyOrder| o.key_ids.truncate(1),
+            |o: &mut pb::VaultKeyOrder| o.key_ids[0] = PRIMARY.into(),
+            |o: &mut pb::VaultKeyOrder| o.key_ids[0] = new_id(),
+        ] {
+            let mut bad = valid.clone();
+            modify(bad.order.as_mut().ok_or("missing order")?);
+            reject(AZURE, RESOURCE, bad);
+        }
+        azure(&paths, OTHER, &new_id())?;
+        reject(AZURE, RESOURCE, valid);
+        reject(AZURE, RESOURCE, priority(&listed(&paths)?.inactive_pools[0]));
+        assert!(std::fs::read(paths.vault_file())? == before);
+        Ok(())
+    }
+
+    #[test]
+    fn e3815_ambiguous_or_damaged_pools_do_not_get_rewritten() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        let pending = request(AZURE, RESOURCE, Action::CheckedOrder(priority(&shown)));
+        let mut vault = read(&paths)?;
+        vault.pools.push(pool(AZURE, RESOURCE));
+        write(&paths, &vault)?;
+        assert!(change(&paths, pending.clone(), true).is_err());
+        vault.pools.pop();
+        vault.pools[0].order.remove(0);
+        write(&paths, &vault)?;
+        let partial = listed(&paths)?.pools.remove(0);
+        assert!(change(&paths, request(AZURE, RESOURCE, Action::CheckedOrder(priority(&partial))), true).is_err());
+        std::fs::write(paths.vault_file(), b"[")?;
+        assert!(change(&paths, pending, true).is_err());
+        assert!(std::fs::read(paths.vault_file())? == b"[");
+        Ok(())
     }
 
     #[test]

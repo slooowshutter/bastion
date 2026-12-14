@@ -16906,6 +16906,9 @@ public nonisolated struct BNVault: Sendable {
   /// This host checks the original and the dormant alternatives before and after a provider check.
   public var checkedProviderEdits: Bool = false
 
+  /// This host checks the entire masked pool before changing its priority.
+  public var checkedOrder: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -16980,6 +16983,37 @@ public nonisolated struct BNCheckedVaultEdit: Sendable {
   }
 
   public init() {}
+}
+
+public nonisolated struct BNCheckedVaultOrder: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var expected: BNVaultPool {
+    get {_expected ?? BNVaultPool()}
+    set {_expected = newValue}
+  }
+  /// Returns true if `expected` has been explicitly set.
+  public var hasExpected: Bool {self._expected != nil}
+  /// Clears the value of `expected`. Subsequent reads from it will return its default value.
+  public mutating func clearExpected() {self._expected = nil}
+
+  public var order: BNVaultKeyOrder {
+    get {_order ?? BNVaultKeyOrder()}
+    set {_order = newValue}
+  }
+  /// Returns true if `order` has been explicitly set.
+  public var hasOrder: Bool {self._order != nil}
+  /// Clears the value of `order`. Subsequent reads from it will return its default value.
+  public mutating func clearOrder() {self._order = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _expected: BNVaultPool? = nil
+  fileprivate var _order: BNVaultKeyOrder? = nil
 }
 
 public nonisolated struct BNVaultKeyOrder: Sendable {
@@ -17186,6 +17220,14 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     set {action = .configureProvider(newValue)}
   }
 
+  public var checkedOrder: BNCheckedVaultOrder {
+    get {
+      if case .checkedOrder(let v)? = action {return v}
+      return BNCheckedVaultOrder()
+    }
+    set {action = .checkedOrder(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
@@ -17204,6 +17246,7 @@ public nonisolated struct BNChangeVaultPool: Sendable {
     case removeOriginal(BNVaultPool)
     case verify(BNVerifyVaultKey)
     case configureProvider(BNConfigureVoiceProvider)
+    case checkedOrder(BNCheckedVaultOrder)
 
   }
 
@@ -42976,7 +43019,7 @@ nonisolated extension BNVaultKey: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Vault"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}pools\0\u{3}inactive_pools\0\u{3}checked_provider_edits\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}pools\0\u{3}inactive_pools\0\u{3}checked_provider_edits\0\u{3}checked_order\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -42988,6 +43031,7 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
       case 2: try { try decoder.decodeRepeatedMessageField(value: &self.pools) }()
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.inactivePools) }()
       case 4: try { try decoder.decodeSingularBoolField(value: &self.checkedProviderEdits) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.checkedOrder) }()
       default: break
       }
     }
@@ -43006,6 +43050,9 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if self.checkedProviderEdits != false {
       try visitor.visitSingularBoolField(value: self.checkedProviderEdits, fieldNumber: 4)
     }
+    if self.checkedOrder != false {
+      try visitor.visitSingularBoolField(value: self.checkedOrder, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -43014,6 +43061,7 @@ nonisolated extension BNVault: SwiftProtobuf.Message, SwiftProtobuf._MessageImpl
     if lhs.pools != rhs.pools {return false}
     if lhs.inactivePools != rhs.inactivePools {return false}
     if lhs.checkedProviderEdits != rhs.checkedProviderEdits {return false}
+    if lhs.checkedOrder != rhs.checkedOrder {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -43148,6 +43196,45 @@ nonisolated extension BNCheckedVaultEdit: SwiftProtobuf.Message, SwiftProtobuf._
     if lhs.previousName != rhs.previousName {return false}
     if lhs.previousSetMs != rhs.previousSetMs {return false}
     if lhs.action != rhs.action {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNCheckedVaultOrder: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CheckedVaultOrder"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}expected\0\u{1}order\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._expected) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._order) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._expected {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._order {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNCheckedVaultOrder, rhs: BNCheckedVaultOrder) -> Bool {
+    if lhs._expected != rhs._expected {return false}
+    if lhs._order != rhs._order {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -43312,7 +43399,7 @@ nonisolated extension BNConfigureVoiceProvider: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ChangeVaultPool"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0\u{3}configure_elevenlabs\0\u{3}remove_original\0\u{1}verify\0\u{3}configure_provider\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}provider_id\0\u{1}endpoint\0\u{1}save\0\u{3}remove_id\0\u{1}order\0\u{3}remove_inactive_id\0\u{1}checked\0\u{3}remove_custom\0\u{3}configure_elevenlabs\0\u{3}remove_original\0\u{1}verify\0\u{3}configure_provider\0\u{3}checked_order\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -43442,6 +43529,19 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
           self.action = .configureProvider(v)
         }
       }()
+      case 13: try {
+        var v: BNCheckedVaultOrder?
+        var hadOneofValue = false
+        if let current = self.action {
+          hadOneofValue = true
+          if case .checkedOrder(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.action = .checkedOrder(v)
+        }
+      }()
       default: break
       }
     }
@@ -43498,6 +43598,10 @@ nonisolated extension BNChangeVaultPool: SwiftProtobuf.Message, SwiftProtobuf._M
     case .configureProvider?: try {
       guard case .configureProvider(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+    }()
+    case .checkedOrder?: try {
+      guard case .checkedOrder(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
     }()
     case nil: break
     }
