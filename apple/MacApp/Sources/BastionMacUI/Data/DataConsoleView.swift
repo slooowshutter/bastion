@@ -529,6 +529,12 @@ struct DataConsoleView: View {
             VSplitView {
                 DataCode(editor: editor, model: model, showingHistory: $showingHistory)
                     .frame(minHeight: 100, maxHeight: .infinity)
+                    .overlay {
+                        if let run = model.consoleRun,
+                           let marker = DataConsoleRunningMark(editor, statement: run.statement, document: model.sql) {
+                            marker.id(run.id)
+                        }
+                    }
                 Group {
                     if let review = editor.explanation {
                         DataExplainConfirmation(request: review, editor: editor)
@@ -737,6 +743,11 @@ struct DataConsoleView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text(verbatim: error.message).font(DataLook.ui(13.5)).foregroundStyle(DataLook.red)
+                if !model.busy, model.selected?.kind == .postgres, model.errorSchemaID == model.structureID,
+                   let statement = model.consoleStatement,
+                   let line = DataConsoleErrorLine(statement, position: error.position, in: model.sql) {
+                    line
+                }
                 if !error.detail.isEmpty { Text(verbatim: error.detail) }
                 if !error.hint.isEmpty { Text(verbatim: "Hint  \(error.hint)") }
                 if !error.code.isEmpty {
