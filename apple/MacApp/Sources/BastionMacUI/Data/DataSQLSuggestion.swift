@@ -13,6 +13,7 @@ struct DataSQLSuggestion: Identifiable {
         let old: String
         let name: String
         let namespace: String
+        let isColumn: Bool
     }
 
     struct Source: Equatable {
@@ -52,6 +53,7 @@ struct DataSQLSuggestion: Identifiable {
     // compared, and only with names within one byte of its length.
     struct Catalog {
         let id: UUID
+        let kind: BNDataKind
         private struct Table {
             let namespace: String
             let name: String
@@ -65,6 +67,7 @@ struct DataSQLSuggestion: Identifiable {
         init?(_ schema: BNDataSchema, id: UUID, kind: BNDataKind) {
             guard !schema.cut, kind == .postgres || kind == .sqlite else { return nil }
             self.id = id
+            self.kind = kind
             let supportsCompletion = kind == .postgres ? schema.server.hasPrefix("PostgreSQL ") : schema.server.hasPrefix("SQLite ")
             var seen = Set<String>()
             var count = 0
@@ -105,10 +108,10 @@ struct DataSQLSuggestion: Identifiable {
                 }
             }
             guard let found else { return nil }
-            return Edit(range: range, old: old, name: found.name, namespace: found.namespace)
+            return Edit(range: range, old: old, name: found.name, namespace: found.namespace, isColumn: false)
         }
 
-        private static func oneEdit(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        static func oneEdit(_ a: [UInt8], _ b: [UInt8]) -> Bool {
             let (short, long) = a.count < b.count ? (a, b) : (b, a)
             var i = 0
             while i < short.count, short[i] == long[i] { i += 1 }

@@ -46,6 +46,7 @@ struct DataSQLCompletion: Identifiable {
     struct Index {
         private var tables: [String: [Item]] = [:]
         private var columns: [String: [Item]] = [:]
+        private(set) var columnNames: [String: Set<String>] = [:]
         private var unique: [String: String] = [:]
 
         mutating func add(_ object: BNDataObject, in namespace: String, kind: BNDataKind) {
@@ -67,7 +68,17 @@ struct DataSQLCompletion: Identifiable {
                 }
             }
             guard Int(positions.max() ?? 0) == positions.count else { return }
-            columns["\(space).\(table)"] = fields.sorted { $0.folded < $1.folded }
+            let relation = "\(space).\(table)"
+            columns[relation] = fields.sorted { $0.folded < $1.folded }
+            // A prefix can offer a subset. A spelling change requires every field
+            // to have a trustworthy, directly usable name.
+            if fields.count == names.count, kind != .sqlite || (space == "main" && object.kind == .table),
+               object.columns.allSatisfy({ field in
+                   (field.type.isEmpty || !field.type.allSatisfy(\.isWhitespace))
+                       && !field.type.unicodeScalars.contains { $0.properties.generalCategory == .control }
+               }) {
+                columnNames[relation] = names
+            }
             tables[space, default: []].append(Item(name: object.name, folded: table, scope: namespace, column: nil, table: object))
         }
 
@@ -88,6 +99,25 @@ struct DataSQLCompletion: Identifiable {
             guard let space = namespace?.lowercased() ?? unique[table] else { return nil }
             let id = "\(space).\(table)"
             return columns[id] == nil ? nil : id
+        }
+
+        func columnEdit(_ old: String, range: NSRange, relation: String, sqlite: Bool) -> DataSQLSuggestion.Edit? {
+            // SQLite virtual tables may also accept the table name as a hidden field.
+            let implicit: Set<String> = sqlite ? ["rowid", "_rowid_", "oid", "rank", "docid"]
+                : ["tableoid", "oid", "ctid", "xmin", "xmax", "cmin", "cmax"]
+            let folded = old.lowercased()
+            guard !implicit.contains(folded), !sqlite || !relation.hasSuffix(".\(folded)"),
+                  columnNames[relation]?.contains(folded) == false,
+                  let fields = columns[relation] else { return nil }
+            let name = Array(folded.utf8)
+            var match: Item?
+            for field in fields where abs(field.folded.utf8.count - name.count) <= 1 {
+                guard DataSQLSuggestion.Catalog.oneEdit(name, Array(field.folded.utf8)) else { continue }
+                guard match == nil, !implicit.contains(field.folded) else { return nil }
+                match = field
+            }
+            guard let match else { return nil }
+            return .init(range: range, old: old, name: match.name, namespace: match.scope, isColumn: true)
         }
 
         func choices(namespace: String?, relation: String?, prefix: String, range: NSRange) -> Choices? {
