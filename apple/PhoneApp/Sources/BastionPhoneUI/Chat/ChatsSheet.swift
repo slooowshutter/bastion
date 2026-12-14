@@ -194,6 +194,69 @@ struct ChatHead: View {
 
 // MARK: The sheet
 
+extension EnvironmentValues {
+    /// Resolve labels only while the sheet has a verified watch, never per transcript update in a closed picker.
+    @Entry var phoneChatCaptions: (@MainActor @Sendable (PhoneAgentCalls) -> [String: String])?
+}
+
+extension PhoneRoot {
+    static func chatCaptions(for key: PhoneGitKey, model: PhoneModel, calls: PhoneAgentCalls) -> [String: String] {
+        let current = calls.id
+        guard model.presence.active, !model.chatCatchingUp, current.ref.recordID == key.recordID, current.epoch != nil,
+              current.workspace.utf8.elementsEqual(key.workspaceID.utf8), current.created > 0, current.projectCreated > 0,
+              model.chatRecordID == key.recordID, let watch = model.chat, ObjectIdentifier(watch) == current.watch,
+              watch.holdsCurrentTranscript(on: calls.connection), model.connection(ofRecord: key.recordID) === calls.connection,
+              model.modelListsConnection[key.recordID] == current.generation,
+              let link = PhoneMachineLink(key.recordID, hosts: model.hosts, connection: calls.connection, generation: current.generation),
+              link.id.epoch == current.epoch, link.id.source.hostID.utf8.elementsEqual(current.host.utf8),
+              let space = link.host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
+              space.createdMs == current.created, space.projectID.utf8.elementsEqual(current.project.utf8),
+              let project = link.host.work.projects.first(where: { $0.projectID == current.project }),
+              project.createdMs == current.projectCreated, !project.chief
+        else { return [:] }
+        return chatCaptions(for: key, host: link.host, lists: model.modelLists)
+    }
+
+    static func chatCaptions(for key: PhoneGitKey, host: PhoneHost, lists: ModelLists) -> [String: String] {
+        let work = host.work
+        let spaces = work.workspaces.filter { $0.workspaceID == key.workspaceID }
+        guard host.id.utf8.elementsEqual(key.recordID.utf8), host.state == .ready, !host.catchingUp, host.row == nil,
+              spaces.count == 1, let space = spaces.first, space.state == .ready, space.archivedMs == 0,
+              space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
+              !work.isChiefWorkspace(key.workspaceID) else { return [:] }
+        var result: [String: String] = [:]
+        // A duplicate elsewhere on this Mac also makes the chat ID ambiguous.
+        let rows = Dictionary(grouping: work.chats, by: \.chatID)
+        for row in work.chats(ofWorkspace: key.workspaceID) {
+            guard row.workspaceID.utf8.elementsEqual(key.workspaceID.utf8), rows[row.chatID]?.count == 1,
+                  row.parentChatID.isEmpty || (row.parentChatID != row.chatID && rows[row.parentChatID]?.count == 1
+                      && rows[row.parentChatID]?.first?.workspaceID == key.workspaceID) else { continue }
+            result[row.chatID] = chatCaption(row, on: host, lists: lists)
+        }
+        return result
+    }
+
+    // The host's selected model need not be the one running an unfinished turn.
+    private static func chatCaption(_ chat: BNChat, on host: PhoneHost, lists: ModelLists) -> String? {
+        if case .UNRECOGNIZED = chat.state { return nil }
+        guard chat.state != .unspecified, !chat.chatID.isEmpty, chat.createdMs > 0, !chat.agent.isEmpty, !chat.model.isEmpty,
+              host.work.agents.count(where: { $0.agentID == chat.agent }) == 1,
+              let agent = host.work.agents.first(where: { $0.agentID.utf8.elementsEqual(chat.agent.utf8) }),
+              AgentKinds.of(agent) != nil, lists.isFresh(host: host.id, agent: chat.agent),
+              let list = lists.list(host: host.id, agent: chat.agent),
+              list.models.count(where: { $0.id == chat.model }) == 1,
+              let choice = list.models.first(where: { $0.id.utf8.elementsEqual(chat.model.utf8) }),
+              !choice.name.isEmpty else { return nil }
+        let name = AgentKinds.name(of: agent)
+        let model = lists.name(of: chat.model, agent: chat.agent, host: host.id)
+        guard [name, model].allSatisfy({ label in
+            !label.allSatisfy(\.isWhitespace) && !ToolCallText.sensitive(label)
+                && !label.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.isBidiControl }
+        }) else { return nil }
+        return "\(name) · \(model)"
+    }
+}
+
 /// The chats of a workspace, the one on screen checked; New chat, the terminal, the Mac and the lines.
 struct ChatsSheet: View {
     var workspace: PhoneWorkspace
@@ -219,6 +282,7 @@ struct ChatsSheet: View {
     @State private var showingCalls: PhoneAgentCalls.ID?
     @State private var showingArtifacts: PhoneArtifacts.Visit?
     @Environment(\.scenePhase) private var phase
+    @Environment(\.phoneChatCaptions) private var chatCaptions
     @State private var visit: PhoneChatReplies.Visit?
     @State private var replies: Result<[String: String], PhoneCreateError>?
 
@@ -245,7 +309,8 @@ struct ChatsSheet: View {
         let selection = $showingCalls
         let presented = showingCalls
         let source = canPreview ? history?.replySource() : nil
-        ScrollView { content(history?.id, source: source, target: target) }
+        let captions = canPreview ? history.flatMap { chatCaptions?($0) } ?? [:] : [:]
+        ScrollView { content(history?.id, source: source, target: target, captions: captions) }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(C.bg.ignoresSafeArea())
@@ -295,7 +360,8 @@ struct ChatsSheet: View {
             }
     }
 
-    private func content(_ history: PhoneAgentCalls.ID?, source: PhoneChatReplies?, target: PhoneArtifacts.Target?) -> some View {
+    private func content(_ history: PhoneAgentCalls.ID?, source: PhoneChatReplies?, target: PhoneArtifacts.Target?,
+                         captions: [String: String]) -> some View {
         let active = visit != nil && source?.target == visit?.target
         return VStack(alignment: .leading, spacing: S.gap) {
             HStack(spacing: S.gap) {
@@ -411,7 +477,7 @@ struct ChatsSheet: View {
             TimelineView(.everyMinute) { clock in
                 VStack(spacing: 0) {
                     ForEach(tabs) { tab in
-                        row(withReply(tab, active: active), now: clock.date)
+                        row(withReply(tab, active: active), caption: captions[tab.id], now: clock.date)
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).fill(C.surface))
@@ -484,9 +550,9 @@ struct ChatsSheet: View {
         return copy
     }
 
-    private func row(_ tab: PhoneChatTab, now: Date) -> some View {
+    private func row(_ tab: PhoneChatTab, caption: String?, now: Date) -> some View {
         let age = tab.age(at: now)
-        let label = [tab.state.spoken, tab.title, age, tab.preview].compactMap { $0 }.joined(separator: ", ")
+        let label = [tab.state.spoken, tab.title, age, tab.preview, caption].compactMap { $0 }.joined(separator: ", ")
         let content = HStack(spacing: S.gap) {
             Circle()
                 .fill(tab.state == .idle ? C.faint.opacity(0.6) : tab.state.color)
@@ -506,6 +572,14 @@ struct ChatsSheet: View {
                     .phoneFont(S.subSize)
                     .foregroundStyle(tab.preview == nil || tab.state == .needsYou ? PhoneDrawer.detailColor(tab.state) : C.soft)
                     .lineLimit(1)
+                if let caption {
+                    Text(verbatim: caption)
+                        .phoneFont(S.branchSize)
+                        .foregroundStyle(C.soft)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Image(systemName: "checkmark")
                 .phoneFont(S.subSize + 2, .semibold)
@@ -529,7 +603,7 @@ struct ChatsSheet: View {
         }
         .accessibilityIdentifier("chat.tab.\(tab.id)")
         .accessibilityLabel(Text(verbatim: label))
-        .privacySensitive(tab.preview != nil)
+        .privacySensitive(tab.preview != nil || caption != nil)
         .accessibilityAddTraits(tab.selected ? .isSelected : [])
     }
 

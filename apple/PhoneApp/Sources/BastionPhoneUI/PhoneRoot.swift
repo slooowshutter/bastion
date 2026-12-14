@@ -2109,6 +2109,9 @@ private struct PhoneChatLive: View {
                     agentCalls: { visible ? PhoneAgentCalls(model, values: values) : nil },
                     artifacts: { visible ? PhoneArtifacts(model, calls: $0) : nil },
                     accountWait: PhoneChatLimit(model: model, values: values, active: canRecover))
+                    .environment(\.phoneChatCaptions, { [model] calls in
+                        PhoneRoot.chatCaptions(for: key, model: model, calls: calls)
+                    })
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,
