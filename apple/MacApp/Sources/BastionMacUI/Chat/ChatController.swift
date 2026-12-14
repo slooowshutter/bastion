@@ -954,6 +954,7 @@ public final class ChatController {
         }
         let dotChanged = inOnePass { () -> Bool in
             let before = shellKey(slot)
+            if case .reset = event { slot.approvalVisit = UUID() }
             model.receive(event)
             if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
             noteEdits(event, of: slot)

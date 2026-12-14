@@ -301,9 +301,9 @@ struct AgentsMonitor: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.monitor)
-        .task(id: detail.request?.follow) {
+        .task(id: detail.request?.live) {
             displayed = nil
-            guard let follow = detail.request?.follow,
+            guard let follow = detail.request?.live,
                   let connection = follow.target.displayedConnection(in: model, link: link),
                   let generation = await connection.chatActionGeneration, !Task.isCancelled,
                   follow.target.current(in: model, link: link) === connection else { return }
@@ -337,8 +337,8 @@ struct AgentsMonitor: View {
                             .font(look.ui(12.5)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("\(AgentsID.monitor).tooShort")
                     } else {
-                        let generation = displayed?.follow == request.follow ? displayed?.generation : nil
-                        let armed = link.isArmed(request, of: agent) && (request.follow == nil || generation != nil)
+                        let generation = displayed?.follow == request.live ? displayed?.generation : nil
+                        let armed = link.isArmed(request, of: agent) && (request.live == nil || generation != nil)
                         ForEach(request.buttons) { button in
                             AgentsAnswerButton(button: button, armed: armed, look: look) {
                                 link.answer(button, request: request, of: agent, generation: generation)

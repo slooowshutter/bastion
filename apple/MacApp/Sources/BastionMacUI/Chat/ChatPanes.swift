@@ -18,6 +18,8 @@ final class ChatPaneSlot {
     let pane: ChatPaneView
     /// The chat from its stream. `nil` with no connection to its host.
     var model: ChatModel?
+    /// Even an identical request must be reviewed again after a replay or handoff.
+    var approvalVisit = UUID()
     /// The rows of the list are older than the state.
     var rowsAreStale = true
     /// The nested runs from the records that the rows of the list were made with.

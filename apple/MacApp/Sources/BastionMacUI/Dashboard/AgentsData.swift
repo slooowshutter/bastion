@@ -33,13 +33,15 @@ struct AgentsRequestButton: Equatable, Sendable, Identifiable {
 /// The request an agent waits on, as the chat's card shows it: whole, never a part of it. The owner allows what he
 /// reads here, so the page draws all the card draws, or nothing that allows.
 struct AgentsRequest: Equatable, Sendable {
-    /// A page visit and its already-followed approval, never a pane or a sample.
+    /// A page visit and the live approval as it was read, never a sample.
     struct Follow: Equatable, Sendable {
         let source: AgentsFollow
         let target: AgentsAccessTarget
     }
 
-    let follow: Follow?
+    let live: Follow?
+    /// Only background watches replace the pane's steps with the machine label.
+    var follow: Follow? { live?.source.inPane == false ? live : nil }
     fileprivate var placement: UUID?
     let requestID: String
     /// What the chat's card shows (`ChatBlockViews.shownSummary`): the title, the input that runs, the content or the
@@ -71,7 +73,7 @@ struct AgentsRequest: Equatable, Sendable {
     /// The request of `row`, `moved` naming why its workspace's requests are not answered.
     @MainActor
     init(row: ApprovalRow, moved: String?, atMs: UInt64?, follow: Follow? = nil) {
-        self.follow = follow
+        live = follow
         let summary = ChatBlockViews.shownSummary(row.summary)
         let size = summary.box.count + (summary.body?.count ?? 0) + (summary.detail?.count ?? 0)
         requestID = row.requestID
@@ -713,6 +715,13 @@ final class AgentsLink: ObservableObject {
         let locale: Locale
     }
 
+    private func liveRequest(_ agent: DashboardAgent, in chat: ChatController, pane: Bool, atMs: UInt64?) -> AgentsRequest? {
+        guard let dashboard, let source = AgentsFollow(agent, in: chat, pane: pane),
+              let target = AgentsAccessTarget(agent, in: dashboard, link: self),
+              target.displayedConnection(in: dashboard, link: self) != nil else { return nil }
+        return AgentsRequest(row: source.row, moved: nil, atMs: atMs, follow: .init(source: source, target: target))
+    }
+
     /// What the app knows of `agent` now: the block in front. Its request is drawn from here: its buttons answer
     /// `armDelay` later, while it stays in front with these words.
     func detail(of agent: DashboardAgent, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
@@ -728,14 +737,14 @@ final class AgentsLink: ObservableObject {
                 detail = AgentsData.detail(of: agent, state: state, moved: moved, timeZone: timeZone, locale: locale)
                 kept = (Self.key("", of: agent), stamp, detail)
             }
+            // The transcript cache outlives a review, even across a reset with the same words.
+            if let request = detail.request, !request.buttons.isEmpty, chat.sampleState(agent.id) == nil {
+                detail.request = liveRequest(agent, in: chat, pane: true, atMs: request.atMs)
+            }
             // An answered request that its host resolved: forgotten, so the same id may come again.
             let waiting = Set(state.approvals.map { Self.key($0.id, of: agent) })
             sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) || waiting.contains($0) }
-        } else if let chat, let dashboard, agent.status == .needsYou,
-                  let source = AgentsFollow(agent, in: chat),
-                  let target = AgentsAccessTarget(agent, in: dashboard, link: self),
-                  target.displayedConnection(in: dashboard, link: self) != nil {
-            let request = AgentsRequest(row: source.row, moved: nil, atMs: nil, follow: .init(source: source, target: target))
+        } else if let chat, let request = liveRequest(agent, in: chat, pane: false, atMs: nil) {
             detail = AgentsDetail(agent: agent, known: false, request: request, steps: [], tools: [])
             let pending = Self.key(request.requestID, of: agent)
             sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) || $0 == pending }
@@ -810,15 +819,16 @@ final class AgentsLink: ObservableObject {
         guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
         let shown = Self.shown(agent)
         if let moved = chat.movedReason(of: shown) { return refuse(key, "Not answered: \(moved).") }
-        if let follow = drawn.follow {
+        if let follow = drawn.live {
             guard let generation, let dashboard else { return false }
             let answer: ApprovalAnswer
             switch button.answer {
             case .decision(let option): answer = .decision(option)
             case .choice(let value): answer = value
             }
+            let visit = projectVisit
             let call = follow.source.enqueue(answer, generation: generation, for: agent, in: chat) { [weak self, weak dashboard] in
-                guard let self, let dashboard else { return false }
+                guard let self, let dashboard, self.projectVisit == visit else { return false }
                 return follow.target.current(in: dashboard, link: self) != nil && self.isArmed(drawn, of: agent)
             }
             guard let call else { return refuse(key, "Not answered: the chat changed. Read it again.") }
@@ -846,7 +856,7 @@ final class AgentsLink: ObservableObject {
         }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
-        guard var state = held(agent, in: chat), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
+        guard var state = chat.sampleState(agent.id), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
             return refuse(key, "Not answered: it no longer waits.")
         }
         state.approvals = [live]

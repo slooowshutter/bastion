@@ -262,6 +262,7 @@ final class DashboardController {
         switch action {
         case .approval(let requestID, let answer):
             if let moved = chat.movedReason(of: shown) { return done(moved) }
+            guard chat.sampleState(item.agent.id) != nil else { return done("The request changed. Check the chat before answering.") }
             guard let connection = chat.connection(shown.hostID) else {
                 chat.fail("The answer was not sent", "no connection to this host", in: shown)
                 return done("no connection to this host")
