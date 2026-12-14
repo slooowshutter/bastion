@@ -120,3 +120,40 @@ extension BNRedisKey {
         return hasValue && value.count <= Limits.dataCellFullMaxBytes && (!cut || value.count == Limits.dataCellFullMaxBytes)
     }
 }
+
+extension BNReadRedisEntries {
+    var validRedisRequest: Bool {
+        guard unknownFields.data.isEmpty, hasSource, source.validRedisRequest else { return false }
+        switch kind {
+        case "hash", "set": return !reverse
+        case "list", "zset": return cursor < UInt64(Int64.max)
+        default: return false
+        }
+    }
+}
+
+extension BNRedisEntries {
+    func confirms(_ sent: BNReadRedisEntries) throws -> Bool {
+        guard unknownFields.data.isEmpty, hasRequest, request == sent, sent.validRedisRequest,
+              count > 0, count <= UInt64(Int64.max), entries.count <= Limits.dataSchemaObjectsMax,
+              try serializedData().count <= Limits.dataResultBytes else { return false }
+        // HSCAN and SSCAN use opaque cursors. Their page can be empty or
+        // contain duplicates even when Redis reports more to come.
+        if sent.kind == "list" || sent.kind == "zset" {
+            guard sent.cursor < count else { return false }
+            let size = min(UInt64(Limits.dataPageRows), count - sent.cursor)
+            let end = sent.cursor + size
+            guard entries.count == Int(size), nextCursor == (end == count ? 0 : end) else { return false }
+        }
+        return entries.allSatisfy { entry in
+            entry.unknownFields.data.isEmpty && entry.hasField == (sent.kind == "hash")
+                && entry.hasScore == (sent.kind == "zset") && (!entry.hasScore || Self.validScore(entry.score))
+        }
+    }
+
+    private static func validScore(_ score: String) -> Bool {
+        if score == "inf" || score == "+inf" || score == "-inf" { return true }
+        // Double alone also accepts hexadecimal floats.
+        return score.utf8.allSatisfy { "0123456789.+-eE".utf8.contains($0) } && Double(score)?.isFinite == true
+    }
+}
