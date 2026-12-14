@@ -1,6 +1,16 @@
 import BastionKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var phoneMachineAgents: PhoneMachineAgents?
+}
+
+@MainActor struct PhoneMachineAgents {
+    let controls: PhoneAgentControls
+    let approval: PhoneAgentApproval.Route
+    let open: @MainActor (PhoneDrawerRow, String) -> Bool
+}
+
 /// A selection remembers the pairing, never a copy of the Mac's work or measurements.
 struct PhoneMachineDetails: View {
     private typealias C = PhoneTheme.Color
@@ -19,11 +29,12 @@ struct PhoneMachineDetails: View {
         }
     }
 
-    struct Activity: Identifiable {
+    struct Activity: Identifiable, Equatable {
         let id: String
         let title: String
         let agent: String
         let state: PhoneAgentState
+        let target: PhoneAgentDetails.Target?
 
         var line: String { agent + " · " + state.spoken }
     }
@@ -32,22 +43,38 @@ struct PhoneMachineDetails: View {
     let recordID: String
     let activity: [Activity]
     let storage: String?
+    let home: PhoneHomeValues
+    var inspect: (@MainActor (Activity) -> Void)?
 
-    init?(_ mac: PhoneMachineRow, selection: Selection, store: PhoneMachineHealth) {
+    init?(_ mac: PhoneMachineRow, selection: Selection, store: PhoneMachineHealth, controls: PhoneAgentControls? = nil) {
         guard let live = store.detailsLink(mac), selection.link == live.id,
               mac.machine == selection.machine, mac.address == selection.address else { return nil }
         name = mac.machine.name
         recordID = mac.id
         // Working turns and approvals come from the selected host, independent of local read history.
         let rows = PhoneRoot.drawerRows(hosts: [live.host], facts: [:], now: store.clock())
+        let available = Set(live.host.work.workspaces.filter {
+            $0.archivedMs == 0 && $0.movedMs == 0 && $0.moveID.isEmpty && $0.movedToHostID.isEmpty
+        }.map(\.workspaceID))
+        var scoped = PhoneHomeValues.of(rows: rows.filter { available.contains($0.workspace.id) }, needsYou: mac.needsYou, machines: [mac])
+        scoped.projects = PhoneRoot.dashboardProjects([live.host])
+        scoped.organizations = PhoneHomeOrganizations([live.host], rows: rows)
+        home = scoped
+        let agents = controls?.details(in: scoped)
         activity = rows.flatMap { row -> [Activity] in
             guard row.menu?.ready == true else { return [] }
+            let candidates = agents?.agents(row) ?? []
             return row.chats.compactMap { chat in
                 guard chat.state == .working || chat.state == .needsYou,
                       PhoneRoot.canOpenAgent(row, chatID: chat.id, in: [live.host]) else { return nil }
                 let space = row.workspace.name
                 let title = space == chat.title ? space : space + " · " + chat.title
-                return Activity(id: chat.id, title: title, agent: chat.agent, state: chat.state)
+                let target = candidates.first {
+                    $0.chat.id.utf8.elementsEqual(chat.id.utf8) && $0.chat.state == chat.state
+                        && $0.target.connection == live.id.source.connection && $0.target.generation == live.id.source.generation
+                        && $0.target.epoch == live.id.epoch && $0.target.pairing.utf8.elementsEqual(live.id.source.hostID.utf8)
+                }?.target
+                return Activity(id: chat.id, title: title, agent: chat.agent, state: chat.state, target: target)
             }
         }
         if store.loadTarget(mac)?.link == live.id, let health = store.entry(mac.id).health {
@@ -77,17 +104,28 @@ struct PhoneMachineDetails: View {
                     .foregroundStyle(C.soft)
             }
             ForEach(activity) { item in
-                HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
-                    PhoneDot(color: item.state.color, size: W.machineDot)
-                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
-                    VStack(alignment: .leading, spacing: W.rowLineGap) {
-                        Text(verbatim: item.title).foregroundStyle(C.body)
-                        Text(verbatim: item.line).foregroundStyle(C.soft)
+                let label = Text(verbatim: item.title + ", " + item.line)
+                let id = "machines.details.\(recordID).chat.\(item.id)"
+                if item.target != nil, let inspect {
+                    Button { inspect(item) } label: {
+                        HStack {
+                            line(item)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").foregroundStyle(C.accent).accessibilityHidden(true)
+                        }
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(PhonePlainStyle())
+                    .accessibilityLabel(label)
+                    .accessibilityHint("Shows this agent’s details")
+                    .accessibilityIdentifier(id)
+                } else {
+                    line(item)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(label)
+                        .accessibilityIdentifier(id)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: item.title + ", " + item.line))
-                .accessibilityIdentifier("machines.details.\(recordID).chat.\(item.id)")
             }
             if let storage {
                 Text(verbatim: storage)
@@ -101,5 +139,16 @@ struct PhoneMachineDetails: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, W.rowVertical)
+    }
+
+    private func line(_ item: Activity) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
+            PhoneDot(color: item.state.color, size: W.machineDot)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+            VStack(alignment: .leading, spacing: W.rowLineGap) {
+                Text(verbatim: item.title).foregroundStyle(C.body)
+                Text(verbatim: item.line).foregroundStyle(C.soft)
+            }
+        }
     }
 }

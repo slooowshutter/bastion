@@ -129,7 +129,7 @@ struct MachinesSheet: View {
                             openTerminal: { [ticket = terminalOwner.ticket] mac, target in
                                 guard let terminalModel, let health = actions.machineHealth else { return }
                                 terminalOwner.open(mac, in: terminalModel, health: health, target: target, ticket: ticket)
-                            })
+                            }, visible: { present && terminalOwner.session == nil })
                     }
                     .contentMargins(.bottom, W.listBottom, for: .scrollContent)
                 }
@@ -193,9 +193,18 @@ struct MachinesSheetList: View {
     var openPhoneBridge: @MainActor () -> Void = {}
     var terminalModel: PhoneModel?
     var openTerminal: @MainActor (PhoneMachineRow, PhoneMachineHealth.LoadTarget) -> Void = { _, _ in }
+    var visible: @MainActor () -> Bool = { false }
 
     @Environment(\.scenePhase) private var phase
+    @Environment(\.phoneMachineAgents) private var agents
     @State private var selected: PhoneMachineDetails.Selection?
+    @State private var inspecting: Inspection?
+
+    private struct Inspection: Identifiable {
+        let id = UUID()
+        let selection: PhoneMachineDetails.Selection
+        let activity: PhoneMachineDetails.Activity
+    }
 
     private func choice(_ mac: PhoneMachineRow) -> PhoneMachineDetails.Selection? {
         guard phase == .active, machines.count(where: { $0.id == mac.id }) == 1,
@@ -207,6 +216,49 @@ struct MachinesSheetList: View {
         guard let selected, let mac = machines.first(where: { $0.id == selected.link.source.recordID }),
               choice(mac) == selected else { return nil }
         return selected
+    }
+
+    private func details(for selection: PhoneMachineDetails.Selection) -> PhoneMachineDetails? {
+        guard selection == current, let store = actions.machineHealth,
+              let mac = machines.first(where: { $0.id == selection.link.source.recordID }) else { return nil }
+        let controls = visible() && agents?.approval.visible() == true ? agents?.controls : nil
+        var details = PhoneMachineDetails(mac, selection: selection, store: store, controls: controls)
+        details?.inspect = { item in
+            guard inspecting == nil, item.target != nil, self.details(for: selection)?.activity.contains(item) == true else { return }
+            inspecting = Inspection(selection: selection, activity: item)
+        }
+        return details
+    }
+
+    // A replacement session can reuse both the workspace and the chat ID.
+    private func currentVisit(_ visit: Inspection) -> PhoneMachineDetails? {
+        guard inspecting?.id == visit.id, let live = details(for: visit.selection),
+              live.activity.contains(visit.activity) else { return nil }
+        return live
+    }
+
+    @ViewBuilder private func browser(_ visit: Inspection) -> some View {
+        if let agents, let target = visit.activity.target, let live = currentVisit(visit) {
+            NeedsYouStepsBrowser(target: target, home: live.home) { row, chatID in
+                guard let chatID, chatID.utf8.elementsEqual(target.id.chatID.utf8),
+                      row.recordID.utf8.elementsEqual(target.id.recordID.utf8),
+                      row.workspace.id.utf8.elementsEqual(target.id.workspaceID.utf8),
+                      currentVisit(visit) != nil else { return false }
+                return agents.open(row, chatID)
+            }
+            .environment(agents.controls)
+            .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: agents.approval.notifier) {
+                currentVisit(visit) != nil
+            })
+        } else {
+            ContentUnavailableView {
+                Label("Agent unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+            } description: {
+                Text("Check the current activity on this Mac.")
+            } actions: {
+                Button("Done") { inspecting = nil }
+            }
+        }
     }
 
     var body: some View {
@@ -223,8 +275,7 @@ struct MachinesSheetList: View {
                     guard let target, choice(mac) == target else { return }
                     selected = selected == target ? nil : target
                 }
-                if let target, target == current, let store = actions.machineHealth,
-                   let details = PhoneMachineDetails(mac, selection: target, store: store) {
+                if let target, target == current, let details = details(for: target) {
                     details
                 }
                 // Card A1702: a Mac that needs an update can be tried again, in the place of the row of its problem.
@@ -285,8 +336,12 @@ struct MachinesSheetList: View {
                 .accessibilityIdentifier("machines.thisPhone")
             }
         }
-        .onChange(of: current) { _, visible in if visible == nil { selected = nil } }
-        .onDisappear { selected = nil }
+        .accessibilityHidden(inspecting != nil)
+        .sheet(item: $inspecting) { browser($0) }
+        .onChange(of: current) { _, visible in
+            if visible == nil { inspecting = nil; selected = nil }
+        }
+        .onDisappear { if inspecting == nil { selected = nil } }
     }
 }
 

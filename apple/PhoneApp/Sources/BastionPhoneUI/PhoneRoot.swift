@@ -1013,6 +1013,18 @@ struct PhoneLiveRoot: View {
             openRow(row, chatID: chatID)
             return true
         }
+        func machineAgents(_ sheet: PhoneRootSheet) -> PhoneMachineAgents {
+            let approval = PhoneAgentApproval.Route(notifier: notifier) {
+                loaded && scenePhase == .active && showing == sheet && !drawerOpen
+                    && ideaFlow.sheet == nil && ideaFlow.viewing == nil && !flow.isOpen
+            }
+            return PhoneMachineAgents(controls: agentControls, approval: approval) { row, chat in
+                guard approval.visible(), openAgent(row, chat, in: homeValues()) else { return false }
+                opening.cancel()
+                showing = nil
+                return true
+            }
+        }
         func currentReview(_ ref: PhoneChatRef, _ workspaceID: String) -> PhoneLiveRoute? {
             let route = PhoneLiveRoute.chat(recordID: ref.recordID, workspaceID: workspaceID)
             guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen, showing == nil,
@@ -1270,6 +1282,7 @@ struct PhoneLiveRoot: View {
             case .machines:
                 MachinesSheet(machines: values.machines, actions: actions, terminalModel: model,
                               terminalVisible: { showing == .machines && scenePhase == .active })
+                    .environment(\.phoneMachineAgents, machineAgents(shown))
             case .needsAgent(let target):
                 let home = homeValues()
                 NeedsYouStepsBrowser(target: target, home: home) { row, chatID in
@@ -1313,6 +1326,7 @@ struct PhoneLiveRoot: View {
                 ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
                 }
+                .environment(\.phoneMachineAgents, machineAgents(shown))
             }
         }
         .environment(\.phoneShipRoute, { [$showing] sheet in $showing.wrappedValue = sheet })
