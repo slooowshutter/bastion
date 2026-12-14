@@ -621,25 +621,37 @@ final class DockGroupView: NSView {
                 tab?.show(target, in: self)
             }
         }
+        let agents = source?.agents()
+        let machines = source?.machines()
+        let check = DockToolMenu.actionCheck(self, machines: machines)
         return DockPlusMenu.make(
             tokens: tokens, closed: dock.closedPanels.filter {
                 !$0.isProjectTab && $0.id != WorkspaceFeedPanel.id && tools?.lists($0.id) != true
             },
-            agents: source?.agents(), machines: source?.machines(),
+            agents: agents, machines: machines,
             newChat: { [weak dock] agent in
-                dock?.expectTab(in: id, matching: DockChatHost.panelID(""))
+                guard let dock, check?(nil) != false, check == nil || dock.plusSource?.agents() == agents else { return }
+                dock.expectTab(in: id, matching: DockChatHost.panelID(""))
                 source?.newChat(agent)
             },
             newTerminal: { [weak dock, weak self] machine in
-                dock?.expectTab(in: id, matching: DockAppHost.terminalPanelID(""))
+                guard let dock, check?(machine) != false, check == nil || dock.plusSource?.machines() == machines else { return }
+                dock.expectTab(in: id, matching: DockAppHost.terminalPanelID(""))
                 if let sized = source?.newTerminalSized, let room = self?.terminalRoom {
                     sized(machine, room)
                 } else {
                     source?.newTerminal(machine)
                 }
             },
-            reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
-            reset: { [weak dock] in dock?.reset() },
+            reopen: { [weak dock] panel in
+                guard let dock, check?(nil) != false, dock.panel(panel.id)?.view === panel.view,
+                      dock.model.group(holding: panel.id) == nil, panel.view.superview == nil else { return }
+                dock.change(using: panel.id) { $0.add(panel.id, to: id) }
+            },
+            reset: { [weak dock] in
+                guard check?(nil) != false else { return }
+                dock?.reset()
+            },
             dashboard: dashboard, home: home, data: data, projectSettings: settings,
             feed: homeOwner?.root.feed?.menuAction(in: self), tools: tools)
     }
