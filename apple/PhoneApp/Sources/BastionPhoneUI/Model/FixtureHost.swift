@@ -96,6 +96,9 @@ enum FixtureHost {
     /// answers, every other endpoint is the fixture host. `chief` (card
     /// A3000, `--fixture --chief`): the host knows Chief.
     static func dialer(_ url: URL, newer: Bool = false, chief: Bool = false) -> any TransportDialer {
+        if FixtureToolComparison.enabled {
+            return FixtureDialer(world: FixtureWorld(newer: newer, chief: chief), comparison: url == awayEndpoint ? .work : .home)
+        }
         if url == awayEndpoint { return FixtureAwayDialer() }
         return FixtureDialer(world: FixtureWorld(newer: newer, chief: chief))
     }
@@ -114,7 +117,8 @@ enum FixtureHost {
         if files.fileExists(atPath: url.path) { try files.removeItem(at: url) }
         try files.createDirectory(at: url, withIntermediateDirectories: true)
         let folder = PhoneFolder(url: url)
-        try folder.records.save(away ? [record, awayRecord] : [record])
+        let records = FixtureToolComparison.enabled ? [record, FixtureToolComparison.record] : (away ? [record, awayRecord] : [record])
+        try folder.records.save(records)
         return folder
     }
 }
@@ -188,20 +192,22 @@ enum FixtureHost {
 /// Its `endpoint` is `FixtureHost.endpoint`.
 struct FixtureDialer: TransportDialer {
     let world: FixtureWorld
+    let comparison: FixtureToolComparison?
 
     init() {
-        world = FixtureWorld()
+        self.init(world: FixtureWorld())
     }
 
-    init(world: FixtureWorld) {
+    init(world: FixtureWorld, comparison: FixtureToolComparison? = nil) {
         self.world = world
+        self.comparison = comparison
     }
 
-    var endpoint: URL? { FixtureHost.endpoint }
+    var endpoint: URL? { comparison == .work ? FixtureHost.awayEndpoint : FixtureHost.endpoint }
 
     func dial() async throws -> any Transport {
         if let failure = world.failure { throw failure }
-        return try FixtureTransport(world: world)
+        return try FixtureTransport(world: world, comparison: comparison)
     }
 }
 
@@ -258,6 +264,15 @@ struct FixtureXMarks: Sendable {
 
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
+    private(set) var agentChecks: [BNCheckAgent] = []
+
+    func checkAgent(_ request: BNCheckAgent, on machine: FixtureToolComparison) -> BNAgentStatus? {
+        agentChecks.append(request)
+        guard var status = AgentSamples.statuses[request.agentID], status.account == request.account else { return nil }
+        if machine == .work, request.agentID == "codex" { status.login = .loggedIn }
+        return status
+    }
+
     /// The epoch of every stream.
     static let epoch: UInt32 = 1
 
@@ -1670,6 +1685,8 @@ actor FixtureTransport: Transport {
     }
 
     private let key: P256.Signing.PrivateKey
+    private let comparison: FixtureToolComparison?
+    private var hostID: String { comparison == .work ? FixtureToolComparison.workID : FixtureHost.hostID }
     private let world: FixtureWorld
     private let maxPayload: Int
     private var queue: [Data?] = []
@@ -1682,10 +1699,12 @@ actor FixtureTransport: Transport {
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
-    init(world: FixtureWorld = FixtureWorld(), maxPayload: Int = Limits.maxTerminalPayload) throws {
+    init(world: FixtureWorld = FixtureWorld(), maxPayload: Int = Limits.maxTerminalPayload,
+         comparison: FixtureToolComparison? = nil) throws {
         guard let scalar = KeyProofs.bytes(hex: FixtureHost.hostScalarHex) else { throw FixtureError(description: "the fixture key does not read") }
         guard maxPayload > 0 else { throw FixtureError(description: "a frame holds no byte") }
-        key = try P256.Signing.PrivateKey(rawRepresentation: scalar)
+        self.comparison = comparison
+        key = comparison == .work ? FixtureToolComparison.key : try P256.Signing.PrivateKey(rawRepresentation: scalar)
         self.world = world
         self.maxPayload = maxPayload
     }
@@ -1760,8 +1779,8 @@ actor FixtureTransport: Transport {
             phase = .proven
             var reply = BNHostMessage()
             reply.welcome.protocol = Limits.protocolVersion
-            reply.welcome.hostID = FixtureHost.hostID
-            reply.welcome.hostName = PhoneMachine.home.name
+            reply.welcome.hostID = hostID
+            reply.welcome.hostName = comparison == .work ? PhoneMachine.work.name : PhoneMachine.home.name
             reply.welcome.hostTimeMs = UInt64(Date().timeIntervalSince1970 * 1000)
             reply.welcome.os = "macos"
             reply.welcome.arch = "arm64"
@@ -1794,17 +1813,19 @@ actor FixtureTransport: Transport {
             return refuse(.badFrame, "The hello of a keyed device holds a field that it must leave empty.")
         }
         let hostNonce = Data((0..<Limits.authNonceBytes).map { _ in UInt8.random(in: 0...255) })
-        let addresses = [Data([127, 0, 0, 1])]
+        let endpoint = comparison == .work ? FixtureHost.awayEndpoint : FixtureHost.endpoint
+        guard let address = TailnetCheck.address(endpoint?.host ?? "") else { return refuse(.internal, "Invalid fixture address.") }
+        let addresses = [address]
         var reply = BNHostMessage()
         do {
             let input = try KeyProofs.hostProofInput(
-                hostID: FixtureHost.hostID, clientNonce: hello.clientNonce, hostNonce: hostNonce, addresses: addresses)
+                hostID: hostID, clientNonce: hello.clientNonce, hostNonce: hostNonce, addresses: addresses)
             reply.keyChallenge.signature = try key.signature(for: input).rawRepresentation
         } catch {
             return refuse(.internal, "The fixture host cannot sign.")
         }
         phase = .challenged
-        reply.keyChallenge.hostID = FixtureHost.hostID
+        reply.keyChallenge.hostID = hostID
         reply.keyChallenge.hostKey = key.publicKey.x963Representation
         reply.keyChallenge.hostNonce = hostNonce
         reply.keyChallenge.addresses = addresses
@@ -1853,6 +1874,12 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .checkAgent(let check) where comparison != nil:
+            guard let comparison, let status = await world.checkAgent(check, on: comparison) else {
+                return failed(command, .invalidArgument, "Unknown fixture agent or account.")
+            }
+            reply.commandResult.agentStatus = status
+            return [.message(reply)]
         case .listOwnerMemories:
             guard let list = await world.listMemory() else {
                 return failed(command, .invalidArgument, "Memory is unavailable on this fixture.")

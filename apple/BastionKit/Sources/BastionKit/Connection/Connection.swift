@@ -706,6 +706,24 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// Settings has no workspace. Return only the safe projection for this built-in agent and default account.
+    public func checkAgent(_ agent: BNAgent, generation: Int, expectedHostID: String) async throws -> DashboardAgentCheck {
+        guard let kind = AgentKinds.all.first(where: { !$0.builtInID.isEmpty && $0.builtInID == agent.agentID }),
+              DashboardAgentCheck.read(kind, in: [agent], statuses: [:]) == .unchecked else { throw Self.otherKind }
+        var check = BNCheckAgent()
+        check.agentID = agent.agentID
+        check.account = AgentChoices.account(forNewChat: agent, accounts: [])
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.checkAgent(check), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not check this agent.")
+        }
+        guard case .agentStatus(let status) = reply.result, status.agentID == check.agentID,
+              status.account == check.account else { throw Self.otherKind }
+        return .read(kind, in: [agent], statuses: [check.agentID: status])
+    }
+
     public func ownerMemories(generation: Int, expectedHostID: String?) async throws -> BNOwnerMemories {
         try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(.listOwnerMemories(.init()), id: BastionID.make(), boundTo: generation)

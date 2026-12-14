@@ -1103,6 +1103,7 @@ struct PhoneLiveRoot: View {
                     limitsSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
                     hubRetry: hubRetry,
+                    toolsModel: model,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
                 ) {

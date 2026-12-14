@@ -9,6 +9,7 @@ struct PhoneToolsSheet: View {
     let machines: [PhoneMachineRow]
     let source: @MainActor (String) -> PhoneToolsSnapshot?
     var retry: PhoneHubRetry?
+    var model: PhoneModel?
     @State var selectedID: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -30,6 +31,7 @@ struct PhoneToolsSheet: View {
                     if machines.isEmpty {
                         Text("Pair a Mac to see its tools.")
                     } else {
+                        if let model { PhoneToolsComparison(model: model, machines: machines) }
                         PhoneUsageSheet.machineMenu(machine, in: machines) { selectedID = $0 }
                             .accessibilityIdentifier("tools.machine")
                         if let machine {

@@ -13,6 +13,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var limitsSource: @MainActor (String) -> PhoneUsageSource?
     var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
     var hubRetry: PhoneHubRetry?
+    var toolsModel: PhoneModel?
     @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
     @State var selectedID: String? = nil
@@ -89,7 +90,10 @@ struct PhoneSettingsSheet<Voice: View>: View {
             switch shown {
             case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker)
             case .tools:
-                if let tools { PhoneToolsSheet(machines: machines, source: tools, retry: self.shown ? hubRetry : nil, selectedID: selected?.id) }
+                if let tools {
+                    PhoneToolsSheet(machines: machines, source: tools, retry: self.shown ? hubRetry : nil,
+                                    model: self.shown ? toolsModel : nil, selectedID: selected?.id)
+                }
             case .voice: voice()
             case .machines: MachinesSheet(machines: machines, actions: actions)
             case .network:
