@@ -339,6 +339,16 @@ actor FixtureWorld {
             let content = try FixtureContent.make(now: now)
             usage = FixtureUsage(content)
             base = content.snapshot
+            if ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry") {
+                var server = BNMcpServer()
+                server.serverID = BastionID.make()
+                server.name = "docs"
+                server.enabled = true
+                server.transport = .http
+                server.state = .failed
+                server.error = "The server could not be reached."
+                base.mcpServers = [server]
+            }
             chats = content.snapshot.chats
             terminals = content.snapshot.terminals
             stored = content.stored
@@ -489,6 +499,18 @@ actor FixtureWorld {
               let changed = PhoneAccountOrder.preferred(request, in: base.organizations[index]) else { return nil }
         base.organizations[index] = changed
         return (changed, told(.organizationUpserted(changed)))
+    }
+
+    func reconnectHub(_ serverID: String) -> (BNMcpServer, ChiefEvent)? {
+        guard let index = base.mcpServers.firstIndex(where: { $0.serverID == serverID && $0.state == .failed }) else {
+            return nil
+        }
+        var connected = base.mcpServers[index]
+        connected.state = .ready
+        connected.error = ""
+        connected.toolCount = 8
+        base.mcpServers[index] = connected
+        return (connected, told(.mcpServerUpserted(connected)))
     }
 
     func setAccountChange(_ request: BNSetAccountChange) -> (BNOrganization, ChiefEvent)? {
@@ -1875,6 +1897,15 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.done = BNDone()
             return hostEvents([event]) + [.message(reply)]
+        case .reconnectMcpServer(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry"):
+            guard let (server, event) = await world.reconnectHub(request.serverID) else {
+                return failed(command, .failedPrecondition, "The server changed.")
+            }
+            reply.commandResult.mcpServer = server
+            if ProcessInfo.processInfo.arguments.contains("--fixture-hub-event-first") {
+                return hostEvents([event]) + [.message(reply)]
+            }
+            return [.message(reply)] + hostEvents([event])
         case .setAccountChange(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
             guard let (organization, event) = await world.setAccountChange(request) else {
                 return failed(command, .failedPrecondition, "The account settings changed.")

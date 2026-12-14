@@ -629,6 +629,7 @@ struct PhoneLiveRoot: View {
     @State private var ideaFlow: IdeaFlow
     /// Card A1903: the health of each paired Mac, and its restart.
     @State private var machineHealth: PhoneMachineHealth
+    @State private var hubRetry: PhoneHubRetry
     /// Part 20: the tailnet of each paired Mac, and its tests.
     @State private var network: PhoneNetwork
     /// Part 26: Phone Bridge manager for live Mac agent queries.
@@ -641,6 +642,7 @@ struct PhoneLiveRoot: View {
         _homeStart = State(initialValue: PhoneWorkspaceStart(model: model))
         _agentControls = State(initialValue: PhoneAgentControls(model))
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
+        _hubRetry = State(initialValue: PhoneHubRetry(model))
         _network = State(initialValue: PhoneNetwork.live(model))
         let bridge = PhoneBridgeManager(deviceName: { model.names.name })
         model.attachPhoneBridge(bridge)
@@ -1100,6 +1102,7 @@ struct PhoneLiveRoot: View {
                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model) },
                     limitsSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
+                    hubRetry: hubRetry,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
                 ) {
