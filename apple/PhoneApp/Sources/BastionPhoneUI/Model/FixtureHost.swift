@@ -526,6 +526,17 @@ actor FixtureWorld {
         return result
     }
 
+    func readHabitActivity(_ request: BNReadHabitActivity) -> BNHabitActivity? {
+        guard let book = habitBook, request.unknownFields.data.isEmpty,
+              request.expectedRevision.utf8.elementsEqual(book.revision.utf8) else { return nil }
+        var result = BNHabitActivity()
+        result.revision = book.revision
+        result.checkedMs = Self.ms(Date())
+        // The isolated fixture produces manual reports without completing any tool calls.
+        result.calls = Array(repeating: 0, count: Int(Limits.habitPastMs / Limits.habitBucketMs))
+        return result
+    }
+
     func changeHabit(_ request: BNChangeHabit) -> Bool {
         guard var book = habitBook, book.applyFixtureChange(request, to: base, now: Self.ms(Date())) else { return false }
         habitBook = book
@@ -2267,6 +2278,12 @@ actor FixtureTransport: Transport {
                 return failed(command, .invalidArgument, "Habits are unavailable on this fixture.")
             }
             reply.commandResult.habitBook = list
+            return [.message(reply)]
+        case .readHabitActivity(let request):
+            guard let activity = await world.readHabitActivity(request) else {
+                return failed(command, .failedPrecondition, "The fixture habits changed.")
+            }
+            reply.commandResult.habitActivity = activity
             return [.message(reply)]
         case .changeHabit(let request):
             guard await world.changeHabit(request) else {
