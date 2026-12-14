@@ -436,10 +436,16 @@ public final class WorkController: ObservableObject {
             view.sidebar.renamer.onRename = renamed
             panel = view
         }
-        view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
+        let chips = hosts().map(\.chip)
+        view.show(hosts: chips, currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
         // Card A926. The rows of part 8 in the web's list: a workspace that
         // moves or moved is read-only, one that moves has the turning arc.
         let state = work(of: currentHostID) ?? WorkState()
+        // The switcher belongs to this Mac. A project ID can also be present on another Mac.
+        let records = chips.count(where: { $0.id == view.sidebar.hostID }) == 1 ? state.projects : []
+        view.sidebar.projectFaces = Dictionary(grouping: records, by: \.projectID).compactMapValues {
+            $0.count == 1 ? ProjectFace.of($0.first) : nil
+        }
         view.sidebar.workspaceConnection = currentHostID.flatMap { isConnected($0) ? connection($0).map(ObjectIdentifier.init) : nil }
         view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
         view.sidebar.byOwner = groupByOwner

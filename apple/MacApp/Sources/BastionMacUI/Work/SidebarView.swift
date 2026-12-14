@@ -60,6 +60,7 @@ final class SidebarView: FlippedView {
             guard hostID != oldValue else { return }
             workspaceVisit += 1
             groupLook?.dismiss()
+            projectFaces.removeAll()
             projectID = nil
             groupUndo.clear()
             foldedGroups.removeAll()
@@ -76,6 +77,24 @@ final class SidebarView: FlippedView {
 
     /// Only the Sidebar's list is filtered. The host's workspace selection stays as it was.
     var onProjectChange: (() -> Void)?
+    weak var agents: AgentsLink?
+    var projectFaces: [String: ProjectFace] = [:] {
+        didSet { if projectFaces != oldValue { needsLayout = true } }
+    }
+
+    var agentProject: AgentsProject.ID? {
+        guard let hostID, !hostID.isEmpty, let projectID else { return nil }
+        return AgentsProject.ID(hostID: hostID, projectID: projectID)
+    }
+
+    private func syncAgents(explicit: Bool) {
+        if let model = (window?.windowController as? DockWindowController)?.dashboard?.model {
+            guard model.needsYou.sidebar() === self else { return }
+            agents = AgentsLink.of(model)
+        }
+        agents?.sidebarChanged(self, explicit: explicit)
+    }
+
     var onManageProjects: (() -> Void)?
     private(set) var projectID: String? {
         didSet {
@@ -87,6 +106,7 @@ final class SidebarView: FlippedView {
             creatingGroupID = nil
             invalidate()
             onProjectChange?()
+            if projectID == nil { syncAgents(explicit: false) }
             if let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.page == .overview {
                 model.objectWillChange.send()
             }
@@ -195,7 +215,7 @@ final class SidebarView: FlippedView {
     var sections: [OrganizationSection] = [] {
         didSet {
             guard sections != oldValue || faces != shownFaces else { return }
-            if projectID != nil, project == nil { projectID = nil }
+            if let id = projectID, !hasUniqueProject(id) { projectID = nil }
             invalidate()
         }
     }
@@ -464,23 +484,26 @@ final class SidebarView: FlippedView {
         let archivedCounts = Dictionary(grouping: archived.compactMap { archivedProjects[$0.id] }, by: { $0 })
         let projects = sections.flatMap(\.projects)
         let total = projects.reduce(archived.count) { $0 + $1.rows.count }
-        func add(_ name: String, count: Int, id: String?) {
+        func add(_ name: String, count: Int, project: ProjectSection?) {
+            let id = project?.id
             let item = NSMenuItem(title: "\(name) (\(count))", action: #selector(filterProject(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = ProjectChoice(hostID: hostID, projectID: id)
             item.state = projectID == id ? .on : .off
-            item.image = id.map { ProjectIconRender.image(of: ProjectFaces.face(of: $0) ?? ProjectFace.letter(of: name), side: M.glyph) }
+            item.image = project.map { ProjectIconRender.image(of: switcherFace($0), side: M.glyph) }
                 ?? NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
             menu.addItem(item)
         }
-        add("All projects", count: total, id: nil)
+        add("All projects", count: total, project: nil)
         if !projects.isEmpty { menu.addItem(.separator()) }
         for section in sections {
+            let names = Dictionary(grouping: section.projects, by: \.name)
             for project in section.projects {
-                let name = project.name.isEmpty ? project.id : project.name
+                var name = project.name.isEmpty ? project.id : project.name
+                if !project.name.isEmpty, names[project.name]?.count != 1 { name += " (\(project.id))" }
                 let label = section.name.isEmpty ? name : "\(name) · \(section.name)"
                 let count = project.rows.count + (archivedCounts[project.id]?.count ?? 0)
-                add(label, count: count, id: project.id)
+                add(label, count: count, project: project)
             }
         }
         if onManageProjects != nil {
@@ -515,8 +538,18 @@ final class SidebarView: FlippedView {
 
     func filterProject(_ id: String?, on host: String?) {
         guard host == hostID else { return }
-        if let id, !sections.contains(where: { $0.projects.contains { $0.id == id } }) { return }
+        if let id, !hasUniqueProject(id) { return }
         projectID = id
+        // Re-selecting a checkmarked item also ends an Agents-only override.
+        syncAgents(explicit: true)
+    }
+
+    private func hasUniqueProject(_ id: String) -> Bool {
+        !id.isEmpty && sections.flatMap(\.projects).count(where: { $0.id == id }) == 1
+    }
+
+    private func switcherFace(_ project: ProjectSection) -> ProjectFace {
+        projectFaces[project.id] ?? ProjectFace.letter(of: project.name)
     }
 
     // MARK: New workspace
@@ -779,6 +812,7 @@ final class SidebarView: FlippedView {
         }
         footer.name = organization?.name
         footer.project = project.map { $0.name.isEmpty ? $0.id : $0.name } ?? "All projects"
+        footer.face = project.map { switcherFace($0) }
         let inner = max(0, bounds.width - 2 * M.inset)
         var y = M.top
         searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
