@@ -68,6 +68,18 @@ struct PhoneHomeValues: Equatable, Sendable {
         return syncedRecordIDs?.contains(row.recordID) ?? (waiting?.stale != true)
     }
 
+    func shippingChanges(_ row: PhoneDrawerRow, review: PhoneHomeReview?) -> String? {
+        guard let changes = row.menu?.changes, !changes.isEmpty else { return nil }
+        if row.stage == .inReview {
+            guard review?.row == row, let archive = row.archive, !archive.branch.isEmpty,
+                  archive.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+                  archive.createdMs == UInt64(exactly: row.workspace.created) else { return nil }
+        } else {
+            guard shippingTargets != nil, canShip(row) else { return nil }
+        }
+        return changes
+    }
+
     var workingCount: Int { rows.reduce(0) { $0 + $1.chats.count { $0.state == .working } } }
 
     var summary: String { summary(includingAgents: true) }
@@ -563,11 +575,18 @@ struct PhoneHomeScreen: View {
                                     let stage = row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail
                                     let number = row.stage == .inReview ? review?.number
                                         : (values.shippingTargets == nil || values.canShip(row) ? row.menu?.pull : nil)
-                                    let pull = shipping ? number.map { " · PR #\($0)" } : nil
-                                    Text(verbatim: stage + (pull ?? ""))
+                                    let pull = shipping ? number.map { "PR #\($0)" } : nil
+                                    let changes = shipping ? values.shippingChanges(row, review: review) : nil
+                                    Text(verbatim: [stage, pull, changes].compactMap { $0 }.joined(separator: " · "))
                                         .phoneFont(H.detailSize)
                                         .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
                                         .lineLimit(shipping ? nil : 1)
+                                    if review?.checksPending == true {
+                                        HStack(spacing: PhoneTheme.Drawer.sectionBottom) {
+                                            ProgressView().controlSize(.mini).tint(C.soft).accessibilityHidden(true)
+                                            Text("Checks pending").phoneFont(H.detailSize).foregroundStyle(C.soft)
+                                        }
+                                    }
                                     if shipping && values.machines.count > 1 {
                                         Text(verbatim: row.workspace.machine.name)
                                             .phoneFont(H.detailSize).foregroundStyle(C.soft)

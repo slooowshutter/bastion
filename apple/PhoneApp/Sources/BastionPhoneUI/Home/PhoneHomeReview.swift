@@ -5,14 +5,16 @@ struct PhoneHomeReview {
     let row: PhoneDrawerRow
     let source: PhoneDrawerGroups
     let number: UInt32
+    let checksPending: Bool
 
     init?(_ row: PhoneDrawerRow, in sources: [PhoneDrawerGroups]) {
-        guard row.stage == .inReview, let number = row.currentReview(in: sources)?.number,
+        guard row.stage == .inReview, let review = row.currentReview(in: sources), let number = review.number,
               let source = sources.first(where: { $0.recordID == row.recordID }),
               sources.count(where: { $0.hostID == source.hostID }) == 1 else { return nil }
         self.row = row
         self.source = source
         self.number = number
+        checksPending = row.pendingChecks(review)
     }
 
     var available: Bool { row.stageAction?.stage == .inReview }
