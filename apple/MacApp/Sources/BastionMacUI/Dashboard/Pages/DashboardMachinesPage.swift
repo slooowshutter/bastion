@@ -189,6 +189,20 @@ private struct DashboardMachinesBody: View {
             source.refreshSleep()
             source.load.refresh()
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            source.load.close(source.load.visit)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
+            source.load.close(source.load.visit)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+            source.load.close(source.load.visit)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { note in
+            if let window = note.object as? NSWindow, window === model.owner?.window {
+                source.load.close(source.load.visit)
+            }
+        }
         .onDisappear {
             source.load.show(nil, from: source)
             source.watch(false)
@@ -413,6 +427,7 @@ private struct DashboardMachineCard: View {
                 }
                 .frame(minHeight: DashboardMachinesMetrics.workHeight)
                 DashboardMachinesRoomView(room: room, look: look)
+                if selected { DashboardMachineMeters(machine: machine, look: look, load: source.load) }
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }

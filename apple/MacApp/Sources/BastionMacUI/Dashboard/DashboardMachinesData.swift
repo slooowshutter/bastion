@@ -6,8 +6,8 @@ import BastionKit
 // Card A965. What the Dashboard's Machines page knows of the hosts, and what
 // it does with them: the hosts as A947's feed gives them (`MachinesFeed`,
 // `AppModel.machineFacts`), their workspaces from the app's work, their agents
-// from the Dashboard's own state, and this Mac's room as this Mac reads it. An
-// engine reports no processor, memory or disk. The connection measures its
+// from the Dashboard's own state, and this Mac's room as this Mac reads it.
+// Only an explicit Load history read provides sample percentages. The connection measures its
 // own round trip to a remote host. Each action is the app's
 // own (the host chip's menu, "Add a phone", "Add a machine…"), bound to the
 // host it was drawn for.
@@ -190,6 +190,7 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
         guard viewers > 0, app != nil else {
             pingChanges = nil
             previous = []
+            load.refresh()
             return
         }
         if pingChanges == nil {
