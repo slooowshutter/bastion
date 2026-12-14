@@ -43,6 +43,12 @@ struct PhoneUsageWaitList: View {
                     row(target, order: order)
                 }
                 .id(order)
+                if let explanation = UsageWait.restartExplanation(targets.map(\.policy)) {
+                    Text(verbatim: explanation)
+                        .phoneFont(H.detailSize).foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("usage.wait.explanation")
+                }
             }
         } else {
             Text("Waiting chats are unavailable on this Mac.")
