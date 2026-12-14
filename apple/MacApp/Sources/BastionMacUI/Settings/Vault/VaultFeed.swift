@@ -287,6 +287,7 @@ final class VaultFeed: ObservableObject {
     private var reading: Int?
     private var vault: BNVault?
     private var sawPoolSupport = false
+    private var sawCheckedProviderEdits = false
     private var listError: String?
     private var account: BNXAccount?
     private var accountError: String?
@@ -435,6 +436,7 @@ final class VaultFeed: ObservableObject {
         hostID = id
         vault = nil
         sawPoolSupport = false
+        sawCheckedProviderEdits = false
         listError = nil
         reading = nil
         account = nil
@@ -478,6 +480,7 @@ final class VaultFeed: ObservableObject {
     /// Azure and OpenRouter answer with provider metadata. Their priority lists come from the Vault.
     func providerChanged(on host: String, refresh: Bool) {
         guard host == hostID else { return }
+        checks = [:]
         if refresh {
             clearPoolEdit()
             poolErrors = [:]
@@ -625,6 +628,12 @@ final class VaultFeed: ObservableObject {
         if row == VaultX.keyID || (vault.pools.isEmpty && vault.inactivePools.isEmpty) { return true }
         let matches = vault.pools.filter { $0.providerID == row }
         return matches.count == 1 && facts.pools.contains(where: { $0.providerID == row })
+    }
+
+    func providerSave(_ row: BNVoiceProvider, hostID: String) -> VaultProviderSave? {
+        guard self.hostID == hostID, hostReady, facts.poolEnabled, reading == nil, listError == nil, let vault,
+              !sawCheckedProviderEdits || vault.checkedProviderEdits else { return nil }
+        return VaultProviderSave(hostID: hostID, visit: visit, listing: applied, row: row, vault: vault)
     }
 
     /// A filtered list can omit an existing provider. Only the original response can establish legacy support.
@@ -1148,7 +1157,7 @@ final class VaultFeed: ObservableObject {
         _ command: BNCommand.OneOf_Body, to hostID: String, failed: @escaping @MainActor (String) -> Void,
         done: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
-        providers.invalidateRemoval(hostID)
+        providers.invalidateSelection(hostID)
         checks = [:]
         let number = nextNumber()
         let visit = visit
@@ -1161,6 +1170,8 @@ final class VaultFeed: ObservableObject {
             if case .configureElevenlabs(let setup) = change.action {
                 secret = setup.settings.apiKey
                 agent = setup.settings.agentID
+            } else if case .configureProvider(let setup) = change.action {
+                secret = setup.settings.key
             } else if case .checked(let edit) = change.action {
                 secret = edit.save.value
             } else {
@@ -1180,6 +1191,7 @@ final class VaultFeed: ObservableObject {
             case .success(.vault(let vault)):
                 self.applied = number
                 self.vault = vault
+                if vault.checkedProviderEdits { self.sawCheckedProviderEdits = true }
                 if vault.checkedProviderEdits || !vault.pools.isEmpty || !vault.inactivePools.isEmpty {
                     self.sawPoolSupport = true
                 }

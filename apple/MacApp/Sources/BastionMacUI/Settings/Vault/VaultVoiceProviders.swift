@@ -19,8 +19,20 @@ struct VoiceProvidersState: Equatable {
     var error: String?
     /// The provider whose fields are open.
     var editing: String?
+    var editID: UUID?
+    var target: VaultProviderSave?
+    var reactivation: VaultProviderSave.Confirmation?
     var endpoint = ""
     var key = ""
+
+    mutating func clearDraft() {
+        editing = nil
+        editID = nil
+        target = nil
+        reactivation = nil
+        endpoint = ""
+        key = ""
+    }
     /// The provider being checked or removed by the host.
     var busy: String?
     struct Removal: Equatable {
@@ -75,6 +87,7 @@ final class VoiceProvidersFeed: ObservableObject {
         let visit = visit
         change(hostID) {
             $0.reading = true
+            $0.clearDraft()
             $0.removal = nil
         }
         send(hostID, .listVoiceProviders(BNListVoiceProviders())) { [weak self] answer in
@@ -89,44 +102,93 @@ final class VoiceProvidersFeed: ObservableObject {
         return state.busy == nil && !state.reading && state.providers.contains { $0.providerID == provider && !$0.builtIn }
     }
 
+    private func selection(_ hostID: String, provider: String) -> VaultProviderSave? {
+        let state = state(hostID)
+        let rows = state.providers.filter { $0.providerID == provider }
+        guard state.error == nil, !state.reading, state.busy == nil, rows.count == 1, let row = rows.first else { return nil }
+        return vault?.providerSave(row, hostID: hostID)
+    }
+
+    private func rejectEdit(_ hostID: String, _ provider: String, _ reason: String = "Refresh the Vault before saving this key.") {
+        change(hostID) {
+            $0.clearDraft()
+            $0.refused[provider] = reason
+        }
+    }
+
     func edit(_ hostID: String, provider: BNVoiceProvider) {
         guard ready(hostID, provider.providerID), state(hostID).providers.contains(provider) else { return }
+        guard let target = selection(hostID, provider: provider.providerID), target.provider == provider else {
+            return rejectEdit(hostID, provider.providerID)
+        }
         change(hostID) {
+            $0.clearDraft()
             $0.removal = nil
             $0.editing = provider.providerID
+            $0.editID = UUID()
+            $0.target = target
             $0.endpoint = provider.endpoint
-            $0.key = ""
             $0.refused[provider.providerID] = nil
         }
     }
 
     func cancel(_ hostID: String) {
         change(hostID) {
-            $0.editing = nil
+            $0.clearDraft()
             $0.removal = nil
-            $0.endpoint = ""
-            $0.key = ""
         }
     }
 
     func type(_ hostID: String, endpoint: String? = nil, key: String? = nil) {
-        guard vault?.requireCurrent(hostID) != false, state(hostID).editing != nil, state(hostID).busy == nil else { return }
+        guard vault?.requireCurrent(hostID) == true, let provider = state(hostID).editing, state(hostID).busy == nil else { return }
+        guard let target = state(hostID).target, selection(hostID, provider: provider) == target else {
+            return rejectEdit(hostID, provider)
+        }
+        if state(hostID).reactivation != nil {
+            if let endpoint, endpoint != state(hostID).endpoint { cancel(hostID) }
+            if let key, key != state(hostID).key { cancel(hostID) }
+            return
+        }
         change(hostID) {
             if let endpoint { $0.endpoint = endpoint }
             if let key { $0.key = key }
         }
     }
 
-    /// Sends the key: the host checks it with the provider before it keeps it.
     func save(_ hostID: String, provider: String) {
-        let state = self.state(hostID)
-        guard ready(hostID, provider), state.editing == provider else { return }
-        var ask = BNSetVoiceProvider()
-        ask.providerID = provider
-        ask.endpoint = state.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        ask.key = state.key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ask.key.isEmpty, !ask.endpoint.isEmpty || state.providers.first(where: { $0.providerID == provider })?.needsEndpoint != true else { return }
-        submit(.setVoiceProvider(ask), hostID: hostID, provider: provider, secret: ask.key)
+        submitEdit(hostID, provider: provider, confirmation: nil)
+    }
+
+    func confirmSave(_ hostID: String, provider: String, confirmation: UUID) {
+        submitEdit(hostID, provider: provider, confirmation: confirmation)
+    }
+
+    private func submitEdit(_ hostID: String, provider: String, confirmation: UUID?) {
+        let state = state(hostID)
+        guard state.editing == provider, state.busy == nil, state.reactivation?.id == confirmation,
+              vault?.requireCurrent(hostID) == true else { return }
+        guard let target = state.target, selection(hostID, provider: provider) == target else {
+            return rejectEdit(hostID, provider)
+        }
+        let key = VaultFeed.trimmed(state.key)
+        guard !key.isEmpty else { return }
+        if let reason = VaultFeed.refusal(value: key) { return rejectEdit(hostID, provider, reason) }
+        guard let endpoint = target.destination(VaultFeed.trimmed(state.endpoint)) else {
+            return rejectEdit(hostID, provider, "Check the provider endpoint and try again.")
+        }
+        guard !target.requiresUpdate(for: endpoint) else {
+            return rejectEdit(hostID, provider, "Update Bastion on this machine to change which saved alternatives are active.")
+        }
+        if let prompt = target.confirmation(for: endpoint), confirmation == nil {
+            change(hostID) { $0.reactivation = prompt }
+            return
+        }
+        submit(target.command(endpoint: endpoint, key: key), hostID: hostID, provider: provider, saving: endpoint)
+    }
+
+    func invalidateSelection(_ hostID: String) {
+        let state = state(hostID)
+        if state.busy == nil, state.editing != nil || state.removal != nil { cancel(hostID) }
     }
 
     func invalidateRemoval(_ hostID: String) {
@@ -175,27 +237,51 @@ final class VoiceProvidersFeed: ObservableObject {
                 $0.endpoint = pool.endpoint
                 $0.removeOriginal = pool
             }
-            submit(.changeVaultPool(change), hostID: hostID, provider: provider, secret: "")
+            submit(.changeVaultPool(change), hostID: hostID, provider: provider)
             return
         }
         var ask = BNRemoveVoiceProvider()
         ask.providerID = provider
-        submit(.removeVoiceProvider(ask), hostID: hostID, provider: provider, secret: "")
+        submit(.removeVoiceProvider(ask), hostID: hostID, provider: provider)
     }
 
-    private func submit(_ command: BNCommand.OneOf_Body, hostID: String, provider: String, secret: String) {
+    private func submit(_ command: BNCommand.OneOf_Body, hostID: String, provider: String, saving endpoint: String? = nil) {
         change(hostID) {
-            $0.key = ""
+            $0.clearDraft()
+            if endpoint != nil { $0.editing = provider }
             $0.removal = nil
             $0.busy = provider
             $0.refused[provider] = nil
         }
         vault?.providerChanged(on: hostID, refresh: false)
-        let checkedRemoval = if case .changeVaultPool = command { true } else { false }
+        let checked = if case .changeVaultPool = command { true } else { false }
         let visit = visit
         send(hostID, command) { [weak self] answer in
-            guard let self, self.visit == visit else { return }
-            if checkedRemoval {
+            guard let self, self.visit == visit, self.vault?.requireCurrent(hostID) == true else { return }
+            if let endpoint {
+                if !checked, case .success(.voiceProviders) = answer {
+                    self.took(answer, hostID: hostID, provider: provider)
+                    self.vault?.providerChanged(on: hostID, refresh: true)
+                    return
+                }
+                // A failed or unexpected reply may follow a committed write. Reconcile both lists without replay.
+                let accepted: Bool
+                if checked, case .success(.vault(let reply)) = answer, reply.checkedProviderEdits,
+                   let pool = reply.pools.first(where: { $0.providerID == provider && $0.endpoint == endpoint }) {
+                    accepted = reply.supportsCheck(pool)
+                } else {
+                    accepted = false
+                }
+                self.change(hostID) {
+                    $0.clearDraft()
+                    $0.busy = nil
+                    if !accepted { $0.refused[provider] = "Couldn’t confirm the save. Review the refreshed keys before trying again." }
+                }
+                self.vault?.providerChanged(on: hostID, refresh: true)
+                self.read(hostID)
+                return
+            }
+            if checked {
                 // This reply lists keys, not provider metadata. Reconcile both even on an unconfirmed removal.
                 if case .success(.vault) = answer {
                     self.change(hostID) { $0.busy = nil }
@@ -206,7 +292,7 @@ final class VoiceProvidersFeed: ObservableObject {
                 self.read(hostID)
                 return
             }
-            self.took(answer, hostID: hostID, provider: provider, secret: secret)
+            self.took(answer, hostID: hostID, provider: provider)
             if case .success(.voiceProviders) = answer {
                 self.vault?.providerChanged(on: hostID, refresh: true)
             } else {
@@ -325,7 +411,11 @@ private struct VaultProviderRow: View {
                     }
                 }
                 if editing && state.busy == nil {
-                    fields
+                    if let prompt = state.reactivation {
+                        VaultProviderReactivation(feed: feed, hostID: hostID, provider: id, visit: visit, prompt: prompt, tokens: tokens)
+                    } else {
+                        fields
+                    }
                 }
                 if !provider.found.isEmpty {
                     Text(provider.found)
@@ -353,14 +443,16 @@ private struct VaultProviderRow: View {
                 VaultBusy(text: isSet && !editing ? "Removing…" : "Checking with \(provider.name)…", tokens: tokens)
             } else if provider.builtIn {
                 EmptyView()
+            } else if state.reactivation != nil && editing {
+                EmptyView()
             } else if editing {
                 AgentsButton(
                     title: "Save", kind: .main,
                     isEnabled: !state.key.trimmingCharacters(in: .whitespaces).isEmpty
                         && (!provider.needsEndpoint || !state.endpoint.trimmingCharacters(in: .whitespaces).isEmpty),
                     tokens: tokens
-                ) { feed.during(visit) { feed.save(hostID, provider: id) } }
-                AgentsButton(title: "Cancel", tokens: tokens) { feed.during(visit) { feed.cancel(hostID) } }
+                ) { duringEdit { feed.save(hostID, provider: id) } }
+                AgentsButton(title: "Cancel", tokens: tokens) { duringEdit { feed.cancel(hostID) } }
             } else if isSet {
                 Text(VaultKeyCheck.masked(provider.masked) ? provider.masked : "••••")
                     .font(tokens.mono(VaultMetrics.maskedFont))
@@ -379,6 +471,13 @@ private struct VaultProviderRow: View {
         .fixedSize()
     }
 
+    private func duringEdit(_ action: () -> Void) {
+        feed.during(visit) {
+            guard let id = state.editID, feed.state(hostID).editID == id else { return }
+            action()
+        }
+    }
+
     /// The endpoint (Azure) and the key, one under the other.
     private var fields: some View {
         VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
@@ -387,13 +486,13 @@ private struct VaultProviderRow: View {
                     Text("Endpoint").foregroundStyle(Color(tokens.soft)).frame(width: 64, alignment: .leading)
                         .text(tokens, SettingsMetrics.descriptionFont)
                     VaultField(
-                        text: Binding(get: { state.endpoint }, set: { text in feed.during(visit) { feed.type(hostID, endpoint: text) } }),
+                        text: Binding(get: { state.endpoint }, set: { text in duringEdit { feed.type(hostID, endpoint: text) } }),
                         placeholder: "https://your-resource.cognitiveservices.azure.com", label: "Endpoint of \(provider.name)",
                         secure: false, width: 380, focusesAtOnce: true, tokens: tokens
                     ) {
-                        feed.during(visit) { feed.save(hostID, provider: provider.providerID) }
+                        duringEdit { feed.save(hostID, provider: provider.providerID) }
                     } cancel: {
-                        feed.during(visit) { feed.cancel(hostID) }
+                        duringEdit { feed.cancel(hostID) }
                     }
                 }
             }
@@ -401,13 +500,13 @@ private struct VaultProviderRow: View {
                 Text("Key").foregroundStyle(Color(tokens.soft)).frame(width: 64, alignment: .leading)
                     .text(tokens, SettingsMetrics.descriptionFont)
                 VaultField(
-                    text: Binding(get: { state.key }, set: { text in feed.during(visit) { feed.type(hostID, key: text) } }),
+                    text: Binding(get: { state.key }, set: { text in duringEdit { feed.type(hostID, key: text) } }),
                     placeholder: "Paste the key", label: "Key of \(provider.name)", secure: true, width: 380,
                     focusesAtOnce: !provider.needsEndpoint, tokens: tokens
                 ) {
-                    feed.during(visit) { feed.save(hostID, provider: provider.providerID) }
+                    duringEdit { feed.save(hostID, provider: provider.providerID) }
                 } cancel: {
-                    feed.during(visit) { feed.cancel(hostID) }
+                    duringEdit { feed.cancel(hostID) }
                 }
             }
             if provider.needsEndpoint {
