@@ -6,15 +6,15 @@ extension BNListRedisSources {
     }
 }
 
-private extension BNRedisTarget {
-    var valid: Bool {
+extension BNRedisTarget {
+    var validRedisRequest: Bool {
         unknownFields.data.isEmpty && BastionID.isValid(workspaceID) && workspaceCreatedMs > 0 && BastionID.isValid(sourceID)
     }
 }
 
 extension BNScanRedis {
     var validRedisRequest: Bool {
-        guard unknownFields.data.isEmpty, hasTarget, target.valid, !pattern.isEmpty,
+        guard unknownFields.data.isEmpty, hasTarget, target.validRedisRequest, !pattern.isEmpty,
               pattern.utf8.count <= Limits.dataFilterValueMaxBytes,
               !pattern.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return false }
         switch kind {
@@ -26,7 +26,7 @@ extension BNScanRedis {
 
 extension BNReadRedisKey {
     var validRedisRequest: Bool {
-        unknownFields.data.isEmpty && hasTarget && target.valid && key.count <= Limits.dataCellMaxBytes
+        unknownFields.data.isEmpty && hasTarget && target.validRedisRequest && key.count <= Limits.dataCellMaxBytes
     }
 }
 
@@ -200,6 +200,43 @@ extension BNRedisStreamPage {
             remaining -= entry.fields.count
         }
         return true
+    }
+}
+
+extension BNRedisServerFacts {
+    func confirms(_ sent: BNRedisTarget) throws -> Bool {
+        guard unknownFields.data.isEmpty, hasTarget, sent.validRedisRequest, target == sent,
+              databases.count <= Limits.dataSchemaObjectsMax, try serializedData().count <= Limits.dataResultBytes,
+              Self.validVersion(redisVersion), Self.validVersion(valkeyVersion),
+              !hasUsedBytes || !hasPeakBytes || usedBytes <= peakBytes,
+              !hasConnectedClients || !hasClientLimit || connectedClients <= clientLimit,
+              !hasBlockedClients || !hasConnectedClients || blockedClients <= connectedClients,
+              !hasBlockedClients || !hasClientLimit || blockedClients <= clientLimit else { return false }
+        switch evictionPolicy {
+        case "", "noeviction", "allkeys-lru", "allkeys-lfu", "allkeys-random",
+             "volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl": break
+        default: return false
+        }
+        var previous: UInt64?
+        for db in databases {
+            if let previous, db.database <= previous { return false }
+            guard db.unknownFields.data.isEmpty, db.expiring <= db.keys,
+                  !db.hasAverageTtlMs || (db.expiring > 0 && db.averageTtlMs > 0) else { return false }
+            previous = db.database
+        }
+        // A reported zero is still a measurement. A target alone is not.
+        return !databases.isEmpty || !redisVersion.isEmpty || !valkeyVersion.isEmpty || !evictionPolicy.isEmpty
+            || hasUptimeSeconds || hasUsedBytes || hasPeakBytes || hasLimitBytes || hasHits || hasMisses
+            || hasCommandsPerSecond || hasConnectedClients || hasClientLimit || hasBlockedClients
+    }
+
+    private static func validVersion(_ version: String) -> Bool {
+        if version.isEmpty { return true }
+        let parts = version.split(separator: ".", maxSplits: 3, omittingEmptySubsequences: false)
+        return parts.count == 3 && parts.allSatisfy { part in
+            guard let value = UInt64(part) else { return false }
+            return String(value).utf8.elementsEqual(part.utf8)
+        }
     }
 }
 
