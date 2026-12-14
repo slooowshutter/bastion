@@ -450,6 +450,8 @@ public enum Limits {
     public static let dataPageRows = 200
     /// Rows of one console result (`DATA_QUERY_ROWS_MAX`).
     public static let dataQueryRowsMax = 1_000
+    /// PostgreSQL row estimate warning factor (`DATA_PLAN_ESTIMATE_FACTOR`).
+    public static let dataPlanEstimateFactor = 4
     /// The text of one cell in a page or a console result, in bytes
     /// (`DATA_CELL_MAX_BYTES`).
     public static let dataCellMaxBytes = 4_096

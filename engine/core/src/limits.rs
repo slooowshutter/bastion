@@ -1257,6 +1257,9 @@ pub const DATA_PAGE_ROWS: usize = 200;
 /// Rows of one console result (CONTRACTS-13.md 3.8).
 pub const DATA_QUERY_ROWS_MAX: usize = 1_000;
 
+/// Visual comparison of plan and actual rows per loop (CONTRACTS-13.md).
+pub const DATA_PLAN_ESTIMATE_FACTOR: usize = 4;
+
 /// The text of one cell in a page or a console result, cut at a character
 /// boundary (CONTRACTS-13.md 3.11).
 pub const DATA_CELL_MAX_BYTES: usize = 4_096;
