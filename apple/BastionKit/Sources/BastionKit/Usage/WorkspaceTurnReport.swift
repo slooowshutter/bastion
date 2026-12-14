@@ -49,21 +49,27 @@ public struct WorkspaceTurnReport: Equatable, Sendable {
             toMs <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000)
     }
 
+    static func matches(_ row: BNUsageRow, workspaceID: String, fromMs: UInt64, toMs: UInt64) -> Bool {
+        guard row.keys.count >= 2, row.keys[0].utf8.elementsEqual(workspaceID.utf8),
+              row.turns == 1, BastionID.isValid(row.chatID),
+              !row.turnID.isEmpty, row.turnID.utf8.count <= Limits.eventNameMaxBytes,
+              !row.turnID.unicodeScalars.contains(where: {
+                  $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isBidiControl
+              }),
+              row.keys[1].utf8.elementsEqual((row.chatID + "/" + row.turnID).utf8),
+              row.tsMs >= fromMs, row.tsMs < toMs, row.durationMs <= row.tsMs,
+              row.sharedTurns <= 1, row.calls == 0, row.failures == 0, row.outputBytes == 0 else { return false }
+        let sums = [row.inputNew, row.cacheRead, row.cacheWrite, row.output, row.reasoning]
+        guard sums.allSatisfy({ $0.reported > 0 || $0.value == 0 }) else { return false }
+        return true
+    }
+
     init?(_ report: BNUsageReport, hostID: String, workspaceID: String, fromMs: UInt64, toMs: UInt64) {
         guard !report.cut, !hostID.isEmpty, Self.valid(workspaceID, fromMs: fromMs, toMs: toMs) else { return nil }
         var turns = [Turn]()
         for row in report.rows {
-            guard row.keys.count == 2, row.keys[0].utf8.elementsEqual(workspaceID.utf8),
-                  row.turns == 1, BastionID.isValid(row.chatID),
-                  !row.turnID.isEmpty, row.turnID.utf8.count <= Limits.eventNameMaxBytes,
-                  !row.turnID.unicodeScalars.contains(where: {
-                      $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isBidiControl
-                  }),
-                  row.keys[1].utf8.elementsEqual((row.chatID + "/" + row.turnID).utf8),
-                  row.tsMs >= fromMs, row.tsMs < toMs, row.durationMs <= row.tsMs,
-                  row.sharedTurns <= 1, row.calls == 0, row.failures == 0, row.outputBytes == 0 else { return nil }
-            let sums = [row.inputNew, row.cacheRead, row.cacheWrite, row.output, row.reasoning]
-            guard sums.allSatisfy({ $0.reported > 0 || $0.value == 0 }) else { return nil }
+            guard row.keys.count == 2,
+                  Self.matches(row, workspaceID: workspaceID, fromMs: fromMs, toMs: toMs) else { return nil }
             var value = UsageRowValue(row)
             value.keys = [row.keys[1]]
             guard value.tokens != nil || value.buckets.allSatisfy({ $0 == nil }) else { return nil }

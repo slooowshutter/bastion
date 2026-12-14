@@ -4,6 +4,9 @@ import Foundation
 /// writes one of these numbers a second time. The Rust copy is
 /// `engine/core/src/limits.rs`.
 public enum Limits {
+    /// Rows per usage report, CONTRACTS-6 §14.
+    public static let usageRowsMax = 5_000
+
     /// Machine load reuses the hot process check of CONTRACTS-8 §19.
     public static let hotSampleEvery: TimeInterval = 180
     public static let machineLoadHistory: TimeInterval = 30 * 86_400

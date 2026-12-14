@@ -709,6 +709,26 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// One verified chat, bounded to this connection even across a disconnect.
+    public func agentTurns(
+        _ request: AgentTurnReport.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnReport {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(request.query), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let message = error.code == .invalidArgument
+                ? "This Mac does not support detailed turn reports."
+                : "This Mac could not read agent usage."
+            throw CommandError(code: error.code, message: message)
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let value = AgentTurnReport(report, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The agent usage report was incomplete.")
+        }
+        return value
+    }
+
     /// One on-demand chart for the same Usage period, pairing and connection.
     public func dailyAccountSpend(
         _ request: DailyAccountSpend.Request, generation: Int, expectedHostID: String
