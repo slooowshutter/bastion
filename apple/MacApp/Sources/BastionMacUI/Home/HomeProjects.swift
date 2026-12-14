@@ -9,6 +9,7 @@ struct HomeProjectSummary: Identifiable {
     let ambiguous: Bool
     let kind: String
     let projectKind: BNProjectKind
+    let createdMs: UInt64
     let repository: String?
     let unavailable: Bool
     let rows: [HomeWorkspace]
@@ -49,7 +50,8 @@ struct HomeProjectSummary: Identifiable {
                 }
                 result.append(Self(project: project, organization: owner?.name ?? "", organizationID: record.organizationID,
                                    organizationKey: owner?.id, ambiguous: ambiguous, kind: kind, projectKind: record.kind,
-                                   repository: repository, unavailable: away || ambiguous, rows: ambiguous ? [] : workspaces))
+                                   createdMs: record.createdMs, repository: repository, unavailable: away || ambiguous,
+                                   rows: ambiguous ? [] : workspaces))
             }
         }
         return result
@@ -215,8 +217,16 @@ struct HomeProjects<Row: View>: View {
                 Text(verbatim: item.project.name).font(tokens.ui(NotionMetrics.lineFont, .semibold))
             }
             .accessibilityAddTraits(.isHeader)
-            let summary = [item.organization, item.kind, item.project.machine].filter { !$0.isEmpty }.joined(separator: " · ")
+            let summary = [item.organization, item.kind, item.project.machine, item.activeCount]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
             Text(verbatim: summary).foregroundStyle(Color(tokens.soft))
+                .fixedSize(horizontal: false, vertical: true)
+            if let account = item.firstClaude(in: model, work: work) {
+                Text(verbatim: "First choice for new Claude chats · \(account)")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(verbatim: "First choice for new Claude chats in \(item.organization) on \(item.project.machine) is \(account)"))
+                    .accessibilityIdentifier("home.project.firstClaude")
+            }
             if item.ambiguous {
                 Text("The Mac or project could not be identified.").foregroundStyle(Color(tokens.soft))
             } else if item.unavailable {
