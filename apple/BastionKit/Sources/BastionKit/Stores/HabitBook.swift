@@ -10,6 +10,9 @@ public final class HabitBook {
     public private(set) var loading = false
     public private(set) var saving = false
     public private(set) var message: String?
+    private(set) var notice: String?
+
+    func dismissNotice() { notice = nil }
 
     private(set) var activity: BNHabitActivity?
     private(set) var readingActivity = false
@@ -83,6 +86,7 @@ public final class HabitBook {
         snapshot = nil
         loading = false
         saving = false
+        notice = nil
         message = nil
     }
 
@@ -105,6 +109,7 @@ public final class HabitBook {
     ) async -> Bool {
         guard !Task.isCancelled, self.target == target, operation == nil, let snapshot else { return false }
         guard current() == target else { close(); return false }
+        notice = nil
         guard revision.utf8.elementsEqual(snapshot.revision.utf8),
               let request = Self.request(action, in: snapshot) else {
             message = "Check your habit and refresh the list before trying again."
@@ -114,6 +119,19 @@ public final class HabitBook {
         saving = true
         message = nil
         return await perform(request, on: target, current: current)
+    }
+
+    private static func confirmation(_ change: BNChangeHabit, in snapshot: BNHabitBook) -> String? {
+        func name(_ id: String) -> String? {
+            snapshot.habits.first { $0.task.habitID == id }?.task.name
+        }
+        switch change.action {
+        case .pause(let id): return name(id).map { "Paused “\($0)”. Resume it to run on schedule." }
+        case .resume(let id): return name(id).map { "“\($0)” is on again." }
+        case .skip(let slot): return name(slot.habitID).map { "Skipped one run of “\($0)”." }
+        case .restore(let slot): return name(slot.habitID).map { "Restored one run of “\($0)”." }
+        default: return nil
+        }
     }
 
     private func perform(_ change: BNChangeHabit?, on target: Target, current: @escaping @MainActor () -> Target?) async -> Bool {
@@ -145,9 +163,12 @@ public final class HabitBook {
                 try checkSelection()
                 self.snapshot = fresh
                 self.generation = ready
-                if let change, let previous, try !Self.confirmed(change, from: previous, to: fresh) {
-                    self.message = "Habits changed again. Review the latest reports."
-                    return false
+                if let change, let previous {
+                    guard try Self.confirmed(change, from: previous, to: fresh) else {
+                        self.message = "Habits changed again. Review the latest reports."
+                        return false
+                    }
+                    self.notice = Self.confirmation(change, in: fresh)
                 }
                 return true
             } catch {

@@ -48,6 +48,22 @@ public struct HabitBoard: View {
             if let snapshot = book.snapshot {
                 let rows = HabitRows(snapshot, projects: projects)
                 header(rows, snapshot)
+                if let notice = book.notice {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "checkmark.circle").accessibilityHidden(true)
+                        Text(verbatim: notice)
+                            .font(.callout)
+                            .lineLimit(2)
+                            .accessibilityIdentifier("habits.confirmation")
+                        Spacer(minLength: 0)
+                        Button { book.dismissNotice() } label: {
+                            Label("Dismiss confirmation", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("habits.dismissConfirmation")
+                    }
+                    .foregroundStyle(.secondary)
+                }
                 Divider()
                 if rows.sorted.isEmpty {
                     ContentUnavailableView("No habits yet", systemImage: "repeat",
