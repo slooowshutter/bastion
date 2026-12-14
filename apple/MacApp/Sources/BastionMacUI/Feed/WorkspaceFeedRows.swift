@@ -1,11 +1,24 @@
 import SwiftUI
 
+struct FeedAnswer: View {
+    let event: WorkspaceFeed.Event
+    let open: (WorkspaceFeed.Event) -> Void
+
+    var body: some View {
+        Button("Answer") { open(event) }
+            .fixedSize()
+            .accessibilityLabel("Answer in \(event.title)")
+            .accessibilityHint("Open the request in its chat")
+            .accessibilityIdentifier("feed.answer." + event.id)
+    }
+}
+
 struct FeedWaits: View {
     let events: [WorkspaceFeed.Event]
     let look: DashboardLook
     let now: Date
     let show: (DashboardAgent) -> Void
-    let openTest: (WorkspaceFeed.Event) -> Void
+    let openPending: (WorkspaceFeed.Event) -> Void
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 9) {
@@ -16,17 +29,25 @@ struct FeedWaits: View {
                         .frame(width: 16).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(event.title).lineLimit(2).help(event.title)
-                        let age = event.date.flatMap { $0 <= now ? NeedsYouWords.span(now.timeIntervalSince($0)) : nil }
-                        Text([event.detail, age].compactMap { $0 }.joined(separator: " · "))
-                            .foregroundStyle(look.body).font(look.ui(11))
+                        if let ask = event.request {
+                            Text(ask.word).foregroundStyle(look.body).font(look.ui(12))
+                            Text(ask.age(now: now)).foregroundStyle(look.amber).font(look.ui(11))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            let age = event.date.flatMap { $0 <= now ? NeedsYouWords.span(now.timeIntervalSince($0)) : nil }
+                            Text([event.detail, age].compactMap { $0 }.joined(separator: " · "))
+                                .foregroundStyle(look.body).font(look.ui(11))
+                        }
                     }
                     Spacer(minLength: 0)
-                    if let agent = event.agent {
+                    if event.request != nil {
+                        FeedAnswer(event: event, open: openPending).foregroundStyle(look.accent)
+                    } else if let agent = event.agent {
                         Button("Open chat") { show(agent) }
                             .foregroundStyle(look.accent)
                             .accessibilityIdentifier("feed.open." + event.id)
                     } else {
-                        Button("Needs you") { openTest(event) }
+                        Button("Needs you") { openPending(event) }
                             .foregroundStyle(look.accent)
                             .accessibilityIdentifier("feed.check." + event.id)
                     }
@@ -45,14 +66,14 @@ struct FeedOutline: View {
     let look: DashboardLook
     let now: Date
     let show: (DashboardAgent) -> Void
-    let openTest: (WorkspaceFeed.Event) -> Void
+    let openPending: (WorkspaceFeed.Event) -> Void
     @State private var expanded = true
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 9) {
                 if !group.waiting.isEmpty {
-                    FeedWaits(events: group.waiting, look: look, now: now, show: show, openTest: openTest)
+                    FeedWaits(events: group.waiting, look: look, now: now, show: show, openPending: openPending)
                 }
                 ForEach(group.days) { day in
                     FeedDay(day: day, layout: .byChat, look: look, show: show)

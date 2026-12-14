@@ -7,6 +7,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     nonisolated static let id = "workspace.feed"
     nonisolated static let layoutKey = "workspace-feed.variant"
     private weak var owner: DockWindowController?
+    private var visit = UUID()
     private let defaults: UserDefaults
     @Published private(set) var feed: WorkspaceFeed?
     @Published private(set) var visible = false
@@ -44,7 +45,10 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         guard let work = owner?.work, let selection = work.selected else { return nil }
         let hosts = work.hosts()
         let agents = DashboardState.make(hosts: hosts, dots: owner?.chat?.railDots() ?? []).all
-        return WorkspaceFeed(selection: selection, hosts: hosts, agents: agents)
+        var next = WorkspaceFeed(selection: selection, hosts: hosts, agents: agents)
+        if next?.key != feed?.key { visit = UUID() }
+        if let chat = owner?.chat { next?.readWaits(hosts: hosts, chat: chat, visit: visit, now: .now) }
+        return next
     }
 
     func follow() {
@@ -84,8 +88,17 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 
     func needsYou(_ event: WorkspaceFeed.Event, in key: ReviewController.Key) {
         follow()
-        guard event.filter == .checks, feed?.key == key, feed?.waiting.contains(event) == true else { return }
-        owner?.showNeedsYou(nil)
+        guard feed?.key == key, feed?.waiting.contains(event) == true else { return }
+        if event.filter == .checks {
+            owner?.showNeedsYou(nil)
+            return
+        }
+        guard let owner, owner.root.feed === self, let agent = event.agent, event.request != nil,
+              let window = owner.window, window.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
+              !owner.root.isHome, owner.root.chiefHost == nil,
+              owner.dock.model.group(holding: Self.id)?.active == Self.id,
+              let view = owner.dock.panel(Self.id)?.view, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return }
+        DashboardController.openChat(agent, in: owner)
     }
 }
 
@@ -112,7 +125,7 @@ private struct WorkspaceFeedView: View {
 struct WorkspaceTimeline: View {
     let feed: WorkspaceFeed
     let show: (DashboardAgent) -> Void
-    let openTest: (WorkspaceFeed.Event) -> Void
+    let openPending: (WorkspaceFeed.Event) -> Void
     let live: Bool
     @State private var filter: WorkspaceFeed.Filter
     @State private var localLayout: WorkspaceFeed.Layout
@@ -124,7 +137,7 @@ struct WorkspaceTimeline: View {
          selection: Binding<WorkspaceFeed.Layout>? = nil) {
         self.feed = feed
         self.show = show
-        self.openTest = openTest
+        self.openPending = openTest
         self.live = live
         self.selection = selection
         _localLayout = State(initialValue: layout)
@@ -160,17 +173,17 @@ struct WorkspaceTimeline: View {
                 filters.pickerStyle(.menu)
             }
             if layout == .lanes, feed.count(.all) > 0 {
-                FeedLanes(days: feed.laneDays(), filter: $filter, look: look, reader: reader, show: show, openTest: openTest)
+                FeedLanes(days: feed.laneDays(), filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending)
             } else if feed.count(filter) == 0 {
                 Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
             } else if layout == .byChat {
                 ForEach(feed.groups(filter)) { group in
-                    FeedOutline(group: group, look: look, now: now, show: show, openTest: openTest)
+                    FeedOutline(group: group, look: look, now: now, show: show, openPending: openPending)
                 }
             } else {
                 let waits = feed.waiting.filter(filter.includes)
                 if !waits.isEmpty {
-                    FeedWaits(events: waits, look: look, now: now, show: show, openTest: openTest)
+                    FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending)
                 }
                 ForEach(feed.days(filter)) { day in
                     FeedDay(day: day, layout: layout, look: look, show: show)
