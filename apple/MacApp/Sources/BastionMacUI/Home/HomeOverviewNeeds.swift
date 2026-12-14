@@ -301,7 +301,7 @@ private struct HomeTestRow: View {
                     // "Starting…" is narrower than "Start the dev server": "Works" moves under the pointer, so it
                     // takes no click while the server starts, and waits its delay anew once the button settles.
                     NotionButton("Works", kind: .ghost, small: true) { _ = work.answer(test, .works) }
-                        .disabled(!model.needsYouArmed(key) || work.starting.contains(key))
+                        .disabled(!model.needsYouArmed(key) || work.starting.contains(key) || !work.canAnswer(test))
                         .help(model.needsYouWaitNote(key) ?? "")
                         .accessibilityIdentifier(HomeOverviewID.button("\(key).works"))
                 }

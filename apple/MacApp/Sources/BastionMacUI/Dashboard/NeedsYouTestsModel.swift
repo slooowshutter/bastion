@@ -34,6 +34,8 @@ struct NeedsYouWorkSource {
     var ports: @MainActor (_ hostID: String, _ workspaceID: String) -> [BNListeningPort] = { _, _ in [] }
     /// Sends a command to a host. Nil once the host answered `done`; else what went wrong, in the chat's words.
     var run: @MainActor (_ hostID: String, _ command: BNCommand.OneOf_Body) async -> String?
+    /// Only injected sources without a live app use the original test command.
+    var testApp: (@MainActor () -> AppModel?)?
     /// Opens a path of a workspace's dev server in the browser, through the forward of its port. Nil, or why not.
     var openPage: @MainActor (_ hostID: String, _ workspaceID: String, _ port: UInt16, _ path: String) async -> String? = { _, _, _, _ in nil }
     /// Opens a full address in the browser.
@@ -72,7 +74,14 @@ extension NeedsYouWorkSource {
                 }
             },
             ports: { [weak app] hostID, workspaceID in app?.review.ports(hostID).byWorkspace[workspaceID] ?? [] },
-            run: { [weak app] hostID, command in await NeedsYouWorkSource.run(command, on: app?.work.connection(hostID)) },
+            run: { [weak app] hostID, command in
+                switch command {
+                case .answerCurrentTest(let check): return await NeedsYouCurrentTest.send(check, to: hostID, in: app)
+                case .answerTestItem: return NeedsYouWork.changed
+                default: return await NeedsYouWorkSource.run(command, on: app?.work.connection(hostID))
+                }
+            },
+            testApp: { [weak app] in app },
             openPage: { [weak app] hostID, workspaceID, port, path in
                 guard let review = app?.review else { return "the app is not connected yet" }
                 return await NeedsYouWorkSource.open(path, port: port, of: workspaceID, onHost: hostID, review: review)
@@ -239,6 +248,7 @@ final class NeedsYouWork: ObservableObject {
     /// The note of each test whose "Does not work" is open, by key: kept here, so a card drawn anew (the tab crossed
     /// 820 wide) keeps what the owner typed.
     @Published var notes: [String: String] = [:]
+    private var noteTargets: [String: NeedsYouCurrentTest] = [:]
     /// Card A3003. Chief's items answered from here and taken by the host: they stay out of the list, also while the
     /// host still lists them (its event may come after its answer), until it does not list them any more. An item is
     /// answered once (CONTRACTS-30.md 7 rule 1), so it never comes back.
@@ -246,7 +256,7 @@ final class NeedsYouWork: ObservableObject {
     /// A test answered and taken by the host, with its workspace and the `updated_ms` of that workspace's progress
     /// then: it stays out of the list until a newer progress of that workspace says what became of it (the host may
     /// answer `done` before its new progress comes, CONTRACTS-17.md 6.2 `PROGRESS_EVERY`).
-    private var answered: [String: (workspace: String, updatedMs: UInt64)] = [:]
+    private var answered: [String: (workspace: String, updatedMs: UInt64, target: NeedsYouCurrentTest?)] = [:]
     private var tag = 0
     /// The fixture's picture of the stages: the list starts at its foot.
     var startsAtStages = false
@@ -265,7 +275,11 @@ final class NeedsYouWork: ObservableObject {
     var tests: [NeedsYouTest] {
         var tests = state.tests
         for sent in sending.values.sorted(by: { $0.place < $1.place }) {
-            guard case .test(let test) = sent.entry, !tests.contains(where: { $0.id == test.id }) else { continue }
+            guard case .test(let test) = sent.entry else { continue }
+            if let index = tests.firstIndex(where: { $0.id == test.id }) {
+                if test.current != nil { tests[index] = test }
+                continue
+            }
             tests.insert(test, at: min(sent.place, tests.count))
         }
         return tests
@@ -324,8 +338,12 @@ final class NeedsYouWork: ObservableObject {
     @discardableResult
     private func read() -> Bool {
         var next = NeedsYouWorkState.make(
-            hosts: source.hosts(), machines: source.machines(), ports: source.ports, canReview: source.canReview)
-        answered = answered.filter { _, mark in next.progress[mark.workspace]?.updatedMs == mark.updatedMs }
+            hosts: source.hosts(), machines: source.machines(), ports: source.ports, canReview: source.canReview,
+            testApp: source.testApp?())
+        answered = answered.filter { key, mark in
+            if let target = mark.target { return next.tests.contains { $0.id == key && $0.current == target } }
+            return next.progress[mark.workspace]?.updatedMs == mark.updatedMs
+        }
         next.tests.removeAll { answered[$0.id] != nil }
         answeredChief = answeredChief.filter { key in next.chief.contains { $0.id == key } }
         next.chief.removeAll { answeredChief.contains($0.id) }
@@ -340,6 +358,23 @@ final class NeedsYouWork: ObservableObject {
     }
 
     // MARK: The answers
+
+    func canAnswer(_ test: NeedsYouTest) -> Bool {
+        guard source.testApp != nil else { return true }
+        return test.current != nil && (notes[test.id] == nil || noteTargets[test.id] == test.current)
+    }
+
+    func openNote(_ test: NeedsYouTest) {
+        guard sending[test.id] == nil, notes[test.id] == nil, canAnswer(test),
+              model?.needsYouArmed(test.id, card: .test(test.card)) == true else { return }
+        noteTargets[test.id] = test.current
+        notes[test.id] = ""
+    }
+
+    func cancelNote(_ key: String) {
+        noteTargets[key] = nil
+        notes[key] = nil
+    }
 
     /// An answer to the test item drawn in front as `drawn` (`note` with "Does not work"). It goes only once the card
     /// has been in front for the delay, in view and uncovered, and only if the host, read again now, lists that very
@@ -358,7 +393,8 @@ final class NeedsYouWork: ObservableObject {
             return false
         }
         read()
-        guard let live = state.tests.first(where: { $0.id == key }), live.card == drawn.card else {
+        guard let live = state.tests.first(where: { $0.id == key }), live.card == drawn.card, canAnswer(live),
+              answer == .works || answer == .later || answer == .doesNotWork else {
             refuse(key, Self.changed)
             model.objectWillChange.send()
             return false
@@ -368,7 +404,18 @@ final class NeedsYouWork: ObservableObject {
         command.itemID = live.item.id
         command.answer = answer
         if answer == .doesNotWork { command.note = Self.cut(words, toBytes: Limits.testNoteMaxBytes) }
-        send(.test(live), how: Self.how(answer, note: words), to: live.hostID, .answerTestItem(command))
+        let body: BNCommand.OneOf_Body
+        if let app = source.testApp {
+            guard let owner = app(), owner === model.registeredApp(), let target = live.current,
+                  answer != .doesNotWork || (noteTargets[key] == target && notes[key]?.utf8.elementsEqual(note.utf8) == true)
+            else { refuse(key, Self.changed); return false }
+            var check = target.request
+            check.answer = command
+            body = .answerCurrentTest(check)
+        } else {
+            body = .answerTestItem(command)
+        }
+        send(.test(live), how: Self.how(answer, note: words), to: live.hostID, body)
         return true
     }
 
@@ -451,7 +498,15 @@ final class NeedsYouWork: ObservableObject {
         model.objectWillChange.send()
         let source = source
         let receipt = model.announcements.receipt(for: entry, in: model)
-        Task { [weak self] in
+        let page = model.page
+        Task { [weak self, weak model] in
+            if case .test(let test) = entry, let target = test.current {
+                guard let model, model.page == page, let app = source.testApp?(), app === model.registeredApp(),
+                      NeedsYouCurrentTest(hostID, test.workspaceID, test.item.id, in: app) == target else {
+                    self?.finish(key, tag: mine, error: Self.changed, receipt: nil)
+                    return
+                }
+            }
             let error = await source.run(hostID, command)
             self?.finish(key, tag: mine, error: error, receipt: receipt)
         }
@@ -479,11 +534,11 @@ final class NeedsYouWork: ObservableObject {
             model.restartNeedsYouDelays()
         } else {
             sending[key] = nil
-            notes[key] = nil
+            cancelNote(key)
             receipt?()
             if case .test(let test) = sent.entry {
                 let workspace = NeedsYouStageRow.key(test.hostID, test.workspaceID)
-                answered[key] = (workspace, state.progress[workspace]?.updatedMs ?? 0)
+                answered[key] = (workspace, state.progress[workspace]?.updatedMs ?? 0, test.current)
             }
             if case .chief = sent.entry { answeredChief.insert(key) }
             // One line for each answer: an item answered twice today ("Does not work", then "Works") has two.

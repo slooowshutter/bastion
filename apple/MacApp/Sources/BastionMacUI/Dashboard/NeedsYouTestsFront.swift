@@ -126,7 +126,7 @@ private struct NeedsYouTestCardView: View {
         let look = model.look
         let key = test.id
         let sending = work.sending[key] != nil
-        let armed = model.needsYouArmed(key) && !sending
+        let armed = model.needsYouArmed(key) && !sending && work.canAnswer(test)
         let registered = model.needsYou.shown[key]?.token == token
         let note = work.notes[key]
         let noting = note != nil
@@ -170,7 +170,7 @@ private struct NeedsYouTestCardView: View {
                         Spacer(minLength: 0)
                         if noting {
                             NeedsYouOwnButton(title: "Cancel", look: look, style: .plain, isOn: !sending, id: NeedsYouID.button("test.cancel")) {
-                                work.notes[key] = nil
+                                work.cancelNote(key)
                             }
                             NeedsYouOwnButton(
                                 title: "Send the note", look: look, style: .solid, isOn: armed && hasNote, id: NeedsYouID.button("test.send")
@@ -181,7 +181,7 @@ private struct NeedsYouTestCardView: View {
                                 _ = work.answer(test, .later)
                             }
                             NeedsYouOwnButton(title: "Does not work", look: look, style: .soft, isOn: armed, id: NeedsYouID.button("test.notWorking")) {
-                                work.notes[key] = ""
+                                work.openNote(test)
                             }
                             NeedsYouOwnButton(title: "Works", look: look, style: .solid, isOn: armed, id: NeedsYouID.button("test.works")) {
                                 _ = work.answer(test, .works)
@@ -214,7 +214,7 @@ private struct NeedsYouTestCardView: View {
                     .scrollContentBackground(.hidden)
                     .focused($noteFocused)
                     .onKeyPress(.escape) {
-                        work.notes[key] = nil
+                        work.cancelNote(key)
                         return .handled
                     }
                     .accessibilityIdentifier(NeedsYouID.field("test.note"))
@@ -232,7 +232,9 @@ private struct NeedsYouTestCardView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.noteRadius, style: .continuous)
                     .strokeBorder(noteFocused ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
-            Text("It goes to the last chat of \(test.workspace), which starts again at once. ⌘↩ sends it.")
+            Text(work.canAnswer(test)
+                 ? "⌘↩ sends your note to the last chat in \(test.workspace) and can ask the agent to fix the problem."
+                 : "The review changed. Copy your note before closing it, then check the current test.")
                 .font(look.ui(NeedsYouOwnMetrics.labelFont)).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { noteFocused = true }

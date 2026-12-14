@@ -28,6 +28,7 @@ struct NeedsYouTestCard: Equatable, Sendable {
     let url: String
     let steps: [String]
     let expect: String
+    var current: NeedsYouCurrentTest?
 }
 
 /// Where a test item's page is.
@@ -66,9 +67,12 @@ struct NeedsYouTest: Equatable, Identifiable, Sendable {
     /// Its place in its file.
     let index: Int
     let link: NeedsYouLink
+    var current: NeedsYouCurrentTest?
 
     var id: String { NeedsYouKey.test(hostID, workspaceID, item.id) }
-    var card: NeedsYouTestCard { NeedsYouTestCard(key: id, title: item.title, url: item.url, steps: item.steps, expect: item.expect) }
+    var card: NeedsYouTestCard {
+        NeedsYouTestCard(key: id, title: item.title, url: item.url, steps: item.steps, expect: item.expect, current: current)
+    }
 
     /// The agent's title; an item with none is named by its address.
     var title: String {
@@ -251,7 +255,7 @@ struct NeedsYouWorkState: Equatable, Sendable {
     @MainActor
     static func make(
         hosts: [WorkHost], machines: [NeedsYouMachine], ports: @MainActor (_ hostID: String, _ workspaceID: String) -> [BNListeningPort],
-        canReview: @MainActor (WorkSelection) -> Bool
+        canReview: @MainActor (WorkSelection) -> Bool, testApp: AppModel? = nil
     ) -> NeedsYouWorkState {
         var state = NeedsYouWorkState()
         var tests: [(created: UInt64, host: Int, test: NeedsYouTest)] = []
@@ -288,9 +292,19 @@ struct NeedsYouWorkState: Equatable, Sendable {
                 }
                 let listening = ports(host.chip.id, id)
                 for (index, item) in progress.tests.enumerated() where NeedsYouTest.isOpen(item) {
-                    let test = NeedsYouTest(
+                    var test = NeedsYouTest(
                         hostID: host.chip.id, hostName: host.chip.name, workspaceID: id, workspace: name, project: project, markID: mark,
                         item: item, index: index, link: link(item.url, workspace: workspace, ports: listening))
+                    if let testApp, let target = NeedsYouCurrentTest(host.chip.id, id, item.id, in: testApp),
+                       target.projectCreated == record?.createdMs {
+                        var shown = target.request
+                        shown.expectedItem = item
+                        shown.branch = workspace.branch
+                        shown.workspaceCreatedMs = workspace.createdMs
+                        shown.projectID = workspace.projectID
+                        shown.progressUpdatedMs = progress.updatedMs
+                        if target.matches(shown) { test.current = target }
+                    }
                     tests.append((workspace.createdMs, hostIndex, test))
                 }
             }
