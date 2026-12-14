@@ -81,6 +81,16 @@ extension DashboardModel {
         return (current, drawn, live, chat)
     }
 
+    func openFailedChat(_ agent: DashboardAgent, from menu: NSMenu, observed: AtWorkFailure) {
+        guard activeAtWorkMenu === menu else { return }
+        activeAtWorkMenu = nil
+        guard let (_, drawn, live, _) = currentAgent(agent, target: observed.target),
+              [drawn, live].allSatisfy({ $0.status == .failed && $0.lastTurn == agent.lastTurn
+                  && $0.name == agent.name && $0.task == agent.task && $0.model == agent.model }),
+              AtWorkFailure(live, in: self) == observed else { return }
+        openChat(live)
+    }
+
     func openAgent(_ agent: DashboardAgent, target: DashboardAgentTarget?, from machine: DashboardMachinesSource? = nil,
                    atWork: NSMenu? = nil, inChat: Bool = false, activity: DashboardMachineActivity? = nil) {
         if let atWork {

@@ -78,14 +78,15 @@ struct DashboardHeader: View {
     private var row: some View {
         let look = model.look
         let keys = DashboardPageKeys(model)
+        let failed = model.atWorkFailures.count
         // The web's `var(--theme-button-radius, 8px)` in the Notion layout; Classic keeps its 8.
         let radius = notion ? look.tokens.corner(look.tokens.spec.buttonRadius, height: DashboardMetrics.pageItemHeight) : PageWord.classicRadius
         return HStack(spacing: 12) {
             pages(look, radius: radius, keys: keys)
                 .padding(.leading, -DashboardMetrics.pageItemPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if width >= DashboardMetrics.atWorkFrom || !model.state.running.isEmpty || model.waitingCount > 0 {
-                AtWorkPill(model: model, compact: width < DashboardMetrics.atWorkFrom, keys: keys, focus: focus)
+            if width >= DashboardMetrics.atWorkFrom || !model.state.running.isEmpty || model.waitingCount > 0 || failed > 0 {
+                AtWorkPill(model: model, compact: width < DashboardMetrics.atWorkFrom, failed: failed, keys: keys, focus: focus)
             }
         }
         .frame(height: DashboardMetrics.header)
@@ -202,6 +203,7 @@ private struct PageWord: View {
 private struct AtWorkPill: View {
     @ObservedObject var model: DashboardModel
     let compact: Bool
+    let failed: Int
     let keys: DashboardPageKeys
     let focus: FocusState<DashboardPageFocus?>.Binding
     @State private var hovering = false
@@ -213,6 +215,7 @@ private struct AtWorkPill: View {
         let running = model.state.running.count
         // Card A955c: as the status bar counts it.
         let waiting = model.waitingCount
+        let label = "At work: \(running) running, \(waiting) need you" + (failed > 0 ? ", \(failed) failed" : "")
         Button {
             keys.presentMenu { menu in
                 if anchor.view != nil { return show(menu) }
@@ -220,10 +223,14 @@ private struct AtWorkPill: View {
             }
         } label: {
             HStack(spacing: 7) {
-                if compact {
+                if compact && failed > 0 {
+                    if running > 0 { count(running, symbol: "play.fill", color: look.accent) }
+                    if waiting > 0 { count(waiting, symbol: "clock", color: look.amber) }
+                    count(failed, symbol: "exclamationmark.triangle.fill", color: look.red)
+                } else if compact {
                     Image(systemName: "person.2").foregroundStyle(waiting > 0 ? look.amber : look.accent)
                     Text("\(running + waiting)").font(look.ui(DashboardMetrics.smallFont, .medium)).monospacedDigit()
-                } else if running == 0 && waiting == 0 {
+                } else if running == 0 && waiting == 0 && failed == 0 {
                     Text("No agent at work").font(look.ui(12.5)).foregroundStyle(look.soft)
                 } else {
                     if running > 0 {
@@ -234,6 +241,11 @@ private struct AtWorkPill: View {
                     if waiting > 0 {
                         Circle().fill(look.amber).frame(width: 6, height: 6)
                         number(waiting, waiting == 1 ? "needs you" : "need you", look)
+                    }
+                    if failed > 0 {
+                        if waiting > 0 || running > 0 { Text("·").font(look.ui(12.5)).foregroundStyle(look.faint) }
+                        count(failed, symbol: "exclamationmark.triangle.fill", color: look.red)
+                        Text("failed").font(look.ui(12.5)).foregroundStyle(look.red)
                     }
                 }
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(look.muted)
@@ -249,7 +261,7 @@ private struct AtWorkPill: View {
         .onHover { hovering = $0 }
         .modifier(DashboardPageButton(keys: keys, target: .atWork, focus: focus, tint: look.accent, radius: 9,
                                       present: { show($0) }))
-        .accessibilityLabel("At work: \(running) running, \(waiting) need you")
+        .accessibilityLabel(Text(verbatim: label))
         .accessibilityIdentifier("dash-at-work")
         .onDisappear { model.activeAtWorkMenu = nil }
     }
@@ -260,6 +272,15 @@ private struct AtWorkPill: View {
         let x = view.bounds.maxX - menu.size.width
         let y = view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4
         return menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
+    }
+
+    private func count(_ value: Int, symbol: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+            Text("\(value)").monospacedDigit()
+        }
+        .font(model.look.ui(DashboardMetrics.smallFont, .medium))
+        .foregroundStyle(color)
     }
 
     private func number(_ value: Int, _ word: String, _ look: DashboardLook) -> some View {
@@ -285,8 +306,20 @@ extension DashboardModel {
             head.isEnabled = false
             menu.addItem(head)
             for agent in agents {
-                let target = destination(for: agent)
                 let title = agent.taskIsCode || agent.parentID != nil ? agent.name : agent.task
+                if agent.status == .failed {
+                    let observed = AtWorkFailure(agent, in: self)
+                    let item = DockMenuAction.item(title) { [weak self, weak menu] in
+                        guard let menu, let observed else { return }
+                        self?.openFailedChat(agent, from: menu, observed: observed)
+                    }
+                    item.isEnabled = observed != nil
+                    item.identifier = NSUserInterfaceItemIdentifier("dash-failed-chat-at-work-\(agent.id)")
+                    item.toolTip = "Open chat for \(agent.name)"
+                    menu.addItem(item)
+                    continue
+                }
+                let target = destination(for: agent)
                 let item = DockMenuAction.item(title) { [weak self, weak menu] in
                     guard let menu else { return }
                     self?.openAgent(agent, target: target, atWork: menu, inChat: true)
@@ -307,6 +340,7 @@ extension DashboardModel {
         // Card A955c: the same list as its count, the status bar's.
         section("Needs you", state.waiting)
         section("Running", state.running)
+        section("Failed", atWorkFailures)
         if menu.items.isEmpty {
             let none = NSMenuItem(title: "No agent works right now.", action: nil, keyEquivalent: "")
             none.isEnabled = false

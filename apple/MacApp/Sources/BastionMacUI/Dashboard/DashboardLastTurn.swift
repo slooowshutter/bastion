@@ -6,7 +6,7 @@ struct DashboardLastTurn: Equatable, Sendable {
     let outcome: BNChatTurnOutcome
     let unopened: Bool
     fileprivate let target: DashboardAgentTarget
-    private let sequence: UInt64
+    fileprivate let sequence: UInt64
     private let visit: UUID?
 
     @MainActor private init?(_ record: BNChat, target: DashboardAgentTarget, chat: ChatController) {
@@ -80,6 +80,58 @@ struct DashboardLastTurn: Equatable, Sendable {
               AgentsData.agent(agent.id, in: model.state)?.lastTurn == self,
               let hosts = model.owner?.work?.hosts(), Self.read(hosts, chat: chat)[agent.id] == self else { return nil }
         return outcome.outcomeLine
+    }
+}
+
+extension DashboardModel {
+    /// A failed start or an older host's local error dot is not a recorded failure.
+    var atWorkFailures: [DashboardAgent] {
+        state.all.filter { agent in
+            guard agent.status == .failed, let last = agent.lastTurn, last.outcome.status == .failed else { return false }
+            return destination(for: agent) == last.target
+        }
+    }
+}
+
+/// A menu may stay open through a reconnect or a second failure in the same chat.
+struct AtWorkFailure: Equatable {
+    let target: DashboardAgentTarget
+    private let record: BNChat
+    private let machine: LiveMachineTarget
+    private let epoch: UInt32
+    private let generation: Int
+    private let placement: UUID
+    private let visit: UUID
+    private let page: DashboardPageFocus
+    private let layout: PageLayout
+    private let home: Bool
+
+    @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel) {
+        guard agent.status == .failed, let last = agent.lastTurn, last.outcome.status == .failed,
+              model.destination(for: agent) == last.target,
+              let owner = model.owner, let board = owner.dashboard, board.presentationWindow != nil,
+              board.canOpenWindow, board.allowsPresentationAction, board.isInHome || board.isInFront,
+              !model.needsYou.windowHidden, !model.needsYou.cover.covered, !PageCover.isCovered(board.view),
+              let app = model.registeredApp(), app.chat === owner.chat, app.work === owner.work,
+              let machine = LiveMachineTarget.resolve(agent.hostID, in: app),
+              !machine.welcome.isEmpty, !machine.welcome.contains(where: \.isWhitespace),
+              app.hosts.values.count(where: { $0.welcomeHostID == machine.welcome }) == 1,
+              ObjectIdentifier(machine.connection) == last.target.connection,
+              let generation = app.dashboardGeneration(agent.hostID),
+              let host = app.hosts[agent.hostID], let epoch = host.state.epoch,
+              let record = host.work.chats.first(where: { $0.chatID == agent.id }),
+              last.target.matches(record), record.lastSeq == last.sequence,
+              record.recordedTurnOutcome == last.outcome else { return nil }
+        target = last.target
+        self.record = record
+        self.machine = machine
+        self.epoch = epoch
+        self.generation = generation
+        placement = board.placement
+        visit = model.overviewVisit
+        page = .selected(in: model)
+        layout = model.layout()
+        home = board.isInHome
     }
 }
 
