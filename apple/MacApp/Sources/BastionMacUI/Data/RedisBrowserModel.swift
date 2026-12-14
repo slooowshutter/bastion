@@ -14,7 +14,7 @@ final class RedisBrowserModel: ObservableObject {
     private let current: @MainActor () -> Bool
     private var generation: Int?
     private var closed = false
-    private enum Read { case sources, first, more, key, entries }
+    private enum Read { case sources, first, more, key, entries, stream }
     private var reading: Read?
     private var pending: Task<Void, Never>?
 
@@ -45,6 +45,13 @@ final class RedisBrowserModel: ObservableObject {
     private var entryBytes = 0
     private var repeated = false
     private var entryHalt: String?
+    private(set) var streamGroups: [BNRedisStreamGroup] = []
+    private(set) var streamEntries: [BNRedisStreamEntry] = []
+    private(set) var streamRead = false
+    private var streamCursor: BNRedisStreamId?
+    private var streamFields = 0
+    private var streamBytes = 0
+    private var streamHalt: String?
 
     init(workspace: BNWorkspace, connection: Connection, expectedHostID: String, current: @escaping @MainActor () -> Bool) {
         self.workspace = workspace
@@ -84,6 +91,7 @@ final class RedisBrowserModel: ObservableObject {
         case .more: return "Reading the next batch…"
         case .key: return "Reading the selected key…"
         case .entries: return "Reading entries…"
+        case .stream: return "Reading stream…"
         case nil: break
         }
         guard discovered else { return nil }
@@ -128,6 +136,7 @@ final class RedisBrowserModel: ObservableObject {
 
     private func clearDetail() {
         clearEntries()
+        clearStream()
         reverse = false
         detail = nil
         detailReadAt = nil
@@ -293,7 +302,7 @@ final class RedisBrowserModel: ObservableObject {
     func closeDetail(revision: UUID) {
         guard accepts(revision) else { return }
         if reading == .key { stop(revision: revision); return }
-        if reading == .entries { cancelRead() }
+        if reading == .entries || reading == .stream { cancelRead() }
         guard !busy, detail != nil else { return }
         clearDetail()
         self.revision = UUID()
@@ -301,9 +310,10 @@ final class RedisBrowserModel: ObservableObject {
 
     func stop(revision: UUID) {
         guard accepts(revision), busy else { return }
-        if reading == .entries {
+        if reading == .entries || reading == .stream {
             cancelRead()
             clearEntries()
+            clearStream()
         } else {
             clearScan()
         }
@@ -312,13 +322,123 @@ final class RedisBrowserModel: ObservableObject {
     }
 
     func keyUpload(_ expected: UUID, workspaceID: String, connection link: Connection) -> Int? {
-        guard active, !busy, error == nil, entryHalt == nil, revision == expected, connection === link,
-              workspace.workspaceID == workspaceID, let selected, let detail, let detailReadAt,
+        guard active, !busy, error == nil, entryHalt == nil, streamHalt == nil, revision == expected, connection === link,
+              workspace.workspaceID == workspaceID, let selected, let detail, currentLifetime,
               detail.request.target == target(selected), seen.contains(detail.request.key),
-              detail.hasTtlMs, detail.kind != "none" else { return nil }
-        let elapsed = Date().timeIntervalSince(detailReadAt)
-        guard detail.ttlMs == -1 || (elapsed >= 0 && elapsed < Double(detail.ttlMs) / 1_000) else { return nil }
+              detail.kind != "none" else { return nil }
         return generation
+    }
+
+    private var currentLifetime: Bool {
+        guard let detail, let detailReadAt, detail.hasTtlMs else { return false }
+        let elapsed = Date().timeIntervalSince(detailReadAt)
+        return detail.ttlMs == -1 || (elapsed >= 0 && elapsed < Double(detail.ttlMs) / 1_000)
+    }
+
+    private var streamKey: BNRedisKey? {
+        guard !closed, let selected, let detail, detail.kind == "stream",
+              detail.request.target == target(selected), seen.contains(detail.request.key) else { return nil }
+        return detail
+    }
+
+    var canReadStream: Bool { !busy && streamKey != nil && currentLifetime }
+    var canReadMoreStream: Bool { canReadStream && streamHalt == nil && streamCursor != nil }
+
+    var streamProgress: String? {
+        guard streamKey != nil else { return nil }
+        var words: [String] = []
+        if streamRead {
+            let groups = streamGroups.count == 1 ? "1 group" : "\(streamGroups.count.formatted()) groups"
+            let entries = streamEntries.count == 1 ? "1 entry" : "\(streamEntries.count.formatted()) entries"
+            words.append("\(groups) and \(entries) loaded.")
+        }
+        if !currentLifetime {
+            words.append("The key may have expired. Reopen it to check.")
+        } else if reading == .stream {
+            words.append("Reading stream…")
+        } else if let streamHalt {
+            words.append(streamHalt)
+        } else if !streamRead {
+            words.append("Stream not yet read.")
+        } else if streamCursor != nil {
+            words.append("Older entries may be available.")
+        }
+        words.append("Live data can change between reads.")
+        return words.joined(separator: " ")
+    }
+
+    private func clearStream() {
+        streamGroups.removeAll()
+        streamEntries.removeAll()
+        streamCursor = nil
+        streamRead = false
+        streamFields = 0
+        streamBytes = 0
+        streamHalt = nil
+    }
+
+    private func checkStreamTime() -> Bool {
+        if currentLifetime { return true }
+        cancelRead()
+        clearDetail()
+        error = "The key may have expired. Reopen it to check."
+        revision = UUID()
+        return false
+    }
+
+    func readStream(revision: UUID) {
+        guard accepts(revision), !busy, let key = streamKey, checkStreamTime() else { return }
+        clearStream()
+        loadStream(key, before: nil)
+    }
+
+    func moreStream(revision: UUID) {
+        guard accepts(revision), !busy, let key = streamKey, streamHalt == nil, let streamCursor,
+              checkStreamTime() else { return }
+        loadStream(key, before: streamCursor)
+    }
+
+    private func loadStream(_ key: BNRedisKey, before: BNRedisStreamId?) {
+        let request = BNReadRedisStream.with {
+            $0.source = key.request
+            if let before { $0.before = before }
+        }
+        start(.stream) { connection, generation, host in
+            let page = try await connection.readRedisStream(request, generation: generation, expectedHostID: host)
+            // Measure only retained groups and messages, including IDs, fields
+            // and metadata. The repeated request is discarded after each page.
+            var retained = page
+            retained.clearRequest()
+            return (page, try retained.serializedData().count)
+        } receive: { model, result in
+            model.appendStream(result.0, bytes: result.1)
+        }
+    }
+
+    private func appendStream(_ page: BNRedisStreamPage, bytes: Int) {
+        // The verified page is strictly decreasing below its own cursor.
+        // Match it to the last retained row before extending that sequence.
+        guard let key = streamKey, page.request.source == key.request,
+              (page.request.hasBefore ? page.request.before : nil) == streamCursor else {
+            clearDetail()
+            error = "The stream selection changed. Open the key again."
+            return
+        }
+        let fields = page.entries.reduce(0) { $0 + $1.fields.count }
+        let fieldLimit = "Incomplete. Reached the \(Limits.dataSchemaObjectsMax.formatted()) field limit."
+        let byteLimit = "Incomplete. Reached the \(Limits.dataResultBytes.formatted()) byte limit."
+        guard fields <= Limits.dataSchemaObjectsMax - streamFields else { streamHalt = fieldLimit; return }
+        guard bytes <= Limits.dataResultBytes - streamBytes else { streamHalt = byteLimit; return }
+        if !streamRead { streamGroups = page.groups }
+        streamEntries.append(contentsOf: page.entries)
+        streamRead = true
+        streamBytes += bytes
+        streamFields += fields
+        streamCursor = page.entries.count == Limits.dataPageRows ? page.entries.last?.id : nil
+        if streamCursor != nil {
+            if streamFields == Limits.dataSchemaObjectsMax { streamHalt = fieldLimit }
+            if streamBytes == Limits.dataResultBytes { streamHalt = byteLimit }
+        }
     }
 
     private var collection: BNRedisKey? {
@@ -480,11 +600,13 @@ final class RedisBrowserModel: ObservableObject {
                 return
             }
             self?.generation = ready
+            if operation == .stream, self?.checkStreamTime() != true { return }
             do {
                 let value = try await read(connection, ready, expectedHostID)
                 let stillReady = await connection.chatActionGeneration
                 guard let self, accepts(attempt), !Task.isCancelled else { return }
                 guard stillReady == ready else { retire(); return }
+                if operation == .stream, !checkStreamTime() { return }
                 pending = nil
                 reading = nil
                 receive(self, value)
@@ -493,16 +615,19 @@ final class RedisBrowserModel: ObservableObject {
                 let stillReady = await connection.chatActionGeneration
                 guard let self, accepts(attempt), !Task.isCancelled else { return }
                 guard stillReady == ready else { retire(); return }
+                if operation == .stream, !checkStreamTime() { return }
                 pending = nil
                 // A failed page can be retried at the same cursor. An expired
                 // key or changed source requires fresh discovery instead.
-                if operation == .entries, let code = (error as? CommandError)?.code,
+                if operation == .entries || operation == .stream, let code = (error as? CommandError)?.code,
                    code == .toolFailed || code == .limitExceeded {
                     reading = nil
                     if code == .limitExceeded {
-                        entryHalt = "Incomplete. The page exceeds the data limit."
+                        let limit = "Incomplete. The page exceeds the data limit."
+                        if operation == .stream { streamHalt = limit }
+                        else { entryHalt = limit }
                     } else {
-                        self.error = "Couldn’t read this collection page. Try again."
+                        self.error = operation == .stream ? "Couldn’t read this stream page. Try again." : "Couldn’t read this collection page. Try again."
                     }
                     revision = UUID()
                     return
