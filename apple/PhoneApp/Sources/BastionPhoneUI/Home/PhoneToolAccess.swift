@@ -59,13 +59,18 @@ struct PhoneToolAccess: View {
         }
 
         @MainActor func read() async -> Result<ChatToolAccess, PhoneCreateError>? {
+            let result = await checked()
+            return result?.map(\.report)
+        }
+
+        @MainActor func checked() async -> Result<Profile, PhoneCreateError>? {
             guard !Task.isCancelled, ObjectIdentifier(connection) == id.connection, current() else { return nil }
             do {
                 guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
                 guard !Task.isCancelled, current() else { return nil }
                 let result = try await connection.checkToolAccess(chatID: id.chatID, generation: generation)
                 guard !Task.isCancelled, current() else { return nil }
-                return .success(result)
+                return .success(Profile(report: result, generation: generation))
             } catch {
                 guard !Task.isCancelled, current() else { return nil }
                 Logger(subsystem: "com.marclamy.bastion", category: "phone-tool-access")
@@ -79,12 +84,35 @@ struct PhoneToolAccess: View {
     @Binding var showing: Bool
     var agentName = "Agent"
     var detail = "Selected chat"
-    private struct Selection: Equatable {
+    struct Profile: Sendable {
+        let id = UUID()
+        let report: ChatToolAccess
+        let generation: Int
+    }
+
+    struct Selection: Equatable {
+        // A second visit to the same tool must not consume the first visit's return.
+        let visit = UUID()
+        let owner: Source.ID
+        let profile: UUID
         let watch: PhoneAgentCalls.ID
         let tool: Int
+
+        func row(in map: AgentToolMap, source: Source, check: Profile, watched: PhoneAgentCalls.ID?) -> AgentToolMap.Tool? {
+            guard owner == source.id, profile == check.id, watch == watched else { return nil }
+            return map.rows.first { $0.id == tool && $0.access.available && $0.calls != nil }
+        }
+
+        @MainActor func canReturn(to id: Int, on source: Source, check: Profile) async -> Bool {
+            guard tool == id, owner == source.id, profile == check.id, !Task.isCancelled,
+                  await source.connection.chatActionGeneration == check.generation,
+                  !Task.isCancelled, let current = source.loaded(), watch == current.id else { return false }
+            return row(in: current.map(check.report), source: source, check: check, watched: current.id) != nil
+        }
     }
     @State private var selection: Selection?
-    @State private var response: Result<ChatToolAccess, PhoneCreateError>?
+    @State private var pending: Selection?
+    @State private var response: Result<Profile, PhoneCreateError>?
     @State private var task: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
     @State private var visible = false
@@ -98,8 +126,12 @@ struct PhoneToolAccess: View {
         VStack(alignment: .leading, spacing: H.gap) {
             if showing {
                 HStack {
-                    if selection != nil {
-                        Button("Back to access") { selection = nil }
+                    if let selection {
+                        Button("Back to access") {
+                            guard self.selection == selection else { return }
+                            self.selection = nil
+                            pending = selection
+                        }
                             .frame(minHeight: M.tap)
                             .accessibilityIdentifier("access.calls.back")
                     } else {
@@ -142,6 +174,12 @@ struct PhoneToolAccess: View {
             }
         }
         .onChange(of: source.id) { close() }
+        .onChange(of: showing && source.current()) { _, available in
+            if !available {
+                pending = nil
+                selection = nil
+            }
+        }
         .onChange(of: phase) { if phase != .active { close() } }
         .onAppear { visible = true }
         .onDisappear { visible = false; close() }
@@ -151,9 +189,10 @@ struct PhoneToolAccess: View {
         guard task == nil, visible, phase == .active, source.current() else { return }
         showing = true
         selection = nil
+        pending = nil
         response = nil
         task = Task {
-            let result = await source.read()
+            let result = await source.checked()
             guard !Task.isCancelled else { return }
             task = nil
             response = result
@@ -166,43 +205,64 @@ struct PhoneToolAccess: View {
         task = nil
         response = nil
         selection = nil
+        pending = nil
         showing = false
     }
 
-    private func listing(_ report: ChatToolAccess) -> some View {
+    private func listing(_ check: Profile) -> some View {
+        let report = check.report
         let watch = source.loaded()
         let map = watch?.map(report) ?? AgentToolMap(access: report, state: nil)
-        let selected = selection.flatMap { key in
-            map.rows.first { $0.id == key.tool && $0.access.available && $0.calls != nil && key.watch == watch?.id }
-        }
+        let selected = selection?.row(in: map, source: source, check: check, watched: watch?.id)
+        let restore = pending?.row(in: map, source: source, check: check, watched: watch?.id) == nil ? nil : pending
         return Group {
             if let selected, let calls = selected.calls {
                 PhoneAgentCallsSheet(calls: calls, tool: selected.access.name, clock: watch?.clock)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: H.gap) {
-                        Text("Snapshot reported by this Mac")
-                            .phoneFont(H.detailSize).foregroundStyle(C.soft)
-                        Text(verbatim: report.summary)
-                            .phoneFont(H.rowSize, .medium)
-                            .foregroundStyle(report.incomplete ? C.amber : C.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("access.summary")
-                        AgentToolDiagram(
-                            map: map, agentName: safe(watch?.agentName ?? agentName, fallback: "Agent"),
-                            detail: safe(watch?.modelName ?? detail, fallback: "Selected chat"),
-                            accent: C.accent, rowPrefix: "access.row"
-                        ) { [id = watch?.id] tool in
-                            guard visible, showing, phase == .active, task == nil, case .success(let current) = response,
-                                  current == report, tool.access.available, tool.calls != nil,
-                                  let id, source.loaded()?.id == id else { return }
-                            selection = Selection(watch: id, tool: tool.id)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: H.gap) {
+                            Text("Snapshot reported by this Mac")
+                                .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                            Text(verbatim: report.summary)
+                                .phoneFont(H.rowSize, .medium)
+                                .foregroundStyle(report.incomplete ? C.amber : C.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("access.summary")
+                            AgentToolDiagram(
+                                map: map, agentName: safe(watch?.agentName ?? agentName, fallback: "Agent"),
+                                detail: safe(watch?.modelName ?? detail, fallback: "Selected chat"),
+                                accent: C.accent, rowPrefix: "access.row", restore: restore?.tool,
+                                acceptRestore: { id in
+                                    guard let restore, pending == restore else { return false }
+                                    let valid = await restore.canReturn(to: id, on: source, check: check)
+                                    guard !Task.isCancelled, pending == restore else { return false }
+                                    pending = nil
+                                    guard valid, visible, showing, phase == .active, selection == nil, task == nil,
+                                          case .success(let current) = response else { return false }
+                                    return current.id == check.id
+                                }
+                            ) { [id = watch?.id] tool in
+                                guard visible, showing, phase == .active, task == nil, case .success(let current) = response,
+                                      current.id == check.id, tool.access.available, tool.calls != nil,
+                                      let id, source.loaded()?.id == id else { return }
+                                pending = nil
+                                selection = Selection(owner: source.id, profile: check.id, watch: id, tool: tool.id)
+                            }
+                        }
+                    }
+                    .onAppear {
+                        if let restore {
+                            reader.scrollTo("access.row.\(restore.tool)", anchor: .center)
                         }
                     }
                 }
             }
         }
         .onChange(of: selected?.id) { if selected == nil { selection = nil } }
+        .onChange(of: pending != nil && restore == nil, initial: true) { _, expired in
+            if expired { pending = nil }
+        }
     }
 
     private func safe(_ value: String, fallback: String) -> String {
