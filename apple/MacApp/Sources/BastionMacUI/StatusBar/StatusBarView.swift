@@ -60,6 +60,9 @@ final class StatusBarView: NSView {
         source.changed = { [weak self] in self?.reload() }
         // Card A933. A switch in Settings or in the right-click menu shows at once.
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: StatusBarSettings.didChange, object: source.settings)
+        if !(source is StatusBarMirror) {
+            NotificationCenter.default.addObserver(self, selector: #selector(previewChanged(_:)), name: StatusBarSettings.didPreviewStyle, object: source.settings)
+        }
         reload()
     }
 
@@ -86,7 +89,8 @@ final class StatusBarView: NSView {
         let given = source.items
         let settings = self.settings
         let before = height
-        let picked = StatusBarLooks.look(settings.style)
+        let preview = canPreview ? settings.stylePreview?.style : nil
+        let picked = StatusBarLooks.look(preview ?? settings.style)
         let newLook = picked.style.id != look.style.id
         if newLook { look = picked }
         context.busy = given.contains { $0.id == .working && $0.tone == .busy }
@@ -206,6 +210,14 @@ final class StatusBarView: NSView {
     @objc private func settingsChanged(_ note: Notification) {
         reload()
         if let open = shownMenu, case .context = open.kind { open.update(contextLines()) }
+    }
+
+    private var canPreview: Bool {
+        window != nil && !isHiddenOrHasHiddenAncestor && !(source is StatusBarMirror) && settings.show
+    }
+
+    @objc private func previewChanged(_ note: Notification) {
+        if canPreview || look.style.id != settings.style { reload() }
     }
 
     /// The open menu of an item follows its newest rows; it closes when the
