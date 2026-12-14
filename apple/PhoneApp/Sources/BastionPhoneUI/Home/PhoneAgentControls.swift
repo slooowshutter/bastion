@@ -91,6 +91,17 @@ final class PhoneAgentControls {
 
     init(_ model: PhoneModel) { self.model = model }
 
+    func currentDashboardRow(_ row: PhoneDrawerRow, in home: PhoneHomeValues) -> Bool {
+        let hosts = model.hosts
+        guard home.organizations.current(row, in: hosts), PhoneRoot.canOpenAgent(row, chatID: nil, in: hosts),
+              let host = hosts.first(where: { $0.id == row.recordID }), !host.catchingUp,
+              PhoneMachineRow.link(of: host) == .connected,
+              let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
+              space.label == row.workspace.name, space.branch == row.workspace.branch else { return false }
+        guard let progress = host.work.progress[space.workspaceID] else { return row.stage == nil }
+        return progress.workspaceID.utf8.elementsEqual(space.workspaceID.utf8) && progress.stage == row.stage
+    }
+
     func details(in home: PhoneHomeValues) -> PhoneAgentDetails {
         var retries = model.previousStarts
         if let id = model.chatRecordID, let chat = model.chat?.chatID {

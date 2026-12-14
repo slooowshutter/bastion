@@ -5,6 +5,7 @@ private typealias H = PhoneTheme.Home
 
 enum PhoneProjectLayout: String, CaseIterable {
     case list = "List", gallery = "Gallery", table = "Table", board = "Board", calendar = "Calendar", timeline = "Timeline"
+    case dashboard = "Dashboard"
 
     var symbol: String {
         switch self {
@@ -14,6 +15,7 @@ enum PhoneProjectLayout: String, CaseIterable {
         case .board: "rectangle.split.3x1"
         case .calendar: "calendar"
         case .timeline: "chart.bar.xaxis"
+        case .dashboard: "rectangle.3.group"
         }
     }
 
@@ -77,6 +79,15 @@ struct PhoneProjectRows: View {
         switch layout {
         case .list:
             ForEach(rows) { row in workspace(row) { summary(row) } }
+        case .dashboard:
+            ForEach(rows) { row in
+                workspace(row) {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: row.workspace.name).font(.headline)
+                        Text(PhoneProjectLayout.stage(row)).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
         case .gallery:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: PhoneTheme.Metric.tap * 3), spacing: H.gap)], spacing: H.gap) {
                 ForEach(rows) { row in card(row) }
