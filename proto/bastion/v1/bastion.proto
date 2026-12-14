@@ -756,6 +756,7 @@ message Command {
     ReadRedisKey read_redis_key = 378;
     ReadRedisEntries read_redis_entries = 379;
     ReadRedisStream read_redis_stream = 380;
+    RedisTarget read_redis_server = 381;
   }
 }
 
@@ -949,6 +950,7 @@ message CommandResult {
     RedisKey redis_key = 233;
     RedisEntries redis_entries = 234;
     RedisStreamPage redis_stream_page = 235;
+    RedisServerFacts redis_server_facts = 236;
   }
 }
 
@@ -1062,6 +1064,32 @@ message RedisStreamPage {
   ReadRedisStream request = 1;
   repeated RedisStreamGroup groups = 2;
   repeated RedisStreamEntry entries = 3;
+}
+
+// A single owner-initiated read. No raw INFO text is returned.
+message RedisServerFacts {
+  RedisTarget target = 1;
+  string redis_version = 2;
+  string valkey_version = 3;
+  optional uint64 uptime_seconds = 4;
+  optional uint64 used_bytes = 5;
+  optional uint64 peak_bytes = 6;
+  optional uint64 limit_bytes = 7;
+  string eviction_policy = 8;
+  optional uint64 hits = 9;
+  optional uint64 misses = 10;
+  optional uint64 commands_per_second = 11;
+  optional uint64 connected_clients = 12;
+  optional uint64 client_limit = 13;
+  optional uint64 blocked_clients = 14;
+  repeated RedisDatabaseFacts databases = 15;
+}
+
+message RedisDatabaseFacts {
+  uint64 database = 1;
+  uint64 keys = 2;
+  uint64 expiring = 3;
+  optional uint64 average_ttl_ms = 4;
 }
 
 // Starts the login shell of the host user.

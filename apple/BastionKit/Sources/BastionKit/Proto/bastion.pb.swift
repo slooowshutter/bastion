@@ -7315,6 +7315,14 @@ public nonisolated struct BNCommand: Sendable {
     set {body = .readRedisStream(newValue)}
   }
 
+  public var readRedisServer: BNRedisTarget {
+    get {
+      if case .readRedisServer(let v)? = body {return v}
+      return BNRedisTarget()
+    }
+    set {body = .readRedisServer(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -7601,6 +7609,7 @@ public nonisolated struct BNCommand: Sendable {
     case readRedisKey(BNReadRedisKey)
     case readRedisEntries(BNReadRedisEntries)
     case readRedisStream(BNReadRedisStream)
+    case readRedisServer(BNRedisTarget)
 
   }
 
@@ -8551,6 +8560,14 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .redisStreamPage(newValue)}
   }
 
+  public var redisServerFacts: BNRedisServerFacts {
+    get {
+      if case .redisServerFacts(let v)? = _storage._result {return v}
+      return BNRedisServerFacts()
+    }
+    set {_uniqueStorage()._result = .redisServerFacts(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -8741,6 +8758,7 @@ public nonisolated struct BNCommandResult: @unchecked Sendable {
     case redisKey(BNRedisKey)
     case redisEntries(BNRedisEntries)
     case redisStreamPage(BNRedisStreamPage)
+    case redisServerFacts(BNRedisServerFacts)
 
   }
 
@@ -9201,6 +9219,165 @@ public nonisolated struct BNRedisStreamPage: Sendable {
   public init() {}
 
   fileprivate var _request: BNReadRedisStream? = nil
+}
+
+/// A single owner-initiated read. No raw INFO text is returned.
+public nonisolated struct BNRedisServerFacts: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var target: BNRedisTarget {
+    get {_storage._target ?? BNRedisTarget()}
+    set {_uniqueStorage()._target = newValue}
+  }
+  /// Returns true if `target` has been explicitly set.
+  public var hasTarget: Bool {_storage._target != nil}
+  /// Clears the value of `target`. Subsequent reads from it will return its default value.
+  public mutating func clearTarget() {_uniqueStorage()._target = nil}
+
+  public var redisVersion: String {
+    get {_storage._redisVersion}
+    set {_uniqueStorage()._redisVersion = newValue}
+  }
+
+  public var valkeyVersion: String {
+    get {_storage._valkeyVersion}
+    set {_uniqueStorage()._valkeyVersion = newValue}
+  }
+
+  public var uptimeSeconds: UInt64 {
+    get {_storage._uptimeSeconds ?? 0}
+    set {_uniqueStorage()._uptimeSeconds = newValue}
+  }
+  /// Returns true if `uptimeSeconds` has been explicitly set.
+  public var hasUptimeSeconds: Bool {_storage._uptimeSeconds != nil}
+  /// Clears the value of `uptimeSeconds`. Subsequent reads from it will return its default value.
+  public mutating func clearUptimeSeconds() {_uniqueStorage()._uptimeSeconds = nil}
+
+  public var usedBytes: UInt64 {
+    get {_storage._usedBytes ?? 0}
+    set {_uniqueStorage()._usedBytes = newValue}
+  }
+  /// Returns true if `usedBytes` has been explicitly set.
+  public var hasUsedBytes: Bool {_storage._usedBytes != nil}
+  /// Clears the value of `usedBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearUsedBytes() {_uniqueStorage()._usedBytes = nil}
+
+  public var peakBytes: UInt64 {
+    get {_storage._peakBytes ?? 0}
+    set {_uniqueStorage()._peakBytes = newValue}
+  }
+  /// Returns true if `peakBytes` has been explicitly set.
+  public var hasPeakBytes: Bool {_storage._peakBytes != nil}
+  /// Clears the value of `peakBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearPeakBytes() {_uniqueStorage()._peakBytes = nil}
+
+  public var limitBytes: UInt64 {
+    get {_storage._limitBytes ?? 0}
+    set {_uniqueStorage()._limitBytes = newValue}
+  }
+  /// Returns true if `limitBytes` has been explicitly set.
+  public var hasLimitBytes: Bool {_storage._limitBytes != nil}
+  /// Clears the value of `limitBytes`. Subsequent reads from it will return its default value.
+  public mutating func clearLimitBytes() {_uniqueStorage()._limitBytes = nil}
+
+  public var evictionPolicy: String {
+    get {_storage._evictionPolicy}
+    set {_uniqueStorage()._evictionPolicy = newValue}
+  }
+
+  public var hits: UInt64 {
+    get {_storage._hits ?? 0}
+    set {_uniqueStorage()._hits = newValue}
+  }
+  /// Returns true if `hits` has been explicitly set.
+  public var hasHits: Bool {_storage._hits != nil}
+  /// Clears the value of `hits`. Subsequent reads from it will return its default value.
+  public mutating func clearHits() {_uniqueStorage()._hits = nil}
+
+  public var misses: UInt64 {
+    get {_storage._misses ?? 0}
+    set {_uniqueStorage()._misses = newValue}
+  }
+  /// Returns true if `misses` has been explicitly set.
+  public var hasMisses: Bool {_storage._misses != nil}
+  /// Clears the value of `misses`. Subsequent reads from it will return its default value.
+  public mutating func clearMisses() {_uniqueStorage()._misses = nil}
+
+  public var commandsPerSecond: UInt64 {
+    get {_storage._commandsPerSecond ?? 0}
+    set {_uniqueStorage()._commandsPerSecond = newValue}
+  }
+  /// Returns true if `commandsPerSecond` has been explicitly set.
+  public var hasCommandsPerSecond: Bool {_storage._commandsPerSecond != nil}
+  /// Clears the value of `commandsPerSecond`. Subsequent reads from it will return its default value.
+  public mutating func clearCommandsPerSecond() {_uniqueStorage()._commandsPerSecond = nil}
+
+  public var connectedClients: UInt64 {
+    get {_storage._connectedClients ?? 0}
+    set {_uniqueStorage()._connectedClients = newValue}
+  }
+  /// Returns true if `connectedClients` has been explicitly set.
+  public var hasConnectedClients: Bool {_storage._connectedClients != nil}
+  /// Clears the value of `connectedClients`. Subsequent reads from it will return its default value.
+  public mutating func clearConnectedClients() {_uniqueStorage()._connectedClients = nil}
+
+  public var clientLimit: UInt64 {
+    get {_storage._clientLimit ?? 0}
+    set {_uniqueStorage()._clientLimit = newValue}
+  }
+  /// Returns true if `clientLimit` has been explicitly set.
+  public var hasClientLimit: Bool {_storage._clientLimit != nil}
+  /// Clears the value of `clientLimit`. Subsequent reads from it will return its default value.
+  public mutating func clearClientLimit() {_uniqueStorage()._clientLimit = nil}
+
+  public var blockedClients: UInt64 {
+    get {_storage._blockedClients ?? 0}
+    set {_uniqueStorage()._blockedClients = newValue}
+  }
+  /// Returns true if `blockedClients` has been explicitly set.
+  public var hasBlockedClients: Bool {_storage._blockedClients != nil}
+  /// Clears the value of `blockedClients`. Subsequent reads from it will return its default value.
+  public mutating func clearBlockedClients() {_uniqueStorage()._blockedClients = nil}
+
+  public var databases: [BNRedisDatabaseFacts] {
+    get {_storage._databases}
+    set {_uniqueStorage()._databases = newValue}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct BNRedisDatabaseFacts: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var database: UInt64 = 0
+
+  public var keys: UInt64 = 0
+
+  public var expiring: UInt64 = 0
+
+  public var averageTtlMs: UInt64 {
+    get {_averageTtlMs ?? 0}
+    set {_averageTtlMs = newValue}
+  }
+  /// Returns true if `averageTtlMs` has been explicitly set.
+  public var hasAverageTtlMs: Bool {self._averageTtlMs != nil}
+  /// Clears the value of `averageTtlMs`. Subsequent reads from it will return its default value.
+  public mutating func clearAverageTtlMs() {self._averageTtlMs = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _averageTtlMs: UInt64? = nil
 }
 
 /// Starts the login shell of the host user.
@@ -23663,7 +23840,7 @@ nonisolated extension BNExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{3}upsert_workspace_group\0\u{3}remove_workspace_group\0\u{3}reorder_workspace_groups\0\u{3}set_workspace_group\0\u{3}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}\u{5}register_phone\0\u{3}unregister_phone\0\u{3}answer_phone_query\0\u{4}\u{1c}mark_x_post\0\u{3}steer_prompt\0\u{4}\u{9}merge_pull_request\0\u{3}read_pull_request\0\u{3}refresh_pull_request\0\u{4}\u{12}open_chief\0\u{3}set_workspace_level\0\u{3}decide_chief_action\0\u{3}answer_chief_item\0\u{3}read_plan\0\u{3}list_plans\0\u{3}change_plan\0\u{3}start_plan\0\u{3}stop_plan\0\u{4} list_project_icons\0\u{3}read_project_icon_file\0\u{3}set_project_icon\0\u{4}\u{8}change_vault_pool\0\u{3}checked_chat_action\0\u{3}prefer_claude_account\0\u{3}set_account_change\0\u{3}list_owner_memories\0\u{3}change_owner_memory\0\u{3}read_machine_load\0\u{3}read_machine_facts\0\u{3}read_phone_alerts\0\u{3}change_phone_alerts\0\u{3}answer_current_test\0\u{3}read_review_alerts\0\u{3}change_review_alerts\0\u{3}read_branch_commits\0\u{3}read_turn_preview\0\u{3}read_recent_tools\0\u{3}read_chat_preview\0\u{3}set_workspace_pin\0\u{3}delete_idea\0\u{3}read_workspace_artifact\0\u{3}list_saved_artifacts\0\u{3}read_saved_artifact\0\u{3}change_saved_artifact\0\u{3}list_archived_artifacts\0\u{3}read_archived_artifact\0\u{3}save_archived_artifact\0\u{3}list_redis_sources\0\u{3}scan_redis\0\u{3}read_redis_key\0\u{3}read_redis_entries\0\u{3}read_redis_stream\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{3}upsert_workspace_group\0\u{3}remove_workspace_group\0\u{3}reorder_workspace_groups\0\u{3}set_workspace_group\0\u{3}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}\u{5}register_phone\0\u{3}unregister_phone\0\u{3}answer_phone_query\0\u{4}\u{1c}mark_x_post\0\u{3}steer_prompt\0\u{4}\u{9}merge_pull_request\0\u{3}read_pull_request\0\u{3}refresh_pull_request\0\u{4}\u{12}open_chief\0\u{3}set_workspace_level\0\u{3}decide_chief_action\0\u{3}answer_chief_item\0\u{3}read_plan\0\u{3}list_plans\0\u{3}change_plan\0\u{3}start_plan\0\u{3}stop_plan\0\u{4} list_project_icons\0\u{3}read_project_icon_file\0\u{3}set_project_icon\0\u{4}\u{8}change_vault_pool\0\u{3}checked_chat_action\0\u{3}prefer_claude_account\0\u{3}set_account_change\0\u{3}list_owner_memories\0\u{3}change_owner_memory\0\u{3}read_machine_load\0\u{3}read_machine_facts\0\u{3}read_phone_alerts\0\u{3}change_phone_alerts\0\u{3}answer_current_test\0\u{3}read_review_alerts\0\u{3}change_review_alerts\0\u{3}read_branch_commits\0\u{3}read_turn_preview\0\u{3}read_recent_tools\0\u{3}read_chat_preview\0\u{3}set_workspace_pin\0\u{3}delete_idea\0\u{3}read_workspace_artifact\0\u{3}list_saved_artifacts\0\u{3}read_saved_artifact\0\u{3}change_saved_artifact\0\u{3}list_archived_artifacts\0\u{3}read_archived_artifact\0\u{3}save_archived_artifact\0\u{3}list_redis_sources\0\u{3}scan_redis\0\u{3}read_redis_key\0\u{3}read_redis_entries\0\u{3}read_redis_stream\0\u{3}read_redis_server\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -26233,6 +26410,19 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .readRedisStream(v)
         }
       }()
+      case 381: try {
+        var v: BNRedisTarget?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .readRedisServer(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .readRedisServer(v)
+        }
+      }()
       default: break
       }
     }
@@ -27035,6 +27225,10 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       guard case .readRedisStream(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 380)
     }()
+    case .readRedisServer?: try {
+      guard case .readRedisServer(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 381)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -27050,7 +27244,7 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CommandResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0\u{2}\u{18}vault\0\u{3}x_login\0\u{3}x_account\0\u{3}x_sync\0\u{3}x_posts\0\u{3}x_media_chunk\0\u{1}ask\0\u{1}asks\0\u{4}\u{8}machine_health\0\u{3}machine_restart\0\u{2}\u{4}tailnet\0\u{3}link_test\0\u{2}\u{4}access\0\u{4}\u{f}voice_agent\0\u{3}voice_providers\0\u{3}voice_preview\0\u{4}\u{8}phone_bridge\0\u{4}\u{a}workspace_group\0\u{2}\u{a}chief\0\u{3}chief_action\0\u{3}chief_item\0\u{1}plan\0\u{1}plans\0\u{4}\u{6}pull_request_details\0\u{4}\u{14}project_icons\0\u{3}project_icon_file\0\u{4}\u{9}owner_memories\0\u{3}machine_load\0\u{3}machine_facts\0\u{3}phone_alerts\0\u{3}review_alerts\0\u{3}branch_commits\0\u{3}turn_preview\0\u{3}recent_tools\0\u{3}chat_preview\0\u{3}saved_artifacts\0\u{3}archived_artifacts\0\u{3}redis_sources\0\u{3}redis_batch\0\u{3}redis_key\0\u{3}redis_entries\0\u{3}redis_stream_page\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{1}agent\0\u{3}agent_status\0\u{1}models\0\u{3}check_needed\0\u{3}project_config\0\u{3}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0\u{4}\u{d}pairing_offer\0\u{4}\u{a}move_preview\0\u{3}move_manifest\0\u{3}move_chunk\0\u{3}move_in_status\0\u{3}move_written\0\u{3}search_results\0\u{1}idea\0\u{1}ideas\0\u{3}feedback_list\0\u{1}feedback\0\u{3}voice_session\0\u{1}talks\0\u{1}talk\0\u{3}voice_settings\0\u{1}voices\0\u{3}chat_starts\0\u{3}agent_inventory\0\u{3}agent_sign_in\0\u{3}approval_modes\0\u{3}log_files\0\u{3}log_chunk\0\u{3}data_connections\0\u{3}data_schema\0\u{3}data_structure\0\u{3}data_result\0\u{3}idea_photo\0\u{3}idea_photo_data\0\u{2}\u{18}vault\0\u{3}x_login\0\u{3}x_account\0\u{3}x_sync\0\u{3}x_posts\0\u{3}x_media_chunk\0\u{1}ask\0\u{1}asks\0\u{4}\u{8}machine_health\0\u{3}machine_restart\0\u{2}\u{4}tailnet\0\u{3}link_test\0\u{2}\u{4}access\0\u{4}\u{f}voice_agent\0\u{3}voice_providers\0\u{3}voice_preview\0\u{4}\u{8}phone_bridge\0\u{4}\u{a}workspace_group\0\u{2}\u{a}chief\0\u{3}chief_action\0\u{3}chief_item\0\u{1}plan\0\u{1}plans\0\u{4}\u{6}pull_request_details\0\u{4}\u{14}project_icons\0\u{3}project_icon_file\0\u{4}\u{9}owner_memories\0\u{3}machine_load\0\u{3}machine_facts\0\u{3}phone_alerts\0\u{3}review_alerts\0\u{3}branch_commits\0\u{3}turn_preview\0\u{3}recent_tools\0\u{3}chat_preview\0\u{3}saved_artifacts\0\u{3}archived_artifacts\0\u{3}redis_sources\0\u{3}redis_batch\0\u{3}redis_key\0\u{3}redis_entries\0\u{3}redis_stream_page\0\u{3}redis_server_facts\0")
 
   fileprivate class _StorageClass {
     var _commandID: String = String()
@@ -28464,6 +28658,19 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .redisStreamPage(v)
           }
         }()
+        case 236: try {
+          var v: BNRedisServerFacts?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .redisServerFacts(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .redisServerFacts(v)
+          }
+        }()
         default: break
         }
       }
@@ -28903,6 +29110,10 @@ nonisolated extension BNCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case .redisStreamPage?: try {
         guard case .redisStreamPage(let v)? = _storage._result else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 235)
+      }()
+      case .redisServerFacts?: try {
+        guard case .redisServerFacts(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 236)
       }()
       case nil: break
       }
@@ -29689,6 +29900,223 @@ nonisolated extension BNRedisStreamPage: SwiftProtobuf.Message, SwiftProtobuf._M
     if lhs._request != rhs._request {return false}
     if lhs.groups != rhs.groups {return false}
     if lhs.entries != rhs.entries {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNRedisServerFacts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RedisServerFacts"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}target\0\u{3}redis_version\0\u{3}valkey_version\0\u{3}uptime_seconds\0\u{3}used_bytes\0\u{3}peak_bytes\0\u{3}limit_bytes\0\u{3}eviction_policy\0\u{1}hits\0\u{1}misses\0\u{3}commands_per_second\0\u{3}connected_clients\0\u{3}client_limit\0\u{3}blocked_clients\0\u{1}databases\0")
+
+  fileprivate class _StorageClass {
+    var _target: BNRedisTarget? = nil
+    var _redisVersion: String = String()
+    var _valkeyVersion: String = String()
+    var _uptimeSeconds: UInt64? = nil
+    var _usedBytes: UInt64? = nil
+    var _peakBytes: UInt64? = nil
+    var _limitBytes: UInt64? = nil
+    var _evictionPolicy: String = String()
+    var _hits: UInt64? = nil
+    var _misses: UInt64? = nil
+    var _commandsPerSecond: UInt64? = nil
+    var _connectedClients: UInt64? = nil
+    var _clientLimit: UInt64? = nil
+    var _blockedClients: UInt64? = nil
+    var _databases: [BNRedisDatabaseFacts] = []
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _target = source._target
+      _redisVersion = source._redisVersion
+      _valkeyVersion = source._valkeyVersion
+      _uptimeSeconds = source._uptimeSeconds
+      _usedBytes = source._usedBytes
+      _peakBytes = source._peakBytes
+      _limitBytes = source._limitBytes
+      _evictionPolicy = source._evictionPolicy
+      _hits = source._hits
+      _misses = source._misses
+      _commandsPerSecond = source._commandsPerSecond
+      _connectedClients = source._connectedClients
+      _clientLimit = source._clientLimit
+      _blockedClients = source._blockedClients
+      _databases = source._databases
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._target) }()
+        case 2: try { try decoder.decodeSingularStringField(value: &_storage._redisVersion) }()
+        case 3: try { try decoder.decodeSingularStringField(value: &_storage._valkeyVersion) }()
+        case 4: try { try decoder.decodeSingularUInt64Field(value: &_storage._uptimeSeconds) }()
+        case 5: try { try decoder.decodeSingularUInt64Field(value: &_storage._usedBytes) }()
+        case 6: try { try decoder.decodeSingularUInt64Field(value: &_storage._peakBytes) }()
+        case 7: try { try decoder.decodeSingularUInt64Field(value: &_storage._limitBytes) }()
+        case 8: try { try decoder.decodeSingularStringField(value: &_storage._evictionPolicy) }()
+        case 9: try { try decoder.decodeSingularUInt64Field(value: &_storage._hits) }()
+        case 10: try { try decoder.decodeSingularUInt64Field(value: &_storage._misses) }()
+        case 11: try { try decoder.decodeSingularUInt64Field(value: &_storage._commandsPerSecond) }()
+        case 12: try { try decoder.decodeSingularUInt64Field(value: &_storage._connectedClients) }()
+        case 13: try { try decoder.decodeSingularUInt64Field(value: &_storage._clientLimit) }()
+        case 14: try { try decoder.decodeSingularUInt64Field(value: &_storage._blockedClients) }()
+        case 15: try { try decoder.decodeRepeatedMessageField(value: &_storage._databases) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._target {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if !_storage._redisVersion.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._redisVersion, fieldNumber: 2)
+      }
+      if !_storage._valkeyVersion.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._valkeyVersion, fieldNumber: 3)
+      }
+      try { if let v = _storage._uptimeSeconds {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._usedBytes {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._peakBytes {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._limitBytes {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 7)
+      } }()
+      if !_storage._evictionPolicy.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._evictionPolicy, fieldNumber: 8)
+      }
+      try { if let v = _storage._hits {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 9)
+      } }()
+      try { if let v = _storage._misses {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 10)
+      } }()
+      try { if let v = _storage._commandsPerSecond {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 11)
+      } }()
+      try { if let v = _storage._connectedClients {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 12)
+      } }()
+      try { if let v = _storage._clientLimit {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 13)
+      } }()
+      try { if let v = _storage._blockedClients {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 14)
+      } }()
+      if !_storage._databases.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._databases, fieldNumber: 15)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNRedisServerFacts, rhs: BNRedisServerFacts) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._target != rhs_storage._target {return false}
+        if _storage._redisVersion != rhs_storage._redisVersion {return false}
+        if _storage._valkeyVersion != rhs_storage._valkeyVersion {return false}
+        if _storage._uptimeSeconds != rhs_storage._uptimeSeconds {return false}
+        if _storage._usedBytes != rhs_storage._usedBytes {return false}
+        if _storage._peakBytes != rhs_storage._peakBytes {return false}
+        if _storage._limitBytes != rhs_storage._limitBytes {return false}
+        if _storage._evictionPolicy != rhs_storage._evictionPolicy {return false}
+        if _storage._hits != rhs_storage._hits {return false}
+        if _storage._misses != rhs_storage._misses {return false}
+        if _storage._commandsPerSecond != rhs_storage._commandsPerSecond {return false}
+        if _storage._connectedClients != rhs_storage._connectedClients {return false}
+        if _storage._clientLimit != rhs_storage._clientLimit {return false}
+        if _storage._blockedClients != rhs_storage._blockedClients {return false}
+        if _storage._databases != rhs_storage._databases {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNRedisDatabaseFacts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RedisDatabaseFacts"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}database\0\u{1}keys\0\u{1}expiring\0\u{3}average_ttl_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.database) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.keys) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.expiring) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._averageTtlMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.database != 0 {
+      try visitor.visitSingularUInt64Field(value: self.database, fieldNumber: 1)
+    }
+    if self.keys != 0 {
+      try visitor.visitSingularUInt64Field(value: self.keys, fieldNumber: 2)
+    }
+    if self.expiring != 0 {
+      try visitor.visitSingularUInt64Field(value: self.expiring, fieldNumber: 3)
+    }
+    try { if let v = self._averageTtlMs {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNRedisDatabaseFacts, rhs: BNRedisDatabaseFacts) -> Bool {
+    if lhs.database != rhs.database {return false}
+    if lhs.keys != rhs.keys {return false}
+    if lhs.expiring != rhs.expiring {return false}
+    if lhs._averageTtlMs != rhs._averageTtlMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
