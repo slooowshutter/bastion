@@ -819,6 +819,11 @@ struct PhoneLiveRoot: View {
             if !routes.isEmpty { chiefPath = PhoneRoot.withoutThreads(chiefPath) }
             PhoneRoot.pathChanged(routes + other + PhoneRoot.chatRoutes(of: chiefPath), model: model)
         }
+        .onChange(of: canConfirmTestAnswer, initial: true) { _, shown in answers.testVisit(shown) }
+        .onChange(of: answers.staleTestReceipt(in: model)) { _, id in
+            if let id { answers.dismissTestReceipt(id) }
+        }
+        .onDisappear { answers.testVisit(false) }
         // Card A3011: a thread opened over the Chief tab closes the chats of the two other tabs.
         .onChange(of: chiefPath) { _, routes in
             let threads = PhoneRoot.chatRoutes(of: routes)
@@ -1727,6 +1732,16 @@ struct PhoneLiveRoot: View {
         showing = sheet
     }
 
+    private var needsListVisible: Bool {
+        tab == .needsYou && loaded && scenePhase == .active && needsPath.isEmpty && !drawerOpen && showing == nil
+            && ideaFlow.sheet == nil && ideaFlow.viewing == nil
+    }
+
+    private var canConfirmTestAnswer: Bool {
+        needsListVisible && !flow.isOpen && searchStart == nil && ideaRequest == nil
+            && archiveUndo.confirmation == nil && !talk.isRunning && !dictation.isRunning
+    }
+
     /// A chat opens over the Needs you tab, watched first as a notification
     /// opens one; a workspace whose setup failed opens its screen; an answer
     /// goes to the item's Mac.
@@ -1736,8 +1751,7 @@ struct PhoneLiveRoot: View {
             showShipping(item)
         }
         let permits: @MainActor @Sendable (NeedsYouTest) -> Bool = { test in
-            tab == .needsYou && loaded && scenePhase == .active && needsPath.isEmpty && !drawerOpen && showing == nil
-                && ideaFlow.sheet == nil && ideaFlow.viewing == nil && answers.canAnswer(test, model: model)
+            needsListVisible && answers.canAnswer(test, model: model)
         }
         return NeedsYouActions(
             openChat: { [model, $needsPath, $chiefPath, $tab] ask in
@@ -1761,7 +1775,10 @@ struct PhoneLiveRoot: View {
             },
             permitsAnswer: permits,
             // Card A3012: an answer to an item of Chief goes to its Mac; the workspace it names opens over this tab.
-            answerChief: { [model, answers] chief, choiceID, note in answers.answerChief(chief, choiceID: choiceID, note: note, model: model) },
+            answerChief: { [model, answers] chief, choiceID, note in
+                answers.dismissTestReceipt()
+                answers.answerChief(chief, choiceID: choiceID, note: note, model: model)
+            },
             openWorkspace: { [model, $needsPath] recordID, workspaceID in
                 guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }
                 $needsPath.wrappedValue = [.chat(recordID: recordID, workspaceID: workspaceID)]

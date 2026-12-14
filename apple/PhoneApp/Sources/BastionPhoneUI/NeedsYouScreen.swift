@@ -458,6 +458,39 @@ final class NeedsYouAnswers {
     /// A disconnected card can disappear. Keep its outcome separate from any replacement.
     var interruption: String?
 
+    // A reply belongs to a single submission during a single visible visit.
+    // The existing answer state still follows its original target across visits.
+    private struct TestSubmission {
+        let id = UUID()
+        let key: NeedsYouAnswerKey
+        let answer: BNTestAnswer
+    }
+
+    private var visiting = false
+    private var submission: TestSubmission?
+
+    func testVisit(_ visible: Bool) {
+        visiting = visible
+        submission = nil
+    }
+
+    func dismissTestReceipt(_ id: UUID? = nil) {
+        if id == nil || submission?.id == id { submission = nil }
+    }
+
+    func staleTestReceipt(in model: PhoneModel) -> UUID? {
+        guard let submission else { return nil }
+        guard interruption == nil, model.answersOnTheirWay.isEmpty,
+              state.targets[submission.key]?.acceptsReceipt(submission.answer, in: model) == true
+        else { return submission.id }
+        return nil
+    }
+
+    func confirmedTest(in model: PhoneModel) -> UUID? {
+        guard let submission, state.answered[submission.key] != nil, staleTestReceipt(in: model) == nil else { return nil }
+        return submission.id
+    }
+
     /// What the item says when the answer did not reach its Mac.
     static func notSent(_ machine: String) -> String { "Your answer did not reach \(machine). Try again." }
 
@@ -473,6 +506,8 @@ final class NeedsYouAnswers {
               answer == .doesNotWork || ((answer == .works || answer == .later) && note.isEmpty),
               let connection = model.connection(ofRecord: test.recordID) else { return }
         let key = test.key
+        let sent = TestSubmission(key: key, answer: answer)
+        submission = visiting && interruption == nil ? sent : nil
         state.targets[key] = target
         state.sending[key] = answer
         state.answered[key] = nil
@@ -484,6 +519,9 @@ final class NeedsYouAnswers {
             guard self.state.targets[key] == target else { return }
             defer {
                 if self.state.targets[key] == target { self.state.sending[key] = nil }
+                if self.submission?.id == sent.id, self.confirmedTest(in: model) == nil {
+                    self.submission = nil
+                }
             }
             guard target == NeedsYouTestTarget(test, model: model) else {
                 self.interruption = "The test changed before your answer could be sent."
@@ -620,7 +658,10 @@ struct NeedsYouScreen: View {
         VStack(spacing: 0) {
             NeedsYouHead(values: values, shipping: matches.visible.shippingCount)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
-            if let answers, response == nil {
+            if let answers, response == nil, let model = source?.model, let id = answers.confirmedTest(in: model) {
+                NeedsYouResponse(response: Binding(get: { "Test answer sent to the workspace." },
+                                                   set: { _ in answers.dismissTestReceipt(id) }))
+            } else if let answers, response == nil {
                 NeedsYouResponse(response: Binding(get: { answers.interruption }, set: { answers.interruption = $0 }))
             } else {
                 NeedsYouResponse(response: $response)
@@ -668,6 +709,9 @@ struct NeedsYouScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
+        .onChange(of: noting?.id) { _, item in
+            if item != nil { answers?.dismissTestReceipt() }
+        }
         .sheet(item: $noting) { noting in
             switch noting {
             case .test(let test):
@@ -716,7 +760,8 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
                     NeedsYouChatActions(
                         ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
-                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review, inspector: inspector, recent: recent)
+                        open: { actions.openChat(ask) }, report: { answers?.dismissTestReceipt(); response = $0 },
+                        review: review, inspector: inspector, recent: recent)
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }
