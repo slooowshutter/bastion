@@ -315,6 +315,8 @@ actor FixtureWorld {
     private var chief: ChiefSampleHost?
     /// The failed action of the sample was told, after the first snapshot.
     private var chiefFailedTold = false
+    private var memory: BNOwnerMemories?
+    private(set) var memoryReads = 0
     private let terminalSample: Result<Data, any Error>
     let usage: FixtureUsage?
     /// Set when the sample cannot be built: the dial fails with it.
@@ -325,8 +327,10 @@ actor FixtureWorld {
     /// this build does not know (CONTRACTS-7.md 2.6). `chief` (card A3000,
     /// `--fixture --chief`): a host that knows Chief, with the sample of
     /// `ChiefSamples` dated from `now`.
-    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false) {
+    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
+         ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory")) {
         self.terminalSample = terminalSample
+        if ownerMemory { memory = BNOwnerMemories() }
         xNow = now
         xAccount = PhoneXSample.account(now: now)
         asks = FixtureContent.asks(now: now)
@@ -400,6 +404,34 @@ actor FixtureWorld {
 
     /// A `host` event of Chief with its number.
     typealias ChiefEvent = (seq: UInt64, event: BNHostEvent.OneOf_Event)
+
+    func listMemory() -> BNOwnerMemories? {
+        memoryReads += 1
+        return memory
+    }
+
+    func changeMemory(_ request: BNChangeOwnerMemory) -> Bool {
+        guard var list = memory, list.revision == request.expectedRevision else { return false }
+        switch request.action {
+        case .remember(var entry):
+            guard !list.entries.contains(where: { $0.memoryID == entry.memoryID }) else { return false }
+            let after = list.entries.firstIndex { $0.memoryID == request.afterID }
+            guard request.afterID.isEmpty || after != nil else { return false }
+            entry.learnedMs = Self.ms(Date())
+            list.entries.insert(entry, at: after.map { $0 + 1 } ?? 0)
+        case .revise(var entry):
+            guard let index = list.entries.firstIndex(where: { $0.memoryID == entry.memoryID }) else { return false }
+            entry.learnedMs = list.entries[index].learnedMs
+            list.entries[index] = entry
+        case .forgetID(let id):
+            guard let index = list.entries.firstIndex(where: { $0.memoryID == id }) else { return false }
+            list.entries.remove(at: index)
+        case nil: return false
+        }
+        list.revision = BastionID.make()
+        memory = list
+        return true
+    }
 
     /// One of the nine commands of part 30: its result, and the `host` events
     /// that tell what it changed. `nil` for a command of another part. A
@@ -1799,6 +1831,18 @@ actor FixtureTransport: Transport {
             return [.message(reply)] + hostEvents(answer.events)
         }
         switch command.body {
+        case .listOwnerMemories:
+            guard let list = await world.listMemory() else {
+                return failed(command, .invalidArgument, "Memory is unavailable on this fixture.")
+            }
+            reply.commandResult.ownerMemories = list
+            return [.message(reply)]
+        case .changeOwnerMemory(let request):
+            guard await world.changeMemory(request) else {
+                return failed(command, .failedPrecondition, "The fixture memory changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .listChatTools(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-tool-access"):
             guard await world.record(chat: request.chatID) != nil else {
                 return failed(command, .notFound, "No such fixture chat.")

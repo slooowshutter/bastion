@@ -129,11 +129,14 @@ struct PhoneHomeScreen: View {
     var shown = true
     var approvalSource: LocalNotifier?
     var workspaceStart: PhoneHomeStart?
+    var memoryModel: PhoneModel?
     @State private var response: String?
     @State private var browser: PhoneAgentsPage?
     @State private var selectedAgent: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
+    @State private var showingMemory = false
+    @Environment(\.phoneUsageMachine) private var usageMachine
     @State private var spending: [String: PhoneToday.Spend] = [:]
 
     @Environment(\.phoneDrawerMenu) private var menu
@@ -172,10 +175,7 @@ struct PhoneHomeScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
-                    Text("Dashboard")
-                        .phoneFont(H.titleSize, .bold)
-                        .foregroundStyle(C.text)
-                        .accessibilityAddTraits(.isHeader)
+                    dashboard
                     TimelineView(.everyMinute) { context in
                         let cards = values.continuations(at: context.date)
                         let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0)
@@ -200,7 +200,7 @@ struct PhoneHomeScreen: View {
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
                     if let source = actions.usageSource {
                         PhoneHomeUsage(
-                            machines: values.machines, shown: shown && browser == nil && !showingActivity,
+                            machines: values.machines, shown: available,
                             source: source, settings: actions.openSettings, spending: spending)
                         .padding(.top, H.sectionTop)
                     }
@@ -209,7 +209,7 @@ struct PhoneHomeScreen: View {
                     if !working.isEmpty { section("Working now", rows: working, details: details) }
                     if !values.machines.isEmpty { machines(details) }
                     let hosts = actions.usageSource.flatMap {
-                        PhoneToolActivity.hosts(values, shown: shown && browser == nil && !showingActivity, source: $0)
+                        PhoneToolActivity.hosts(values, shown: available, source: $0)
                     }
                     TimelineView(.everyMinute) { _ in
                         let now = Date()
@@ -235,12 +235,18 @@ struct PhoneHomeScreen: View {
             }
             .scrollIndicators(.hidden)
             workspaceStart
-                .disabled(!shown || browser != nil || showingActivity)
+                .disabled(!available)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
+        .onChange(of: shown) { if !shown { showingMemory = false } }
+        .sheet(isPresented: $showingMemory) {
+            if let memoryModel, shown && showingMemory {
+                PhoneMemorySheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue)
+            }
+        }
         .onChange(of: selectedAgent.map { details.current($0) == nil }) {
             if let selectedAgent, details.current(selectedAgent) == nil { self.selectedAgent = nil }
         }
@@ -254,8 +260,32 @@ struct PhoneHomeScreen: View {
         }
     }
 
+    private var available: Bool { shown && browser == nil && !showingActivity && !showingMemory }
+
+    @ViewBuilder private var dashboard: some View {
+        let title = Text("Dashboard")
+            .phoneFont(H.titleSize, .bold)
+            .foregroundStyle(C.text)
+            .accessibilityAddTraits(.isHeader)
+        if memoryModel != nil {
+            let memory = Button { showingMemory = true } label: {
+                Label("Memory", systemImage: "book.closed")
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+            }
+            .disabled(!available)
+            .accessibilityIdentifier("home.memory")
+            ViewThatFits(in: .horizontal) {
+                HStack { title.fixedSize(); Spacer(); memory.fixedSize() }
+                VStack(alignment: .leading) { title; memory }
+            }
+        } else {
+            title
+        }
+    }
+
     @ViewBuilder private func waitingChats(clear: Bool) -> some View {
-        let visible = shown && browser == nil && !showingActivity
+        let visible = available
         if let waiting = values.waiting, waiting.total > 0 {
             PhoneHomeNeedsHeader(count: waiting.total, counts: waiting.counts, open: actions.openNeedsYou)
         } else if clear {

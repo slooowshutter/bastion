@@ -947,7 +947,7 @@ struct PhoneLiveRoot: View {
                                 workspaceStart: PhoneHomeStart(start: homeStart) {
                                     guard onDashboard, showing == nil, scenePhase == .active else { return }
                                     showing = .homeStart
-                                })
+                                }, memoryModel: model)
                             .environment(agentControls)
                             .environment(\.phoneUsageMachine, $usageMachineID)
                         }
