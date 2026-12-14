@@ -148,6 +148,10 @@ struct PhoneHomeScreen: View {
     var workspaceStart: PhoneHomeStart?
     var memoryModel: PhoneModel?
     var machineHealth: PhoneMachineHealth?
+    var testAnswers: NeedsYouAnswers?
+    var showTests: @MainActor () -> Bool = { false }
+    @Environment(\.scenePhase) private var phase
+    @State private var testVisit = UUID()
     @State private var response: String?
     @State private var browser: Browser?
     @State private var selectedAgent: PhoneAgentDetails.Target?
@@ -175,7 +179,11 @@ struct PhoneHomeScreen: View {
             }
             .padding(.horizontal, 4)
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
-            NeedsYouResponse(response: $response)
+            if response == nil, let visit = tests, let id = visit.answers.confirmedTest(in: visit.model, homeVisit: visit.id) {
+                NeedsYouResponse.testAnswer(visit.answers, id: id)
+            } else {
+                NeedsYouResponse(response: $response)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
@@ -283,6 +291,8 @@ struct PhoneHomeScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
         .onChange(of: shown) { if !shown { library = nil } }
+        .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
+        .onDisappear { leaveTests() }
         .sheet(item: $library) { page in
             if let memoryModel, shown && library == page {
                 switch page {
@@ -312,6 +322,22 @@ struct PhoneHomeScreen: View {
     }
 
     private var available: Bool { shown && browser == nil && !showingActivity && library == nil }
+
+    private var tests: PhoneHomeTestVisit? {
+        guard available, phase == .active, showTests(), let testAnswers, let approvalSource else { return nil }
+        let id = testVisit
+        let visible: @MainActor () -> Bool = {
+            testVisit == id && available && phase == .active && showTests()
+        }
+        return PhoneHomeTestVisit(id: id, model: approvalSource.model, answers: testAnswers, visible: visible) { message in
+            if visible() { response = message }
+        }
+    }
+
+    private func leaveTests() {
+        testAnswers?.dismissHomeTestReceipt(testVisit)
+        testVisit = UUID()
+    }
 
     private func header(includingTalk: Bool) -> some View {
         HStack {
@@ -402,7 +428,8 @@ struct PhoneHomeScreen: View {
             }
         }
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
-            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, open: actions.openNeedsYou)
+            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, tests: tests,
+                               open: actions.openNeedsYou)
         }
     }
 

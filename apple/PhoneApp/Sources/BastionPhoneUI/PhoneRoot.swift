@@ -1107,7 +1107,11 @@ struct PhoneLiveRoot: View {
                                 workspaceStart: PhoneHomeStart(start: homeStart) {
                                     guard onDashboard, showing == nil, scenePhase == .active else { return }
                                     showing = .homeStart
-                                }, memoryModel: model, machineHealth: machineHealth)
+                                }, memoryModel: model, machineHealth: machineHealth, testAnswers: answers,
+                                showTests: {
+                                    loaded && onDashboard && scenePhase == .active && showing == nil
+                                        && ideaFlow.sheet == nil && ideaFlow.viewing == nil && testAnswerUncovered
+                                })
                             .environment(agentControls)
                             .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: notifier) {
                                 loaded && onDashboard && scenePhase == .active && showing == nil
@@ -1738,7 +1742,11 @@ struct PhoneLiveRoot: View {
     }
 
     private var canConfirmTestAnswer: Bool {
-        needsListVisible && !flow.isOpen && searchStart == nil && ideaRequest == nil
+        needsListVisible && testAnswerUncovered
+    }
+
+    private var testAnswerUncovered: Bool {
+        !flow.isOpen && searchStart == nil && ideaRequest == nil
             && archiveUndo.confirmation == nil && !talk.isRunning && !dictation.isRunning
     }
 
