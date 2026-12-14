@@ -131,8 +131,10 @@ struct HomeProjects<Row: View>: View {
                 }
                 if let scope {
                     if let owner = organizations.first(where: { $0.id == scope }) {
-                        HomeRepositories(owner: owner, items: items, current: current, wide: wide, choose: { choose($0) }) {
-                            details($0)
+                        let hasGit = items.contains { $0.projectKind == .git }
+                        HomeRepositories(model: model, owner: owner, items: items, current: current, wide: wide, hasGit: hasGit,
+                                         selected: { focus == scope }, choose: { choose($0) }) {
+                            details($0, showAdd: hasGit)
                         }
                     } else {
                         Text("This organization is no longer available.").foregroundStyle(Color(tokens.soft))
@@ -210,7 +212,7 @@ struct HomeProjects<Row: View>: View {
         }
     }
 
-    private func details(_ item: HomeProjectSummary) -> some View {
+    private func details(_ item: HomeProjectSummary, showAdd: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: M.rowGap) {
             HStack(spacing: M.lineGap) {
                 item.project.mark
@@ -233,7 +235,7 @@ struct HomeProjects<Row: View>: View {
                 NotionStatus("Not connected · Last known workspaces", tone: .orange)
             }
             if let controller = model.owner?.work {
-                HomeProjectActions(controller: controller, model: model, item: item) {
+                HomeProjectActions(controller: controller, model: model, item: item, showAdd: showAdd) {
                     stillSelected(item)
                 }
                 .id(item.id)
