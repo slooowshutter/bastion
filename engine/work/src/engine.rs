@@ -1283,6 +1283,14 @@ impl Engine {
             Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
             Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
+            Body::ReadRecentTools(target) => self
+                .store_blocking(move |engine| engine.read_recent_tools(target))
+                .await
+                .map(Outcome::RecentTools),
+            Body::ReadChatPreview(target) => self
+                .store_blocking(move |engine| engine.read_chat_preview(target))
+                .await
+                .map(Outcome::ChatPreview),
             Body::ReadTurnPreview(target) => self
                 .store_blocking(move |engine| engine.read_turn_preview(target))
                 .await
@@ -2089,9 +2097,9 @@ impl Engine {
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
-        // A preview belongs to this request alone. Never share it with a
+        // A journal read for one selection belongs to this request alone. Never share it with a
         // concurrent caller that happens to supply the same command ID.
-        if matches!(body, Body::ReadTurnPreview(_)) {
+        if matches!(body, Body::ReadTurnPreview(_) | Body::ReadRecentTools(_) | Body::ReadChatPreview(_)) {
             return answer(self.run(body, caller, &command_id).await);
         }
         let stored = Engine::is_stored(&body);

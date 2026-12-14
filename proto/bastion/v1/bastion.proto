@@ -734,6 +734,8 @@ message Command {
     ChangeReviewAlerts change_review_alerts = 362;
     ReadBranchCommits read_branch_commits = 363;
     ReadTurnPreview read_turn_preview = 364;
+    ReadRecentTools read_recent_tools = 365;
+    ReadChatPreview read_chat_preview = 366;
   }
 }
 
@@ -918,6 +920,8 @@ message CommandResult {
     ReviewAlerts review_alerts = 224;
     BranchCommits branch_commits = 225;
     TurnPreview turn_preview = 226;
+    RecentTools recent_tools = 227;
+    ChatPreview chat_preview = 228;
   }
 }
 
@@ -2674,6 +2678,19 @@ message ListeningPort {
 message WorkspacePorts {
   string workspace_id = 1;
   repeated ListeningPort ports = 2;
+  // Protocol 2, CONTRACTS-running.md. Missing means origin unknown.
+  repeated ListenerSource sources = 3;
+}
+
+message ListenerSource {
+  uint32 port = 1;
+  uint32 pid = 2;
+  enum Tree {
+    TREE_UNSPECIFIED = 0;
+    TREE_TERMINAL = 1;
+    TREE_AGENT = 2;
+  }
+  Tree tree = 3;
 }
 
 // ====================================================================== part 5
@@ -5086,6 +5103,8 @@ message Vault {
   bool checked_provider_edits = 4;
   // This host checks the entire masked pool before changing its priority.
   bool checked_order = 5;
+  // Checked original replacements for ElevenLabs and owner-defined keys.
+  bool checked_original_edits = 6;
 }
 
 message VaultPool {
@@ -5108,6 +5127,11 @@ message CheckedVaultEdit {
     string remove_id = 4;
     string remove_inactive_id = 5;
   }
+}
+
+message ReplaceVaultOriginal {
+  VaultPool expected = 1;
+  SetVaultKey replacement = 2;
 }
 
 message CheckedVaultOrder {
@@ -5163,6 +5187,7 @@ message ChangeVaultPool {
     VerifyVaultKey verify = 11;
     ConfigureVoiceProvider configure_provider = 12;
     CheckedVaultOrder checked_order = 13;
+    ReplaceVaultOriginal replace_original = 14;
   }
 }
 
@@ -6228,4 +6253,33 @@ message TurnPreview {
   bool response_cut = 5;
   string failure = 6;
   bool failure_cut = 7;
+}
+
+// CONTRACTS-recent-tools.md. A private, one-page snapshot, not a subscription.
+message ReadRecentTools {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  uint64 through_seq = 4;
+}
+
+message RecentTools {
+  ReadRecentTools target = 1;
+  uint64 first_seq = 2;
+  repeated AgentEvent events = 3;
+}
+
+// CONTRACTS-chat-preview.md. A private, read-only snapshot of a chat's latest assistant line.
+message ReadChatPreview {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  uint64 through_seq = 4;
+}
+
+message ChatPreview {
+  ReadChatPreview target = 1;
+  // Zero with an empty line if no safe completed reply was found in the page.
+  uint64 reply_seq = 2;
+  string line = 3;
 }

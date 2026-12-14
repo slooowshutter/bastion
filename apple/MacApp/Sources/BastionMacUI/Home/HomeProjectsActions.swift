@@ -5,6 +5,7 @@ import SwiftUI
 struct HomeProjectChoice: Equatable {
     let project: AgentsProject
     let repository: BNProject
+    let addition: HomeRepositoryTarget?
     let connection: ObjectIdentifier
     let host: String?
     let filter: String?
@@ -15,6 +16,45 @@ struct HomeProjectChoice: Equatable {
 
     var canCreate: Bool {
         repository.kind == .git && (filter == nil || (host == project.id.hostID && filter == project.id.projectID))
+    }
+}
+
+/// Keep the same organization and GitHub account from the displayed choice through the first listing.
+struct HomeRepositoryTarget: Equatable {
+    let machine: LiveMachineTarget
+    let generation: Int
+    let epoch: UInt32
+    let organization: BNOrganization?
+    let login: BNGitLogin?
+
+    @MainActor init?(_ project: BNProject, on host: WorkHost, in app: AppModel?) {
+        let id = host.chip.id
+        let state = host.work
+        guard let app, let machine = LiveMachineTarget.resolve(id, in: app),
+              let generation = app.dashboardGeneration(id), let live = app.hosts[id],
+              let epoch = live.state.epoch, live.work == state else { return nil }
+        let owner = project.organizationID
+        let owners = state.organizations.filter { $0.organizationID == owner }
+        // An empty organization in a populated store would silently select its first record.
+        if owner.isEmpty {
+            guard state.organizations.isEmpty else { return nil }
+        } else {
+            guard !owner.contains(where: \.isWhitespace), owners.count == 1, let match = owners.first,
+                  owner.utf8.elementsEqual(match.organizationID.utf8) else { return nil }
+        }
+        let chosen = AddProjectModel.chosenLogin(organizationID: owner, organizations: state.organizations, logins: state.gitLogins)
+        let matches = state.gitLogins.filter { $0.gitLoginID == chosen }
+        if chosen.isEmpty {
+            guard !state.gitLogins.contains(where: { $0.state == .loggedIn }) else { return nil }
+        } else {
+            guard !chosen.contains(where: \.isWhitespace), matches.count == 1, let match = matches.first,
+                  match.gitLoginID.utf8.elementsEqual(chosen.utf8) else { return nil }
+        }
+        self.machine = machine
+        self.generation = generation
+        self.epoch = epoch
+        organization = owners.first
+        login = matches.first
     }
 }
 
@@ -69,7 +109,7 @@ struct HomeProjectActions: View {
                         guard visible, selected(), let current, ready else { return }
                         controller.addHomeRepository(current, in: model)
                     }
-                    .disabled(!ready)
+                    .disabled(!ready || current?.addition == nil)
                     .help("Add a new project on \(item.project.machine)")
                     .accessibilityIdentifier("home.projects.add")
                 }

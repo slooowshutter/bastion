@@ -274,10 +274,16 @@ final class IdeasStore {
     /// and after each talk. Card A1803: the posts of X with a sync, and the
     /// asks, at the same time as the ideas (CONTRACTS-18.md 7).
     func refreshAll() async {
-        async let posts: Void = x.refresh()
+        let requested = x.hostVersion
+        async let posts: Void = refreshPosts(for: requested)
         await refresh()
-        await refreshTalks()
+        if requested == x.hostVersion { await refreshTalks() }
         await posts
+    }
+
+    private func refreshPosts(for requested: Int) async {
+        guard requested == x.hostVersion else { return }
+        await x.refresh()
     }
 
     /// An idea that the agent saved in a talk (`idea_saved`): at the top of

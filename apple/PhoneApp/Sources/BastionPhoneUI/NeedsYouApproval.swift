@@ -99,6 +99,7 @@ struct NeedsYouCommandCard: View {
     let report: @MainActor (String) -> Void
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
+    var recent: NeedsYouApproval.Recent?
 
     @Environment(\.dynamicTypeSize) private var size
     @State private var displayed: NeedsYouApproval?
@@ -133,6 +134,9 @@ struct NeedsYouCommandCard: View {
                         run.open(in: source.model, approval: (ask, card), review: route)
                     }
                     .disabled(sending != nil)
+                } else if let source = recent?(ask, card, { displayed == card && sending == nil }),
+                          let cursor = source.recentTarget() {
+                    PhoneAgentRecentCalls(source: source, target: cursor)
                 }
             }
         }

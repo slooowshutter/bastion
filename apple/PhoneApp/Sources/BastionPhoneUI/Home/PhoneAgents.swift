@@ -200,6 +200,7 @@ struct PhoneAgentsScreen: View {
         let selected = home.organizations.choices.first { $0.id == filter.organization }
         let details = controls?.details(in: home) ?? PhoneAgentDetails()
         let stale = home.waiting?.stale == true
+        let searchingProjects = page == .projects && !filter.query.isEmpty
         let now = Date()
         NavigationStack {
             List {
@@ -210,7 +211,8 @@ struct PhoneAgentsScreen: View {
                     PhoneHomeOrganizationPicker(
                         choices: home.organizations.choices,
                         selection: Binding(get: { filter.organization }, set: { filter.chooseOwner($0) }),
-                        agents: page == .agents ? filter.summary(groups, selected: selected, stale: stale) : nil)
+                        agents: page == .agents ? filter.summary(groups, selected: selected, stale: stale) : nil,
+                        searchingProjects: searchingProjects)
                 }
                 if page == .agents {
                     filters
@@ -220,7 +222,7 @@ struct PhoneAgentsScreen: View {
                         layout = $0
                     }), displayedMonth: $displayedMonth, now: now)
                     if let dashboard {
-                        PhoneProjectDashboardTiles(data: dashboard, drill: $drill, now: now)
+                        PhoneProjectDashboardTiles(data: dashboard, drill: $drill, now: now, searchingProjects: searchingProjects)
                         if groups.isEmpty, filter.organization != nil || !filter.query.isEmpty {
                             Button("Clear filters") { filter = PhoneAgentsFilter() }
                         }
@@ -286,6 +288,9 @@ struct PhoneAgentsScreen: View {
                                     Text(verbatim: detail.label + (count == 1 ? " · 1 workspace" : " · \(count) workspaces"))
                                         .font(.footnote)
                                         .accessibilityIdentifier("projects.repository")
+                                    if let account = home.projectAccount(group.project) {
+                                        account
+                                    }
                                 }
                             }
                             .textCase(nil)

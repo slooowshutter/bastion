@@ -4,6 +4,7 @@ use pb::change_vault_pool::Action;
 use pb::checked_vault_edit::Action as Edit;
 use std::collections::HashSet;
 
+mod original;
 pub(crate) mod provider;
 
 const PRIMARY: &str = "primary";
@@ -135,6 +136,30 @@ pub(super) fn check_primary(vault: &VaultFile, provider: &str, endpoint: &str, v
     Ok(())
 }
 
+fn speech_region(value: &str) -> Option<&str> {
+    let (region, key) = value.split_once(':')?;
+    (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric()) && voice::is_token(key)).then_some(region)
+}
+
+pub(super) fn check_owner_primary(vault: &VaultFile, id: &str, name: &str, value: &str) -> Result<(), EngineError> {
+    check_primary(vault, id, "", value)?;
+    if name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY) {
+        // Check the remaining alternatives, not the old original. This also permits repairing a mismatched original.
+        let region = speech_region(value);
+        let mut backups = vault
+            .pools
+            .iter()
+            .filter(|pool| pool.provider_id == id)
+            .flat_map(|pool| &pool.backups);
+        if backups.any(|key| region.is_none() || speech_region(key.value.expose()) != region) {
+            return Err(EngineError::invalid(
+                "Use region:key for the same Azure Speech region as every alternative, or remove incompatible alternatives first.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Keep the order and original consistent across a write to a separate provider file.
 pub(crate) fn guard_primary(paths: &Paths, provider: &str, endpoint: &str, value: &str) -> Result<MutexGuard<'static, ()>, EngineError> {
     let guard = lock();
@@ -238,6 +263,7 @@ impl Pool {
                 self.order = new.key_ids;
             }
             Action::RemoveCustom(_) | Action::RemoveOriginal(_) => return Err(EngineError::invalid("Confirm removal from the Vault.")),
+            Action::ReplaceOriginal(_) => return Err(EngineError::invalid("Replace the original key from its provider.")),
             Action::ConfigureProvider(_) => return Err(EngineError::invalid("Use the voice provider controls.")),
             Action::ConfigureElevenlabs(_) => return Err(EngineError::invalid("Set up ElevenLabs from the local Vault.")),
             Action::Verify(_) => return Err(EngineError::invalid("Verify a saved key separately.")),
@@ -268,12 +294,8 @@ impl Pool {
                 if is_owners(primary)
                     && primary.name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY)
                     && !value.is_empty()
-                    && !value.split_once(':').is_some_and(|(region, key)| {
-                        !region.is_empty()
-                            && region.chars().all(|c| c.is_ascii_alphanumeric())
-                            && primary.value.expose().split_once(':').is_some_and(|(target, _)| target == region)
-                            && voice::is_token(key)
-                    })
+                    && !speech_region(value)
+                        .is_some_and(|region| primary.value.expose().split_once(':').is_some_and(|(target, _)| target == region))
                 {
                     return Err(EngineError::invalid("Use region:key with the original Azure Speech region."));
                 }
@@ -311,14 +333,7 @@ impl Pool {
                         if value.is_empty() {
                             key.name = name.to_string();
                         } else {
-                            // Two Macs can save in the same millisecond. An older
-                            // confirmation must never apply to the replacement.
-                            let next = key
-                                .set_ms
-                                .checked_add(1)
-                                .ok_or_else(|| EngineError::invalid("Invalid key timestamp."))?;
-                            *key = stored(id, name, value);
-                            key.set_ms = key.set_ms.max(next);
+                            replace_key(key, name, value)?;
                         }
                     }
                 }
@@ -601,6 +616,13 @@ impl Engine {
     }
 
     pub(crate) async fn change_vault_pool(&self, update: pb::ChangeVaultPool) -> Result<pb::Vault, EngineError> {
+        if let Some(Action::ReplaceOriginal(request)) = update.action {
+            let paths = self.paths().clone();
+            return blocking("replace original key", move || {
+                original::replace(&paths, &update.provider_id, &update.endpoint, request)
+            })
+            .await;
+        }
         if let Some(Action::ConfigureProvider(mut request)) = update.action {
             let set = request.settings.take().ok_or_else(selection_changed)?;
             let previous = request.active.as_ref().map_or("", |pool| &pool.endpoint);
@@ -741,6 +763,113 @@ pub(crate) async fn keys_for_voice_file(file: &Path, primary: &str) -> Result<Ve
 }
 
 #[cfg(test)]
+mod e3851_tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn save(id: &str, name: &str, value: &str) -> pb::SetVaultKey {
+        pb::SetVaultKey {
+            key_id: id.into(),
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn e3851_replacement_preserves_priority_and_can_repair_a_stranded_list() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let original = stored(&id, voice_providers::LEGACY_AZURE_KEY, &format!("area1:{}", new_id()));
+        let mut pool = Pool::new(id.clone(), String::new());
+        pool.apply(&original, Action::Save(save(PRIMARY, "First account", "")), false)?;
+        let backup = new_id();
+        pool.apply(&original, Action::Save(save("", "Preferred", &format!("area1:{backup}"))), false)?;
+        pool.order.reverse();
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![original],
+                pools: vec![pool.clone()],
+            },
+        )?;
+        let before = std::fs::read(paths.vault_file())?;
+        for value in [format!("area2:{}", new_id()), new_id(), "area1:".into(), "area1:bad value".into()] {
+            let Err(error) = set_key(&paths, &save(&id, "", &value)) else {
+                return Err("accepted an incompatible original".into());
+            };
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+            assert!(!error.message.contains("area") && !error.message.contains(&value));
+            assert!(std::fs::read(paths.vault_file())? == before);
+        }
+        for repair in [false, true] {
+            if repair {
+                let mut old = read(&paths)?;
+                old.keys[0].value = Secret::new(format!("area2:{}", new_id()));
+                write(&paths, &old)?;
+            }
+            let next = new_id();
+            set_key(&paths, &save(&id, "", &format!("area1:{next}")))?;
+            let updated = read(&paths)?;
+            assert!(updated.pools.as_slice() == std::slice::from_ref(&pool));
+            let keys = legacy_speech_keys(&paths, "area1", &next)?;
+            assert_eq!(keys.len(), 2);
+            assert!(keys[0].expose() == backup && keys[1].expose() == next);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e3851_checks_the_new_name_and_only_remaining_speech_alternatives() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let original = stored(&id, "Other service", &new_id());
+        let mut pool = Pool::new(id.clone(), String::new());
+        pool.apply(
+            &original,
+            Action::Save(save("", "Compatible", &format!("area1:{}", new_id()))),
+            false,
+        )?;
+        pool.apply(&original, Action::Save(save("", "Other", &new_id())), false)?;
+        let mut backups = pool.backups.iter().map(|key| key.key_id.clone()).collect::<Vec<_>>();
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![original],
+                pools: vec![pool],
+            },
+        )?;
+        set_key(&paths, &save(&id, "", &new_id()))?;
+        let rename = save(&id, "  AZURE speech  ", &format!("area1:{}", new_id()));
+        let before = std::fs::read(paths.vault_file())?;
+        assert!(set_key(&paths, &rename).is_err());
+        assert!(std::fs::read(paths.vault_file())? == before);
+        let remove = |key| {
+            change(
+                &paths,
+                pb::ChangeVaultPool {
+                    provider_id: id.clone(),
+                    action: Some(Action::RemoveId(key)),
+                    ..Default::default()
+                },
+                true,
+            )
+        };
+        remove(backups.pop().ok_or("missing incompatible backup")?)?;
+        set_key(&paths, &rename)?;
+        assert!(set_key(&paths, &save(&id, "", &format!("area2:{}", new_id()))).is_err());
+        remove(backups.pop().ok_or("missing compatible backup")?)?;
+        let next = new_id();
+        set_key(&paths, &save(&id, "", &format!("area2:{next}")))?;
+        assert_eq!(legacy_speech_keys(&paths, "area2", &next)?.len(), 1);
+        remove_key(&paths, &id)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod e3152_tests {
     use super::*;
 
@@ -792,6 +921,111 @@ mod e3152_tests {
             expected: Some(shown.clone()),
             order: Some(pb::VaultKeyOrder { previous_ids, key_ids }),
         }
+    }
+
+    #[test]
+    fn e3841_the_clock_wins_only_when_it_is_newer() -> Result<(), EngineError> {
+        assert_eq!(key_set_ms(20, None)?, 20);
+        assert_eq!(key_set_ms(20, Some(10))?, 20);
+        assert_eq!(key_set_ms(20, Some(20))?, 21);
+        assert_eq!(key_set_ms(10, Some(20))?, 21);
+        assert!(key_set_ms(10, Some(i64::MAX)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e3841_same_mask_invalidates_priority_and_preserves_the_other_provider() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::voice_providers::CheckedProvider;
+
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let file = paths.voice_providers_file();
+        let old = i64::MAX - 1;
+        let azure = new_id();
+        let router = new_id();
+        let deployments = serde_json::json!([{"name":"one","model":"small"}]);
+        let initial = serde_json::json!({
+            "azure": {"endpoint": RESOURCE, "key": azure, "region": "test", "deployments": deployments, "set_ms": old},
+            "openrouter": {"key": router, "set_ms": old},
+            "legacy_off": true
+        });
+        voice::write_state_file(&paths, &file, &serde_json::to_vec(&initial)?)?;
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![],
+                pools: vec![pool(AZURE, RESOURCE), pool(OPENROUTER_ID, "")],
+            },
+        )?;
+        let alternatives = std::fs::read(paths.vault_file())?;
+        let mut expected = listed(&paths)?;
+        for (provider, endpoint, mut value) in [(AZURE, RESOURCE, azure), (OPENROUTER_ID, "", router)] {
+            let shown = expected
+                .pools
+                .iter_mut()
+                .find(|row| row.provider_id == provider)
+                .ok_or("missing pool")?;
+            let pending = request(provider, endpoint, Action::CheckedOrder(priority(shown)));
+            let original = shown.keys.iter_mut().find(|key| key.key_id == PRIMARY).ok_or("missing original")?;
+            assert_eq!(original.set_ms, old);
+            original.set_ms = i64::MAX;
+            value.insert_str(value.len() / 2, &new_id());
+            let checked = |value: &str| -> Result<_, serde_json::Error> {
+                if provider == AZURE {
+                    let accepted = serde_json::json!({"endpoint": RESOURCE, "key": value, "region": "test", "set_ms": old});
+                    serde_json::from_value(accepted).map(CheckedProvider::Azure)
+                } else {
+                    Ok(CheckedProvider::OpenRouter(Secret::new(value.to_owned())))
+                }
+            };
+            checked(&value)?.write(&lock(), &paths)?;
+            assert!(listed(&paths)? == expected);
+            assert!(change(&paths, pending, true).is_err());
+            let saved = std::fs::read(&file)?;
+            let state: serde_json::Value = serde_json::from_slice(&saved)?;
+            assert!(state[provider]["key"] == value);
+            assert!(state["azure"]["deployments"] == deployments && state["legacy_off"].as_bool() == Some(true));
+            assert!(checked(&new_id())?.write(&lock(), &paths).is_err());
+            assert!(std::fs::read(&file)? == saved);
+        }
+        assert!(std::fs::read(paths.vault_file())? == alternatives);
+        Ok(())
+    }
+
+    #[test]
+    fn e3841_owner_and_backup_replacements_never_saturate_or_rewrite_on_overflow() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let mut owner = stored(&id, "Service", &new_id());
+        owner.set_ms = i64::MAX - 1;
+        let mut backups = pool(&id, "");
+        backups.backups[0].set_ms = i64::MAX;
+        let replacement = |key: &StoredKey| pb::SetVaultKey {
+            key_id: key.key_id.clone(),
+            name: key.name.clone(),
+            value: new_id(),
+        };
+        let first = replacement(&owner);
+        let retry = replacement(&owner);
+        let backup = request(&id, "", Action::Save(replacement(&backups.backups[0])));
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![owner],
+                pools: vec![backups],
+            },
+        )?;
+        let (shown, _) = set_key(&paths, &first)?;
+        assert_eq!(
+            shown.keys.iter().find(|key| key.key_id == id).ok_or("missing owner")?.set_ms,
+            i64::MAX
+        );
+        let committed = std::fs::read(paths.vault_file())?;
+        assert!(set_key(&paths, &retry).is_err());
+        assert!(change(&paths, backup, true).is_err());
+        assert!(std::fs::read(paths.vault_file())? == committed);
+        Ok(())
     }
 
     #[test]

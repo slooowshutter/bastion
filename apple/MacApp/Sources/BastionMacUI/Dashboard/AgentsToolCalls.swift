@@ -67,6 +67,7 @@ struct AgentsToolCalls: View {
     let kind: AgentsToolKind
     let calls: [AgentsToolCall]
     var clock: AgentsToolClock?
+    var recorded = false
     let back: () -> Void
     @State private var visibleRuns = Set<String>()
     @State private var reading: AgentsToolClock.Reading?
@@ -75,6 +76,11 @@ struct AgentsToolCalls: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var look: DashboardLook { model.look }
+    private var listMinimum: CGFloat {
+        let tile = DashboardAgentsMetrics.toolTile
+        guard recorded else { return tile }
+        return min(DashboardAgentsMetrics.boxMost, tile * CGFloat(max(1, calls.count)))
+    }
 
     var body: some View {
         let call = calls.first { $0.id == selected } ?? calls.first
@@ -90,7 +96,7 @@ struct AgentsToolCalls: View {
                 .focused($focus, equals: "")
                 Text(verbatim: AgentsToolCall.name(kind)).font(look.ui(14, .medium)).lineLimit(1)
                 Spacer(minLength: 4)
-                Text("Loaded history only").foregroundStyle(look.muted)
+                Text(recorded ? "Recorded only" : "Loaded history only").foregroundStyle(look.muted)
             }
             if let call {
                 list(selected: call.id)
@@ -101,7 +107,8 @@ struct AgentsToolCalls: View {
         }
         .font(look.ui(12.5))
         .foregroundStyle(look.strong)
-        .onAppear { focus = call?.id ?? "" }
+        // A delayed snapshot must not move focus away from a newer request.
+        .onAppear { if !recorded { focus = call?.id ?? "" } }
         .onKeyPress(.escape) { back(); return .handled }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.agents.calls")
@@ -167,7 +174,7 @@ struct AgentsToolCalls: View {
                     }
                 }
             }
-            .frame(minHeight: DashboardAgentsMetrics.toolTile, maxHeight: DashboardAgentsMetrics.boxMost)
+            .frame(minHeight: listMinimum, maxHeight: DashboardAgentsMetrics.boxMost)
             .background {
                 if let clock, !visibleRuns.isEmpty {
                     AgentsToolTicker(model: model, clock: clock, calls: calls, visible: visibleRuns, reading: $reading)
@@ -185,7 +192,7 @@ struct AgentsToolCalls: View {
             }
             .onChange(of: calls.first?.id) { _, latest in
                 selected = latest
-                if let latest {
+                if let latest, !recorded {
                     reader.scrollTo(latest)
                     focus = latest
                 }

@@ -128,6 +128,7 @@ struct PhoneHomeActions {
     var reviewSources: [PhoneDrawerGroups] = []
     var viewReview: (@MainActor (PhoneHomeReview) -> Void)?
     var usageSource: (@MainActor (String) -> PhoneUsageSource?)?
+    var measured: @MainActor ([String: PhoneToday.Spend]) -> Void = { _ in }
     var openSettings: @MainActor () -> Void = {}
     var interacted: @MainActor () -> Void = {}
 }
@@ -235,7 +236,10 @@ struct PhoneHomeScreen: View {
                         let now = Date()
                         VStack(alignment: .leading, spacing: 0) {
                             if let hosts {
-                                PhoneTodaySection(hosts: hosts, now: now, publish: { spending = $0 })
+                                PhoneTodaySection(hosts: hosts, now: now, publish: {
+                                    spending = $0
+                                    actions.measured($0)
+                                })
                                     .padding(.top, H.sectionTop)
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")

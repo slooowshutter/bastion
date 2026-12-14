@@ -657,6 +657,15 @@ struct SidebarUsage: Equatable {
 /// The project switcher keeps the organization's initial, name and 5-hour usage in the footer.
 @MainActor
 final class SidebarFooter: SidebarButton {
+    var face: ProjectFace? {
+        didSet {
+            guard face != oldValue else { return }
+            mark.image = face.map { ProjectIconRender.image(of: $0, side: M.initialSide) }
+            mark.isHidden = face == nil
+            square.isHidden = face != nil
+        }
+    }
+
     var project = "" {
         didSet {
             guard project != oldValue else { return }
@@ -684,6 +693,7 @@ final class SidebarFooter: SidebarButton {
     }
 
     private let square = FlippedView()
+    let mark = NSImageView()
     private let initialField = shellLabel("", font: SidebarColors.font(M.initialSize, .semibold), color: SidebarColors.text)
     private let projectField = shellLabel("", font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
     private let chevron = NSImageView()
@@ -702,7 +712,9 @@ final class SidebarFooter: SidebarButton {
         usageField.isHidden = true
         square.wantsLayer = true
         square.addSubview(initialField)
-        [square, projectField, nameField, usageField, chevron].forEach(addSubview)
+        mark.isHidden = true
+        mark.setAccessibilityElement(false)
+        [square, mark, projectField, nameField, usageField, chevron].forEach(addSubview)
         setAccessibilityHelp("Choose which project's workspaces to show")
         changed(animated: false)
     }
@@ -736,6 +748,7 @@ final class SidebarFooter: SidebarButton {
         let middle = bounds.height / 2
         let side = M.initialSide
         square.frame = NSRect(x: M.rowPaddingX, y: (middle - side / 2).rounded(), width: side, height: side)
+        mark.frame = square.frame
         let initial = fittedSize(initialField)
         initialField.frame = NSRect(
             x: ((side - initial.width) / 2).rounded(), y: ((side - initial.height) / 2).rounded(), width: initial.width, height: initial.height)

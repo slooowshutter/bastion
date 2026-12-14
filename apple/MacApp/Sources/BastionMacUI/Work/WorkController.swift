@@ -436,10 +436,16 @@ public final class WorkController: ObservableObject {
             view.sidebar.renamer.onRename = renamed
             panel = view
         }
-        view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
+        let chips = hosts().map(\.chip)
+        view.show(hosts: chips, currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
         // Card A926. The rows of part 8 in the web's list: a workspace that
         // moves or moved is read-only, one that moves has the turning arc.
         let state = work(of: currentHostID) ?? WorkState()
+        // The switcher belongs to this Mac. A project ID can also be present on another Mac.
+        let records = chips.count(where: { $0.id == view.sidebar.hostID }) == 1 ? state.projects : []
+        view.sidebar.projectFaces = Dictionary(grouping: records, by: \.projectID).compactMapValues {
+            $0.count == 1 ? ProjectFace.of($0.first) : nil
+        }
         view.sidebar.workspaceConnection = currentHostID.flatMap { isConnected($0) ? connection($0).map(ObjectIdentifier.init) : nil }
         view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
         view.sidebar.byOwner = groupByOwner
@@ -824,7 +830,8 @@ public final class WorkController: ObservableObject {
         guard matching.count == 1, let host = matching.first, AgentsProject.byID(all)[id] == project else { return nil }
         let records = Self.withoutChief(host.work).projects.filter { $0.projectID == id.projectID }
         guard records.count == 1, let record = records.first else { return nil }
-        return HomeProjectChoice(project: project, repository: record, connection: ObjectIdentifier(link),
+        let addition = HomeRepositoryTarget(record, on: host, in: model.registeredApp())
+        return HomeProjectChoice(project: project, repository: record, addition: addition, connection: ObjectIdentifier(link),
                                  host: currentHostID, filter: panel?.sidebar.projectID, selectedHost: selectedHostID,
                                  selectedWorkspace: selectedWorkspaceID, inHome: owner.home.isOn, visit: model.forward)
     }
@@ -899,8 +906,17 @@ public final class WorkController: ObservableObject {
     }
 
     func addHomeRepository(_ choice: HomeProjectChoice, in model: DashboardModel) {
-        guard creatingFromHome == nil, homeProject(choice.project, in: model) == choice else { return }
-        openAddProject(onHost: choice.project.id.hostID)
+        let id = choice.project.id
+        guard creatingFromHome == nil, let addition = choice.addition,
+              addition.machine.connection === connection(id.hostID),
+              homeProject(choice.project, in: model) == choice else { return }
+        openAddProject(onHost: id.hostID, fromHome: addition) { [weak self, weak model] in
+            guard let self, self.isConnected(id.hostID), self.connection(id.hostID) === addition.machine.connection else { return false }
+            let matches = self.hosts().filter { $0.chip.id == id.hostID }
+            guard matches.count == 1, let host = matches.first,
+                  host.work.projects.filter({ $0.projectID == id.projectID }) == [choice.repository] else { return false }
+            return HomeRepositoryTarget(choice.repository, on: host, in: model?.registeredApp()) == addition
+        }
     }
 
     /// The confirmation belongs to one connection. A lost reply must never submit a new creation.
@@ -999,23 +1015,28 @@ public final class WorkController: ObservableObject {
 
     // MARK: - Add a project
 
-    private func openAddProject(onHost hostID: String) {
+    private func openAddProject(onHost hostID: String, fromHome target: HomeRepositoryTarget? = nil,
+                                current: (@MainActor () -> Bool)? = nil) {
         let state = work(of: hostID) ?? WorkState()
         var model = AddProjectModel()
         model.organizations = state.organizations
         model.logins = state.gitLogins
         model.machines = machineChoices(keeping: hostID)
         model.machineID = hostID
-        if let first = state.organizations.first {
+        if let target {
+            guard current?() == true else { return }
+            model.organizationID = target.organization?.organizationID ?? ""
+            model.mode = .clone
+        } else if let first = state.organizations.first {
             model.organizationID = first.organizationID
         }
         // Card A1703. The organization's login when it works, else the first one of the machine that works.
         model.loginID = AddProjectModel.chosenLogin(organizationID: model.organizationID, organizations: model.organizations, logins: model.logins)
         open(.addProject(model), onHost: hostID)
         // An empty token is the home folder of the host user.
-        listFolder("")
+        listFolder("", initial: current)
         // The repositories load at once, so "Clone from GitHub" shows them with no wait.
-        loadRepos()
+        loadRepos(initial: current)
     }
 
     public func send(_ action: AddProjectAction) {
@@ -1132,7 +1153,19 @@ public final class WorkController: ObservableObject {
         loadRepos()
     }
 
-    private func listFolder(_ token: String) {
+    /// Only the initial reads are tied to the Home selection. Picking a different machine starts a new sheet.
+    private func initialRead(_ current: (@MainActor () -> Bool)?, sheet number: Int) -> Bool {
+        guard let current else { return true }
+        guard number == sheetNumber, case .addProject = sheet else { return false }
+        guard current() else {
+            closeSheet()
+            notice("The Mac, project or organization changed. Open Add repository again.")
+            return false
+        }
+        return true
+    }
+
+    private func listFolder(_ token: String, initial: (@MainActor () -> Bool)? = nil) {
         let number = sheetNumber
         let hostID = sheetHostID
         changeAdd {
@@ -1140,12 +1173,18 @@ public final class WorkController: ObservableObject {
             $0.picker.error = nil
         }
         Task {
+            guard self.initialRead(initial, sheet: number) else { return }
             var list = BNListFolder()
             list.folderToken = token
             let result = await self.run(.listFolder(list), onHost: hostID)
             self.changeAdd(sheet: number) { model in
                 switch result {
                 case .success(.folder(var folder)):
+                    guard initial?() != false else {
+                        model.picker.loading = false
+                        model.picker.error = "The Mac or project changed. Open Add repository again."
+                        return
+                    }
                     // Card A3001 (CONTRACTS-30.md 10.2 rule 3): Chief's folder is not offered as a project.
                     let chief = Set((self.work(of: hostID)?.projects ?? []).filter(\.chief).map(\.folderName))
                     folder.entries.removeAll { $0.isProject && chief.contains($0.name) }
@@ -1163,9 +1202,9 @@ public final class WorkController: ObservableObject {
 
     /// Lists the repositories of the chosen login, for the way "Clone from
     /// GitHub". Without a login that is logged in there is nothing to ask.
-    private func loadRepos() {
+    private func loadRepos(initial: (@MainActor () -> Bool)? = nil) {
         guard case .addProject(var model) = sheet, model.loginWorks else { return }
-        beginRepos(&model)
+        beginRepos(&model, initial: initial)
         sheet = .addProject(model)
         changed()
     }
@@ -1173,7 +1212,7 @@ public final class WorkController: ObservableObject {
     /// Card A1703. Asks for the repositories of `model`'s login and marks them on their way; the answer comes into
     /// the sheet that is open then, when it is still this one and still wants them. It draws nothing itself, so the
     /// drawing of the sheet can call it.
-    private func beginRepos(_ model: inout AddProjectModel) {
+    private func beginRepos(_ model: inout AddProjectModel, initial: (@MainActor () -> Bool)? = nil) {
         guard model.loginWorks else { return }
         let number = sheetNumber
         let hostID = sheetHostID
@@ -1183,13 +1222,23 @@ public final class WorkController: ObservableObject {
         model.reposLoading = true
         model.reposError = nil
         Task {
+            guard self.initialRead(initial, sheet: number) else { return }
+            if initial != nil {
+                guard case .addProject(let adding) = self.sheet, adding.loginID == list.gitLoginID,
+                      adding.repoOwner == list.owner, !adding.loginPicked else { return }
+            }
             let result = await self.run(.listRepos(list), onHost: hostID)
             self.changeAdd(sheet: number) { model in
                 // The owner picked another login or owner in between.
-                guard model.loginID == list.gitLoginID, model.repoOwner == list.owner else { return }
+                guard model.loginID == list.gitLoginID, model.repoOwner == list.owner,
+                      initial == nil || !model.loginPicked else { return }
                 model.reposLoading = false
                 switch result {
                 case .success(.repos(let repos)):
+                    guard initial?() != false else {
+                        model.reposError = "The Mac or project changed. Open Add repository again."
+                        return
+                    }
                     model.repos = repos.repos
                     model.reposError = nil
                 case .success:

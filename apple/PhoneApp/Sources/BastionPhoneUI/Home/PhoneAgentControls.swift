@@ -150,6 +150,15 @@ final class PhoneAgentControls {
             try await connection.agentTurns(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
         }, callQuery: { request in
             try await connection.agentTurnCalls(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, previewQuery: { request in
+            try await connection.agentTurnPreview(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, recentQuery: { chat in
+            try await connection.recentToolHistory(chat, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, replyQuery: { chat in
+            try await connection.chatPreview(chat, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, historyHeld: { [weak model] in
+            guard let model else { return true }
+            return model.chatRecordID == recordID && model.chat?.chatID == target.id.chatID
         })
     }
 

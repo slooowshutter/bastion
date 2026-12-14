@@ -30,6 +30,8 @@ extension SettingsPage {
 /// while none is saved. Each read goes to the defaults, so what reads a value sees a change at once.
 @MainActor
 final class AppearanceSettings: ObservableObject {
+    let palettePreview = LocalSettingPreview()
+
     /// The values the app reads: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
     /// A test puts its own in front, and these back, with no wait in between.
     static var current = AppearanceSettings(defaults: SettingsDefaults.app())
@@ -63,17 +65,20 @@ final class AppearanceSettings: ObservableObject {
 
     /// Card A951. "Chat text size": the size of the chat's text in points, one of `AppearanceRow.chatSizes` (the
     /// web's `--chat-size`, 13.5 at first). A saved value the page does not know reads as the web's.
+    var savedChatSize: CGFloat {
+        guard let saved = defaults.string(forKey: Key.chatSize.defaultsKey),
+              AppearanceRow.chatSizes.contains(where: { $0.value == saved }),
+              let size = Double(saved) else { return Self.defaultChatSize }
+        return CGFloat(size)
+    }
+
     var chatSize: CGFloat {
-        get {
-            let saved = defaults.string(forKey: Key.chatSize.defaultsKey)
-            guard let saved, AppearanceRow.chatSizes.contains(where: { $0.value == saved }), let size = Double(saved) else {
-                return Self.defaultChatSize
-            }
-            return CGFloat(size)
-        }
+        get { palettePreview.value.flatMap { Double($0) }.map { CGFloat($0) } ?? savedChatSize }
         set {
             let value = Self.text(of: newValue)
-            guard AppearanceRow.chatSizes.contains(where: { $0.value == value }), newValue != chatSize else { return }
+            guard AppearanceRow.chatSizes.contains(where: { $0.value == value }) else { return }
+            palettePreview.end()
+            guard newValue != savedChatSize else { return }
             write(value, .chatSize)
             NotificationCenter.default.post(name: Self.chatSizeDidChange, object: self)
         }
@@ -109,6 +114,7 @@ final class AppearanceSettings: ObservableObject {
     }
 
     private func write(_ value: Any, _ key: Key) {
+        palettePreview.end()
         objectWillChange.send()
         defaults.set(value, forKey: key.defaultsKey)
     }
@@ -125,11 +131,12 @@ final class AppearanceSettings: ObservableObject {
 
 /// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
 extension AppearanceSettings: SettingsStore {
-    var isChanged: Bool { chatSize != Self.defaultChatSize || !tabCounts || motion != .system || layout != .classic }
+    var isChanged: Bool { savedChatSize != Self.defaultChatSize || !tabCounts || motion != .system || layout != .classic }
 
     func restore() {
+        palettePreview.end()
         if layout != .classic { layout = .classic }
-        if chatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
+        if savedChatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
         if !tabCounts { tabCounts = true }
         if motion != .system { motion = .system }
     }
@@ -257,7 +264,7 @@ private struct AppearanceRowView: View {
             .accessibilityElement(children: .combine)
             switch row.control {
             case .chatSize:
-                SegmentedControl(choices: AppearanceRow.chatSizes, value: AppearanceSettings.text(of: settings.chatSize), label: row.label, tokens: tokens) {
+                SegmentedControl(choices: AppearanceRow.chatSizes, value: AppearanceSettings.text(of: settings.savedChatSize), label: row.label, tokens: tokens) {
                     value in
                     if let size = Double(value) { settings.chatSize = CGFloat(size) }
                 }

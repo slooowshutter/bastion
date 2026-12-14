@@ -216,6 +216,18 @@ struct ChatsSheet: View {
     @State private var showingShip = false
     @State private var showingChanges: PhoneChangesEntry?
     @State private var showingCalls: PhoneAgentCalls.ID?
+    @Environment(\.scenePhase) private var phase
+    @State private var visit: PhoneChatReplies.Visit?
+    @State private var replies: Result<[String: String], PhoneCreateError>?
+
+    private var canPreview: Bool {
+        phase == .active && !showingShip && showingChanges == nil && showingCalls == nil && !adding
+    }
+
+    private func clearReplies() {
+        visit = nil
+        replies = nil
+    }
 
     var body: some View {
         let history = agentCalls?()
@@ -223,7 +235,8 @@ struct ChatsSheet: View {
         // binding here so its snapshot follows presentation as well as action callbacks.
         let selection = $showingCalls
         let presented = showingCalls
-        ScrollView { content(history?.id) }
+        let source = canPreview ? history?.replySource() : nil
+        ScrollView { content(history?.id, source: source) }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(C.bg.ignoresSafeArea())
@@ -248,11 +261,25 @@ struct ChatsSheet: View {
             }
             .onChange(of: history?.id) { showingCalls = nil }
             .onAppear { ship?.watch(true) }
-            .onDisappear { ship?.watch(false) }
+            .onDisappear {
+                clearReplies()
+                ship?.watch(false)
+            }
+            .onChange(of: source?.target) { clearReplies() }
+            .task(id: visit?.id) {
+                guard let request = visit, replies == nil, let source, source.target == request.target else { return }
+                let result = await source.fetch {
+                    canPreview && self.visit?.id == request.id && agentCalls?()?.replySource()?.target == request.target
+                }
+                guard !Task.isCancelled, self.visit?.id == request.id else { return }
+                guard let result else { return clearReplies() }
+                replies = result
+            }
     }
 
-    private func content(_ history: PhoneAgentCalls.ID?) -> some View {
-        VStack(alignment: .leading, spacing: S.gap) {
+    private func content(_ history: PhoneAgentCalls.ID?, source: PhoneChatReplies?) -> some View {
+        let active = visit != nil && source?.target == visit?.target
+        return VStack(alignment: .leading, spacing: S.gap) {
             HStack(spacing: S.gap) {
                 if let projectID, !projectID.isEmpty {
                     PhoneProjectBadge(face: workspace.projectFace, size: S.project)
@@ -321,9 +348,39 @@ struct ChatsSheet: View {
                     .accessibilityIdentifier("chats.calls")
                 }
             }
+            if let source {
+                HStack(spacing: S.gap) {
+                    if active && replies == nil {
+                        ProgressView("Checking recorded replies…")
+                    } else {
+                        Button {
+                            guard canPreview, agentCalls?()?.replySource()?.target == source.target else { return }
+                            if active, case .success = replies { clearReplies(); return }
+                            replies = nil
+                            visit = PhoneChatReplies.Visit(target: source.target)
+                        } label: {
+                            Text(replyAction(active))
+                                .phoneFont(S.subSize, .medium)
+                                .foregroundStyle(C.accent)
+                                .frame(minHeight: PhoneTheme.Metric.tap)
+                        }
+                        .buttonStyle(PhonePlainStyle())
+                        .accessibilityIdentifier("chats.previews")
+                    }
+                }
+                if active {
+                    if case .failure(let issue) = replies {
+                        Text(verbatim: issue.message).phoneFont(S.subSize).foregroundStyle(C.del)
+                    } else if case .success(let lines) = replies, lines.isEmpty {
+                        Text("No recorded replies to preview.").phoneFont(S.subSize).foregroundStyle(C.soft)
+                    }
+                }
+            }
             TimelineView(.everyMinute) { clock in
                 VStack(spacing: 0) {
-                    ForEach(tabs) { tab in row(tab, now: clock.date) }
+                    ForEach(tabs) { tab in
+                        row(withReply(tab, active: active), now: clock.date)
+                    }
                 }
                 .background(RoundedRectangle(cornerRadius: S.actionRadius, style: .continuous).fill(C.surface))
             }
@@ -382,6 +439,19 @@ struct ChatsSheet: View {
             .contentShape(Rectangle())
     }
 
+    private func replyAction(_ active: Bool) -> String {
+        if active, case .success = replies { return "Hide recorded replies" }
+        if active, case .failure = replies { return "Retry recorded replies" }
+        return "Preview other chats’ replies"
+    }
+
+    private func withReply(_ tab: PhoneChatTab, active: Bool) -> PhoneChatTab {
+        guard active, !tab.selected, case .success(let lines) = replies, let line = lines[tab.id] else { return tab }
+        var copy = tab
+        copy.preview = line
+        return copy
+    }
+
     private func row(_ tab: PhoneChatTab, now: Date) -> some View {
         let age = tab.age(at: now)
         let label = [tab.state.spoken, tab.title, age, tab.preview].compactMap { $0 }.joined(separator: ", ")
@@ -427,6 +497,7 @@ struct ChatsSheet: View {
         }
         .accessibilityIdentifier("chat.tab.\(tab.id)")
         .accessibilityLabel(Text(verbatim: label))
+        .privacySensitive(tab.preview != nil)
         .accessibilityAddTraits(tab.selected ? .isSelected : [])
     }
 

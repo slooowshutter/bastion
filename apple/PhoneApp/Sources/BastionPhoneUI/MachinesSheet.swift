@@ -218,6 +218,9 @@ struct MachinesSheetList: View {
                         PhoneMachineTerminalButton(mac: mac, model: terminalModel, health: health, open: openTerminal)
                     }
                 }
+                if let terminalModel, mac.link == .connected, machines.count(where: { $0.id == mac.recordID }) == 1 {
+                    PhoneRunningPanel(mac: mac, model: terminalModel)
+                }
             }
             if actions.network != nil, !machines.isEmpty {
                 NetworkEntryRow(tap: openNetwork)

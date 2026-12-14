@@ -13,7 +13,7 @@ final class FeedFigures: ObservableObject {
         var busy = false
         var check: (@MainActor () -> Void)?
         var chats = [String: DashboardAgentTarget]()
-        var open: (@MainActor (WorkspaceFeed.Event, DashboardAgentTarget) -> Void)?
+        var open: (@MainActor (WorkspaceFeed.Event, DashboardAgentTarget, @MainActor () -> Bool) -> Void)?
 
         func daily(in feed: WorkspaceFeed, layout: WorkspaceFeed.Layout, filter: WorkspaceFeed.Filter) -> Self? {
             guard let report, report.workspaceID == feed.key.workspaceID, report.fromMs == feed.createdMs,
@@ -28,12 +28,14 @@ final class FeedFigures: ObservableObject {
             return report.figures(on: day, calendar: calendar)
         }
 
-        @MainActor func chatAction(for event: WorkspaceFeed.Event) -> (@MainActor () -> Void)? {
+        @MainActor func chatAction(
+            for event: WorkspaceFeed.Event, current: @escaping @MainActor () -> Bool = { true }
+        ) -> (@MainActor () -> Void)? {
             guard let open, let record = event.turn, let destination = chats[record.chatID],
                   let agent = event.agent, destination.shown == AgentsLink.shown(agent),
                   destination.project == agent.project?.id, destination.parent == (agent.parentID ?? ""),
                   destination.chatCreated >= destination.workspaceCreated, destination.chatCreated <= record.endMs else { return nil }
-            return { open(event, destination) }
+            return { open(event, destination, current) }
         }
     }
 
@@ -111,7 +113,16 @@ final class FeedFigures: ObservableObject {
     func follow() {
         guard let panel = owner?.root.feed, panel.figures === self else { return }
         let next = live()
-        guard target != next || layout != panel.layout else { return }
+        guard target != next || layout != panel.layout else {
+            // A re-created or newly ambiguous chat may still have the same title in the Feed.
+            if let next, let display, let report = display.report, let generation = reportGeneration,
+               !display.chats.isEmpty, layout == .log || layout == .cards || layout == .byChat {
+                let current = destinations(in: next)
+                let retained = display.chats.filter { current[$0.key] == $0.value }
+                if retained.count != display.chats.count { present(generation, report: report, chats: retained) }
+            }
+            return
+        }
         // Switching presentations keeps a completed report, never a pending read or old button.
         let report = next == target ? display?.report : nil
         let chats = display?.chats ?? [:]
@@ -145,8 +156,8 @@ final class FeedFigures: ObservableObject {
         reportGeneration = report == nil ? nil : generation
         display = Display(report: report, message: message, check: { [weak self] in
             self?.read(ticket, generation: generation)
-        }, chats: report == nil ? [:] : chats, open: { [weak self] event, destination in
-            self?.open(event, destination: destination, ticket: ticket)
+        }, chats: report == nil ? [:] : chats, open: { [weak self] event, destination, current in
+            self?.open(event, destination: destination, ticket: ticket, current: current)
         })
     }
 
@@ -158,17 +169,54 @@ final class FeedFigures: ObservableObject {
         }
     }
 
-    private func open(_ event: WorkspaceFeed.Event, destination: DashboardAgentTarget, ticket: UUID) {
-        guard visit == ticket, layout == .log, let owner, let panel = owner.root.feed, let app,
-              let target, live() == target, uncovered, let agent = event.agent else { return }
-        panel.follow()
-        guard visit == ticket, panel.layout == .log, let feed = panel.feed,
+    private func currentChat(for event: WorkspaceFeed.Event, destination: DashboardAgentTarget, in target: Target) -> BNChat? {
+        guard let app, let agent = event.agent, let feed = owner?.root.feed?.feed,
               includingRecords(in: feed).history.contains(event), destinations(in: target)[agent.id] == destination,
               DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)[agent.id] == destination,
               app.chat.movedReason(of: destination.shown) == nil,
-              let record = app.chat.record(of: destination.shown), destination.matches(record) else { return }
-        if let held = app.chat.heldState(ofChat: agent.id, onHost: agent.hostID), !destination.matches(held.chat) { return }
+              let record = app.chat.record(of: destination.shown), destination.matches(record) else { return nil }
+        if let held = app.chat.heldState(ofChat: agent.id, onHost: agent.hostID), !destination.matches(held.chat) { return nil }
+        return record
+    }
+
+    private func open(_ event: WorkspaceFeed.Event, destination: DashboardAgentTarget, ticket: UUID, current: @MainActor () -> Bool) {
+        guard current(), visit == ticket, layout == .log || layout == .cards || layout == .byChat,
+              let owner, let panel = owner.root.feed,
+              let target, live() == target, uncovered, let agent = event.agent else { return }
+        panel.follow()
+        guard current(), visit == ticket, panel.layout == layout,
+              currentChat(for: event, destination: destination, in: target) != nil else { return }
         DashboardController.openChat(agent, in: owner)
+    }
+
+    func inspect<Value: Sendable>(
+        _ event: WorkspaceFeed.Event, id: FeedTurnInspection.Source.ID, current: @MainActor () -> Bool,
+        read: @MainActor (Connection, Int, String, WorkspaceTurnReport.Inspection) async throws -> Value
+    ) async throws -> Value {
+        // SwiftUI can begin the action inside the press. Validate after that event
+        // finishes so a refresh or dismissal can retire even an identical report.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        guard current(), display?.revision == id.report, let panel = owner?.root.feed, panel.turnVisit == id.feed,
+              let target, let generation = reportGeneration,
+              let connection = app?.hosts[target.host.id]?.connection, let record = event.turn,
+              let display, let report = display.report, let destination = display.chats[record.chatID]
+        else { throw CancellationError() }
+
+        func checkedChat() -> BNChat? {
+            guard !Task.isCancelled, current(), self.display?.revision == id.report, panel.turnVisit == id.feed,
+                  layout == panel.layout, panel.layout == .log || panel.layout == .cards || panel.layout == .byChat,
+                  live() == target, uncovered, display.chatAction(for: event) != nil else { return nil }
+            return currentChat(for: event, destination: destination, in: target)
+        }
+
+        panel.follow()
+        guard let chat = checkedChat(), let inspection = WorkspaceTurnReport.Inspection(record: record, report: report, chat: chat)
+        else { throw CancellationError() }
+        let value = try await read(connection, generation, target.welcome, inspection)
+        guard await connection.chatActionGeneration == generation, checkedChat() != nil else { throw CancellationError() }
+        return value
     }
 
     private func read(_ ticket: UUID, generation: Int) {

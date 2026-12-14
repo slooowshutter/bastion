@@ -400,7 +400,7 @@ struct AgentsMonitor: View {
                     .accessibilityIdentifier("\(AgentsID.monitor).waitingHost")
             }
         } else if !detail.known || source == nil {
-            Text("Open its chat in a group beside this tab to see its steps.")
+            Text("Open its chat beside this tab to follow its steps live.")
                 .font(look.ui(12.5))
                 .foregroundStyle(look.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -667,7 +667,12 @@ struct AgentsTools: View {
             if link.chat == nil {
                 EmptyView()
             } else if !detail.known {
-                Text("The tools it used show here while its chat shows in a group beside this tab.").font(look.ui(12.5)).foregroundStyle(look.muted)
+                Text("Live tool activity appears here while the chat is open beside this tab.")
+                    .font(look.ui(12.5)).foregroundStyle(look.muted)
+                if !model.isFixture, detail.request == nil, front.status != .needsYou,
+                   let work = model.registeredApp()?.work, model.owner?.work === work {
+                    AgentsRecentCalls(model: model, link: link, agent: front, updates: work.objectWillChange)
+                }
             } else if let source {
                 AgentsGraph(model: model, agent: front, tools: detail.tools, source: source,
                             current: { link.showsTools(source.id, in: model) })

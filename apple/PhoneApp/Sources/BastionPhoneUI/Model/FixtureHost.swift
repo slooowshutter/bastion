@@ -1170,6 +1170,7 @@ enum FixtureContent {
 
     static let terminalCols: UInt32 = 80
     static let terminalRows: UInt32 = 24
+    static let recordedReadMs: UInt64 = 375
     /// 12 Nov 2026, 2:14:12 PM in UTC: the first prompt of the sample.
     static let firstTurnMs: UInt64 = 1_794_492_852_000
     /// 12 Nov 2026, 2:21:05 PM in UTC: the second prompt of the sample.
@@ -1393,6 +1394,40 @@ enum FixtureContent {
         }
         other.kind = .git
         snapshot.projects = [project, other]
+        if ProcessInfo.processInfo.arguments.contains("--fixture-running-servers") {
+            var sample = BNProject()
+            sample.projectID = BastionID.make()
+            sample.organizationID = organization.organizationID
+            sample.name = "Charts"
+            sample.kind = .git
+            sample.createdMs = firstTurnMs
+            snapshot.projects.append(sample)
+            var space = BNWorkspace()
+            space.workspaceID = "7e877044-fe03-46b4-a71f-13504c593835"
+            space.name = "Preview"
+            space.state = .ready
+            space.projectID = sample.projectID
+            space.createdMs = secondTurnMs
+            snapshot.workspaces.append(space)
+            var report = BNWorkspacePorts()
+            report.workspaceID = space.workspaceID
+            for (port, command) in [(3000, "node"), (5173, "vite"), (8080, "private arguments")] {
+                var server = BNListeningPort()
+                server.port = UInt32(port)
+                server.address = "127.0.0.1"
+                server.pid = UInt32(port + 1)
+                server.command = command
+                report.ports.append(server)
+                if port != 8080 {
+                    var source = BNListenerSource()
+                    source.port = server.port
+                    source.pid = server.pid
+                    source.tree = port == 3000 ? .terminal : .agent
+                    report.sources.append(source)
+                }
+            }
+            snapshot.ports.append(report)
+        }
         if turns {
             var space = BNWorkspace()
             space.workspaceID = BastionID.make()
@@ -1403,9 +1438,42 @@ enum FixtureContent {
             snapshot.workspaces.append(space)
             let lead = BastionID.make()
             for (id, title) in [(lead, "Recorded run"), (BastionID.make(), "Recorded helper")] {
-                let events = try events(id: id, state: .unread, detail: title, nowMs: nowMs, ageMs: 0)
+                let reply = id != lead && ProcessInfo.processInfo.arguments.contains("--fixture-chat-previews")
+                    ? "The activity chart is ready to review." : title
+                var events = try events(id: id, state: .unread, detail: reply, nowMs: nowMs, ageMs: recordedReadMs)
+                if id == lead, nowMs > recordedReadMs {
+                    var item = BNItem()
+                    item.itemID = "one"
+                    item.kind = .toolCall
+                    item.toolKind = .read
+                    item.inputJson = #"{"section":"Activity"}"#
+                    item.status = .running
+                    var event = BNAgentEvent()
+                    event.turnID = "t1"
+                    event.itemID = item.itemID
+                    event.seq = 2
+                    event.tsMs = nowMs - recordedReadMs
+                    event.itemCompleted.item = item
+                    events.append(event)
+                    item.inputJson = ""
+                    item.status = .completed
+                    item.output = "Activity labels verified."
+                    event.seq += 1
+                    event.tsMs = nowMs
+                    event.itemCompleted.item = item
+                    events.append(event)
+                }
+                var state = PhoneAgentState.unread
+                if id == lead, ProcessInfo.processInfo.arguments.contains("--fixture-review-approval"),
+                   var ask = Self.pending(try conversation()).first, let last = events.last {
+                    ask.seq = last.seq + 1
+                    ask.tsMs = last.tsMs
+                    ask.approvalRequested.requestID = "review-activity"
+                    events.append(ask)
+                    state = .needsYou
+                }
                 stored[id] = events
-                var record = chat(id: id, workspace: space.workspaceID, title: title, state: .unread, activeMs: nowMs, events: events)
+                var record = chat(id: id, workspace: space.workspaceID, title: title, state: state, activeMs: nowMs, events: events)
                 record.createdMs = space.createdMs
                 if id != lead { record.parentChatID = lead }
                 snapshot.chats.append(record)
@@ -1789,6 +1857,8 @@ actor FixtureTransport: Transport {
     private var closeAfterAnswer = false
     private var streams: [UInt32: String] = [:]
     private var archiveReviews: [String: FixtureArchive] = [:]
+    private var recordedTurn: BNReadTurnPreview?
+    private var modelPeriod: Range<UInt64>?
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
@@ -2155,6 +2225,46 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
+        case .readChatPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-chat-previews"):
+            guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,
+                  chat.createdMs == request.chatCreatedMs, chat.lastSeq == request.throughSeq,
+                  let events = await world.events(chat: request.chatID) else {
+                return failed(command, .failedPrecondition, "The fixture history changed.")
+            }
+            var preview = BNChatPreview()
+            preview.target = request
+            if let text = events.last(where: { $0.itemCompleted.item.kind == .assistantText }) {
+                preview.replySeq = text.seq
+                preview.line = text.itemCompleted.item.text
+            }
+            reply.commandResult.chatPreview = preview
+            return [.message(reply)]
+        case .readRecentTools(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+            guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,
+                  chat.createdMs == request.chatCreatedMs, chat.lastSeq == request.throughSeq,
+                  let events = await world.events(chat: request.chatID) else {
+                return failed(command, .failedPrecondition, "The fixture history changed.")
+            }
+            var report = BNRecentTools()
+            report.target = request
+            report.events = events.filter { $0.itemCompleted.item.kind == .toolCall && $0.itemID == "one" }
+            report.firstSeq = report.events.first?.seq ?? request.throughSeq
+            reply.commandResult.recentTools = report
+            return [.message(reply)]
+        case .readTurnPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+            guard let recordedTurn, request == recordedTurn else {
+                return failed(command, .failedPrecondition, "The fixture turn changed.")
+            }
+            var preview = BNTurnPreview()
+            preview.target = recordedTurn
+            if recordedTurn.outcome == .completed {
+                preview.prompt = "Check the activity chart labels."
+                preview.response = "The chart labels match the recorded dates."
+            } else {
+                preview.prompt = "Compare the dates."
+            }
+            reply.commandResult.turnPreview = preview
+            return [.message(reply)]
         case .usageQuery(let query) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
             && (query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported] ||
                 query.groupBy == [.workspace, .chat, .toolTurn, .toolItem, .tool, .toolStatus, .toolApproval, .toolDurationReported]):
@@ -2176,7 +2286,7 @@ actor FixtureTransport: Transport {
                     call.turnID = "t1"
                     call.tsMs = query.toMs - 1
                     call.calls = 1
-                    call.durationMs = 375
+                    call.durationMs = FixtureContent.recordedReadMs
                     let scope = [chat.workspaceID, chat.chatID, call.turnID]
                     call.keys = scope + ["one", "Read", "completed", "allow_once", "reported"]
                     report.rows.append(call)
@@ -2197,6 +2307,14 @@ actor FixtureTransport: Transport {
                          lead ? "completed" : "interrupted", lead ? "reported" : "missing", "reported"]
             if lead { turn.costReportedUsd = 1.25 }
             turn.durationMs = lead ? 12_500 : 0
+            var target = BNReadTurnPreview()
+            target.workspaceID = chat.workspaceID
+            target.chatID = chat.chatID
+            target.chatCreatedMs = chat.createdMs
+            target.turnID = turn.turnID
+            target.usageMs = turn.tsMs
+            target.outcome = lead ? .completed : .interrupted
+            recordedTurn = target
             reply.commandResult.usageReport.rows = [turn]
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
@@ -2225,6 +2343,31 @@ actor FixtureTransport: Transport {
                 part.keys = Array(row.keys.dropLast()) + [space.workspaceID]
                 part.costReportedUsd = amount
                 return part
+            }
+            return [.message(reply)]
+        case .usageQuery(let query) where ProcessInfo.processInfo.arguments.contains("--fixture-model-change")
+            && (query.groupBy == [.model] || query.groupBy == [.model, .costReported]) && query.filter.isEmpty:
+            guard query.fromMs < query.toMs else { return failed(command, .invalidArgument, "Missing model range.") }
+            let range = query.fromMs..<query.toMs
+            let checking = query.groupBy.contains(.costReported)
+            if !checking { modelPeriod = range }
+            guard let shown = modelPeriod else { return failed(command, .failedPrecondition, "Choose a period first.") }
+            let prices: [Double]
+            if range == shown {
+                prices = [6, 2]
+            } else if range == WorkspaceSpend.previous(shown, relativeTo: .previousDay, in: .current) {
+                prices = [7, 3]
+            } else if range == WorkspaceSpend.previous(shown, relativeTo: .previousWeek, in: .current) {
+                prices = [3, 1]
+            } else {
+                return failed(command, .invalidArgument, "The fixture period changed.")
+            }
+            for (model, cost) in zip(["Large", "Small"], prices) {
+                var price = BNUsageRow()
+                price.keys = checking ? [model, "reported"] : [model]
+                price.turns = 1
+                price.costReportedUsd = cost
+                reply.commandResult.usageReport.rows.append(price)
             }
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.workspace] && query.filter.isEmpty
@@ -2678,5 +2821,41 @@ actor FixtureTransport: Transport {
             return .message(message)
         }
     }
+}
+#endif
+
+
+/// A simulated call for UI automation. Never touches a microphone, audio
+/// session, paired Mac or provider, even if the simulator has permission.
+#if targetEnvironment(simulator)
+@MainActor
+final class FixtureTalkControls: VoiceSound {
+    static var enabled: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.contains("--fixture") && arguments.contains("--fixture-talk-controls")
+    }
+
+    static func link() -> TalkLink {
+        let (events, output) = AsyncStream<TalkStreamEvent>.makeStream()
+        var reset = BNTalkReset()
+        reset.part = 1
+        output.yield(.reset(reset))
+        for (index, text) in ["I need a list for my train ride.", "What would you like to read?",
+                              "Short essays I can save for later.", "Should the list work offline?"].enumerated() {
+            var line = BNTalkLine()
+            line.seq = UInt32(index + 1)
+            line.part = reset.part
+            line.who = index.isMultiple(of: 2) ? "owner" : "agent"
+            line.text = text
+            output.yield(.event(.line(line)))
+        }
+        return TalkLink(events: events, send: { _ in }, stop: { output.finish() })
+    }
+
+    func start(input: VoiceAudioFormat, output: VoiceAudioFormat, chunk: @escaping @Sendable (Data) -> Void,
+               ended: @escaping @MainActor (VoiceTalkEnd) -> Void) throws {}
+    func play(_ data: Data) {}
+    func flush() {}
+    func stop() {}
 }
 #endif

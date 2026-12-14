@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Combine
 import ImageIO
@@ -280,7 +281,13 @@ final class DashboardIdeas: ObservableObject {
     @Published var revealPost: DashboardRowKey?
     /// Card A1802. What the list shows, and the words searched.
     @Published private(set) var kind = DashboardIdeasKind.all {
-        didSet { readsAll() }
+        didSet {
+            readsAll()
+            // The page strip also follows X when selected inside the list.
+            if (kind == .x) != (oldValue == .x), dashboard?.page == .ideas {
+                dashboard?.objectWillChange.send()
+            }
+        }
     }
     @Published private(set) var query = ""
     /// The list oldest first; false: newest first. Oldest first reads every older post, so the oldest is on top.
@@ -291,9 +298,14 @@ final class DashboardIdeas: ObservableObject {
     private weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
 
+    /// Drawing the navigation must not create a page or start watching its hosts.
+    static func existing(_ dashboard: DashboardModel) -> DashboardIdeas? {
+        kept.object(forKey: dashboard)
+    }
+
     /// The ideas of the page of `dashboard`, made once.
     static func of(_ dashboard: DashboardModel) -> DashboardIdeas {
-        if let ideas = kept.object(forKey: dashboard) { return ideas }
+        if let ideas = existing(dashboard) { return ideas }
         let ideas = DashboardIdeas(dashboard: dashboard)
         kept.setObject(ideas, forKey: dashboard)
         return ideas
@@ -318,6 +330,19 @@ final class DashboardIdeas: ObservableObject {
     var commands: DashboardCommands? { dashboard.flatMap(DashboardCommands.of) }
 
     @Published private(set) var newIdea: DashboardNewIdea?
+    @Published private(set) var quickIdea = DashboardNewIdea("")
+
+    // Only on a user action or its reply. Hit-testing from a SwiftUI body re-enters layout.
+    private func quickIdeaVisible(in visit: Int) -> Bool {
+        guard let dashboard, dashboard.forward == visit, ideasVisible, kind != .x, newIdea == nil else { return false }
+        guard let owner = dashboard.owner else { return true }
+        guard let board = owner.dashboard, let window = owner.window,
+              board.view.window === window, !dashboard.needsYou.windowHidden,
+              !owner.root.hasSheet, !owner.palette.isOpen, window.attachedSheet == nil,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, NSApp.modalWindow == nil,
+              dashboard.registeredApp()?.anySheetOpen() != true else { return false }
+        return !PageCover.isCovered(board.view)
+    }
 
     var newIdeaHosts: [DashboardNewIdeaHost] {
         guard let commands else { return [] }
@@ -327,7 +352,8 @@ final class DashboardIdeas: ObservableObject {
         return chips.compactMap { chip in
             guard !chip.id.isEmpty, byID[chip.id]?.count == 1, commands.isReady(chip.id) else { return nil }
             let name = chip.name.isEmpty ? chip.id : byName[chip.name]?.count == 1 ? chip.name : "\(chip.name) (\(chip.id))"
-            return DashboardNewIdeaHost(id: chip.id, name: PairSheetModel.shown(name), connection: commands.connectionID(chip.id))
+            return DashboardNewIdeaHost(id: chip.id, name: PairSheetModel.shown(name), connection: commands.connectionID(chip.id),
+                                        generation: dashboard?.registeredApp()?.dashboardGeneration(chip.id))
         }
     }
 
@@ -352,16 +378,32 @@ final class DashboardIdeas: ObservableObject {
     }
 
     func saveNewIdea(_ draft: DashboardNewIdea, confirmed: Bool = false) {
-        guard let dashboard, ideasVisible, newIdea === draft, let commands,
-              let attempt = draft.start(hosts: newIdeaHosts, confirmed: confirmed) else { return }
+        guard ideasVisible, newIdea === draft else { return }
+        sendIdea(draft, confirmed: confirmed)
+    }
+
+    func saveQuickIdea(_ draft: DashboardNewIdea, in visit: Int, confirmed: Bool = false) {
+        guard quickIdea === draft, draft.confirming == confirmed, quickIdeaVisible(in: visit) else { return }
+        sendIdea(draft, confirmed: confirmed)
+    }
+
+    private func sendIdea(_ draft: DashboardNewIdea, confirmed: Bool) {
+        guard let dashboard, let commands, let attempt = draft.start(hosts: newIdeaHosts, confirmed: confirmed) else { return }
+        let inline = quickIdea === draft
         let visit = dashboard.forward
         let before = (selection, query, kind, x?.filter, dashboard.owner?.home.isOn)
         let request = attempt.request
         commands.send(attempt.host.id, .saveIdea(request)) { [weak self, weak dashboard] result in
-            guard let self, self.newIdea === draft,
+            guard let self, (inline ? self.quickIdea : self.newIdea) === draft,
                   draft.finish(attempt, result: result, hosts: self.newIdeaHosts) else { return }
-            self.newIdea = nil
-            if let dashboard, self.ideasVisible, dashboard.forward == visit,
+            if inline {
+                let fresh = DashboardNewIdea("")
+                fresh.choose(attempt.host)
+                self.quickIdea = fresh
+            } else {
+                self.newIdea = nil
+            }
+            if let dashboard, self.ideasVisible, dashboard.forward == visit, !inline || self.quickIdeaVisible(in: visit),
                (self.selection, self.query, self.kind, self.x?.filter, dashboard.owner?.home.isOn) == before {
                 let key = DashboardRowKey(hostID: attempt.host.id, id: request.ideaID)
                 self.show(key)

@@ -153,6 +153,7 @@ extension PaletteController {
         case .root:
             break
         }
+        if let location = showLink() { return location }
         if text.hasPrefix(">") { return (commandItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)), nil) }
         if text.hasPrefix(":") { return lineItems() }
         if text.hasPrefix("@") { return symbolItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)) }
@@ -271,6 +272,7 @@ extension PaletteController {
             let open: @MainActor () -> Void = { [weak self] in self?.openInSettings(page.id, row: row.id) }
             var item = PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, gear: open, run: open)
             if page.id == .statusBar { configureStatusBar(&item, page: page, row: row) }
+            else { configureLocalSetting(&item, page: page, row: row) }
             all.append((item, match.score, all.count))
         }
         if !query.isEmpty {
@@ -383,8 +385,9 @@ extension PaletteController {
                 owner.dock.toggleGroup(holding: panel)
             })
         }
+        lazy var menuShortcuts = Shortcut.all(in: NSApp?.mainMenu)
         if owner.terminalPanel != nil {
-            let keys = Shortcut.all(in: NSApp?.mainMenu).first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
+            let keys = menuShortcuts.first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
             list.append(PaletteCommand(id: "view.terminal", title: "View: Show or hide the terminal", keys: keys) { [weak owner] in
                 guard let owner, let panel = owner.terminalPanel else { return }
                 owner.dock.toggleGroup(holding: panel)
@@ -408,18 +411,19 @@ extension PaletteController {
                 list.append(PaletteCommand(id: "idea.new", title: "New idea", keepOpen: true, run: action))
             }
             list.append(PaletteCommand(id: "bookmarks.open", title: "Bookmarks: Open saved posts from X") { [weak owner] in
-                guard let owner, let dashboard = owner.dashboard else { return }
-                owner.chief.leave()
-                let ideas = DashboardIdeas.of(dashboard.model)
-                ideas.search("")
-                ideas.show(kind: .x)
-                ideas.x?.clearFiltersForBookmarks()
-                if owner.home.isOn { owner.home.show(page: .ideas) } else { owner.openDashboard(page: .ideas) }
+                guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
+                      let window = owner.window, window.attachedSheet == nil else { return }
+                DashboardPageFocus.bookmarks.open(in: dashboard.model) { id in
+                    owner.chief.leave()
+                    if owner.home.isOn { owner.home.show(page: id) } else { owner.openDashboard(page: id) }
+                }
             })
             for page in DashboardPage.shown {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in
-                        owner?.openDashboard(page: page.id)
+                        guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
+                              let window = owner.window, window.attachedSheet == nil else { return }
+                        DashboardPageFocus.page(page.id).open(in: dashboard.model) { owner.openDashboard(page: $0) }
                     })
             }
         }
@@ -438,7 +442,9 @@ extension PaletteController {
             list.append(PaletteCommand(id: "agents.open", title: "Agents: Show the agents…", run: agents.run))
         }
         if let next = actions.nextUnread, next.isOn() {
-            list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: ["⌘", "J"], run: next.run))
+            let keys = menuShortcuts.first { $0.menuTitle == "Next Unread" }?.keys
+                ?? Shortcut.caps(of: NextUnreadMenu.makeItem(target: nil, action: nil))
+            list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: keys, run: next.run))
         }
         // Card A926. Part 8's sheets: "Add a machine…" always, and the move
         // while one can start; with more than one place, they are a second step.

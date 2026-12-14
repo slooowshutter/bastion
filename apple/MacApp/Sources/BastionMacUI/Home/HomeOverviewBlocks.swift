@@ -209,7 +209,7 @@ struct HomeRunning: View {
 
 /// One workspace that runs servers: its name (and its Mac), then a row for each port.
 private struct HomeRunningCard: View {
-    let work: NeedsYouWork
+    @ObservedObject var work: NeedsYouWork
     let workspace: HomeWorkspace
     let showsHost: Bool
     @Environment(\.notionTokens) private var tokens
@@ -217,6 +217,7 @@ private struct HomeRunningCard: View {
     @State private var problem: String?
 
     var body: some View {
+        let report = work.runningPorts(for: workspace)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: M.cardNameGap) {
                 Text(workspace.name)
@@ -230,6 +231,7 @@ private struct HomeRunningCard: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(workspace.ports, id: \.port) { port in
+                    let tree = report?.treeLabel(workspaceID: workspace.workspaceID, listener: port)
                     HStack(spacing: M.portGap) {
                         Image(systemName: "server.rack")
                             .font(.system(size: M.portGlyph))
@@ -241,9 +243,22 @@ private struct HomeRunningCard: View {
                             .foregroundStyle(Color(tokens.text))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        HomePortLink(port: port.port) { open(port.port) }
+                        HomePortLink(port: port.port, tree: tree) { open(port.port) }
                             .accessibilityIdentifier(HomeOverviewID.port(workspace.workspaceID, port.port))
-                        Spacer(minLength: 0)
+                        if let tree {
+                            ViewThatFits(in: .horizontal) {
+                                Text(verbatim: tree)
+                                    .font(tokens.ui(M.hostFont))
+                                    .foregroundStyle(Color(tokens.soft))
+                                    .fixedSize()
+                                Color.clear.frame(width: 0, height: 0)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .layoutPriority(-1)
+                            .accessibilityHidden(true)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
                     }
                     .frame(height: M.portRow)
                 }
@@ -283,6 +298,7 @@ private struct HomeRunningCard: View {
 /// ":41020" in the code face, underlined under the pointer, as the web's link of a port.
 private struct HomePortLink: View {
     let port: UInt32
+    let tree: String?
     let action: () -> Void
     @Environment(\.notionTokens) private var tokens
     @State private var hovering = false
@@ -299,8 +315,8 @@ private struct HomePortLink: View {
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { hovering = $0 }
-        .help("Open localhost:\(String(port))")
-        .accessibilityLabel("Open port \(String(port))")
+        .help("Open localhost:\(String(port))\(tree.map { " · " + $0 } ?? "")")
+        .accessibilityLabel("Open port \(String(port))\(tree.map { ", " + $0 } ?? "")")
     }
 }
 

@@ -109,9 +109,15 @@ struct AgentsRecordedTurns: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let result {
-                    AgentTurnChart(report: result.report) { request in
-                        try await calls(request, for: result.read, from: target)
-                    }
+                    AgentTurnChart(report: result.report, readCalls: { request in
+                        try await inspect(request, for: result.read, from: target) { connection, generation, host in
+                            try await connection.agentTurnCalls(request, generation: generation, expectedHostID: host)
+                        }
+                    }, readPreview: { request in
+                        try await inspect(request, for: result.read, from: target) { connection, generation, host in
+                            try await connection.agentTurnPreview(request, generation: generation, expectedHostID: host)
+                        }
+                    })
                     .id(result.read.id)
                     .environment(\.timeZone, target.zone)
                     .foregroundStyle(look.ink)
@@ -190,21 +196,23 @@ struct AgentsRecordedTurns: View {
         return true
     }
 
-    private func calls(_ request: AgentTurnCalls.Request, for read: Read, from target: AgentsTurnsTarget) async throws -> AgentTurnCalls {
+    private func inspect<Value: Sendable>(
+        _ request: AgentTurnCalls.Request, for read: Read, from target: AgentsTurnsTarget,
+        fetch: @MainActor (Connection, Int, String) async throws -> Value
+    ) async throws -> Value {
         guard await current(read, from: target), let result, result.read.id == read.id,
               AgentTurnCalls.Request(turn: request.turn, in: result.report) == request else { throw CancellationError() }
         link.pageMoved()
-        let calls: AgentTurnCalls
+        let value: Value
         do {
-            calls = try await target.mac.connection.agentTurnCalls(
-                request, generation: read.generation, expectedHostID: target.mac.welcome)
+            value = try await fetch(target.mac.connection, read.generation, target.mac.welcome)
         } catch {
             guard await current(read, from: target) else { throw CancellationError() }
             throw error
         }
         guard await current(read, from: target) else { throw CancellationError() }
         link.pageMoved()
-        return calls
+        return value
     }
 
     private func read(_ read: Read, from target: AgentsTurnsTarget) async {

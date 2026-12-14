@@ -1,0 +1,124 @@
+import Foundation
+
+/// One picker may preview a given store at a time, across all windows.
+/// Views read this override. The saved choices never pass through it.
+@MainActor
+final class LocalSettingPreview {
+    private(set) var id: UUID?
+    private(set) var value: String?
+    private var changed: (() -> Void)?
+
+    func begin(changed: @escaping () -> Void) -> UUID {
+        end()
+        let next = UUID()
+        id = next
+        self.changed = changed
+        return next
+    }
+
+    func show(_ next: String?, id: UUID) {
+        guard self.id == id, value != next else { return }
+        value = next
+        changed?()
+    }
+
+    func end() {
+        let notify = value == nil ? nil : changed
+        changed = nil
+        id = nil
+        value = nil
+        notify?()
+    }
+}
+
+extension PaletteController {
+    func configureLocalSetting(_ item: inout PaletteItem, page: SettingsPage, row: SettingsPage.Row) {
+        guard let model = pageModel else { return }
+        let key = item.key, title = item.label
+        let current: @MainActor () -> Bool = { [weak self, rowGeneration] in
+            guard let self else { return false }
+            return self.isOpen && self.rowGeneration == rowGeneration && self.pageModel === model
+        }
+        @MainActor func toggle(_ get: @escaping @MainActor () -> Bool, _ set: @escaping @MainActor (Bool) -> Void) {
+            let shown = get()
+            item.aside = .toggle(shown)
+            item.run = { [weak self] in
+                guard let self, current() else { return }
+                // Another window may already have made the change the owner requested.
+                guard get() == shown else { self.update(); return }
+                let next = !shown
+                set(next)
+                self.settingConfirmed(key, title, next ? "On" : "Off")
+            }
+        }
+        @MainActor func choices(_ values: [ThemeChoice], saved: @escaping @MainActor () -> String,
+                     preview: LocalSettingPreview, notify: (@MainActor () -> Void)? = nil,
+                     set: @escaping @MainActor (String) -> Void) {
+            let selected = saved()
+            item.aside = .text(values.first { $0.value == selected }?.label ?? selected)
+            item.run = { [weak self] in
+                guard let self, current() else { return }
+                let original = saved()
+                let id = preview.begin { notify?() }
+                let show: @MainActor (String?) -> Void = { preview.show($0 == original ? nil : $0, id: id) }
+                self.pickSetting(key, title: title, label: row.label, options: values, saved: original,
+                    current: { preview.id == id && saved() == original },
+                    focus: notify == nil ? nil : show,
+                    leave: { if preview.id == id { preview.end() } }, set: set)
+            }
+        }
+        switch page.id {
+        case .chat:
+            guard let store = page.store(model) as? ChatSettings,
+                  let field = ChatSetting.all.first(where: { $0.id == row.id && $0.control == .toggle }) else { return }
+            toggle({ store.value(of: field) == "true" }) { store.set(field, to: String($0)) }
+        case .notifications:
+            guard let store = page.store(model) as? NotificationSettings,
+                  let field = NotificationRow.all.first(where: { $0.id == row.id && $0.control == .toggle }) else { return }
+            toggle({ store.isOn(field.key) }) { store.set(field.key, to: $0) }
+        case .appearance:
+            guard let store = page.store(model) as? AppearanceSettings,
+                  let field = AppearanceRow.all.first(where: { $0.id == row.id })?.key else { return }
+            switch field {
+            case .chatSize:
+                choices(AppearanceRow.chatSizes, saved: { AppearanceSettings.text(of: store.savedChatSize) },
+                        preview: store.palettePreview, notify: { [weak store] in
+                            if let store { NotificationCenter.default.post(name: AppearanceSettings.chatSizeDidChange, object: store) }
+                        }) { choice in
+                    if let size = Double(choice) { store.chatSize = CGFloat(size) }
+                }
+            case .tabCounts: toggle({ store.tabCounts }) { store.tabCounts = $0 }
+            default: break
+            }
+        case .editor:
+            guard let store = page.store(model) as? EditorSettings,
+                  let field = EditorSetting.allCases.first(where: { $0.id == row.id }) else { return }
+            let saved: @MainActor () -> String = { store.value(of: field) }
+            switch field {
+            case .wrap, .guides, .hint: toggle({ saved() == "true" }) { store.set(field, to: String($0)) }
+            case .size, .tabSize:
+                let update: @MainActor () -> Void = { [weak store] in
+                    if let store { NotificationCenter.default.post(name: EditorSettings.didChange, object: store) }
+                }
+                choices(field.choices, saved: saved, preview: store.palettePreview, notify: field == .size ? update : nil) {
+                    store.set(field, to: $0)
+                }
+            }
+        case .terminal:
+            guard let store = page.store(model) as? TerminalSettings,
+                  let field = TerminalSettings.rows.first(where: { $0.page.id == row.id }) else { return }
+            let saved: @MainActor () -> String = { store.value(field) }
+            if field.control == .toggle {
+                toggle({ saved() == "true" }) { store.set(field, to: String($0)) }
+            } else {
+                // A font size change resizes the remote PTY. Wait for Return for that row.
+                let update: @MainActor () -> Void = { [weak store] in
+                    if let store { NotificationCenter.default.post(name: TerminalSettings.didChange, object: store) }
+                }
+                choices(field.choices, saved: saved, preview: store.palettePreview,
+                        notify: field.id == TerminalSettings.cursor.id ? update : nil) { store.set(field, to: $0) }
+            }
+        default: break
+        }
+    }
+}

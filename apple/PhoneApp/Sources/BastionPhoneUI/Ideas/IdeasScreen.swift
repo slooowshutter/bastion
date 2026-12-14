@@ -255,6 +255,7 @@ struct IdeasValues: Equatable, Sendable {
 
 /// What the Ideas tab does.
 struct IdeasActions: Sendable {
+    var controls: TalkControls? = nil
     var talk: @MainActor @Sendable () -> Void
     var stop: @MainActor @Sendable () -> Void
     /// Return in the field: the idea is saved (`source` `typed`); false when
@@ -727,6 +728,10 @@ private struct TalkPanel: View {
             } else {
                 livePanel
             }
+            if let controls = actions.controls {
+                TalkControlStrip(controls: controls)
+                    .id(controls.part)
+            }
             if let unavailable = talk.unavailable, talk.phase == .idle {
                 Text(verbatim: unavailable)
                     .phoneFont(I.noteSize)
@@ -906,7 +911,7 @@ private struct VoiceRow: View {
     }
 }
 
-private struct TalkLine: View {
+struct TalkLine: View {
     var who: String
     var said: String
     var owner: Bool

@@ -110,6 +110,12 @@ struct PhoneAgentDetailView: View {
             if let access, let source = controls?.recordedTurns(access),
                source.agent == family?.id, source.agent.target == agent.target {
                 Section { PhoneAgentTurns(source: source).id(source.agent) }
+                if let target = source.recentTarget() {
+                    Section {
+                        PhoneAgentRecentCalls(source: source, target: target, showsReply: true)
+                            .id(family?.members.map(\.target))
+                    }
+                }
             }
         }
     }

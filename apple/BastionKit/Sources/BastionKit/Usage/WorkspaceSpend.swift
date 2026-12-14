@@ -43,7 +43,7 @@ public struct WorkspaceSpend: Equatable, Sendable {
         return text == UsageBoard.costText(0) ? "<$0.01" : text
     }
 
-    public enum Comparison: Sendable { case previousDay, previousWeek, rolling }
+    public enum Comparison: Sendable, Equatable { case previousDay, previousWeek, rolling }
 
     /// Use the same time of day at the prior calendar boundary. The Mac also has a rolling week.
     public static func previous(_ range: Range<UInt64>, relativeTo period: Comparison, in zone: TimeZone) -> Range<UInt64>? {

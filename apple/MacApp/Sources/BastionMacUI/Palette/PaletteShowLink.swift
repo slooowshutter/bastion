@@ -1,0 +1,87 @@
+import AppKit
+import BastionKit
+
+extension PaletteController {
+    /// A show link is just a shortcut to existing navigation. Never turn
+    /// part of a pasted URL into a command or a file query.
+    func showLink() -> (items: [PaletteItem], note: String?)? {
+        let input = text.trimmingCharacters(in: .whitespaces)
+        var local = input[...]
+        if local.first == ">" { local = local.dropFirst().drop(while: { $0 == " " }) }
+        if local.first == "/" { local = local.dropFirst() }
+        let unsupported = (items: [PaletteItem](), note: Optional("This destination isn’t available in the Mac app."))
+        guard local.hasPrefix("?show=") else {
+            return local.contains("://") && local.contains("?show=") ? unsupported : nil
+        }
+
+        let parts = local.dropFirst("?show=".count).split(separator: "&", omittingEmptySubsequences: false)
+        guard let owner, let target = parts.first, !target.isEmpty, parts.count <= 2,
+              target.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ":.-_".contains($0)) }) else { return unsupported }
+        let layout = owner.dashboard?.model.layout() ?? AppearanceSettings.current.layout
+        if let hint = parts.dropFirst().first {
+            guard hint.hasPrefix("layout="), let choice = PageLayout(rawValue: String(hint.dropFirst("layout=".count)))
+            else { return unsupported }
+            guard choice == layout else {
+                let name = choice == .notion ? "Notion" : "Classic"
+                return ([], "Choose the \(name) layout in Appearance to open this link.")
+            }
+        }
+        let selection = owner.work?.selected
+        let generation = rowGeneration
+        func row(_ label: String, run: @escaping @MainActor (PaletteController, DockWindowController) -> Void)
+            -> (items: [PaletteItem], note: String?) {
+            let item = PaletteItem(key: "show.local", label: label, run: { [weak self, weak owner] in
+                guard let self, let owner, self.owner === owner, self.rowGeneration == generation,
+                      let card = self.card, let window = owner.window, window === card.window,
+                      !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,
+                      owner.work?.selected == selection,
+                      (owner.dashboard?.model.layout() ?? AppearanceSettings.current.layout) == layout
+                else { return }
+                run(self, owner)
+            })
+            return ([item], nil)
+        }
+        if target.hasPrefix("settings:") {
+            let name = String(target.dropFirst("settings:".count))
+            let section = settingsGroups.joined().filter { $0.isBuilt && $0.id.rawValue == name }
+            if section.count == 1, let page = section.first {
+                return row("Open Settings · " + page.label) { bar, _ in bar.openInSettings(page.id) }
+            }
+            guard !name.isEmpty, name.contains(".") else { return unsupported }
+            let matches = pageRows.filter { $0.row.id.utf8.elementsEqual(name.utf8) }
+            guard matches.count == 1, let match = matches.first else { return unsupported }
+            return row("Open Settings · " + match.page.label + " · " + match.row.label) { bar, _ in
+                guard let model = bar.pageModel,
+                      model.pageRows.filter({ $0.row.id == name }).map(\.page.id) == [match.page.id] else { return }
+                bar.openInSettings(match.page.id, row: name)
+            }
+        }
+        if target.hasPrefix("dashboard:"), let dashboard = owner.dashboard {
+            let name = target.dropFirst("dashboard:".count)
+            let id: String
+            if name == "bookmarks" {
+                id = "bookmarks.open"
+            } else if let page = DashboardPage.shown.first(where: { $0.isBuilt && $0.id.rawValue == name }) {
+                id = "dashboard." + page.id.rawValue
+            } else {
+                return unsupported
+            }
+            guard let command = commands().first(where: { $0.id == id }) else { return unsupported }
+            return row(command.title) { [weak dashboard] bar, window in
+                guard let dashboard, window.dashboard === dashboard else { return }
+                bar.close()
+                command.run()
+            }
+        }
+        if target == "feed:" || target == "feed:feed-header" {
+            guard let selection, let open = owner.dock.model.groups.lazy.compactMap({ group in
+                owner.dock.groupView(group.id).flatMap { owner.feed.menuAction(in: $0) }
+            }).first else { return ([], "Select a connected workspace to open its activity feed.") }
+            return row("Show activity feed · " + selection.workspace.label) { bar, _ in
+                bar.close()
+                open()
+            }
+        }
+        return unsupported
+    }
+}

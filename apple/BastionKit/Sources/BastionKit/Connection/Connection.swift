@@ -751,6 +751,47 @@ public actor Connection {
         return value
     }
 
+    /// The caller owns the visible selection. This read never watches a chat.
+    public func recentToolHistory(
+        _ chat: BNChat, generation: Int, expectedHostID: String
+    ) async throws -> RecentToolHistory {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let target = RecentToolHistory.target(chat) else {
+            throw CommandError(code: .failedPrecondition, message: "No recorded history is available for this chat.")
+        }
+        let reply = try await enqueue(.readRecentTools(target), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read recent calls.")
+        }
+        guard case .recentTools(let page) = reply.result,
+              let history = RecentToolHistory(page, target: target) else {
+            throw CommandError(code: .failedPrecondition, message: "Recent calls could not be verified.")
+        }
+        return history
+    }
+
+    /// One displayed chat, bound to this pairing and this connection only.
+    public func chatPreview(
+        _ chat: BNChat, generation: Int, expectedHostID: String
+    ) async throws -> String? {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let target = BNChatPreview.request(for: chat) else {
+            throw CommandError(code: .failedPrecondition, message: "No recorded reply is available for this chat.")
+        }
+        let reply = try await enqueue(.readChatPreview(target), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read the recorded reply.")
+        }
+        guard case .chatPreview(let preview) = reply.result else { throw Self.otherKind }
+        return try preview.verifiedLine(for: target)
+    }
+
     /// One explicit read. A preview must not follow the user to another host or session.
     public func agentTurnPreview(
         _ request: AgentTurnCalls.Request, generation: Int, expectedHostID: String
@@ -807,6 +848,32 @@ public actor Connection {
         return value
     }
 
+    /// Compare only the recorded model charges of the selected visit.
+    public func modelSpendChange(
+        _ request: ModelSpendChange.Request, generation: Int, expectedHostID: String
+    ) async throws -> ModelSpendChange {
+        let incomplete = CommandError(code: .failedPrecondition, message: "Complete model prices are unavailable for this comparison.")
+        func prices(_ range: Range<UInt64>) async throws -> BNUsageReport {
+            try Task.checkCancellation()
+            try checkTarget(generation, expectedHostID)
+            let command = BNCommand.OneOf_Body.usageQuery(request.query(range))
+            let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+            try Task.checkCancellation()
+            try checkTarget(generation, expectedHostID)
+            if case .error(let error) = reply.result {
+                throw CommandError(code: error.code, message: "This Mac could not compare reported prices.")
+            }
+            guard case .usageReport(let raw) = reply.result, let prices = ModelSpendChange.priced(raw)
+            else { throw incomplete }
+            return prices
+        }
+        let current = try await prices(request.interval)
+        guard request.matches(ModelSpend(current)) else { throw incomplete }
+        let prior = try await prices(request.prior)
+        guard let value = ModelSpendChange(request: request, verifiedCurrent: current, verifiedPrior: prior) else { throw incomplete }
+        return value
+    }
+
     /// One explicitly requested, complete report on the current host connection.
     public func hourlyToolActivity(
         _ window: HourlyToolActivity.Window, generation: Int, expectedHostID: String
@@ -829,6 +896,25 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "The Mac returned an incomplete tool activity report.")
         }
         return counts
+    }
+
+    /// Resolve one inspected Feed row before any private content is requested.
+    public func recordedTurn(
+        _ inspection: WorkspaceTurnReport.Inspection, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnReport {
+        guard inspection.hostID.utf8.elementsEqual(expectedHostID.utf8) else { throw ConnectionError.stopped }
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(inspection.query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not inspect the selected turn.")
+        }
+        guard case .usageReport(let response) = reply.result, let report = inspection.verified(response) else {
+            throw CommandError(code: .failedPrecondition, message: "The recorded turn changed. Refresh usage to check it again.")
+        }
+        return report
     }
 
     /// One explicitly requested, workspace-scoped set of turn totals. Never retry
@@ -878,6 +964,22 @@ public actor Connection {
             throw Self.otherKind
         }
         return snapshot
+    }
+
+    /// Read peers once on the selected host. A reconnect needs a new request.
+    public func tailnetMacs(generation: Int, expectedHostID: String) async throws -> [BNTailnetDevice] {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readTailnet(BNReadTailnet()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not list devices on its tailnet.")
+        }
+        guard case .tailnet(let report) = reply.result,
+              let peers = report.selectableMacs(endpoint: dialer.endpoint) else {
+            throw CommandError(code: .failedPrecondition, message: "This Mac could not verify its tailnet list.")
+        }
+        return peers
     }
 
     /// One explicit read on the Mac that supplied this welcome.

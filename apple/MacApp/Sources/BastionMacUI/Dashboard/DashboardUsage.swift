@@ -716,6 +716,7 @@ final class DashboardUsage: ObservableObject {
     }
 
     private func resetDaily(_ target: Daily.Target?) {
+        if daily?.target != target { modelVisit = UUID() }
         dailyTask?.cancel()
         dailyTask = nil
         daily = target.map { Daily(target: $0, phase: .closed) }
@@ -770,6 +771,36 @@ final class DashboardUsage: ObservableObject {
     enum ModelReport: Equatable {
         case reported(ModelSpend)
         case failed(String)
+    }
+
+    // Both charts use the same verified Mac and loaded interval. Reading or closing
+    // the daily chart alone should not invalidate a comparison of models.
+    private(set) var modelVisit = UUID()
+
+    struct ModelComparison: Equatable {
+        let visit: UUID
+        fileprivate let target: Daily.Target
+        let request: ModelSpendChange.Request
+    }
+
+    func comparison(for spend: ModelSpend, period: SpendRequest) -> ModelComparison? {
+        guard let target = displayedDaily?.target, target.spend == period,
+              let request = ModelSpendChange.Request(
+                shown: spend, interval: period.interval, period: period.period == .today ? .previousDay : .rolling,
+                zone: period.timeZone)
+        else { return nil }
+        return ModelComparison(visit: modelVisit, target: target, request: request)
+    }
+
+    func compareModels(_ shown: ModelComparison) async throws -> ModelSpendChange {
+        let target = shown.target
+        guard let connection, !Task.isCancelled, shown.visit == modelVisit, displayedDaily?.target == target
+        else { throw CancellationError() }
+        let result = try await connection.modelSpendChange(
+            shown.request, generation: target.generation, expectedHostID: target.welcome)
+        guard await connection.chatActionGeneration == target.generation, !Task.isCancelled,
+              shown.visit == modelVisit, displayedDaily?.target == target else { throw CancellationError() }
+        return result
     }
 
     /// The extra grouping is read only while the owner has the model list open.

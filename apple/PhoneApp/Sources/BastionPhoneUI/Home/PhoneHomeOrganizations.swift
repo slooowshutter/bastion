@@ -17,6 +17,7 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
         let machine: String
         let accounts: [String]
         let online: Bool
+        var firstClaude: String?
         var repositories = 0
         var folders = 0
         var workspaces = 0
@@ -35,6 +36,7 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
         let label: String
         let machine: String
         let online: Bool
+        var verifiedName: String?
     }
 
     private(set) var choices: [Choice] = []
@@ -66,6 +68,11 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
             let pairing = host.record.firstHostID
             pairings[host.id] = pairing
             let online = pairing?.isEmpty == false && PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
+            let verified = online && host.host.epoch != nil && !host.record.deviceID.isEmpty
+                && pairing?.contains(where: \.isWhitespace) == false
+                && hosts.count(where: { $0.record.firstHostID == pairing }) == 1
+                && OrganizationAccounts.display(host.record.name) == machine
+                && hosts.count(where: { $0.record.name.lowercased() == machine.lowercased() }) == 1
             let owners = Dictionary(grouping: work.organizations, by: \.organizationID)
             let names = Self.labels(work.organizations.map(\.name), fallback: "Organization")
             var positions: [String: Int] = [:]
@@ -75,7 +82,8 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
                 positions[key] = choices.count
                 choices.append(Choice(
                     id: ID(record: host.id, pairing: pairing, organization: key, created: org.createdMs),
-                    name: name, machine: machine, accounts: online ? OrganizationAccounts.names(org, in: work) : [], online: online))
+                    name: name, machine: machine, accounts: online ? OrganizationAccounts.names(org, in: work) : [], online: online,
+                    firstClaude: verified ? Self.firstClaude(org, in: work) : nil))
             }
             let known = Dictionary(grouping: work.projects, by: \.projectID)
             let spaces = Dictionary(grouping: byHost[host.id] ?? [], by: \.projectID)
@@ -85,7 +93,9 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
                 let repository = online && project.kind == .git ? GitHubOrigin.repository(project.originURL) : nil
                 projects[host.id, default: [:]][project.projectID] = Project(
                     owner: index.map { choices[$0].id }, created: project.createdMs,
-                    label: repository ?? (folder ? "Folder" : "Repository"), machine: machine, online: online)
+                    label: repository ?? (folder ? "Folder" : "Repository"), machine: machine, online: online,
+                    verifiedName: verified && BastionID.isValid(project.projectID) && (folder || project.kind == .git)
+                        ? OrganizationAccounts.display(project.name) : nil)
                 if let index {
                     if folder { choices[index].folders += 1 } else { choices[index].repositories += 1 }
                     choices[index].workspaces += Set((spaces[project.projectID] ?? []).map(\.workspace.id)).count
@@ -125,6 +135,7 @@ struct PhoneHomeOrganizationPicker: View {
     let choices: [PhoneHomeOrganizations.Choice]
     @Binding var selection: PhoneHomeOrganizations.ID?
     var agents: String?
+    var searchingProjects = false
 
     var body: some View {
         Section("Organizations") {
@@ -142,7 +153,7 @@ struct PhoneHomeOrganizationPicker: View {
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("agents.summary")
-            } else if let choice = choices.first(where: { $0.id == selection }) {
+            } else if !searchingProjects, let choice = choices.first(where: { $0.id == selection }) {
                 VStack(alignment: .leading, spacing: PhoneTheme.Drawer.rowInset) {
                     Text(verbatim: choice.name + " · " + choice.machine).font(.headline)
                     if !choice.online {

@@ -68,6 +68,7 @@ struct FeedOutline: View {
     let show: (DashboardAgent) -> Void
     let openPending: (WorkspaceFeed.Event) -> Void
     var commits: FeedCommits.Display?
+    var inspection: FeedTurnInspection.Source?
     @State private var expanded = true
 
     var body: some View {
@@ -77,7 +78,8 @@ struct FeedOutline: View {
                     FeedWaits(events: group.waiting, look: look, now: now, show: show, openPending: openPending)
                 }
                 ForEach(group.days) { day in
-                    FeedDay(day: day, layout: .byChat, look: look, show: show, commits: commits)
+                    FeedDay(day: day, layout: .byChat, look: look, show: show, commits: commits,
+                            inspection: expanded ? inspection : nil)
                 }
             }
             .padding(.top, 8)
@@ -105,6 +107,7 @@ struct FeedDay: View {
     var calendar = Calendar.current
     var usage: FeedFigures.Display?
     var commits: FeedCommits.Display?
+    var inspection: FeedTurnInspection.Source?
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: layout == .cards ? 8 : 0) {
@@ -173,6 +176,13 @@ struct FeedDay: View {
     @ViewBuilder private func action(_ event: WorkspaceFeed.Event) -> some View {
         if event.commit, let open = commits?.changes {
             FeedCommitLink(event: event, open: open)
+        } else if event.turn != nil, let inspection {
+            if let open = inspection.display.chatAction(for: event, current: inspection.current) {
+                Button("Open chat", action: open)
+                    .font(look.ui(12)).buttonStyle(.link).foregroundStyle(look.accent).fixedSize()
+                    .accessibilityLabel(Text(verbatim: "Open chat, \(event.title)"))
+                    .accessibilityIdentifier("feed.open." + event.id)
+            }
         } else if let agent = event.agent {
             Button { show(agent) } label: {
                 if layout == .log {
@@ -227,13 +237,15 @@ struct FeedDay: View {
                     Spacer(minLength: 0)
                     action(event)
                 }
+                if let inspection { FeedTurnInspection.row(event, in: inspection, look: look) }
             }
             .padding(11)
             .background(look.card, in: RoundedRectangle(cornerRadius: look.innerRadius))
             .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
         case .log where event.turn != nil && usage != nil:
             if let record = event.turn, let usage {
-                FeedTurnDetail(event: event, record: record, look: look, open: usage.chatAction(for: event))
+                FeedTurnDetail(event: event, record: record, look: look,
+                               open: usage.chatAction(for: event, current: { inspection?.current() ?? true }), inspection: inspection)
                     .id(FeedTurnDetail.ID(report: usage.revision, row: record.id))
             }
         case .log, .byChat, .report, .lanes:
@@ -253,6 +265,9 @@ struct FeedDay: View {
             }
             .padding(.vertical, 5)
             .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 1) }
+            if layout == .byChat, let inspection {
+                FeedTurnInspection.row(event, in: inspection, look: look)
+            }
         }
     }
 

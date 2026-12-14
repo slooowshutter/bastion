@@ -6,6 +6,7 @@ struct AgentsAction: Equatable {
     let host: String
     let project: String
     let filter: AgentsProject.ID?
+    let projectVisit: UUID
     let connection: ObjectIdentifier
     let expected: BNChat
     let failure: Failure?
@@ -88,7 +89,7 @@ extension AgentsLink {
             failure = start
         default: return nil
         }
-        return AgentsAction(host: agent.hostID, project: project.projectID, filter: projectID,
+        return AgentsAction(host: agent.hostID, project: project.projectID, filter: projectID, projectVisit: projectVisit,
                             connection: ObjectIdentifier(connection), expected: record, failure: failure)
     }
 

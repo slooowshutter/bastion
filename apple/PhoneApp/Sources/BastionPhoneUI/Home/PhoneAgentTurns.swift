@@ -16,6 +16,10 @@ struct PhoneAgentTurnsSource {
     let current: @MainActor () -> (BNChat, Date)?
     let query: @Sendable (AgentTurnReport.Request) async throws -> AgentTurnReport
     var callQuery: (@Sendable (AgentTurnCalls.Request) async throws -> AgentTurnCalls)?
+    var previewQuery: (@Sendable (AgentTurnCalls.Request) async throws -> AgentTurnPreview)?
+    var recentQuery: (@Sendable (BNChat) async throws -> RecentToolHistory)?
+    var replyQuery: (@Sendable (BNChat) async throws -> String?)?
+    var historyHeld: @MainActor () -> Bool = { false }
 
     @MainActor func request(in zone: TimeZone) -> Request? {
         guard let (chat, now) = current(), now.timeIntervalSince1970 > 0, now < .distantFuture else { return nil }
@@ -57,24 +61,37 @@ struct PhoneAgentTurnsSource {
         return result
     }
 
-    /// The chart owns the selected turn. This screen owns the visit to that
-    /// report, including refreshes that happen to return identical data.
     @MainActor func readCalls(_ item: AgentTurnCalls.Request, in report: AgentTurnReport, visit: Request,
                               visible: @MainActor () -> Bool) async throws -> AgentTurnCalls {
+        try await detail(item, in: report, visit: visit, visible: visible, query: callQuery, target: \.request)
+    }
+
+    @MainActor func readPreview(_ item: AgentTurnCalls.Request, in report: AgentTurnReport, visit: Request,
+                                visible: @MainActor () -> Bool) async throws -> AgentTurnPreview {
+        guard item.turn.outcome != .unknown else { throw CancellationError() }
+        return try await detail(item, in: report, visit: visit, visible: visible, query: previewQuery, target: \.request)
+    }
+
+    /// The chart owns the selected turn. This screen owns the visit to that
+    /// report, including refreshes that happen to return identical data.
+    @MainActor private func detail<Value: Sendable>(
+        _ item: AgentTurnCalls.Request, in report: AgentTurnReport, visit: Request, visible: @MainActor () -> Bool,
+        query: (@Sendable (AgentTurnCalls.Request) async throws -> Value)?, target: KeyPath<Value, AgentTurnCalls.Request>
+    ) async throws -> Value {
         func currentVisit() -> Bool {
             !Task.isCancelled && visible() && valid(visit, in: visit.zone)
         }
-        guard let callQuery, currentVisit(), report.request == visit.query,
+        guard let query, currentVisit(), report.request == visit.query,
               report.hostID.utf8.elementsEqual(machine.source.hostID.utf8),
               AgentTurnCalls.Request(turn: item.turn, in: report) == item else { throw CancellationError() }
-        let response: AgentTurnCalls
+        let response: Value
         do {
-            response = try await callQuery(item)
+            response = try await query(item)
         } catch {
             guard currentVisit() else { throw CancellationError() }
             throw error
         }
-        guard currentVisit(), response.request == item else { throw CancellationError() }
+        guard currentVisit(), response[keyPath: target] == item else { throw CancellationError() }
         return response
     }
 }
@@ -108,12 +125,7 @@ struct PhoneAgentTurns: View {
                 switch response {
                 case .success(let report):
                     if let visit = asked, source.callQuery != nil {
-                        AgentTurnChart(report: report) { item in
-                            try await source.readCalls(item, in: report, visit: visit) {
-                                phase == .active && asked == visit && zone == visit.zone && response == .success(report)
-                            }
-                        }
-                        .id(visit.id)
+                        chart(report, visit: visit).id(visit.id)
                     } else {
                         AgentTurnChart(report: report)
                     }
@@ -157,6 +169,19 @@ struct PhoneAgentTurns: View {
         if asked == nil {
             response = .failure(.init(message: "Recorded turns are unavailable for this chat."))
         }
+    }
+
+    private func chart(_ report: AgentTurnReport, visit: PhoneAgentTurnsSource.Request) -> AgentTurnChart {
+        let visible: @MainActor () -> Bool = {
+            phase == .active && asked == visit && zone == visit.zone && response == .success(report)
+        }
+        let calls: @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls = { item in
+            try await source.readCalls(item, in: report, visit: visit, visible: visible)
+        }
+        guard source.previewQuery != nil else { return AgentTurnChart(report: report, readCalls: calls) }
+        return AgentTurnChart(report: report, readCalls: calls, readPreview: { item in
+            try await source.readPreview(item, in: report, visit: visit, visible: visible)
+        })
     }
 
     private func close() {

@@ -20,6 +20,7 @@ use bastion_core::EngineError;
 use bastion_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
 use bastion_protocol::pb;
 use bastion_protocol::pb::host_event::Event;
+use bastion_protocol::pb::listener_source::Tree;
 
 use crate::engine::{Engine, Inner};
 
@@ -428,6 +429,90 @@ impl<T: Clone> Rounds<T> {
 /// The scans of the ports of one engine.
 pub(crate) type Scans = Rounds<Result<std::sync::Arc<Scan>, EngineError>>;
 
+#[derive(Default)]
+struct ProcessRoots {
+    // Membership and forwarding use the same union as before. Conflicting
+    // origins only prevent a label, never change that union.
+    by_workspace: HashMap<String, HashSet<u32>>,
+    by_pid: HashMap<u32, Option<(String, Tree)>>,
+}
+
+impl ProcessRoots {
+    fn add(&mut self, workspace_id: String, pid: u32, tree: Tree) {
+        self.by_workspace.entry(workspace_id.clone()).or_default().insert(pid);
+        let origin = Some((workspace_id, tree));
+        self.by_pid
+            .entry(pid)
+            .and_modify(|previous| {
+                if *previous != origin {
+                    *previous = None;
+                }
+            })
+            .or_insert(origin);
+    }
+
+    fn tree(&self, scan: &Scan, workspace_id: &str, pid: u32) -> Option<Tree> {
+        let mut at = pid;
+        let mut found = None;
+        // Continue past a matching root: a second kind of root or a
+        // cycle higher in the same chain invalidates the observation.
+        for _ in 0..=scan.parents.len() {
+            if at == 0 {
+                return found;
+            }
+            if let Some(origin) = self.by_pid.get(&at) {
+                let (owner, tree) = origin.as_ref()?;
+                if owner != workspace_id || found.is_some_and(|earlier| earlier != *tree) {
+                    return None;
+                }
+                found = Some(*tree);
+            }
+            let Some(parent) = scan.parents.get(&at) else { return found };
+            at = *parent;
+        }
+        None
+    }
+
+    fn report(&self, scan: &Scan, workspace_id: String, port_base: u32) -> pb::WorkspacePorts {
+        let ports = ports_of(scan, self.by_workspace.get(&workspace_id).unwrap_or(&HashSet::new()), port_base);
+        let sources = ports
+            .iter()
+            .filter_map(|port| {
+                // ports_of picks a stable representative. Another reachable
+                // socket, including one outside this workspace, may share it.
+                if scan.listeners.iter().any(|other| {
+                    u32::from(other.port) == port.port && other.pid != port.pid && loopback_of(&other.address) != (false, false)
+                }) {
+                    return None;
+                }
+                Some(pb::ListenerSource {
+                    port: port.port,
+                    pid: port.pid,
+                    tree: self.tree(scan, &workspace_id, port.pid)? as i32,
+                })
+            })
+            .collect();
+        pb::WorkspacePorts {
+            workspace_id,
+            ports,
+            sources,
+        }
+    }
+}
+
+fn replace_ports(snapshot: &mut pb::HostSnapshot, list: pb::WorkspacePorts) -> Option<Event> {
+    match snapshot.ports.iter().position(|old| old.workspace_id == list.workspace_id) {
+        Some(at) if snapshot.ports[at] == list => return None,
+        Some(at) if list.ports.is_empty() => {
+            snapshot.ports.remove(at);
+        }
+        Some(at) => snapshot.ports[at] = list.clone(),
+        None if list.ports.is_empty() => return None,
+        None => snapshot.ports.push(list.clone()),
+    }
+    Some(Event::WorkspacePorts(list))
+}
+
 impl Engine {
     /// A scan that started after this call: a page that opens thirty
     /// connections at once costs two scans, and each connection still sees
@@ -438,10 +523,13 @@ impl Engine {
 
     /// The roots of the process trees of each workspace: the shells of its
     /// terminals and its agent processes.
-    fn process_roots(&self) -> HashMap<String, HashSet<u32>> {
-        let mut roots: HashMap<String, HashSet<u32>> = HashMap::new();
-        for (workspace_id, pid) in self.registry().workspace_processes().into_iter().chain(self.agent_processes()) {
-            roots.entry(workspace_id).or_default().insert(pid);
+    fn process_roots(&self) -> ProcessRoots {
+        let mut roots = ProcessRoots::default();
+        for (workspace_id, pid) in self.registry().workspace_processes() {
+            roots.add(workspace_id, pid, Tree::Terminal);
+        }
+        for (workspace_id, pid) in self.agent_processes() {
+            roots.add(workspace_id, pid, Tree::Agent);
         }
         roots
     }
@@ -453,15 +541,14 @@ impl Engine {
     pub async fn publish_ports(&self) -> Result<(), EngineError> {
         let scan = self.fresh_scan().await?;
         let roots = self.process_roots();
-        let none = HashSet::new();
-        let mut now: HashMap<String, Vec<pb::ListeningPort>> = HashMap::new();
+        let mut now = HashMap::new();
         for workspace in self.store(|s| s.workspaces())? {
             if workspace.state != pb::WorkspaceState::Ready as i32 {
                 continue;
             }
-            let ports = ports_of(&scan, roots.get(&workspace.workspace_id).unwrap_or(&none), workspace.port_base);
-            if !ports.is_empty() {
-                now.insert(workspace.workspace_id, ports);
+            let report = roots.report(&scan, workspace.workspace_id, workspace.port_base);
+            if !report.ports.is_empty() {
+                now.insert(report.workspace_id.clone(), report);
             }
         }
         // The snapshot holds the workspaces with a port, and no empty list.
@@ -472,22 +559,11 @@ impl Engine {
         });
         let ids: HashSet<String> = before.into_iter().chain(now.keys().cloned()).collect();
         for workspace_id in ids {
-            let ports = now.remove(&workspace_id).unwrap_or_default();
-            self.registry().publish(|snapshot| {
-                let old = snapshot.ports.iter().position(|list| list.workspace_id == workspace_id);
-                if old.map(|at| &snapshot.ports[at].ports[..]).unwrap_or_default() == &ports[..] {
-                    return None;
-                }
-                let list = pb::WorkspacePorts { workspace_id, ports };
-                match old {
-                    Some(at) if list.ports.is_empty() => {
-                        snapshot.ports.remove(at);
-                    }
-                    Some(at) => snapshot.ports[at] = list.clone(),
-                    None => snapshot.ports.push(list.clone()),
-                }
-                Some(Event::WorkspacePorts(list))
+            let report = now.remove(&workspace_id).unwrap_or_else(|| pb::WorkspacePorts {
+                workspace_id,
+                ..Default::default()
             });
+            self.registry().publish(|snapshot| replace_ports(snapshot, report));
         }
         Ok(())
     }
@@ -501,7 +577,7 @@ impl Engine {
             return Err(EngineError::not_found(format!("the workspace {workspace_id} is not ready")));
         }
         let scan = self.fresh_scan().await?;
-        let roots = self.process_roots().remove(workspace_id).unwrap_or_default();
+        let roots = self.process_roots().by_workspace.remove(workspace_id).unwrap_or_default();
         let targets = targets_of(&scan, &roots, workspace.port_base, port);
         if targets.is_empty() {
             return Err(EngineError::not_found(format!(
@@ -562,5 +638,113 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 2);
         // A caller of a later moment gets a run of its own.
         assert_eq!(ask(rounds.clone(), runs.clone()).await, Err("run 3 failed".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod e3832_tests {
+    use super::*;
+
+    fn socket(port: u16, pid: u32, address: &str) -> Listener {
+        Listener {
+            port,
+            pid,
+            address: address.into(),
+            command: "same".into(),
+        }
+    }
+
+    fn source(port: u32, pid: u32, tree: Tree) -> pb::ListenerSource {
+        pb::ListenerSource {
+            port,
+            pid,
+            tree: tree as i32,
+        }
+    }
+
+    #[test]
+    fn e3832_only_observed_trees_get_labels_in_port_order() {
+        let mut roots = ProcessRoots::default();
+        roots.add("here".into(), 10, Tree::Agent);
+        roots.add("here".into(), 20, Tree::Terminal);
+        roots.add("other".into(), 30, Tree::Terminal);
+        let scan = Scan {
+            listeners: vec![
+                socket(9002, 20, "::1"),
+                socket(9002, 20, "127.0.0.1"),
+                socket(9001, 30, "*"),
+                socket(9000, 12, "*"),
+                socket(9000, 99, "192.0.2.1"),
+                socket(9003, 0, "*"),
+                socket(9004, 40, "*"),
+            ],
+            parents: HashMap::from([(12, 11), (11, 10), (10, 1), (1, 0)]),
+        };
+        let report = roots.report(&scan, "here".into(), 9000);
+        assert_eq!(report.ports, ports_of(&scan, &HashSet::from([10, 20]), 9000));
+        assert_eq!(report.ports.len(), 5);
+        assert_eq!(report.sources, [source(9000, 12, Tree::Agent), source(9002, 20, Tree::Terminal)]);
+        assert_eq!(roots.report(&scan, "other".into(), 0).sources, [source(9001, 30, Tree::Terminal)]);
+    }
+
+    #[test]
+    fn e3832_conflicting_roots_cycles_and_forks_never_label_a_representative() {
+        let mut roots = ProcessRoots::default();
+        roots.add("here".into(), 10, Tree::Terminal);
+        roots.add("here".into(), 20, Tree::Agent);
+        roots.add("here".into(), 30, Tree::Terminal);
+        roots.add("here".into(), 30, Tree::Agent);
+        roots.add("here".into(), 40, Tree::Agent);
+        roots.add("here".into(), 50, Tree::Agent);
+        roots.add("here".into(), 60, Tree::Terminal);
+        roots.add("other".into(), 60, Tree::Terminal);
+        let scan = Scan {
+            listeners: vec![
+                socket(7000, 10, "127.0.0.1"),
+                socket(7000, 99, "::1"),
+                socket(7001, 20, "*"),
+                socket(7002, 30, "*"),
+                socket(7003, 40, "*"),
+                socket(7004, 50, "*"),
+                socket(7005, 60, "*"),
+                socket(7006, 10, "*"),
+                socket(7006, 11, "*"),
+            ],
+            parents: HashMap::from([(11, 10), (20, 10), (40, 41), (41, 40), (50, 50)]),
+        };
+        let report = roots.report(&scan, "here".into(), 0);
+        assert_eq!(report.ports.len(), 7);
+        assert!(report.sources.is_empty());
+    }
+
+    #[test]
+    fn e3832_a_changed_or_disappearing_tree_replaces_the_report_once() {
+        let mut roots = ProcessRoots::default();
+        roots.add("here".into(), 10, Tree::Terminal);
+        roots.add("here".into(), 20, Tree::Agent);
+        let mut snapshot = pb::HostSnapshot::default();
+        let mut scan = Scan {
+            listeners: vec![socket(8000, 12, "*")],
+            ..Default::default()
+        };
+        for (parent, tree) in [(10, Some(Tree::Terminal)), (20, Some(Tree::Agent)), (1, None)] {
+            scan.parents.insert(12, parent);
+            let report = roots.report(&scan, "here".into(), 8000);
+            assert_eq!(report.ports.len(), 1);
+            assert_eq!(report.sources, tree.map(|tree| source(8000, 12, tree)).as_slice());
+            assert_eq!(
+                replace_ports(&mut snapshot, report.clone()),
+                Some(Event::WorkspacePorts(report.clone()))
+            );
+            assert_eq!(snapshot.ports, std::slice::from_ref(&report));
+            assert_eq!(replace_ports(&mut snapshot, report), None);
+        }
+        let empty = roots.report(&Scan::default(), "here".into(), 8000);
+        assert_eq!(
+            replace_ports(&mut snapshot, empty.clone()),
+            Some(Event::WorkspacePorts(empty.clone()))
+        );
+        assert!(snapshot.ports.is_empty());
+        assert_eq!(replace_ports(&mut snapshot, empty), None);
     }
 }

@@ -386,7 +386,12 @@ final class AgentsLink: ObservableObject {
     private(set) var accessVisit = UUID()
     /// Only the current Agents page owns the cover used by its tool detail.
     weak var accessCover: PageCover?
-    private(set) var projectID: AgentsProject.ID?
+    // A queued action belongs to one visit, even after switching away and back.
+    private(set) var projectVisit = UUID()
+    private(set) var projectID: AgentsProject.ID? {
+        didSet { if projectID != oldValue { projectVisit = UUID() } }
+    }
+    private var followsSidebar = true
     /// The owner put `pinned` in front: kept while its chat is gone for a moment.
     private var pinnedByOwner = false
     /// Since when the owner's pinned agent has been gone; after `ownerAbsence`, what shows is pinned instead.
@@ -435,6 +440,10 @@ final class AgentsLink: ObservableObject {
         if let held = links[ObjectIdentifier(model)] { return held.link }
         let link = AgentsLink()
         link.dashboard = model
+        if let sidebar = model.needsYou.sidebar() {
+            sidebar.agents = link
+            link.projectID = sidebar.agentProject
+        }
         links[ObjectIdentifier(model)] = Held(model: model, link: link)
         return link
     }
@@ -442,6 +451,17 @@ final class AgentsLink: ObservableObject {
     // MARK: - The agent in front
 
     func focus(_ id: AgentsProject.ID?) {
+        followsSidebar = false
+        setProject(id)
+    }
+
+    func sidebarChanged(_ sidebar: SidebarView, explicit: Bool) {
+        guard dashboard?.needsYou.sidebar() === sidebar, explicit || followsSidebar else { return }
+        followsSidebar = true
+        setProject(sidebar.agentProject)
+    }
+
+    private func setProject(_ id: AgentsProject.ID?) {
         guard id != projectID else { return }
         accessVisit = UUID()
         objectWillChange.send()
@@ -790,7 +810,9 @@ final class AgentsLink: ObservableObject {
         let requestID = drawn.requestID
         let chatID = agent.id
         let answer = button.answer
-        let call = chat.enqueue(on: connection, ofHost: agent.hostID) { connection in
+        let call = chat.enqueue(on: connection, ofHost: agent.hostID, checking: { [weak self, projectVisit] in
+            self?.projectVisit == projectVisit
+        }) { connection in
             switch answer {
             case .decision(let decision), .choice(.decision(let decision)):
                 try await connection.answerApproval(requestID, in: chatID, decision: decision)
@@ -803,6 +825,9 @@ final class AgentsLink: ObservableObject {
             do {
                 try await call.value
                 if let dashboard { dashboard.announcements.finish(ticket, accepted: true, in: dashboard) }
+            } catch is ChatController.Unsent {
+                if let dashboard { dashboard.announcements.finish(ticket, accepted: false, in: dashboard) }
+                self?.failed(key, "the project selection changed. Review the request and try again.")
             } catch {
                 if let dashboard { dashboard.announcements.finish(ticket, accepted: false, in: dashboard) }
                 chat?.fail("The answer was not sent", error, in: shown)

@@ -85,21 +85,24 @@ struct DashboardHeader: View {
     }
 
     private func pages(_ look: DashboardLook, radius: CGFloat, keys: DashboardPageKeys) -> some View {
-        let selected = model.page
+        let selected = keys.selected
         let moves = Motion.moves(AppearanceSettings.current.motion, systemReduces: reduced || Motion.systemReduces())
         return ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(DashboardPage.shown) { page in
-                        PageWord(title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0,
-                                 isOn: page.id == selected, look: look, radius: radius, moves: moves) {
-                            model.page = page.id
+                    ForEach(DashboardPageFocus.words, id: \.self) { word in
+                        if let id = word.pageID {
+                            PageWord(title: word == .bookmarks ? "Bookmarks" : DashboardPage.of(id).title,
+                                     count: id == .needsYou ? model.needsYouPageCount : 0,
+                                     isOn: word == selected, look: look, radius: radius, moves: moves) {
+                                keys.press(word)
+                            }
+                            .modifier(DashboardPageButton(keys: keys, target: word, focus: focus,
+                                                          tint: look.accent, radius: radius))
+                            .accessibilityIdentifier("dash-nav-" + (word == .bookmarks ? "bookmarks" : id.rawValue))
+                            .anchorPreference(key: SelectedPageBounds.self, value: .bounds) { word == selected ? $0 : nil }
+                            .id(word)
                         }
-                        .modifier(DashboardPageButton(keys: keys, target: .page(page.id), focus: focus,
-                                                      tint: look.accent, radius: radius))
-                        .accessibilityIdentifier("dash-nav-\(page.id.rawValue)")
-                        .anchorPreference(key: SelectedPageBounds.self, value: .bounds) { page.id == selected ? $0 : nil }
-                        .id(page.id)
                     }
                 }
                 .fixedSize()
@@ -121,10 +124,10 @@ struct DashboardHeader: View {
             // Tabbing reveals the word without opening its page. A manual
             // scroll, hover or refresh of the current page stays put.
             .onChange(of: focus.wrappedValue) {
-                if let id = focus.wrappedValue?.pageID { reader.scrollTo(id) }
+                if let word = focus.wrappedValue, word != .atWork { reader.scrollTo(word) }
             }
             .onChange(of: selected) {
-                if let id = focus.wrappedValue?.pageID, id != selected { focus.wrappedValue = nil }
+                if let word = focus.wrappedValue, word != .atWork, word != selected { focus.wrappedValue = nil }
                 reader.scrollTo(selected)
             }
             .onChange(of: model.forward) {
@@ -132,7 +135,7 @@ struct DashboardHeader: View {
                 reader.scrollTo(selected)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                if width > 0 { reader.scrollTo(focus.wrappedValue?.pageID ?? selected) }
+                if width > 0 { reader.scrollTo(focus.wrappedValue.flatMap { $0 == .atWork ? nil : $0 } ?? selected) }
             }
         }
     }

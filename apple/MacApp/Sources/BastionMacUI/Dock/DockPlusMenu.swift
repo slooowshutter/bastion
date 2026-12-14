@@ -54,6 +54,7 @@ enum DockPlusID {
     static let data = NSUserInterfaceItemIdentifier("dock.plus.data")
     static let feed = NSUserInterfaceItemIdentifier("dock.plus.feed")
     static let projectSettings = NSUserInterfaceItemIdentifier("dock.plus.projectSettings")
+    static func tool(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.tool.\(id)") }
     static func agent(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.agent.\(id)") }
     static func machine(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.machine.\(id)") }
     static func reopen(_ panel: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.reopen.\(panel)") }
@@ -79,7 +80,8 @@ enum DockPlusMenu {
         newChat: @escaping @MainActor (String?) -> Void, newTerminal: @escaping @MainActor (String) -> Void,
         reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void,
         dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil,
-        projectSettings: (@MainActor () -> Void)? = nil, feed: (@MainActor () -> Void)? = nil
+        projectSettings: (@MainActor () -> Void)? = nil, feed: (@MainActor () -> Void)? = nil,
+        tools: DockToolMenu? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -152,18 +154,27 @@ enum DockPlusMenu {
             let item = DockMenuAction.item("Data") { data() }
             item.identifier = DockPlusID.data
             item.image = glyph(DockGlyph.database.draw, color: tokens.soft.color())
+            if let count = tools?.count {
+                let detail = count == 1 ? "1 connection" : "\(count) connections"
+                if #available(macOS 14.4, *) { item.subtitle = detail }
+                else { item.title = "Data — \(detail)" }
+                item.setAccessibilityLabel("Data, \(detail)")
+                item.toolTip = "Data, \(detail)"
+            }
             menu.addItem(item)
         }
 
+        tools?.beforeFeed.forEach(menu.addItem)
         if let feed {
-            let item = DockMenuAction.item("Feed") { feed() }
+            let item = DockMenuAction.item("Feed") { if tools?.current() != false { feed() } }
             item.identifier = DockPlusID.feed
             item.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
             menu.addItem(item)
         }
+        if let tools { menu.addItem(tools.search) }
 
         if let projectSettings {
-            let item = DockMenuAction.item("Project settings") { projectSettings() }
+            let item = DockMenuAction.item("Project settings") { if tools?.current() != false { projectSettings() } }
             item.identifier = DockPlusID.projectSettings
             item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
             item.toolTip = DockProjectTab.help

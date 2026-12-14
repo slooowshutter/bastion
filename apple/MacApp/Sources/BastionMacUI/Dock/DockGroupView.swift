@@ -599,10 +599,12 @@ final class DockGroupView: NSView {
                 owner.showHome(nil)
             }
         }
+        let tools = homeOwner.flatMap { DockToolMenu(owner: $0, group: self, data: menuData) }
         var data: (@MainActor () -> Void)?
         if let controller = menuData, let window {
             data = { [weak self, weak window, weak controller, weak model = controller.model] in
                 guard let window, self?.window === window, window.attachedSheet == nil,
+                      tools?.current() != false,
                       let controller, self?.menuData === controller, controller.model === model
                 else { return }
                 controller.open()
@@ -616,7 +618,9 @@ final class DockGroupView: NSView {
             }
         }
         return DockPlusMenu.make(
-            tokens: tokens, closed: dock.closedPanels.filter { !$0.isProjectTab && $0.id != WorkspaceFeedPanel.id },
+            tokens: tokens, closed: dock.closedPanels.filter {
+                !$0.isProjectTab && $0.id != WorkspaceFeedPanel.id && tools?.lists($0.id) != true
+            },
             agents: source?.agents(), machines: source?.machines(),
             newChat: { [weak dock] agent in
                 dock?.expectTab(in: id)
@@ -633,7 +637,7 @@ final class DockGroupView: NSView {
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
             reset: { [weak dock] in dock?.reset() },
             dashboard: dashboard, home: home, data: data, projectSettings: settings,
-            feed: homeOwner?.root.feed?.menuAction(in: self))
+            feed: homeOwner?.root.feed?.menuAction(in: self), tools: tools)
     }
 
     private func showMenu() {

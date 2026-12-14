@@ -58,10 +58,12 @@ struct DashboardModelSpend: View {
 }
 
 private struct ModelBreakdown: View {
-    let usage: DashboardUsage
+    @ObservedObject var usage: DashboardUsage
     let look: DashboardLook
     let request: DashboardUsage.SpendRequest
     @State private var report: DashboardUsage.ModelReport?
+    @State private var comparison: DashboardUsage.ModelComparison?
+    @State private var beside = false
     @State private var hovered: String?
     @FocusState private var focused: String?
     @State private var selected: String?
@@ -82,9 +84,14 @@ private struct ModelBreakdown: View {
                 Text("Reading reported model costs…")
             }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= DashboardUsageMetrics.twoFrom } action: { beside = $0 }
         .task {
+            let visit = usage.modelVisit
             let response = await usage.modelSpend(request)
             guard !Task.isCancelled, request == usage.spendRequest else { return }
+            if visit == usage.modelVisit, case .reported(let spend) = response {
+                comparison = usage.comparison(for: spend, period: request)
+            }
             report = response
         }
     }
@@ -103,11 +110,28 @@ private struct ModelBreakdown: View {
             look.accent.opacity(1 - 0.7 * Double(index) / Double(items.count))
         }
         let amount = WorkspaceSpend.dollars(total)
+        let layout = beside ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DashboardMetrics.gap))
+            : AnyLayout(VStackLayout(alignment: .leading))
         return VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: part.map { "\($0.title) · \(detail($0))" } ?? "\(amount) reported")
-                .font(look.ui(DashboardMetrics.blockTitleFont, .medium))
-                .foregroundStyle(look.strong)
-                .lineLimit(1).truncationMode(.middle)
+            layout {
+                Text(verbatim: part.map { "\($0.title) · \(detail($0))" } ?? "\(amount) reported")
+                    .font(look.ui(DashboardMetrics.blockTitleFont, .medium))
+                    .foregroundStyle(look.strong)
+                    .lineLimit(1).truncationMode(.middle)
+                if let comparison, comparison == usage.comparison(for: spend, period: request) {
+                    // Keep the rows under the pointer still while highlighting a single model.
+                    ModelSpendComparison(comparison.request, increase: look.red, decrease: look.green) { query in
+                        guard hovered == nil, focused == nil, selected == nil, query == comparison.request
+                        else { throw CancellationError() }
+                        return try await usage.compareModels(comparison)
+                    }
+                    .id(comparison.visit)
+                    .disabled(part != nil)
+                    .allowsHitTesting(part == nil)
+                    .opacity(part == nil ? 1 : 0)
+                    .accessibilityHidden(part != nil)
+                }
+            }
             if !spend.cut {
                 GeometryReader { proxy in
                     HStack(spacing: 0) {

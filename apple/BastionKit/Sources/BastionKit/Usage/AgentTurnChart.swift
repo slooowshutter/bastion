@@ -92,18 +92,32 @@ public struct AgentTurnChart: View {
     private typealias Display = AgentTurnChartState
     private let report: AgentTurnReport
     private let readCalls: (@MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls)?
+    private let readPreview: (@MainActor (AgentTurnCalls.Request) async throws -> AgentTurnPreview)?
     @State private var display: AgentTurnChartState
     @Environment(\.timeZone) private var zone
 
     public init(report: AgentTurnReport) {
         self.report = report
         readCalls = nil
+        readPreview = nil
         _display = State(initialValue: Display(report))
     }
 
     public init(report: AgentTurnReport, readCalls: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls) {
         self.report = report
         self.readCalls = readCalls
+        readPreview = nil
+        _display = State(initialValue: Display(report))
+    }
+
+    public init(
+        report: AgentTurnReport,
+        readCalls: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls,
+        readPreview: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnPreview
+    ) {
+        self.report = report
+        self.readCalls = readCalls
+        self.readPreview = readPreview
         _display = State(initialValue: Display(report))
     }
 
@@ -128,6 +142,9 @@ public struct AgentTurnChart: View {
                         .accessibilityIdentifier("agent.turns.detail")
                     if let readCalls, let request = AgentTurnCalls.Request(turn: turn, in: report) {
                         AgentTurnCallsView(request: request, read: readCalls)
+                        if let readPreview, AgentTurnPreview.target(request) != nil {
+                            AgentTurnPreviewView(request: request, read: readPreview)
+                        }
                     }
                     if report.costUSD == nil || report.durationMs == nil {
                         Text("Totals require a report for every recorded turn.")

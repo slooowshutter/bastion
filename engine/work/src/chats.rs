@@ -29,6 +29,7 @@
 
 pub mod accounts;
 mod acp;
+mod chat_preview;
 mod checkpoints;
 mod codex;
 pub(crate) mod hub_approval;
@@ -39,6 +40,7 @@ mod nested;
 mod probe;
 mod project_config;
 mod read;
+mod recent_tools;
 mod run_agent;
 mod start;
 // Part 12 (CONTRACTS-12.md sections 2, 3 and 5): the steps of a start of a
