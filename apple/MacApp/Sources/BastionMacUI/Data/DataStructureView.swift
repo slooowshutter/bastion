@@ -57,10 +57,31 @@ struct DataStructureView: View {
         }
         return labels
     }
+
+    static func policyRoles(_ policy: BNDataPolicy) -> String? {
+        guard !policy.roles.isEmpty, policy.roles.allSatisfy({ role in
+            !role.isEmpty && !role.unicodeScalars.contains { $0.properties.isBidiControl || CharacterSet.controlCharacters.contains($0) }
+        }) else { return nil }
+        return policy.roles.map { $0 == "public" ? "PUBLIC" : Connection.quotedDataName($0) }.joined(separator: ", ")
+    }
+
+    static func policySummary(_ policy: BNDataPolicy) -> String? {
+        guard let roles = policyRoles(policy) else { return nil }
+        let action: String
+        switch policy.command {
+        case "SELECT": action = "reading rows"
+        case "INSERT": action = "adding rows"
+        case "UPDATE": action = "changing rows"
+        case "DELETE": action = "deleting rows"
+        case "ALL": action = "reading, adding, changing and deleting rows"
+        default: return nil
+        }
+        return "This policy covers \(action) for \(roles)."
+    }
 }
 
 private struct DataStructureDocument: View {
-    let model: DataModel
+    @ObservedObject var model: DataModel
     let table: BNDataStructure
     let target: DataModel.StructureTarget?
     let writeDefinition: @MainActor (String) -> Bool
@@ -197,18 +218,38 @@ private struct DataStructureDocument: View {
                 .frame(width: definitionWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             }
+            let postgresTable = object.kind == .table && model.selected?.kind == .postgres
             HStack(spacing: 24) {
-                if object.hasEstimate_p { Text("About \(object.rowEstimate.formatted()) rows") }
-                if table.hasSize_p { Text("\(bytes(table.totalBytes)) on disk") }
-                if object.kind == .table && model.selected?.kind == .postgres {
-                    HStack(spacing: 7) {
-                        Circle().fill(table.rowSecurity ? DataLook.green : DataLook.mute).frame(width: 7, height: 7)
-                        Text(table.rowSecurity ? "Row level security on" : "Row level security off")
-                        if table.rowSecurityForced { Text("Forced") }
+                if object.kind != .view {
+                    HStack(spacing: 8) {
+                        if let count = model.count {
+                            Text("Exactly \(count) \(count == "1" ? "row" : "rows")")
+                                .accessibilityIdentifier("data.structure.count")
+                        } else if object.hasEstimate_p {
+                            Text("About \(object.rowEstimate.formatted()) rows")
+                        }
+                        if model.canCountStructure { DataCountAction(model: model) }
                     }
+                }
+                if table.hasSize_p { Text("\(bytes(table.totalBytes)) on disk") }
+                if postgresTable {
+                    HStack(spacing: 7) {
+                        Circle().fill(table.rowSecurity ? DataLook.green : DataLook.amber).frame(width: 7, height: 7)
+                        Text(table.rowSecurity ? "Row level security on" : "Row level security off")
+                        if table.rowSecurity && table.rowSecurityForced { Text("Forced") }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("data.structure.rls")
                 }
             }
             .foregroundStyle(DataLook.mute)
+            if postgresTable && !table.rowSecurity {
+                Label("Row level security is off. Depending on their grants, roles may be able to read or change every row.",
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(DataLook.amber)
+                    .frame(width: definitionWidth, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.structure.rls.warning")
+            }
         }
     }
 
@@ -243,9 +284,17 @@ private struct DataStructureDocument: View {
                 let policy = table.policies[i]
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: policy.name).font(DataLook.ui(13, .medium))
+                    if let summary = DataStructureView.policySummary(policy) {
+                        Text(verbatim: summary).foregroundStyle(DataLook.soft)
+                            .accessibilityIdentifier("data.structure.policy.\(i)")
+                    }
                     let mode = policy.permissive ? "PERMISSIVE" : "RESTRICTIVE"
-                    let roles = policy.roles.isEmpty ? "PUBLIC" : policy.roles.joined(separator: ", ")
-                    sql("AS \(mode) FOR \(policy.command) TO \(roles)")
+                    if let roles = DataStructureView.policyRoles(policy) {
+                        sql("AS \(mode) FOR \(policy.command) TO \(roles)")
+                    } else {
+                        sql("AS \(mode) FOR \(policy.command)")
+                        Text("Roles unavailable.").foregroundStyle(DataLook.mute)
+                    }
                     if !policy.using.isEmpty { sql("USING \(policy.using)") }
                     if !policy.withCheck.isEmpty { sql("WITH CHECK \(policy.withCheck)") }
                 }
@@ -320,7 +369,8 @@ private struct DataStructureDocument: View {
                     Text(column.nullable ? "Yes" : "No")
                         .foregroundStyle(column.nullable ? DataLook.soft : DataLook.faint)
                         .frame(width: nullWidth, alignment: .leading)
-                    sql(column.defaultValue)
+                    Text(DataDefinition.highlighted(column.defaultValue))
+                        .font(DataLook.mono()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(width: width, alignment: .leading)
                 .padding(.vertical, 12)

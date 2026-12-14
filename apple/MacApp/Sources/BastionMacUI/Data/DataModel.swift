@@ -14,7 +14,10 @@ final class DataModel: ObservableObject {
     var hostName: String
     var workspaceID: String { didSet { if workspaceID != oldValue { resetConnections(); clearSelection() } } }
     let history: DataHistory
-    var request: Request { didSet { currentDiscovery = false; resetConnections(); invalidateStructure() } }
+    var request: Request {
+        willSet { if counting { stop() } }
+        didSet { currentDiscovery = false; resetConnections(); invalidateStructure() }
+    }
     var attachmentChat: () -> ChatController? = { nil }
     var explainConnection: () -> Connection? = { nil }
     // A cached connection list might predate a change to the Production tag.
@@ -50,6 +53,7 @@ final class DataModel: ObservableObject {
     @Published var page: DataPage = .rows {
         didSet {
             guard page != oldValue else { return }
+            if counting { stop() }
             structureCode.cancel()
             if page == .console || oldValue == .console {
                 clearCells()
@@ -315,10 +319,12 @@ final class DataModel: ObservableObject {
 
     private func invalidateStructure() {
         rowColumns = nil
+        if count != nil { count = nil }
         if structure == nil { resetStructureTarget() } else { structure = nil }
     }
 
     private func resetStructureTarget() {
+        if counting { stop() }
         structureCode.cancel()
         pickerID = UUID()
         readingStructure = nil
@@ -434,8 +440,21 @@ final class DataModel: ObservableObject {
         }
     }
 
+    var canCountStructure: Bool {
+        guard page == .structure, browsing, !hostID.isEmpty, !workspaceID.isEmpty, !selectedID.isEmpty,
+              !cut, schema?.cut == false, let source = selected, let table = currentStructure,
+              source.kind == .postgres || source.kind == .sqlite,
+              currentDiscovery || connectionState(selectedID) == .open else { return false }
+        return table.object.kind == .table || (table.object.kind == .materializedView && source.kind == .postgres)
+    }
+
     func requestCount() {
-        guard page == .rows, !busy, let object else { return }
+        guard !busy, browsing, let object, page == .rows || canCountStructure else { return }
+        if page == .structure {
+            guard !namespace.isEmpty, !object.name.isEmpty, !namespace.utf8.contains(0), !object.name.utf8.contains(0),
+                  connections.filter({ $0.connectionID == selectedID }).count == 1,
+                  resolveTable(namespace: namespace, name: object.name) == object else { return }
+        }
         query(Connection.dataCountSQL(namespace: namespace, name: object.name), isCount: true)
     }
 
@@ -534,6 +553,7 @@ final class DataModel: ObservableObject {
 
     private func clearSelection() {
         rowColumns = nil
+        if count != nil { count = nil }
         resetStructureTarget()
         clearCells()
     }
@@ -658,7 +678,7 @@ final class DataModel: ObservableObject {
         stop()
         if case .listDataConnections = body { discovering = true }
         if case .readDataSchema = body { readingSchema = true }
-        if case .runDataQuery = body, page == .rows { counting = true }
+        if case .runDataQuery = body, page == .rows || page == .structure { counting = true }
         if case .readDataCell = body { readingCell = true }
         if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending) }
         runID = run
