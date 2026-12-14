@@ -27,17 +27,19 @@ struct PhoneAgentCallsSheet: View {
         let groups = Dictionary(grouping: calls, by: \.category)
         let shown = category.flatMap { groups[$0] } ?? calls
         VStack(alignment: .leading, spacing: H.gap) {
-            if let tool {
-                Text(verbatim: tool)
-                    .phoneFont(H.sectionSize, .semibold)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("access.calls.title")
+            if tool != nil {
+                heading(shown.count)
             } else {
                 HStack {
-                    Text(showingAccess ? "Tool access" : hasEarlierEvents == nil ? "Tool calls" : "Recorded tool calls")
-                        .phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
+                    if showingAccess {
+                        Text("Tool access")
+                            .phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
+                    } else {
+                        heading(shown.count)
+                    }
                     Spacer(minLength: 0)
                     Button("Done") { dismiss() }
+                        .fixedSize(horizontal: true, vertical: false)
                         .frame(minHeight: M.tap)
                         .foregroundStyle(C.accent)
                         .accessibilityIdentifier("calls.done")
@@ -61,7 +63,8 @@ struct PhoneAgentCallsSheet: View {
                     Spacer(minLength: 0)
                 } else {
                     let activity = PhoneToolActivitySummary(calls)
-                    Text(verbatim: hasEarlierEvents == nil ? activity.heading : "Newest finished calls first")
+                    let visible = category == nil ? activity : PhoneToolActivitySummary(shown)
+                    Text(verbatim: hasEarlierEvents == nil ? visible.heading : "Newest finished calls first")
                         .phoneFont(H.detailSize).foregroundStyle(C.soft)
                         .accessibilityIdentifier("calls.activity")
                     ScrollView(.horizontal) {
@@ -110,6 +113,27 @@ struct PhoneAgentCallsSheet: View {
         .background(C.bg.ignoresSafeArea())
         .textSelection(.disabled)
         .presentationDragIndicator(.visible)
+    }
+
+    private func heading(_ count: Int) -> some View {
+        let scope = hasEarlierEvents == nil ? "loaded" : "recorded"
+        let title = Text(verbatim: tool ?? (hasEarlierEvents == nil ? "Tool calls" : "Recorded tool calls"))
+            .phoneFont(H.sectionSize, .semibold)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier(tool == nil ? "calls.title" : "access.calls.title")
+        let amount = Text(verbatim: "\(count) \(scope) \(count == 1 ? "call" : "calls")")
+            .phoneFont(H.detailSize).foregroundStyle(C.soft)
+            .accessibilityIdentifier(tool == nil ? "calls.count" : "access.calls.count")
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: H.gap) {
+                title.fixedSize()
+                amount.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                title.lineLimit(tool == nil ? nil : 1).truncationMode(.middle)
+                amount.fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private func filter(_ key: String?, activity: PhoneToolActivitySummary) -> some View {
