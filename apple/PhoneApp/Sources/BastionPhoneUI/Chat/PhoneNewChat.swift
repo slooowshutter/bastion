@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 private typealias C = PhoneTheme.Color
@@ -42,6 +43,7 @@ enum PhoneChatStarter: String, CaseIterable {
 struct PhoneNewChat: View {
     let values: ChatValues
     let available: Bool
+    var draft: ((ChatDraftStarter) -> Void)?
     let send: (PhoneChatStarter) -> Void
 
     var machineName: String? {
@@ -98,6 +100,21 @@ struct PhoneNewChat: View {
                     .disabled(!available)
                     .accessibilityLabel(choice.rawValue)
                     .accessibilityHint("Sends this prompt to the selected chat")
+                }
+                if let draft, !values.draftStarters.isEmpty {
+                    Menu {
+                        ForEach(values.draftStarters, id: \.self) { choice in
+                            Button { draft(choice) } label: { Label(choice.label, systemImage: choice.symbol) }
+                                .accessibilityIdentifier("chat.draft.\(choice.rawValue)")
+                        }
+                    } label: {
+                        Label("Draft a prompt", systemImage: "square.and.pencil")
+                            .phoneFont(S.actionSize)
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                    }
+                    .disabled(!available)
+                    .accessibilityHint("Fills the composer for you to edit")
+                    .accessibilityIdentifier("chat.draft")
                 }
                 if values.recordID != nil, !values.thread {
                     Text("Type / for commands")

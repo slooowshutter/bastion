@@ -439,6 +439,8 @@ struct ChatValues: Equatable, Sendable {
     var recordID: String?
     /// A prompt can already be accepted or delivered before its message is visible.
     var emptyForQuickStart = true
+    var draftSource: PhoneChoices.Source?
+    var draftStarters: [ChatDraftStarter] = []
     /// The chats of the workspace, as tabs; the selected one is on screen.
     var tabs: [PhoneChatTab]
     /// An approval is a block `.approval` with its `request`, `answering`
@@ -514,6 +516,7 @@ struct ChatActions: Sendable {
     /// the text in the composer; the error shows under it.
     var send: @MainActor @Sendable (String) async throws -> Void
     var canStartPrompt: @MainActor @Sendable (PhoneChatStarter) -> Bool = { _ in false }
+    var canDraftPrompt: @MainActor @Sendable (ChatValues, ChatDraftStarter) -> Bool = { _, _ in false }
     /// The current record, workspace and chat for the paperclip. Nil in a picture.
     var attachmentTarget: PhoneAttachmentTarget? = nil
     /// Resolve again at the time of a slash command, including after a reconnect.

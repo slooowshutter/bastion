@@ -2423,6 +2423,17 @@ extension PhoneRoot {
             && (source.state == .idle || source.state == .exited) && (state == .idle || state == .exited)
             && source.queued == 0 && source.pendingApprovals == 0 && source.lastSeq == 0
             && drawn.lastSeq == 0 && drawn.queue.isEmpty && drawn.approvals.isEmpty && drawn.startSteps == nil
+        if current, PhoneChatStarter.shows(values), let listed, listed.workspaceID == workspaceID,
+           listed.parentChatID.isEmpty, record.parentChatID.isEmpty, listed.createdMs == record.createdMs,
+           listed.nativeSessionID.isEmpty, record.nativeSessionID.isEmpty, !listed.hasRetry, !record.hasRetry,
+           record.queued == 0, record.pendingApprovals == 0, record.lastSeq == 0,
+           host.work.projects.count(where: { $0.projectID == space.projectID }) == 1,
+           let project = host.work.projects.first(where: { $0.projectID == space.projectID }), !project.chief,
+           project.kind == .git || project.kind == .folder,
+           let source = model.choiceSource(chat.chatID, on: recordID) {
+            values.draftSource = source
+            values.draftStarters = project.kind == .git && !space.branch.isEmpty ? ChatDraftStarter.allCases : [.tests]
+        }
         // Card A3011 (CONTRACTS-30.md 11.1 rules 3 and 5): the level chip of the head, and the drafts of Chief for this chat.
         values.level = levelChip(of: space, in: host.work)
         values.strip = ChiefStripRow.drafts(forChat: chat.chatID, in: host.work)
@@ -2564,11 +2575,21 @@ extension PhoneRoot {
                 return PhoneSlashTarget.current(model, route: route, values: values)
             }
             actions.send = { try await target.send($0, []) }
-            actions.canStartPrompt = { [weak model, weak chat = model.chat, route = target.route] choice in
+            let welcome: @MainActor @Sendable () -> ChatValues? = { [weak model, weak chat = model.chat, route = target.route] in
                 guard let model, let chat, model.chat === chat,
                     let current = PhoneRoot.chatValues(of: model, recordID: route.recordID, workspaceID: route.workspaceID),
-                    current.chatID == route.chatID, PhoneChatStarter.shows(current) else { return false }
+                    current.chatID == route.chatID, PhoneChatStarter.shows(current) else { return nil }
+                return current
+            }
+            actions.canStartPrompt = { choice in
+                guard let current = welcome() else { return false }
                 return PhoneChatStarter.choices(current).contains(choice)
+            }
+            actions.canDraftPrompt = { shown, choice in
+                guard let source = shown.draftSource, let current = welcome(), current.draftSource == source,
+                      current.projectID == shown.projectID, current.workspace.created == shown.workspace.created,
+                      current.workspace.branch == shown.workspace.branch else { return false }
+                return current.draftStarters.contains(choice)
             }
         }
         // Card A3011: the strip and the level chip, on the record of the screen, else of the chat on screen.
