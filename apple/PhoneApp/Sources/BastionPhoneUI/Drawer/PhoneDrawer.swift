@@ -716,7 +716,10 @@ struct PhoneDrawer: View {
         let next = (grouping == .stages || project != nil) && source?.connectionID != nil ? row.stageAction : nil
         let review = row.currentReview(in: values.groupHosts)
         let badge = grouping == .groups && project == nil && values.hasGroups ? review : nil
-        let detail = next.flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? row.workspace.detail
+        let subtitle = next?.subtitle(pending: row.pendingChecks(review)) ?? ""
+        let detail = subtitle.isEmpty ? row.workspace.detail : subtitle
+        var spoken = row.workspace
+        spoken.detail = detail
         let below = next != nil && (textSize >= .xLarge || row.chats.count > 1)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
         return VStack(spacing: 0) {
@@ -751,7 +754,7 @@ struct PhoneDrawer: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(Text(verbatim: row.workspace.spoken(host: row.workspace.machine) + (badge.map { ", " + $0.spoken } ?? "")))
+                    .accessibilityLabel(Text(verbatim: spoken.spoken(host: spoken.machine) + (badge.map { ", " + $0.spoken } ?? "")))
                     .accessibilityHint(marked ? "Press Return to open" : "")
                     .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
                     if row.chats.count > 1 {
@@ -780,7 +783,7 @@ struct PhoneDrawer: View {
                     }
                 }
                 if let next, let source {
-                    PhoneDrawerStageButton(action: next, row: row, machine: source.machine) {
+                    PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) {
                         guard visible else { return }
                         searching = false
                         swiped = nil

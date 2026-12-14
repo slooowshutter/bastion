@@ -6,6 +6,7 @@ struct PhoneDrawerReview: Equatable, Sendable {
     let stage: BNWorkspaceStage
     let epoch: UInt32
     let number: UInt32?
+    let checksPending: Bool
 
     init?(_ progress: BNWorkspaceProgress?, menu: PhoneWorkspaceMenu, project: BNProject?, epoch: UInt32?) {
         guard menu.canShip, let project, let epoch, let progress,
@@ -18,12 +19,26 @@ struct PhoneDrawerReview: Equatable, Sendable {
         self.epoch = epoch
         stage = progress.stage
         number = Self.verified(menu.pull, in: progress, project: project)
+        // The host puts both queued and running checks in this state. A
+        // failure is also notDone but belongs to the agent, not GitHub.
+        let checks = progress.left.filter { $0.id == "ci" }
+        if stage == .inReview, let number, let address = Self.address(number, project: project),
+           checks.count == 1, let check = checks.first, check.state == .notDone, check.who == .github {
+            checksPending = check.url.utf8.elementsEqual(address.utf8)
+                || check.url.utf8.elementsEqual((address + "/checks").utf8)
+        } else {
+            checksPending = false
+        }
+    }
+
+    private static func address(_ number: UInt32, project: BNProject) -> String? {
+        guard let repository = GitHubOrigin.repository(project.originURL) else { return nil }
+        return "https://github.com/\(repository)/pull/\(number)"
     }
 
     /// Every address of the pull itself must match the repository shown in the drawer.
     static func verified(_ number: UInt32?, in progress: BNWorkspaceProgress, project: BNProject) -> UInt32? {
-        guard let number, let repository = GitHubOrigin.repository(project.originURL) else { return nil }
-        let address = "https://github.com/\(repository)/pull/\(number)"
+        guard let number, let address = address(number, project: project) else { return nil }
         for step in progress.left where step.id == "pr_open" || step.id == "merge" {
             if !step.url.isEmpty && !step.url.utf8.elementsEqual(address.utf8) { return nil }
         }
@@ -40,7 +55,8 @@ extension PhoneDrawerRow {
               archive.id.recordID == recordID, archive.id.workspaceID == workspace.id, archive.projectID == projectID,
               let hostID = archive.hostID, !hostID.isEmpty else { return nil }
         let matches = hosts.filter { $0.recordID == recordID }
-        guard matches.count == 1, let host = matches.first, host.recordID == recordID, host.hostID == hostID,
+        guard matches.count == 1, hosts.count(where: { $0.hostID == hostID }) == 1,
+              let host = matches.first, host.recordID == recordID, host.hostID == hostID,
               host.current, host.connectionID != nil, host.epoch == review.epoch else { return nil }
         return review
     }

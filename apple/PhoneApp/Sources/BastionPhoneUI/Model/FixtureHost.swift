@@ -1409,6 +1409,16 @@ enum FixtureContent {
                 snapshot.chats.append(record)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-checks-pending"),
+           var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == "ws-f1" }) {
+            // The unmodified progress sample and Ship sample name different pulls.
+            let pull = PhoneShipSample.git(of: progress.workspaceID).pullRequest
+            for step in progress.left.indices where !progress.left[step].url.isEmpty {
+                progress.left[step].url = pull.url
+                if progress.left[step].id == "ci" { progress.left[step].text = "Checks pending" }
+            }
+            snapshot.workspaceProgress.append(progress)
+        }
         if ProcessInfo.processInfo.arguments.contains("--fixture-review-mark"),
            let index = snapshot.workspaces.firstIndex(where: { $0.workspaceID == "ws-admin" }),
            var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == "ws-admin" }),
