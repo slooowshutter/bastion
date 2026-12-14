@@ -7,12 +7,17 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     nonisolated static let id = "workspace.feed"
     nonisolated static let layoutKey = "workspace-feed.variant"
     private weak var owner: DockWindowController?
+    let figures = FeedFigures()
+    private var windowVisible: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
     private var visit = UUID()
     private let defaults: UserDefaults
     @Published private(set) var feed: WorkspaceFeed?
     @Published private(set) var visible = false
     @Published var layout: WorkspaceFeed.Layout {
-        didSet { defaults.set(layout.preferenceID, forKey: Self.layoutKey) }
+        didSet {
+            defaults.set(layout.preferenceID, forKey: Self.layoutKey)
+            figures.follow()
+        }
     }
 
     init(owner: DockWindowController, defaults: UserDefaults? = nil) {
@@ -34,11 +39,24 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         }
     }
 
+    func attach(_ app: AppModel, visibility: (@MainActor (NSWindow) -> Bool)? = nil) {
+        guard let owner, owner.root.feed === self, (app.host as? DockAppHost)?.controller === owner else { return }
+        if let visibility { windowVisible = visibility }
+        figures.attach(app, owner: owner)
+        visibilityChanged()
+    }
+
+    var windowIsVisible: Bool {
+        guard let window = owner?.window, !window.isMiniaturized else { return false }
+        return windowVisible(window)
+    }
+
     @objc private func visibilityChanged(_ note: Notification? = nil) {
         guard let owner else { return }
         let window = owner.dock.panel(Self.id)?.view.window
-        let shown = window?.occlusionState.contains(.visible) == true && !owner.root.isHome && owner.root.chiefHost == nil
+        let shown = window != nil && windowIsVisible && !owner.root.isHome && owner.root.chiefHost == nil
         if visible != shown { visible = shown }
+        figures.follow()
     }
 
     private func snapshot() -> WorkspaceFeed? {
@@ -55,6 +73,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         guard owner?.dock.model.group(holding: Self.id) != nil else { return }
         let next = snapshot()
         if feed != next { feed = next }
+        figures.follow()
     }
 
     func open() {
@@ -69,7 +88,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
                 $0.activate(Self.id)
             }
         } else {
-            let view = NSHostingView(rootView: WorkspaceFeedView(panel: self))
+            let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures))
             view.sizingOptions = []
             view.identifier = NSUserInterfaceItemIdentifier(Self.id)
             let panel = DockPanel(id: Self.id, title: "Feed", isWork: true, view: view)
@@ -104,12 +123,13 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 
 private struct WorkspaceFeedView: View {
     @ObservedObject var panel: WorkspaceFeedPanel
+    @ObservedObject var figures: FeedFigures
 
     var body: some View {
         Group {
             if let feed = panel.feed {
                 WorkspaceTimeline(feed: feed, show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
-                                  live: panel.visible, selection: $panel.layout)
+                                  live: panel.visible, selection: $panel.layout, figures: figures.display)
                     .id(feed.key)
             } else {
                 Text("Choose a ready workspace to see its feed.")
@@ -130,16 +150,18 @@ struct WorkspaceTimeline: View {
     @State private var filter: WorkspaceFeed.Filter
     @State private var localLayout: WorkspaceFeed.Layout
     private let selection: Binding<WorkspaceFeed.Layout>?
+    private let figures: FeedFigures.Display?
     private var layout: WorkspaceFeed.Layout { selection?.wrappedValue ?? localLayout }
 
     init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
          live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all,
-         selection: Binding<WorkspaceFeed.Layout>? = nil) {
+         selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil) {
         self.feed = feed
         self.show = show
         self.openPending = openTest
         self.live = live
         self.selection = selection
+        self.figures = figures
         _localLayout = State(initialValue: layout)
         _filter = State(initialValue: filter)
     }
@@ -173,7 +195,9 @@ struct WorkspaceTimeline: View {
                 filters.pickerStyle(.menu)
             }
             if layout == .lanes, feed.count(.all) > 0 {
-                FeedLanes(days: feed.laneDays(), filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending)
+                let calendar = Calendar.current
+                FeedLanes(days: feed.laneDays(calendar: calendar), filter: $filter, look: look, now: now, reader: reader,
+                          show: show, openPending: openPending, calendar: calendar, report: figures?.report)
             } else if feed.count(filter) == 0 {
                 Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
             } else if layout == .byChat {
@@ -281,6 +305,7 @@ struct WorkspaceTimeline: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("feed.summary")
             }
+            if let figures { FeedFigureHeader(figures: figures, look: look) }
         }
     }
 

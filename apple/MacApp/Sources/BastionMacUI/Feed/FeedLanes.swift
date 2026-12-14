@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 struct FeedLanes: View {
@@ -12,6 +13,8 @@ struct FeedLanes: View {
     let reader: ScrollViewProxy
     let show: (DashboardAgent) -> Void
     let openPending: (WorkspaceFeed.Event) -> Void
+    let calendar: Calendar
+    let report: WorkspaceTurnReport?
     @State private var picked: Choice?
 
     var body: some View {
@@ -29,6 +32,13 @@ struct FeedLanes: View {
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
             }
             .onChange(of: day.id) { _, date in picked = Choice(date: date) }
+            if let date = day.id, let report, let interval = calendar.dateInterval(of: .day, for: date),
+               interval.start < Date(timeIntervalSince1970: Double(report.toMs) / 1_000),
+               interval.end > Date(timeIntervalSince1970: Double(report.fromMs) / 1_000),
+               let totals = report.figures(on: date, calendar: calendar) {
+                FeedFigureLine(totals: totals, look: look)
+                    .accessibilityIdentifier("feed.usage.day")
+            }
             FeedStrip(day: day, lanes: day.lanes, visible: day.events.filter(filter.includes),
                       filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending)
                 .id(day.id)
