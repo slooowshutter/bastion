@@ -1029,6 +1029,14 @@ pub const IDEA_LIST_MAX: usize = 1_000;
 /// Encoded `ideas` of one `ideas` (768 KiB, below `MAX_MESSAGE_FRAME`).
 pub const IDEA_LIST_BYTES: usize = 786_432;
 
+// Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
+pub const HABIT_MAX: usize = 32;
+pub const HABIT_HISTORY: usize = 6;
+pub const HABIT_UPCOMING: usize = 5;
+pub const HABIT_EPOCH_MS: u64 = 367_200_000;
+pub const HABIT_WEEK_MS: u64 = 604_800_000;
+pub const HABIT_CHECK_EVERY: Duration = Duration::from_secs(60);
+
 /// The `title` of a feedback, in UTF-8 bytes, after the trim (CONTRACTS-10.md 3).
 pub const FEEDBACK_TITLE_MAX_BYTES: usize = 300;
 

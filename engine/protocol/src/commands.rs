@@ -125,6 +125,8 @@ impl Body {
             Body::PreferClaudeAccount(_) => v2("prefer_claude_account").stored().app_only(),
             Body::SetAccountChange(_) => v2("set_account_change").stored().app_only(),
             Body::SetResetDefault(_) => v2("set_reset_default").stored().app_only(),
+            Body::ListHabits(_) => v2("list_habits").app_only(),
+            Body::ChangeHabit(_) => v2("change_habit").stored().app_only(),
             Body::ListOwnerMemories(_) => v2("list_owner_memories").app_only(),
             Body::ChangeOwnerMemory(_) => v2("change_owner_memory").stored().app_only(),
             Body::ReadPhoneAlerts(_) => v2("read_phone_alerts").app_only(),

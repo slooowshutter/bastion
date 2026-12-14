@@ -758,6 +758,8 @@ message Command {
     ReadRedisStream read_redis_stream = 380;
     RedisTarget read_redis_server = 381;
     SetResetDefault set_reset_default = 382;
+    ListHabits list_habits = 383;
+    ChangeHabit change_habit = 384;
   }
 }
 
@@ -952,6 +954,7 @@ message CommandResult {
     RedisEntries redis_entries = 234;
     RedisStreamPage redis_stream_page = 235;
     RedisServerFacts redis_server_facts = 236;
+    HabitBook habit_book = 237;
   }
 }
 
@@ -6382,6 +6385,66 @@ message StartPlan {
 message StopPlan {
   string plan_id = 1;
   string lane_id = 2;
+}
+
+// CONTRACTS-habits.md. Counts only. The note is owner text, never an instruction.
+message ListHabits {}
+
+message HabitRun {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+  uint64 ran_ms = 3;
+  bool manual = 4;
+  uint64 workspaces = 5;
+  uint64 chats = 6;
+  uint64 turns = 7;
+  uint64 failed_turns = 8;
+  uint64 calls = 9;
+  uint64 failed_calls = 10;
+}
+
+message HabitDraft {
+  string habit_id = 1;
+  string project_id = 2;
+  uint64 project_created_ms = 3;
+  string project_name = 4;
+  string name = 5;
+  string note = 6;
+}
+
+message Habit {
+  HabitDraft task = 1;
+  uint64 created_ms = 2;
+  // Zero while paused.
+  uint64 next_ms = 3;
+  repeated uint64 skipped_ms = 4;
+  repeated HabitRun history = 5;
+  // Retained even while paused, after history eviction and on clock rollback.
+  uint64 last_slot_ms = 6;
+}
+
+message HabitBook {
+  string revision = 1;
+  uint64 checked_ms = 2;
+  repeated Habit habits = 3;
+}
+
+message HabitSlot {
+  string habit_id = 1;
+  uint64 at_ms = 2;
+}
+
+message ChangeHabit {
+  string expected_revision = 1;
+  oneof action {
+    HabitDraft create = 2;
+    string pause = 3;
+    string resume = 4;
+    string run_now = 5;
+    HabitSlot skip = 6;
+    HabitSlot restore = 7;
+    string remove = 8;
+  }
 }
 
 // ---------------------------------------------------------------- owner memories

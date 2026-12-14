@@ -682,6 +682,64 @@ fn cut_rows(rows: Vec<pb::UsageRow>) -> pb::UsageReport {
 }
 
 impl Store {
+    /// One project, its retained workspaces and its activity in [from_ms, to_ms).
+    /// Keep the identity check and the counts in one snapshot. A turn may have
+    /// several model rows, while a call has no workspace of its own.
+    pub fn habit_report(&self, project_id: &str, project_created_ms: u64, from_ms: u64, to_ms: u64) -> Result<pb::HabitRun> {
+        if from_ms >= to_ms || i64::try_from(to_ms).is_err() {
+            return Err(StoreError::Invalid("Invalid habit report interval".into()));
+        }
+        let mut statement = self.conn().prepare(
+            "WITH spaces AS (
+                 SELECT workspace_id, created_ms FROM workspace
+                 WHERE project_id = ?1 AND state IN (?2, ?3)
+                   AND moved_ms = 0 AND moved_to_host_id = '' AND move_id = ''
+             ), turns AS (
+                 SELECT u.chat_id, u.turn_id, MAX(u.status = 'failed') AS failed
+                 FROM usage_turn u JOIN spaces s ON s.workspace_id = u.workspace_id
+                 WHERE u.ts_ms >= ?4 AND u.ts_ms < ?5 AND u.ts_ms >= s.created_ms
+                 GROUP BY u.chat_id, u.turn_id
+             )
+             SELECT p.created_ms, p.chief, (SELECT COUNT(*) FROM spaces),
+                    t.chats, t.turns, t.failed_turns, c.calls, c.failed_calls
+             FROM project p
+             CROSS JOIN (
+                 SELECT COUNT(DISTINCT chat_id) AS chats, COUNT(*) AS turns,
+                        COUNT(*) FILTER (WHERE failed) AS failed_turns
+                 FROM turns
+             ) t
+             CROSS JOIN (
+                 SELECT COUNT(*) AS calls, COUNT(*) FILTER (WHERE a.status = 'failed') AS failed_calls
+                 FROM tool_call a JOIN chat h ON h.chat_id = a.chat_id
+                 JOIN spaces s ON s.workspace_id = h.workspace_id
+                 WHERE a.ts_ms >= ?4 AND a.ts_ms < ?5 AND a.ts_ms >= s.created_ms
+             ) c
+             WHERE p.project_id = ?1",
+        )?;
+        let mut rows = statement.query(params![
+            project_id,
+            pb::WorkspaceState::Ready as i32,
+            pb::WorkspaceState::Archived as i32,
+            clamp_i64(from_ms),
+            clamp_i64(to_ms),
+        ])?;
+        let row = rows.next()?.ok_or_else(|| StoreError::NotFound("habit project".into()))?;
+        if u64_of(row.get(0)?, "created_ms")? != project_created_ms || row.get::<_, bool>(1)? {
+            return Err(StoreError::Refused("The habit project is unavailable".into()));
+        }
+        Ok(pb::HabitRun {
+            from_ms,
+            to_ms,
+            workspaces: u64_of(row.get(2)?, "workspaces")?,
+            chats: u64_of(row.get(3)?, "chats")?,
+            turns: u64_of(row.get(4)?, "turns")?,
+            failed_turns: u64_of(row.get(5)?, "failed_turns")?,
+            calls: u64_of(row.get(6)?, "calls")?,
+            failed_calls: u64_of(row.get(7)?, "failed_calls")?,
+            ..Default::default()
+        })
+    }
+
     /// The rows of `usage_turn` of the whole table that end at or after
     /// `from`, grouped by account and agent, for `shared_turns`. One
     /// statement, whatever the number of turns of the answer. A row that
@@ -1165,6 +1223,144 @@ mod tests {
             key: key as i32,
             values: values.iter().map(|value| value.to_string()).collect(),
         }
+    }
+
+    fn habit_store() -> Result<Store> {
+        let store = Store::open_in_memory(T - MINUTE)?;
+        for id in ["project", "elsewhere", "chief"] {
+            store.insert_project(&crate::ProjectRow {
+                project_id: id.into(),
+                name: id.into(),
+                organization_id: store.first_organization_id()?,
+                main_path: format!("/{id}"),
+                kind: pb::ProjectKind::Git,
+                origin_url: String::new(),
+                settings: pb::ProjectSettings::default(),
+                branch_prefix: String::new(),
+                created_ms: T - MINUTE,
+                chief: id == "chief",
+            })?;
+        }
+        Ok(store)
+    }
+
+    #[test]
+    fn e4060_empty_project_identity_and_checked_bounds() -> Result<()> {
+        let store = habit_store()?;
+        let report = |id, created, from, to| store.habit_report(id, created, from, to);
+        assert_eq!(
+            report("project", T - MINUTE, 0, T)?,
+            pb::HabitRun {
+                to_ms: T,
+                ..Default::default()
+            }
+        );
+        assert!(matches!(report("gone", T - MINUTE, 0, T), Err(StoreError::NotFound(_))));
+        assert!(matches!(report("chief", T - MINUTE, 0, T), Err(StoreError::Refused(_))));
+        assert!(matches!(report("project", T, 0, T), Err(StoreError::Refused(_))));
+        for (from, to) in [(0, 0), (T, T), (T, T - 1), (0, u64::MAX)] {
+            assert!(matches!(report("project", T - MINUTE, from, to), Err(StoreError::Invalid(_))));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4060_distinct_turns_and_ended_calls_have_separate_workspace_sources() -> Result<()> {
+        use pb::WorkspaceState::{Archived, Moved, Moving, Ready};
+        let store = habit_store()?;
+        for (id, project, state) in [
+            ("ws-1", "project", Ready),
+            ("archive", "project", Archived),
+            ("quiet", "project", Ready),
+            ("away", "project", Moved),
+            ("moving", "project", Moving),
+            ("stale", "project", Ready),
+            ("other", "elsewhere", Ready),
+        ] {
+            store.insert_workspace(&pb::Workspace {
+                workspace_id: id.into(),
+                project_id: project.into(),
+                state: state as i32,
+                created_ms: if state == Archived { T + 1 } else { T - MINUTE },
+                archived_ms: if state == Archived { T + MINUTE } else { 0 },
+                moved_ms: if id == "stale" { T } else { 0 },
+                came_from_host_id: if id == "ws-1" { "previous".into() } else { String::new() },
+                ..Default::default()
+            })?;
+            store.insert_chat(&crate::ChatRow {
+                chat_id: id.into(),
+                workspace_id: id.into(),
+                agent: "claude".into(),
+                account: String::new(),
+                title: String::new(),
+                model: String::new(),
+                effort: String::new(),
+                native_session_id: String::new(),
+                last_seq: 0,
+                cuts: 0,
+                created_ms: T + 1,
+                active_ms: T + 1,
+            })?;
+        }
+        let mut rows = UsageRows::default();
+        for (chat, workspace, turn, model, at, status) in [
+            ("ws-1", "ws-1", "first", "a", T, "completed"),
+            ("ws-1", "ws-1", "first", "b", T, "failed"),
+            ("ws-1", "ws-1", "first", "c", T, "failed"),
+            ("ws-1", "ws-1", "second", "a", T + 1, "interrupted"),
+            ("other", "archive", "first", "a", T + 1, "completed"),
+            ("removed", "ws-1", "first", "a", T + MINUTE - 1, "failed"),
+            ("archive", "archive", "earlier", "a", T, "failed"),
+            ("ws-1", "ws-1", "before", "a", T - 1, "failed"),
+            ("ws-1", "ws-1", "end", "a", T + MINUTE, "failed"),
+        ] {
+            rows.turns.push(UsageTurnRow {
+                workspace_id: workspace.into(),
+                model: model.into(),
+                status: status.into(),
+                ..turn_row(chat, turn, at)
+            });
+        }
+        for (chat, at, status) in [
+            ("ws-1", T - 1, "failed"),
+            ("ws-1", T, "failed"),
+            ("ws-1", T + MINUTE, "failed"),
+            ("archive", T, "failed"),
+            ("archive", T + 1, "declined"),
+            ("archive", T + MINUTE - 1, "completed"),
+            ("removed", T + 1, "failed"),
+        ] {
+            rows.tools.push(ToolCallRow {
+                status: status.into(),
+                ..tool_row(chat, "Read", at)
+            });
+        }
+        for id in ["moving", "away", "stale", "other"] {
+            rows.turns.push(UsageTurnRow {
+                workspace_id: id.into(),
+                ..turn_row(id, "outside", T + 1)
+            });
+            rows.tools.push(tool_row(id, "Read", T + 1));
+        }
+        store.insert_usage(&rows)?;
+        let before = store.conn().total_changes();
+        let report = store.habit_report("project", T - MINUTE, T, T + MINUTE)?;
+        assert_eq!(store.conn().total_changes(), before);
+        assert_eq!(
+            report,
+            pb::HabitRun {
+                from_ms: T,
+                to_ms: T + MINUTE,
+                workspaces: 3,
+                chats: 3,
+                turns: 4,
+                failed_turns: 2,
+                calls: 3,
+                failed_calls: 1,
+                ..Default::default()
+            }
+        );
+        Ok(())
     }
 
     #[test]

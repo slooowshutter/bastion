@@ -117,6 +117,7 @@ struct LoginState {
 pub(crate) struct Inner {
     pub(crate) options: EngineOptions,
     pub(crate) owner_memories: Mutex<()>,
+    pub(crate) next_habit: std::sync::atomic::AtomicU64,
     tokens: Mutex<FolderTokens>,
     /// The commands that run now, by their ID: a second command with the
     /// same ID waits for the result of the first.
@@ -522,6 +523,7 @@ impl Engine {
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
                 owner_memories: Mutex::new(()),
+                next_habit: std::sync::atomic::AtomicU64::new(0),
                 lines: Mutex::new(HashMap::new()),
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
@@ -644,6 +646,7 @@ impl Engine {
         crate::progress::start(&engine);
         // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
         crate::machine::start(&engine);
+        crate::habits::start(&engine);
         // Part 30 (CONTRACTS-30.md 5.2 step 7, sections 6 and 8.5), card S3001: the held actions, the wakes and the plans go on.
         crate::chief::start(&engine);
         // The terminal of a login that lived through the restart, or got a
@@ -1451,6 +1454,8 @@ impl Engine {
                     .await
                     .map(|_| done(()))
             }
+            Body::ListHabits(_) => self.store_blocking(Engine::list_habits).await.map(Outcome::HabitBook),
+            Body::ChangeHabit(change) => self.store_blocking(move |engine| engine.change_habit(change)).await.map(done),
             Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
             Body::ChangeOwnerMemory(change) => self
                 .store_blocking(move |engine| engine.change_owner_memory(change))

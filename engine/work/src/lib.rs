@@ -41,6 +41,7 @@ pub mod git;
 mod git_stream;
 mod groups;
 // Fix wave "work": helpers that several files had each written again.
+mod habits;
 mod helpers;
 // Part 10 (CONTRACTS-10.md sections 2 to 4), card E1001: the ideas and the
 // feedback, the voice key and `start_voice`.

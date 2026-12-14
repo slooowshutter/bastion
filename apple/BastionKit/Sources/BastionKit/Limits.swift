@@ -371,6 +371,14 @@ public enum Limits {
     public static let ideaListMax = 1_000
     /// Encoded `ideas` of one `ideas`, in bytes (768 KiB, `IDEA_LIST_BYTES`).
     public static let ideaListBytes = 786_432
+
+    // Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
+    public static let habitMax = 32
+    public static let habitHistory = 6
+    public static let habitUpcoming = 5
+    public static let habitEpochMs: UInt64 = 367_200_000
+    public static let habitWeekMs: UInt64 = 604_800_000
+    public static let habitCheckEvery: TimeInterval = 60
     /// The `title` of a feedback, in UTF-8 bytes, after the trim
     /// (`FEEDBACK_TITLE_MAX_BYTES`).
     public static let feedbackTitleMaxBytes = 300
