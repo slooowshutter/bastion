@@ -13381,6 +13381,24 @@ public nonisolated struct BNUsageRow: @unchecked Sendable {
   fileprivate var _storage = _StorageClass.defaultInstance
 }
 
+public nonisolated struct BNUsagePriceCoverage: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var key: String = String()
+
+  /// Model rows, including those without a price. A turn can span models.
+  public var rows: UInt64 = 0
+
+  /// Rows with a known price, including explicit zero.
+  public var reported: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct BNUsageReport: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -13390,6 +13408,9 @@ public nonisolated struct BNUsageReport: Sendable {
 
   /// More rows than USAGE_ROWS_MAX.
   public var cut: Bool = false
+
+  /// Only for MODEL or WORKSPACE alone. All returned rows in order or absent.
+  public var priceCoverage: [BNUsagePriceCoverage] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -37553,9 +37574,49 @@ nonisolated extension BNUsageRow: SwiftProtobuf.Message, SwiftProtobuf._MessageI
   }
 }
 
+nonisolated extension BNUsagePriceCoverage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UsagePriceCoverage"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0\u{1}rows\0\u{1}reported\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.key) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.rows) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.reported) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.key.isEmpty {
+      try visitor.visitSingularStringField(value: self.key, fieldNumber: 1)
+    }
+    if self.rows != 0 {
+      try visitor.visitSingularUInt64Field(value: self.rows, fieldNumber: 2)
+    }
+    if self.reported != 0 {
+      try visitor.visitSingularUInt64Field(value: self.reported, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNUsagePriceCoverage, rhs: BNUsagePriceCoverage) -> Bool {
+    if lhs.key != rhs.key {return false}
+    if lhs.rows != rhs.rows {return false}
+    if lhs.reported != rhs.reported {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension BNUsageReport: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UsageReport"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rows\0\u{1}cut\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rows\0\u{1}cut\0\u{3}price_coverage\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -37565,6 +37626,7 @@ nonisolated extension BNUsageReport: SwiftProtobuf.Message, SwiftProtobuf._Messa
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.priceCoverage) }()
       default: break
       }
     }
@@ -37577,12 +37639,16 @@ nonisolated extension BNUsageReport: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if self.cut != false {
       try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 2)
     }
+    if !self.priceCoverage.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.priceCoverage, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: BNUsageReport, rhs: BNUsageReport) -> Bool {
     if lhs.rows != rhs.rows {return false}
     if lhs.cut != rhs.cut {return false}
+    if lhs.priceCoverage != rhs.priceCoverage {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

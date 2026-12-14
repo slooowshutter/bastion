@@ -338,6 +338,8 @@ struct TurnGroup {
     output: TokenSum,
     reasoning: TokenSum,
     cost_reported_usd: f64,
+    price_rows: u64,
+    priced: u64,
 }
 
 impl TurnGroup {
@@ -351,6 +353,8 @@ impl TurnGroup {
             output: TokenSum::default(),
             reasoning: TokenSum::default(),
             cost_reported_usd: 0.0,
+            price_rows: 0,
+            priced: 0,
         }
     }
 
@@ -376,7 +380,9 @@ impl TurnGroup {
         self.cache_write.add(row.cache_write);
         self.output.add(row.output);
         self.reasoning.add(row.reasoning);
+        self.price_rows += 1;
         if let Some(cost) = row.cost_reported_usd {
+            self.priced += 1;
             self.cost_reported_usd += cost;
         }
     }
@@ -668,7 +674,11 @@ fn cut_rows(rows: Vec<pb::UsageRow>) -> pb::UsageReport {
         bytes += len;
         out.push(row);
     }
-    pb::UsageReport { rows: out, cut }
+    pb::UsageReport {
+        rows: out,
+        cut,
+        ..Default::default()
+    }
 }
 
 impl Store {
@@ -741,7 +751,23 @@ impl Store {
         }
 
         let rows: Vec<pb::UsageRow> = groups.values().map(|group| group.row(group_by)).collect();
-        Ok(cut_rows(rows))
+        let mut report = cut_rows(rows);
+        if matches!(group_by, [pb::UsageKey::Model | pb::UsageKey::Workspace]) {
+            // Coverage is optional and must never displace a returned row.
+            report.price_coverage = groups
+                .values()
+                .take(report.rows.len())
+                .map(|group| pb::UsagePriceCoverage {
+                    key: group.keys[0].clone(),
+                    rows: group.price_rows,
+                    reported: group.priced,
+                })
+                .collect();
+            if report.encoded_len() > USAGE_REPORT_BYTES {
+                report.price_coverage.clear();
+            }
+        }
+        Ok(report)
     }
 
     /// A query of the family tools.
@@ -1433,6 +1459,96 @@ mod tests {
             .expect("a report");
         assert_eq!(report.rows.len(), 1);
         assert_eq!((report.rows[0].turns, report.rows[0].shared_turns), (TURNS, 0));
+    }
+
+    #[test]
+    fn e4050_prices_count_matching_model_rows_not_turns() -> Result<()> {
+        use pb::UsageKey::{Account, Model, Workspace};
+        let store = Store::open_in_memory(1_000)?;
+        let mut free = turn_row("source", "a", T);
+        free.cost_reported_usd = Some(0.0);
+        let mut unknown = free.clone();
+        unknown.model = "other".into();
+        unknown.cost_reported_usd = None;
+        let mut paid = turn_row("source", "b", T);
+        paid.cost_reported_usd = Some(0.5);
+        store.insert_usage(&UsageRows {
+            turns: vec![free, unknown, paid],
+            ..Default::default()
+        })?;
+        let report = store.usage_query(&ask(&[Workspace]))?;
+        assert_eq!(report.rows[0].turns, 2);
+        assert_eq!(report.rows[0].cost_reported_usd, 0.5);
+        assert_eq!(
+            report.price_coverage,
+            [pb::UsagePriceCoverage {
+                key: "ws-1".into(),
+                rows: 3,
+                reported: 2
+            }]
+        );
+        let models = store.usage_query(&ask(&[Model]))?;
+        assert_eq!(
+            models.price_coverage,
+            [
+                pb::UsagePriceCoverage {
+                    key: "fable".into(),
+                    rows: 2,
+                    reported: 2
+                },
+                pb::UsagePriceCoverage {
+                    key: "other".into(),
+                    rows: 1,
+                    reported: 0
+                },
+            ]
+        );
+        let mut filtered = ask(&[Workspace]);
+        filtered.filter = vec![only(Model, &["other"])];
+        let missing = store.usage_query(&filtered)?;
+        assert_eq!(
+            missing.price_coverage,
+            [pb::UsagePriceCoverage {
+                key: "ws-1".into(),
+                rows: 1,
+                reported: 0
+            }]
+        );
+        for keys in [vec![], vec![Account], vec![Model, Workspace]] {
+            assert!(store.usage_query(&ask(&keys))?.price_coverage.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4050_price_coverage_does_not_displace_rows_or_exceed_the_budget() -> Result<()> {
+        let store = Store::open_in_memory(1_000)?;
+        let mut turns = vec![];
+        for i in 0..=USAGE_ROWS_MAX {
+            let mut row = turn_row("source", &i.to_string(), T);
+            row.model = format!("{i:0>96}");
+            row.workspace_id = format!("w{i:05}");
+            row.cost_reported_usd = Some(0.0);
+            turns.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            turns,
+            ..Default::default()
+        })?;
+        let long = store.usage_query(&ask(&[pb::UsageKey::Model]))?;
+        assert!(long.cut);
+        assert_eq!(long.rows.len(), USAGE_ROWS_MAX);
+        assert!(long.price_coverage.is_empty());
+        assert!(long.encoded_len() <= USAGE_REPORT_BYTES);
+        let short = store.usage_query(&ask(&[pb::UsageKey::Workspace]))?;
+        assert!(short.cut);
+        assert_eq!(short.rows.len(), USAGE_ROWS_MAX);
+        assert_eq!(short.price_coverage.len(), USAGE_ROWS_MAX);
+        for (row, price) in short.rows.iter().zip(short.price_coverage) {
+            assert_eq!(row.keys[0], price.key);
+            assert_eq!((price.rows, price.reported), (1, 1));
+        }
+        Ok(())
     }
 
     #[test]

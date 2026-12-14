@@ -2879,10 +2879,20 @@ message UsageRow {
   string turn_id = 16;
 }
 
+message UsagePriceCoverage {
+  string key = 1;
+  // Model rows, including those without a price. A turn can span models.
+  uint64 rows = 2;
+  // Rows with a known price, including explicit zero.
+  uint64 reported = 3;
+}
+
 message UsageReport {
   repeated UsageRow rows = 1;
   // More rows than USAGE_ROWS_MAX.
   bool cut = 2;
+  // Only for MODEL or WORKSPACE alone. All returned rows in order or absent.
+  repeated UsagePriceCoverage price_coverage = 3;
 }
 
 message LimitHistory {
