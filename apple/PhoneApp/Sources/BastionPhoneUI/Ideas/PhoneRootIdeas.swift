@@ -25,7 +25,12 @@ extension PhoneRoot {
         model: PhoneModel, folder: PhoneFolder, shared: SharedFolder? = SharedFolder.standard(),
         xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
     ) -> (IdeasStore, VoiceTalk) {
+        #if targetEnvironment(simulator)
+        var host = IdeasHost.firstRecord(of: model)
+        if FixtureTalkControls.enabled { host.talk = { _ in FixtureTalkControls.link() } }
+        #else
         let host = IdeasHost.firstRecord(of: model)
+        #endif
         let x = XStore(host: host, fetch: xFetch)
         x.selectHost(model.hosts.first?.id)
         let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: x)
@@ -38,7 +43,13 @@ extension PhoneRoot {
                 ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
             }
         }
+        #if targetEnvironment(simulator)
+        let talk = FixtureTalkControls.enabled
+            ? VoiceTalk(store: ideas, permission: { true }, makeSound: { FixtureTalkControls() })
+            : VoiceTalk(store: ideas)
+        #else
         let talk = VoiceTalk(store: ideas)
+        #endif
         model.ideasReady = { [weak model, weak ideas, weak talk] recordID in
             guard recordID == model?.hosts.first?.id else { return }
             ideas?.connected()
@@ -58,6 +69,7 @@ extension PhoneRoot {
     ) -> IdeasValues {
         let first = hosts.first
         let ready = ideas.hostReady
+        let ownsTalk = talk.talkID == nil || talk.lastPart != nil
         let settings = talk.settings.settings
         let all = ideas.all
         let tiles = thumbs(of: all, pictures: pictures)
@@ -69,8 +81,9 @@ extension PhoneRoot {
                 tile: { tiles[$0.photoID] ?? IdeaPhotoTile(id: $0.photoID, width: $0.width, height: $0.height) }),
             note: IdeasScreen.note(list: ideas.list, hostReady: ready, hostName: ideas.hostName),
             talk: IdeasTalkValues(
-                phase: talk.phase, lines: talk.transcript, end: talk.end, title: talk.phase == .idle ? nil : talk.title,
-                resumable: talk.resumable && talk.talkID != nil, host: ideas.hostName,
+                phase: talk.phase, lines: ownsTalk ? talk.transcript : [], end: ownsTalk ? talk.end : nil,
+                title: !ownsTalk || talk.phase == .idle ? nil : talk.title,
+                resumable: ownsTalk && talk.resumable && talk.talkID != nil, host: ideas.hostName,
                 unavailable: talkUnavailable(first) ?? (dictating ? talkWaitsForDictation : nil)),
             voice: IdeasVoiceValues(voiceName: settings.voiceName, music: settings.music),
             talks: TalksPage.sections(ideas.talks, now: now),
@@ -125,9 +138,11 @@ extension PhoneRoot {
         loadPhoto: @escaping @MainActor @Sendable (String) async -> Void = { _ in },
         openPost: @escaping @MainActor @Sendable (String) -> Void = { _ in }, openAsk: @escaping @MainActor @Sendable (String) -> Void = { _ in }
     ) -> IdeasActions {
+        let controls = TalkControls(talk, open: open)
         var actions = IdeasActions(
+            controls: controls,
             talk: { talk.start() },
-            stop: { talk.stop() },
+            stop: { controls?.end() },
             save: { text in
                 guard let idea = PhoneIdea.typed(text, id: BastionID.make(), now: Date()) else { return false }
                 ideas.saveFromScreen(idea)

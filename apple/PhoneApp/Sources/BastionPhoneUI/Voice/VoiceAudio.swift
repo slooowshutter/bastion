@@ -1,6 +1,7 @@
 import AVFoundation
 import BastionKit
 import Foundation
+import QuartzCore
 
 // Card A1001 (CONTRACTS-10.md 5.3 to 5.5), kept by card A1101
 // (CONTRACTS-11.md 7.1). The sound of a talk: the mic, resampled to 16 kHz
@@ -124,12 +125,15 @@ protocol VoiceSound: AnyObject {
     /// Drops the speech that waits, at once (an interruption).
     func flush()
     func stop()
+    /// Before unmuting, discard buffered input without touching playback.
+    func refreshInput() throws
     /// The owner changed the music's step during the talk.
     func setMusic(_ music: MusicDuck)
 }
 
 extension VoiceSound {
     func setMusic(_ music: MusicDuck) {}
+    func refreshInput() throws {}
 }
 
 /// The sound of the phone, on `AVAudioEngine`.
@@ -144,6 +148,8 @@ final class VoiceAudio: VoiceSound {
     private var output = VoiceAudioFormat.standard
     private var playFormat: AVAudioFormat?
     private var chunk: (@Sendable (Data) -> Void)?
+    private var installed: TalkInput?
+    private var unmutedAt: UInt64?
     private var ended: (@MainActor (VoiceTalkEnd) -> Void)?
     private var observers: [any NSObjectProtocol] = []
     private var running = false
@@ -167,6 +173,7 @@ final class VoiceAudio: VoiceSound {
         self.input = input
         self.output = output
         self.chunk = chunk
+        unmutedAt = nil
         self.ended = ended
         // From here a failure leaves nothing behind: `stop` ends the engine and the session.
         running = true
@@ -215,7 +222,7 @@ final class VoiceAudio: VoiceSound {
         running = false
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers = []
-        engine.inputNode.removeTap(onBus: 0)
+        removeInput()
         player.stop()
         engine.stop()
         #if os(iOS)
@@ -233,23 +240,46 @@ final class VoiceAudio: VoiceSound {
     /// (AirPods in or out): the hardware format changes with it, and a tap
     /// in an old format stops the app.
     private func wire() throws {
-        let hardware = engine.inputNode.outputFormat(forBus: 0)
-        guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw VoiceAudioError.noMicrophone }
-        guard let mic = MicConverter(from: hardware, rate: input.sampleRate, ulaw: input == .ulaw8000) else { throw VoiceAudioError.noConverter }
-        guard let chunk else { return }
-        // A tenth of a second for each piece: the agent hears soon, and the socket is not flooded.
-        engine.inputNode.installTap(
-            onBus: 0, bufferSize: AVAudioFrameCount(hardware.sampleRate / 10), format: hardware, block: Self.tap(mic, chunk))
+        try installInput()
         engine.connect(player, to: engine.mainMixerNode, format: playFormat)
         engine.prepare()
         try engine.start()
         player.play()
     }
 
+    func refreshInput() throws {
+        guard running else { throw VoiceAudioError.noMicrophone }
+        unmutedAt = AVAudioTime.hostTime(forSeconds: CACurrentMediaTime())
+        removeInput()
+        try installInput()
+    }
+
+    private func removeInput() {
+        guard let installed else { return }
+        installed.close()
+        self.installed = nil
+        engine.inputNode.removeTap(onBus: 0)
+    }
+
+    private func installInput() throws {
+        let hardware = engine.inputNode.outputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw VoiceAudioError.noMicrophone }
+        guard let mic = MicConverter(from: hardware, rate: input.sampleRate, ulaw: input == .ulaw8000) else { throw VoiceAudioError.noConverter }
+        guard let chunk else { throw VoiceAudioError.noMicrophone }
+        let installed = TalkInput(send: chunk)
+        self.installed = installed
+        // A tenth of a second for each piece: the agent hears soon, and the socket is not flooded.
+        engine.inputNode.installTap(
+            onBus: 0, bufferSize: AVAudioFrameCount(hardware.sampleRate / 10), format: hardware,
+            block: Self.tap(mic, installed, unmutedAt: unmutedAt))
+    }
+
     /// Made outside the main actor: the engine calls it on its own thread.
-    nonisolated private static func tap(_ mic: MicConverter, _ chunk: @escaping @Sendable (Data) -> Void) -> AVAudioNodeTapBlock {
-        { buffer, _ in
-            if let data = mic.convert(buffer) { chunk(data) }
+    nonisolated static func tap(_ mic: MicConverter, _ input: TalkInput, unmutedAt: UInt64?) -> AVAudioNodeTapBlock {
+        { buffer, time in
+            // A buffer crossing Unmute must never prime the new converter.
+            if let unmutedAt, !time.isHostTimeValid || time.hostTime < unmutedAt { return }
+            if let data = mic.convert(buffer) { input.chunk(data) }
         }
     }
 
@@ -278,7 +308,7 @@ final class VoiceAudio: VoiceSound {
     /// itself; it starts again on the new hardware.
     private func routeChanged() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
+        removeInput()
         engine.stop()
         do {
             try wire()

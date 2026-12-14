@@ -2798,3 +2798,39 @@ actor FixtureTransport: Transport {
     }
 }
 #endif
+
+
+/// A simulated call for UI automation. Never touches a microphone, audio
+/// session, paired Mac or provider, even if the simulator has permission.
+#if targetEnvironment(simulator)
+@MainActor
+final class FixtureTalkControls: VoiceSound {
+    static var enabled: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.contains("--fixture") && arguments.contains("--fixture-talk-controls")
+    }
+
+    static func link() -> TalkLink {
+        let (events, output) = AsyncStream<TalkStreamEvent>.makeStream()
+        var reset = BNTalkReset()
+        reset.part = 1
+        output.yield(.reset(reset))
+        for (index, text) in ["I need a list for my train ride.", "What would you like to read?",
+                              "Short essays I can save for later.", "Should the list work offline?"].enumerated() {
+            var line = BNTalkLine()
+            line.seq = UInt32(index + 1)
+            line.part = reset.part
+            line.who = index.isMultiple(of: 2) ? "owner" : "agent"
+            line.text = text
+            output.yield(.event(.line(line)))
+        }
+        return TalkLink(events: events, send: { _ in }, stop: { output.finish() })
+    }
+
+    func start(input: VoiceAudioFormat, output: VoiceAudioFormat, chunk: @escaping @Sendable (Data) -> Void,
+               ended: @escaping @MainActor (VoiceTalkEnd) -> Void) throws {}
+    func play(_ data: Data) {}
+    func flush() {}
+    func stop() {}
+}
+#endif

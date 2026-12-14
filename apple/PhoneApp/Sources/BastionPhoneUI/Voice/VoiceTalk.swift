@@ -89,6 +89,9 @@ enum VoiceTalkEnd: Equatable, Sendable {
 @Observable
 final class VoiceTalk {
     private(set) var phase = VoiceTalkPhase.idle
+    private(set) var startedAt: ContinuousClock.Instant?
+    private(set) var isMuted = false
+    private(set) var savedIdeaID: String?
     /// The lines of the talk on screen, or of the last one, by `seq`: a
     /// correction replaces its line.
     private(set) var lines: [PhoneTalkLine] = []
@@ -109,8 +112,9 @@ final class VoiceTalk {
     @ObservationIgnored private let permission: @MainActor () async -> Bool
     @ObservationIgnored private let makeSound: (@MainActor () -> any VoiceSound)?
 
-    @ObservationIgnored private var number = 0
-    @ObservationIgnored private var talkOwner: Int?
+    private var number = 0
+    private var talkOwner: Int?
+    @ObservationIgnored private var input: TalkInput?
     @ObservationIgnored private var link: TalkLink?
     @ObservationIgnored private var sound: (any VoiceSound)?
     @ObservationIgnored private var whenIdle: [@MainActor () -> Void] = []
@@ -140,6 +144,10 @@ final class VoiceTalk {
     /// background (7.4).
     var isRunning: Bool { phase != .idle }
 
+    /// Resume keeps the host's talk ID but always has fresh controls.
+    var lastPart: Int? { talkOwner == store.x.hostVersion ? number : nil }
+    var part: Int? { isRunning ? lastPart : nil }
+
     /// The talk until now, one "Owner: …" or "Agent: …" line for each.
     var transcript: [String] { lines.map(\.spoken) }
 
@@ -161,6 +169,28 @@ final class VoiceTalk {
         finish(number, nil)
     }
 
+    func stop(part: Int) {
+        guard part == self.part else { return }
+        finish(part, nil)
+    }
+
+    func setMuted(_ muted: Bool, part: Int) {
+        guard part == self.part, phase == .talking, isMuted != muted, let input, let sound else { return }
+        if !muted {
+            // The old converter can hold samples captured during mute.
+            do {
+                try sound.refreshInput()
+            } catch {
+                voiceLog.error("the microphone did not restart: \(VoiceLog.cause(error), privacy: .public)")
+                finish(part, .failed("The microphone did not restart. Tap Talk again."))
+                return
+            }
+            guard part == self.part, phase == .talking else { return }
+        }
+        input.setMuted(muted)
+        isMuted = muted
+    }
+
     /// `action` runs once when no talk runs: at once when none does.
     func onIdle(_ action: @escaping @MainActor () -> Void) {
         if phase == .idle { action() } else { whenIdle.append(action) }
@@ -174,6 +204,7 @@ final class VoiceTalk {
         talkOwner = store.x.hostVersion
         self.title = title
         lines = []
+        savedIdeaID = nil
         end = nil
         resumable = false
         phase = .connecting
@@ -216,6 +247,11 @@ final class VoiceTalk {
             let isNew = store.version(idea.ideaID) == nil
             store.keep(talkIdea: idea)
             if isNew, let talkOwner, talkOwner == store.x.hostVersion, let saved = store.version(idea.ideaID) {
+                if phase == .talking, let talkID, !talkID.isEmpty, BastionID.isValid(idea.ideaID),
+                   saved.ideaID.utf8.elementsEqual(idea.ideaID.utf8), saved.source == PhoneIdea.Source.voice,
+                   saved.talkID.utf8.elementsEqual(talkID.utf8) {
+                    savedIdeaID = saved.ideaID
+                }
                 store.notices.fromTalk(saved, talkID: talkID, owner: talkOwner)
             }
         case .event(.ended(let ended)):
@@ -232,10 +268,14 @@ final class VoiceTalk {
         guard phase == .connecting, let link else { return }
         let sound = makeSound?() ?? VoiceAudio(plan: .talk(settings.music))
         self.sound = sound
+        let input = TalkInput(send: link.send)
+        self.input = input
         do {
             try sound.start(
-                input: .standard, output: .standard, chunk: link.send,
+                input: .standard, output: .standard, chunk: input.chunk,
                 ended: { [weak self] reason in self?.finish(current, reason) })
+            guard current == number, phase == .connecting else { return }
+            startedAt = .now
             phase = .talking
         } catch {
             voiceLog.error("the sound of the talk did not start: \(VoiceLog.cause(error), privacy: .public)")
@@ -258,6 +298,10 @@ final class VoiceTalk {
     /// stay. `reason` nil is Stop. The lists then show what the talk saved.
     private func finish(_ current: Int, _ reason: VoiceTalkEnd?) {
         guard current == number, phase != .idle else { return }
+        input?.close()
+        input = nil
+        startedAt = nil
+        isMuted = false
         phase = .idle
         end = reason
         let (link, sound) = (self.link, self.sound)
