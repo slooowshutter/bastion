@@ -2138,14 +2138,37 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
-        case .usageQuery(let query) where query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported]
-            && ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+        case .usageQuery(let query) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
+            && (query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported] ||
+                query.groupBy == [.workspace, .chat, .toolTurn, .toolItem, .tool, .toolStatus, .toolApproval, .toolDurationReported]):
             let snapshot = await world.hostState().snapshot
-            guard query.filter.map(\.key) == [.workspace, .chat], query.fromMs < query.toMs,
+            let calls = query.groupBy.contains(.toolItem)
+            let keys: [BNUsageKey] = calls ? [.workspace, .chat, .toolTurn] : [.workspace, .chat]
+            guard query.filter.map(\.key) == keys, query.fromMs < query.toMs,
                   let chat = snapshot.chats.first(where: { query.filter[1].values == [$0.chatID] }),
                   query.filter[0].values == [chat.workspaceID], query.fromMs >= chat.createdMs,
                   BastionID.isValid(chat.chatID), BastionID.isValid(chat.workspaceID) else {
                 return failed(command, .invalidArgument, "Missing agent turn scope.")
+            }
+            if calls {
+                guard query.filter[2].values == ["t1"] else { return failed(command, .invalidArgument, "Unknown turn.") }
+                var report = BNUsageReport()
+                if chat.parentChatID.isEmpty {
+                    var call = BNUsageRow()
+                    call.chatID = chat.chatID
+                    call.turnID = "t1"
+                    call.tsMs = query.toMs - 1
+                    call.calls = 1
+                    call.durationMs = 375
+                    let scope = [chat.workspaceID, chat.chatID, call.turnID]
+                    call.keys = scope + ["one", "Read", "completed", "allow_once", "reported"]
+                    report.rows.append(call)
+                    call.durationMs = 0
+                    call.keys = scope + ["two", "Edit", "declined", "deny", "missing"]
+                    report.rows.append(call)
+                }
+                reply.commandResult.usageReport = report
+                return [.message(reply)]
             }
             var turn = BNUsageRow()
             turn.chatID = chat.chatID

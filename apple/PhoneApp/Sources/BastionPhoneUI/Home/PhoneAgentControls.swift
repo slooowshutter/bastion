@@ -148,6 +148,8 @@ final class PhoneAgentControls {
             return (chat, model.hostNow(of: recordID))
         }, query: { request in
             try await connection.agentTurns(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, callQuery: { request in
+            try await connection.agentTurnCalls(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
         })
     }
 
