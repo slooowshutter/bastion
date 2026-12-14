@@ -100,13 +100,23 @@ final class PhoneMachineHealth {
         return LoadTarget(link: live.id, healthID: healthID)
     }
 
-    func loadHistory(_ mac: PhoneMachineRow, target: LoadTarget) async throws -> MachineLoadSeries {
+    enum Report {
+        case history(MachineLoadSeries)
+        case facts(MachineFacts)
+    }
+
+    func report(_ mac: PhoneMachineRow, target: LoadTarget, details: Bool) async throws -> Report {
         guard !Task.isCancelled, loadTarget(mac) == target,
               let live = currentConnection?(mac.recordID), live.id == target.link else { throw ConnectionError.stopped }
         let source = target.link.source
-        let series = try await live.connection.machineLoad(generation: source.generation, expectedHostID: source.hostID)
+        let report: Report
+        if details {
+            report = .facts(try await live.connection.machineFacts(generation: source.generation, expectedHostID: source.hostID))
+        } else {
+            report = .history(try await live.connection.machineLoad(generation: source.generation, expectedHostID: source.hostID))
+        }
         guard !Task.isCancelled, loadTarget(mac) == target else { throw ConnectionError.stopped }
-        return series
+        return report
     }
 
     func sleepStatus(_ mac: PhoneMachineRow, from shown: Entry) -> MachineSleepStatus? {

@@ -1788,6 +1788,7 @@ actor FixtureTransport: Transport {
             reply.welcome.os = "macos"
             reply.welcome.arch = "arm64"
             reply.welcome.features = ["terminals"]
+            if world.machineLoad?.factsEnabled == true { reply.welcome.build = "1.2.3" }
             return [.message(reply)]
         case .proven:
             return await proven(message)
@@ -2007,6 +2008,12 @@ actor FixtureTransport: Transport {
             } catch {
                 return failed(command, error.code, error.message)
             }
+        case .readMachineFacts where world.machineLoad?.factsEnabled == true:
+            guard let report = await world.machineLoad?.readFacts() else {
+                return failed(command, .failedPrecondition, "Fixture Mac details unavailable.")
+            }
+            reply.commandResult.machineFacts = report
+            return [.message(reply)]
         case .readMachineLoad where world.machineLoad != nil:
             guard let report = await world.machineLoad?.read() else {
                 return failed(command, .failedPrecondition, "Fixture load command unavailable.")
