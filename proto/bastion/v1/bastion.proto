@@ -4471,6 +4471,13 @@ message DataStructure {
   string definition = 15;
   // Postgres only. Match by exact index name in this structure.
   repeated DataIndexActivity index_activity = 16;
+  // Direct relations read by a Postgres view. Empty if not reported.
+  repeated DataViewSource view_sources = 17;
+}
+
+message DataViewSource {
+  string namespace = 1;
+  string name = 2;
 }
 
 message DataIndexActivity {

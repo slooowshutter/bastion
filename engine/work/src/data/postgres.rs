@@ -957,7 +957,16 @@ fn structure_sql(namespace: &str, name: &str) -> String {
         "SELECT c.relkind, c.relrowsecurity, c.relforcerowsecurity, pg_catalog.pg_total_relation_size(c.oid), \
          pg_catalog.pg_relation_size(c.oid), pg_catalog.pg_indexes_size(c.oid), \
          CASE WHEN c.relkind IN ('v', 'm') THEN pg_catalog.pg_get_viewdef(c.oid) END, \
-         (SELECT p.conname FROM pg_catalog.pg_constraint p WHERE p.conrelid = c.oid AND p.contype = 'p') \
+         (SELECT p.conname FROM pg_catalog.pg_constraint p WHERE p.conrelid = c.oid AND p.contype = 'p'), \
+         CASE WHEN c.relkind IN ('v', 'm') THEN ( \
+             SELECT pg_catalog.json_agg(pg_catalog.json_build_array(n.nspname, t.relname) ORDER BY n.nspname, t.relname, t.oid) \
+             FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+             WHERE t.oid IN (SELECT d.refobjid FROM pg_catalog.pg_rewrite r JOIN pg_catalog.pg_depend d \
+                 ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = r.oid \
+                 WHERE r.ev_class = c.oid AND r.rulename = '_RETURN' AND d.deptype = 'n' \
+                 AND d.refclassid = 'pg_catalog.pg_class'::regclass) \
+             AND t.oid <> c.oid AND t.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT t.relispartition AND {SHOWN_NAMESPACE} \
+         ) END \
          FROM pg_catalog.pg_class c WHERE c.oid = {object}; \
          {out}; {into}; \
          SELECT i.relname, pg_catalog.pg_get_indexdef(x.indexrelid), x.indisunique, x.indisprimary, a.amname, \
@@ -1233,6 +1242,10 @@ fn structure_of(object: pb::DataObject, results: Vec<Output>) -> Result<Option<p
         .collect::<Result<_, EngineError>>()?;
     Ok(Some(pb::DataStructure {
         primary_key_name: text(row, 7).to_string(),
+        view_sources: json::<Vec<(String, String)>>(row, 8)?
+            .into_iter()
+            .map(|(namespace, name)| pb::DataViewSource { namespace, name })
+            .collect(),
         keys_out: foreign_keys(&keys_out)?,
         keys_in: foreign_keys(&keys_in)?,
         index_activity: indexes.rows.iter().map(index_activity).collect::<Result<_, _>>()?,
@@ -2290,6 +2303,60 @@ mod tests {
             .ok_or("missing expression index")?;
         assert_eq!(other.keys, [r#""Sort, key""#, "lower(title)"]);
         assert_eq!(pb::DataStructure::decode(&*result.encode_to_vec())?, result);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3758_reads_only_direct_dependencies_without_executing_the_view() -> Result<(), Box<dyn std::error::Error>> {
+        let server = tokio::task::spawn_blocking(Server::start).await?;
+        let admin = server.admin().await;
+        admin
+            .batch_execute(
+                r#"CREATE SCHEMA "Other team";
+               CREATE TABLE public."Results, v2" (id int PRIMARY KEY, title text);
+               CREATE TABLE "Other team"."Results, v2" (id int PRIMARY KEY, title text);
+               CREATE VIEW report AS
+                  SELECT a.id, a.title, b.title AS other_title
+                  FROM public."Results, v2" a JOIN "Other team"."Results, v2" b ON b.id = a.id;
+               CREATE MATERIALIZED VIEW report_snapshot AS SELECT * FROM report WITH NO DATA;
+               CREATE VIEW no_source AS SELECT 1 / 0 AS would_fail;
+               CREATE VIEW catalog_only AS SELECT relname FROM pg_catalog.pg_class;"#,
+            )
+            .await?;
+        let sessions = Sessions::default();
+        let url = address::parse(&format!(
+            "postgresql://postgres@/postgres?host={}&port={}",
+            server.dir.path().display(),
+            server.port
+        ))
+        .map_err(|_| "invalid test address")?;
+        let target = Target {
+            workspace_id: "w",
+            connection_id: "c",
+            address: "postgres://postgres@[socket]/postgres",
+            url: &url,
+        };
+        sessions.read_data_schema(&target, &pb::ReadDataSchema::default()).await?;
+        let source = |namespace: &str, name: &str| pb::DataViewSource {
+            namespace: namespace.into(),
+            name: name.into(),
+        };
+        for (name, expected) in [
+            ("Results, v2", vec![]),
+            ("no_source", vec![]),
+            ("catalog_only", vec![]),
+            ("report_snapshot", vec![source("public", "report")]),
+            ("report", vec![source("Other team", "Results, v2"), source("public", "Results, v2")]),
+        ] {
+            let read = pb::ReadDataStructure {
+                namespace: "public".into(),
+                name: name.into(),
+                ..Default::default()
+            };
+            let structure = sessions.read_data_structure(&target, &read).await?;
+            assert_eq!(structure.view_sources, expected, "{name}");
+            assert_eq!(pb::DataStructure::decode(&*structure.encode_to_vec())?, structure);
+        }
         Ok(())
     }
 }
