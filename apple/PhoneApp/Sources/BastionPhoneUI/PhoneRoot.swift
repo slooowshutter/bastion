@@ -1109,7 +1109,8 @@ struct PhoneLiveRoot: View {
                         open: openFirstChat)
                 }
             case .machines:
-                MachinesSheet(machines: values.machines, actions: actions)
+                MachinesSheet(machines: values.machines, actions: actions, terminalModel: model,
+                              terminalVisible: { showing == .machines && scenePhase == .active })
             case .ship(let key):
                 PhoneShipLive(model: model, key: key)
                     .environment(\.phoneReviewRoute, PhoneReviewRoute(
