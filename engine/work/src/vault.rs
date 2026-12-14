@@ -198,9 +198,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
             };
             pools::check_primary(&vault, key_id, "", value)?;
-            let mut next = stored(key_id, &name, value);
-            next.set_ms = next.set_ms.max(vault.keys[index].set_ms.saturating_add(1));
-            vault.keys[index] = next;
+            replace_key(&mut vault.keys[index], &name, value)?;
         }
     }
     write(paths, &vault)?;
@@ -271,6 +269,23 @@ fn stored(key_id: &str, name: &str, value: &str) -> StoredKey {
         value: Secret::new(value.to_string()),
         set_ms: now_ms() as i64,
     }
+}
+
+// Two distinct values can have the same mask. A replacement must invalidate
+// the old confirmation even if the clock stood still or moved backwards.
+pub(crate) fn key_set_ms(now: i64, previous: Option<i64>) -> Result<i64, EngineError> {
+    let Some(previous) = previous else { return Ok(now) };
+    let next = previous
+        .checked_add(1)
+        .ok_or_else(|| EngineError::invalid("Invalid key timestamp."))?;
+    Ok(now.max(next))
+}
+
+fn replace_key(key: &mut StoredKey, name: &str, value: &str) -> Result<(), EngineError> {
+    let mut next = stored(&key.key_id, name, value);
+    next.set_ms = key_set_ms(next.set_ms, Some(key.set_ms))?;
+    *key = next;
+    Ok(())
 }
 
 /// True for a key of the owner's, not a built-in row.

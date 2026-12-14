@@ -252,7 +252,7 @@ async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String>
         key: key.to_string(),
         region,
         deployments: Vec::new(),
-        set_ms: now_ms() as i64,
+        set_ms: 0, // Assigned on commit under the Vault lock.
     })
 }
 
@@ -359,15 +359,17 @@ impl CheckedProvider {
     pub(crate) fn write(self, _guard: &std::sync::MutexGuard<'_, ()>, paths: &bastion_core::Paths) -> Result<(), EngineError> {
         // Read again so that a concurrent save of the other service survives.
         let mut file = ProvidersFile::for_update(paths)?;
+        let now = now_ms() as i64;
         match self {
             Self::Azure(mut azure) => {
+                azure.set_ms = crate::vault::key_set_ms(now, file.azure.as_ref().map(|old| old.set_ms))?;
                 azure_models::retain_list(&mut azure, file.azure.take());
                 file.azure = Some(azure);
             }
             Self::OpenRouter(key) => {
                 file.openrouter = Some(KeyProvider {
                     key: key.expose().to_owned(),
-                    set_ms: now_ms() as i64,
+                    set_ms: crate::vault::key_set_ms(now, file.openrouter.as_ref().map(|old| old.set_ms))?,
                 });
             }
         }

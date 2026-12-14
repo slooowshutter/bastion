@@ -311,14 +311,7 @@ impl Pool {
                         if value.is_empty() {
                             key.name = name.to_string();
                         } else {
-                            // Two Macs can save in the same millisecond. An older
-                            // confirmation must never apply to the replacement.
-                            let next = key
-                                .set_ms
-                                .checked_add(1)
-                                .ok_or_else(|| EngineError::invalid("Invalid key timestamp."))?;
-                            *key = stored(id, name, value);
-                            key.set_ms = key.set_ms.max(next);
+                            replace_key(key, name, value)?;
                         }
                     }
                 }
@@ -792,6 +785,111 @@ mod e3152_tests {
             expected: Some(shown.clone()),
             order: Some(pb::VaultKeyOrder { previous_ids, key_ids }),
         }
+    }
+
+    #[test]
+    fn e3841_the_clock_wins_only_when_it_is_newer() -> Result<(), EngineError> {
+        assert_eq!(key_set_ms(20, None)?, 20);
+        assert_eq!(key_set_ms(20, Some(10))?, 20);
+        assert_eq!(key_set_ms(20, Some(20))?, 21);
+        assert_eq!(key_set_ms(10, Some(20))?, 21);
+        assert!(key_set_ms(10, Some(i64::MAX)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e3841_same_mask_invalidates_priority_and_preserves_the_other_provider() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::voice_providers::CheckedProvider;
+
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let file = paths.voice_providers_file();
+        let old = i64::MAX - 1;
+        let azure = new_id();
+        let router = new_id();
+        let deployments = serde_json::json!([{"name":"one","model":"small"}]);
+        let initial = serde_json::json!({
+            "azure": {"endpoint": RESOURCE, "key": azure, "region": "test", "deployments": deployments, "set_ms": old},
+            "openrouter": {"key": router, "set_ms": old},
+            "legacy_off": true
+        });
+        voice::write_state_file(&paths, &file, &serde_json::to_vec(&initial)?)?;
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![],
+                pools: vec![pool(AZURE, RESOURCE), pool(OPENROUTER_ID, "")],
+            },
+        )?;
+        let alternatives = std::fs::read(paths.vault_file())?;
+        let mut expected = listed(&paths)?;
+        for (provider, endpoint, mut value) in [(AZURE, RESOURCE, azure), (OPENROUTER_ID, "", router)] {
+            let shown = expected
+                .pools
+                .iter_mut()
+                .find(|row| row.provider_id == provider)
+                .ok_or("missing pool")?;
+            let pending = request(provider, endpoint, Action::CheckedOrder(priority(shown)));
+            let original = shown.keys.iter_mut().find(|key| key.key_id == PRIMARY).ok_or("missing original")?;
+            assert_eq!(original.set_ms, old);
+            original.set_ms = i64::MAX;
+            value.insert_str(value.len() / 2, &new_id());
+            let checked = |value: &str| -> Result<_, serde_json::Error> {
+                if provider == AZURE {
+                    let accepted = serde_json::json!({"endpoint": RESOURCE, "key": value, "region": "test", "set_ms": old});
+                    serde_json::from_value(accepted).map(CheckedProvider::Azure)
+                } else {
+                    Ok(CheckedProvider::OpenRouter(Secret::new(value.to_owned())))
+                }
+            };
+            checked(&value)?.write(&lock(), &paths)?;
+            assert!(listed(&paths)? == expected);
+            assert!(change(&paths, pending, true).is_err());
+            let saved = std::fs::read(&file)?;
+            let state: serde_json::Value = serde_json::from_slice(&saved)?;
+            assert!(state[provider]["key"] == value);
+            assert!(state["azure"]["deployments"] == deployments && state["legacy_off"].as_bool() == Some(true));
+            assert!(checked(&new_id())?.write(&lock(), &paths).is_err());
+            assert!(std::fs::read(&file)? == saved);
+        }
+        assert!(std::fs::read(paths.vault_file())? == alternatives);
+        Ok(())
+    }
+
+    #[test]
+    fn e3841_owner_and_backup_replacements_never_saturate_or_rewrite_on_overflow() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let mut owner = stored(&id, "Service", &new_id());
+        owner.set_ms = i64::MAX - 1;
+        let mut backups = pool(&id, "");
+        backups.backups[0].set_ms = i64::MAX;
+        let replacement = |key: &StoredKey| pb::SetVaultKey {
+            key_id: key.key_id.clone(),
+            name: key.name.clone(),
+            value: new_id(),
+        };
+        let first = replacement(&owner);
+        let retry = replacement(&owner);
+        let backup = request(&id, "", Action::Save(replacement(&backups.backups[0])));
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![owner],
+                pools: vec![backups],
+            },
+        )?;
+        let (shown, _) = set_key(&paths, &first)?;
+        assert_eq!(
+            shown.keys.iter().find(|key| key.key_id == id).ok_or("missing owner")?.set_ms,
+            i64::MAX
+        );
+        let committed = std::fs::read(paths.vault_file())?;
+        assert!(set_key(&paths, &retry).is_err());
+        assert!(change(&paths, backup, true).is_err());
+        assert!(std::fs::read(paths.vault_file())? == committed);
+        Ok(())
     }
 
     #[test]
