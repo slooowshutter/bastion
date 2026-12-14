@@ -1,4 +1,5 @@
 import BastionKit
+import Foundation
 
 /// Keep only an identity between presentations. Chat state and team membership come from the current host stream.
 struct PhoneAgentDetails {
@@ -52,6 +53,7 @@ struct PhoneAgentDetails {
         let modelID: String
         let approvals: UInt32
         let queued: UInt32
+        var turnStarted: Date?
 
         var pending: String {
             let requests = approvals == 1 ? "1 pending approval" : "\(approvals) pending approvals"
@@ -76,7 +78,8 @@ struct PhoneAgentDetails {
     init() {}
 
     @MainActor init(home: PhoneHomeValues, hosts: [PhoneHost], sources: [PhoneDrawerGroups], generations: [String: Int],
-                    retries: [PhoneChatRef: PhoneAgentRetry] = [:]) {
+                    retries: [PhoneChatRef: PhoneAgentRetry] = [:],
+                    turnClock: @MainActor (PhoneToolActivity.Identity) -> PhoneModel.TurnClock? = { _ in nil }) {
         let rows = Dictionary(grouping: home.rows, by: \.recordID)
         let paired = Dictionary(grouping: sources, by: \.recordID)
         for host in hosts {
@@ -92,6 +95,7 @@ struct PhoneAgentDetails {
             let unique = Dictionary(grouping: listed, by: \.workspace.id)
             let identity = PhoneToolActivity.Identity(recordID: host.id, hostID: pairing, connection: connection,
                                                       generation: generations[host.id, default: 0], epoch: epoch)
+            let clock = source.recordGeneration == identity.generation ? turnClock(identity) : nil
             for row in listed where row.fromSyncedHost {
                 let id = row.workspace.id
                 guard !id.isEmpty, !row.projectID.isEmpty, unique[id]?.count == 1, spaces[id]?.count == 1,
@@ -146,9 +150,12 @@ struct PhoneAgentDetails {
                                         projectCreated: project.createdMs, workspaceCreated: space.createdMs,
                                         branch: space.branch, chat: current, parent: parent, start: start)
                     let active = AgentDot.of(chat: record, seenSeq: record.lastSeq, lastTurnFailed: false) == .working
+                    let timed = active && space.archivedMs == 0 && space.movedMs == 0 && space.moveID.isEmpty
+                        && space.movedToHostID.isEmpty && record.createdMs >= space.createdMs
                     let agent = Agent(target: target, row: row, chat: chat, project: project.name, machine: source.machine,
                                       state: state, isWorking: active, modelID: record.model,
-                                      approvals: record.pendingApprovals, queued: record.queued)
+                                      approvals: record.pendingApprovals, queued: record.queued,
+                                      turnStarted: timed ? clock?.start(record) : nil)
                     workspaces[PhoneGitKey(recordID: host.id, workspaceID: id), default: []].append(agent)
                     if active { working[host.id, default: []].append(agent) }
                 }

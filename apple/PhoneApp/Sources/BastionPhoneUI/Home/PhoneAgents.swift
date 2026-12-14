@@ -417,6 +417,7 @@ struct PhoneAgentsTree: View {
     private func agent(_ item: PhoneAgentsTreeRow) -> some View {
         let row = item.workspace
         let chat = item.chat
+        let match = details?.agents(row).first(where: { $0.id == item.id })
         let key = row.id + "." + chat.id
         return HStack(alignment: .top, spacing: PhoneTheme.Home.gap) {
             VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -432,16 +433,19 @@ struct PhoneAgentsTree: View {
                                 .accessibilityHidden(true)
                             Text(chat.state.spoken)
                             Spacer(minLength: 0)
-                            Text(chat.age).foregroundStyle(.secondary)
+                            if match?.turnStarted == nil { Text(chat.age).foregroundStyle(.secondary) }
                         }
                         .phoneFont(PhoneTheme.Home.detailSize)
+                        if let start = match?.turnStarted {
+                            PhoneAgentElapsed(start: start).phoneFont(PhoneTheme.Home.detailSize).foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .accessibilityHint("Opens this agent’s chat")
                 .accessibilityIdentifier("agent." + key)
-                if let inspect, let match = details?.agents(row).first(where: { $0.id == item.id }) {
+                if let inspect, let match {
                     PhoneAgentDetailButton(agents: [match], id: "agent." + key, context: chat.title,
                                            title: "Agent details", choose: inspect)
                 }

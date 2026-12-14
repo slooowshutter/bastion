@@ -162,7 +162,7 @@ final class PhoneAgentControls {
             retries[PhoneChatRef(recordID: id, chatID: chat)] = model.watchedRetry()
         }
         return PhoneAgentDetails(home: home, hosts: model.hosts, sources: PhoneDrawerGroups.live(model),
-                                 generations: model.modelListsConnection, retries: retries)
+                                 generations: model.modelListsConnection, retries: retries, turnClock: model.turnClock(on:))
     }
 
     func toolAccess(_ id: PhoneAgentFamily.ID, in home: PhoneHomeValues,

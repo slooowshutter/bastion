@@ -37,6 +37,16 @@ struct PhoneAgentDetailButton: View {
     }
 }
 
+struct PhoneAgentElapsed: View {
+    let start: Date
+
+    var body: some View {
+        Text("Current turn \(Text(start, style: .timer)) · Includes waits")
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct PhoneAgentDetailView: View {
     let agent: PhoneAgentDetails.Agent
     let family: PhoneAgentFamily?
@@ -84,6 +94,9 @@ struct PhoneAgentDetailView: View {
                 }
                 field("State", agent.state)
                     .accessibilityIdentifier("inspect.state")
+                if let start = agent.turnStarted {
+                    PhoneAgentElapsed(start: start).accessibilityIdentifier("inspect.elapsed")
+                }
                 Text(verbatim: agent.pending)
                     .font(.subheadline)
                     .foregroundStyle(agent.approvals > 0 ? Color.accentColor : Color.secondary)

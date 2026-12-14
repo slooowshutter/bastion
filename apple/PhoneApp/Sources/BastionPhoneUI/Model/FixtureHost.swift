@@ -1642,6 +1642,11 @@ enum FixtureContent {
                 var record = chat(
                     id: tab.id, workspace: space.workspaceID, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
                 record.account = account.name
+                if tab.id == "tab-review", ProcessInfo.processInfo.arguments.contains("--fixture-running-review"),
+                   ProcessInfo.processInfo.arguments.contains("--fixture-turn-clock"),
+                   let event = events.first, case .turnStarted? = event.body {
+                    record.turnStartedMs = event.tsMs
+                }
                 if tab.id == "tab-review" && ProcessInfo.processInfo.arguments.contains("--fixture-agent-family") {
                     record.parentChatID = "tab-rule"
                 }

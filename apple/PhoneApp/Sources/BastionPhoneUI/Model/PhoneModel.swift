@@ -406,7 +406,7 @@ public final class PhoneModel {
     /// ends with its socket, so each new socket is told again.
     @ObservationIgnored var presence = PhonePresence(active: false, chatID: nil)
     /// Host clock minus phone clock in seconds from each host's `.welcome`, for Chief hold rings and failed expiry.
-    private var clockOffsets: [String: TimeInterval] = [:]
+    private var clockOffsets: [String: (clock: HostClock, host: String, connection: ObjectIdentifier, generation: Int?)] = [:]
 
     /// The strip reads time on every frame. Send just the selected Mac's
     /// offset to its timer, and observe a new offset on reconnect.
@@ -415,10 +415,14 @@ public final class PhoneModel {
         let offset: TimeInterval
 
         func now(at date: Date = Date()) -> Date { date.addingTimeInterval(offset) }
+
+        static func verified(_ record: String, hostTimeMs: UInt64, now: Date) -> Self? {
+            Connection.verifiedHostClockOffset(hostTimeMs: hostTimeMs, now: now).map { Self(recordID: record, offset: $0) }
+        }
     }
 
     func hostClock(of recordID: String) -> HostClock {
-        HostClock(recordID: recordID, offset: clockOffsets[recordID] ?? 0)
+        clockOffsets[recordID]?.clock ?? HostClock(recordID: recordID, offset: 0)
     }
 
     /// Host clock minus local clock in seconds; ignores missing timestamps or skew > 1 day so ring math never traps.
@@ -429,6 +433,52 @@ public final class PhoneModel {
     /// `date` shifted onto `recordID`'s clock using the offset from its last welcome.
     func hostNow(of recordID: String, at date: Date = Date()) -> Date {
         hostClock(of: recordID).now(at: date)
+    }
+
+    /// Only a live, verified welcome may time a turn. A newer event in the open
+    /// chat can contradict its published row before the host stream catches up.
+    struct TurnClock {
+        let host: HostClock
+        let watched: String?
+        var current: (record: BNChat, sequence: UInt64)?
+
+        func allows(_ chat: BNChat) -> Bool {
+            guard !chat.hasRetry else { return false }
+            guard watched == chat.chatID else { return true }
+            guard let current, current.sequence >= chat.lastSeq,
+                  current.record.chatID.utf8.elementsEqual(chat.chatID.utf8),
+                  current.record.workspaceID.utf8.elementsEqual(chat.workspaceID.utf8),
+                  current.record.agent.utf8.elementsEqual(chat.agent.utf8),
+                  current.record.nativeSessionID.utf8.elementsEqual(chat.nativeSessionID.utf8),
+                  current.record.parentChatID.utf8.elementsEqual(chat.parentChatID.utf8) else { return false }
+            var seen = current.record
+            seen.activeMs = chat.activeMs
+            seen.lastSeq = chat.lastSeq
+            return seen == chat
+        }
+
+        func start(_ chat: BNChat, at date: Date = Date()) -> Date? {
+            guard allows(chat), let instant = chat.runningTurnStart(hostNow: host.now(at: date)) else { return nil }
+            return instant.addingTimeInterval(-host.offset)
+        }
+    }
+
+    func turnClock(on source: PhoneToolActivity.Identity) -> TurnClock? {
+        let id = source.recordID
+        guard presence.active, let sample = clockOffsets[id], sample.host.utf8.elementsEqual(source.hostID.utf8),
+              sample.generation == source.generation, sample.connection == source.connection,
+              modelListsConnection[id] == source.generation, let connection = connection(ofRecord: id),
+              let live = PhoneMachineLink(id, hosts: hosts, connection: connection, generation: source.generation),
+              let epoch = source.epoch, live.id.epoch == epoch, live.id.source.connection == source.connection,
+              live.id.source.hostID.utf8.elementsEqual(source.hostID.utf8) else { return nil }
+        let watch = chatRecordID == id ? chat : nil
+        var clock = TurnClock(host: sample.clock, watched: watch?.chatID)
+        if let watch, !chatCatchingUp, watch.holdsCurrentTranscript(on: connection),
+           watch.state.sessionState == .running, watch.state.approvals.isEmpty,
+           watch.state.startSteps == nil, watch.state.retry == nil {
+            clock.current = (watch.state.chat, watch.state.lastSeq)
+        }
+        return clock
     }
 
     @ObservationIgnored let records: HostRecordFile
@@ -1029,7 +1079,9 @@ extension PhoneModel {
                 hosts[index].machineTerminalAvailable = welcome.protocol == Limits.protocolVersion &&
                     welcome.features.contains("terminals") && pinned?.utf8.elementsEqual(welcome.hostID.utf8) == true
             }
-            clockOffsets[recordID] = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
+            clockOffsets[recordID] = HostClock.verified(recordID, hostTimeMs: welcome.hostTimeMs, now: Date()).map {
+                ($0, welcome.hostID, ObjectIdentifier(connection), modelListsConnection[recordID])
+            }
         case .host(let message):
             noticeNewer(message, recordID: recordID)
             folded(message, recordID: recordID, connection: connection)

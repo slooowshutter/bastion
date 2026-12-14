@@ -10,6 +10,7 @@ struct PhoneWorkspaceTurnsSource: Sendable {
     let turns: @Sendable (AgentTurnReport.Request) async throws -> AgentTurnReport
     let calls: @Sendable (AgentTurnCalls.Request) async throws -> AgentTurnCalls
     let preview: @Sendable (AgentTurnCalls.Request) async throws -> AgentTurnPreview
+    var turnClock: (@MainActor @Sendable () -> PhoneModel.TurnClock?)?
 
     @MainActor static func live(_ model: PhoneModel, recordID: String) -> Self? {
         let active: @MainActor @Sendable () -> PhoneMachineLink? = { [weak model] in
@@ -30,6 +31,10 @@ struct PhoneWorkspaceTurnsSource: Sendable {
             try await connection.agentTurnCalls(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
         }, preview: { request in
             try await connection.agentTurnPreview(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, turnClock: { [weak model] in
+            var source = link.source
+            source.epoch = link.epoch
+            return model?.turnClock(on: source)
         })
     }
 }
@@ -75,7 +80,14 @@ struct PhoneWorkspaceTurns {
     }
 
     func view(_ id: String, visit: UUID, expanded: @escaping @MainActor () -> Bool) -> WorkspaceUsageTurns<UUID>? {
-        guard expanded(), let (work, now) = live(id) else { return nil }
+        guard expanded(), let work = live(id)?.work else { return nil }
+        let clock = source.turnClock?()
+        var chats = work.chats
+        if let clock {
+            for index in chats.indices where chats[index].hasTurnStartedMs && !clock.allows(chats[index]) {
+                chats[index].clearTurnStartedMs()
+            }
+        }
         let running = Set(work.chats.compactMap { chat -> String? in
             guard chat.workspaceID == id, chat.state == .running,
                   AgentDot.of(chat: chat, seenSeq: chat.lastSeq, lastTurnFailed: false) == .working else { return nil }
@@ -83,7 +95,7 @@ struct PhoneWorkspaceTurns {
         })
         return WorkspaceUsageTurns(
             visit: visit, hostID: source.link.source.hostID, workspaceID: id,
-            interval: request.range.tokensFromMs..<request.range.toMs, chats: work.chats, running: running, hostNow: now,
+            interval: request.range.tokensFromMs..<request.range.toMs, chats: chats, running: running, hostNow: clock?.host.now(),
             current: { expanded() && current($0, in: id) },
             readTurns: { try await source.turns($0) },
             readCalls: { try await source.calls($0) },
