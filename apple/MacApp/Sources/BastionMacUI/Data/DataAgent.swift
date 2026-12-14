@@ -58,6 +58,13 @@ struct DataAgentFile: Sendable {
         disclosure = notes.joined(separator: " ")
     }
 
+    static func safeRedisName(_ name: String) -> Bool {
+        !name.contains(/(?i)(?:^|[.:_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[\w-]+\.)/) &&
+            !name.contains(/(?i)(?:^|[.:_-])(?:\.?env|pass(?:word|wd)?|pwd|token|key|auth|authorization|access|secret|credentials?|cookie|session|signature|dsn|api[_-]?key|bearer|private)(?:[.:_-]|$)/) &&
+            !DataExport.unsafeForChat(name) && !DataExport.hasPrivateContent(name) &&
+            !name.split(separator: ":").contains(where: { DataExport.hasPrivateContent(String($0)) })
+    }
+
     init(redis key: BNRedisKey, count: UInt64?, source: BNRedisSource) throws {
         guard source.tag != .production,
               !source.source.key.localizedCaseInsensitiveContains("prod"),
@@ -74,10 +81,7 @@ struct DataAgentFile: Sendable {
                   guard let first = part.first else { return false }
                   return (first.isLetter || first.isNumber) && part.caseInsensitiveCompare(source.host) != .orderedSame
               }),
-              !name.contains(/(?i)(?:^|[.:_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[\w-]+\.)/),
-              !name.contains(/(?i)(?:^|[.:_-])(?:\.?env|pass(?:word|wd)?|pwd|token|key|auth|authorization|access|secret|credentials?|cookie|session|signature|dsn|api[_-]?key|bearer|private)(?:[.:_-]|$)/),
-              !DataExport.unsafeForChat(name), !DataExport.hasPrivateContent(name),
-              !name.split(separator: ":").contains(where: { DataExport.hasPrivateContent(String($0)) })
+              Self.safeRedisName(name)
         else { throw DataAgentError.redisName }
 
         let type = switch key.kind {
@@ -87,12 +91,7 @@ struct DataAgentFile: Sendable {
         default: throw DataAgentError.changed
         }
         var summary = name + ": " + type
-        if key.hasValue, !key.cut {
-            summary += ", \(key.value.count) " + (key.value.count == 1 ? "byte" : "bytes")
-        } else if let count {
-            let item = key.kind == "hash" ? "field" : "item"
-            summary += ", \(count) " + item + (count == 1 ? "" : "s")
-        }
+        if let size = key.sizeLabel(count: count) { summary += ", " + size }
         guard summary.utf8.count <= Limits.attachmentMaxBytes else { throw DataAgentError.invalid }
         self.name = "redis-key.txt"
         label = "Redis key"

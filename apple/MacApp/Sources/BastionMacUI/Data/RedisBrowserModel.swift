@@ -26,7 +26,8 @@ final class RedisBrowserModel: ObservableObject {
     private(set) var cut = false
     private(set) var selected: BNRedisSource?
     private(set) var keys: [Data] = []
-    private var seen = Set<Data>()
+    private(set) var firstSeen: [Data: Date] = [:]
+    private(set) var missingKeys = Set<Data>()
     private var bytes = 0
     private var cursors = Set<UInt64>()
     private var cursor: UInt64?
@@ -64,7 +65,7 @@ final class RedisBrowserModel: ObservableObject {
     var canRun: Bool { !closed && !busy && selected != nil && errorForFilter == nil }
     var canNext: Bool { canRun && halted == nil && (cursor ?? 0) != 0 }
     func canOpen(_ key: Data) -> Bool {
-        !closed && !busy && selected != nil && key.count <= Limits.dataCellMaxBytes && seen.contains(key)
+        !closed && !busy && selected != nil && key.count <= Limits.dataCellMaxBytes && firstSeen[key] != nil
     }
 
     var match: String {
@@ -147,7 +148,8 @@ final class RedisBrowserModel: ObservableObject {
         clearDetail()
         cursor = nil
         cursors.removeAll()
-        seen.removeAll()
+        firstSeen.removeAll()
+        missingKeys.removeAll()
         keys.removeAll()
         bytes = 0
         databaseSize = nil
@@ -269,14 +271,15 @@ final class RedisBrowserModel: ObservableObject {
         var total = bytes
         let countLimit = "Stopped at the limit of \(Limits.dataSchemaObjectsMax.formatted()) keys. Narrow the filter."
         let byteLimit = "Stopped at the limit of \(Limits.dataResultBytes.formatted()) key bytes. Narrow the filter."
-        for key in batch.keys where !seen.contains(key) && unique.insert(key).inserted {
+        for key in batch.keys where firstSeen[key] == nil && unique.insert(key).inserted {
             guard keys.count + fresh.count < Limits.dataSchemaObjectsMax else { halted = countLimit; return }
             guard key.count <= Limits.dataResultBytes - total else { halted = byteLimit; return }
             fresh.append(key)
             total += key.count
         }
         if start == 0, batch.hasDatabaseSize { databaseSize = batch.databaseSize }
-        seen.formUnion(unique)
+        let received = Date()
+        for key in fresh { firstSeen[key] = received }
         keys.append(contentsOf: fresh)
         bytes = total
         cursors.insert(start)
@@ -296,6 +299,11 @@ final class RedisBrowserModel: ObservableObject {
         } receive: { model, reply in
             model.detail = reply
             model.detailReadAt = Date()
+            if reply.kind == "none" || (reply.hasTtlMs && reply.ttlMs == -2) {
+                model.missingKeys.insert(key)
+            } else {
+                model.missingKeys.remove(key)
+            }
         }
     }
 
@@ -321,10 +329,21 @@ final class RedisBrowserModel: ObservableObject {
         self.revision = UUID()
     }
 
+    /// A delayed clipboard action must still belong to the key on screen.
+    func copyName(_ key: BNRedisKey, revision: UUID, write: (String) -> Bool) async -> String {
+        guard let generation, accepts(revision), !busy, detail == key,
+              let name = RedisKeyDetail.copyableName(key.request.key) else { return "Can’t copy this key name." }
+        guard await connection.chatActionGeneration == generation, !Task.isCancelled,
+              accepts(revision), !busy, detail == key, let selected,
+              key.request.target == target(selected), firstSeen[key.request.key] != nil
+        else { return "The Redis connection or key changed." }
+        return write(name) ? "Name copied." : "Couldn’t write to the clipboard."
+    }
+
     func keyUpload(_ expected: UUID, workspaceID: String, connection link: Connection) -> Int? {
         guard active, !busy, error == nil, entryHalt == nil, streamHalt == nil, revision == expected, connection === link,
               workspace.workspaceID == workspaceID, let selected, let detail, currentLifetime,
-              detail.request.target == target(selected), seen.contains(detail.request.key),
+              detail.request.target == target(selected), firstSeen[detail.request.key] != nil,
               detail.kind != "none" else { return nil }
         return generation
     }
@@ -337,7 +356,7 @@ final class RedisBrowserModel: ObservableObject {
 
     private var streamKey: BNRedisKey? {
         guard !closed, let selected, let detail, detail.kind == "stream",
-              detail.request.target == target(selected), seen.contains(detail.request.key) else { return nil }
+              detail.request.target == target(selected), firstSeen[detail.request.key] != nil else { return nil }
         return detail
     }
 
@@ -443,7 +462,7 @@ final class RedisBrowserModel: ObservableObject {
 
     private var collection: BNRedisKey? {
         guard !closed, let detail, let selected, ["hash", "set", "list", "zset"].contains(detail.kind),
-              detail.request.target == target(selected), seen.contains(detail.request.key) else { return nil }
+              detail.request.target == target(selected), firstSeen[detail.request.key] != nil else { return nil }
         return detail
     }
 

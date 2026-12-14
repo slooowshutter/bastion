@@ -225,11 +225,14 @@ struct RedisBrowserView: View {
                             .accessibilityIdentifier("data.redis.folder")
                         case .key(let name):
                             let label = RedisKeyDetail.label(Data(name.dropFirst(prefix.count)))
+                            let missing = model.missingKeys.contains(name)
                             Button {
                                 guard (folders.last ?? Data()) == prefix else { return }
                                 model.open(name, revision: revision)
                             } label: {
-                                rowLabel(label, symbol: "key", note: name.count > Limits.dataCellMaxBytes ? "Too long to open" : "")
+                                rowLabel(label, symbol: "key", note: missing ? "Missing at last read" :
+                                         name.count > Limits.dataCellMaxBytes ? "Too long to open" : "")
+                                    .foregroundStyle(missing ? DataLook.mute : DataLook.text)
                             }
                             .disabled(!model.canOpen(name))
                             .accessibilityIdentifier("data.redis.key")

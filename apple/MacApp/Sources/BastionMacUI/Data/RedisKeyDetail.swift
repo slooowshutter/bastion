@@ -1,11 +1,30 @@
 import BastionKit
 import SwiftUI
 
+extension BNRedisKey {
+    func sizeLabel(count: UInt64?) -> String? {
+        if hasValue, !cut { return "\(value.count) " + (value.count == 1 ? "byte" : "bytes") }
+        guard let count else { return nil }
+        let item = kind == "hash" ? "field" : "item"
+        return "\(count) " + item + (count == 1 ? "" : "s")
+    }
+}
+
 /// A snapshot. Only the local estimate of the remaining lifetime changes.
 struct RedisKeyDetail: View {
     let key: BNRedisKey
     let readAt: Date
     var browser: RedisBrowserModel?
+    var copyText: (String) -> Bool = { DataDefinition.copy($0, to: .general) }
+    @State private var copyResult: String?
+
+    nonisolated static func copyableName(_ bytes: Data) -> String? {
+        guard !bytes.isEmpty, bytes.count <= Limits.dataCellMaxBytes,
+              let name = RedisStringPreview.utf8(bytes), name.utf8.elementsEqual(bytes),
+              name.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "._-:".unicodeScalars.contains($0) }),
+              DataAgentFile.safeRedisName(name) else { return nil }
+        return name
+    }
 
     nonisolated static func label(_ bytes: Data) -> String {
         if bytes.isEmpty { return "\"\"" }
@@ -38,7 +57,9 @@ struct RedisKeyDetail: View {
         if key.ttlMs == -1 { return "Persistent" }
         let seconds = Double(key.ttlMs) / 1000 - max(0, date.timeIntervalSince(readAt))
         guard seconds > 0 else { return "Expiry estimate passed. Read again to check." }
-        return "About \(Int64(ceil(seconds))) s left"
+        let whole = Int64(ceil(seconds))
+        if whole < 60 { return "About \(whole) s left" }
+        return "About \(whole / 60) min \(String(format: "%02lld", whole % 60)) s left"
     }
 
     var body: some View {
@@ -48,16 +69,42 @@ struct RedisKeyDetail: View {
                     line(hierarchy, name: "Hierarchy", id: "path")
                         .font(DataLook.ui()).foregroundStyle(DataLook.mute)
                 }
-                line(Self.label(key.request.key), name: "Key", id: "key")
-                    .font(DataLook.mono(15)).foregroundStyle(DataLook.text)
+                HStack {
+                    line(Self.label(key.request.key), name: "Key", id: "key")
+                        .font(DataLook.mono(15)).foregroundStyle(DataLook.text)
+                    if let browser, Self.copyableName(key.request.key) != nil {
+                        let revision = browser.revision
+                        Button {
+                            Task {
+                                copyResult = await browser.copyName(key, revision: revision, write: copyText)
+                            }
+                        } label: { Label("Copy name", systemImage: "doc.on.doc").labelStyle(.iconOnly) }
+                        .help("Copy name on this Mac")
+                        .disabled(browser.busy)
+                        .accessibilityIdentifier("data.redis.copyName")
+                    }
+                }
+                if let copyResult {
+                    Text(verbatim: copyResult)
+                        .accessibilityIdentifier("data.redis.copyResult")
+                }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: missing ? "none" : key.kind)
+                    Text(verbatim: missing ? "Missing at last read" : key.kind)
                         .font(DataLook.ui(12, .medium)).foregroundStyle(DataLook.text)
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 5))
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("data.redis.kind")
+                    if missing, let seen = browser?.firstSeen[key.request.key] {
+                        Text("Seen in scan \(seen.formatted(date: .abbreviated, time: .standard))")
+                            .accessibilityIdentifier("data.redis.seen")
+                        Text("Checked \(readAt.formatted(date: .abbreviated, time: .standard))")
+                            .accessibilityIdentifier("data.redis.missing")
+                    }
                     if !missing {
+                        if let size = key.sizeLabel(count: browser?.entryCount) {
+                            Text(verbatim: size).accessibilityIdentifier("data.redis.size")
+                        }
                         Text(verbatim: key.hasMemoryBytes ? "\(key.memoryBytes) bytes in memory" : "Memory unavailable")
                             .accessibilityIdentifier("data.redis.memory")
                     }
@@ -66,7 +113,7 @@ struct RedisKeyDetail: View {
                     TimelineView(.periodic(from: readAt, by: 1)) { context in
                         expiry(at: context.date)
                     }
-                } else {
+                } else if !missing {
                     expiry(at: readAt)
                 }
                 if !missing && key.kind == "string" {
