@@ -11,6 +11,12 @@ public final class HabitBook {
     public private(set) var saving = false
     public private(set) var message: String?
 
+    private(set) var activity: BNHabitActivity?
+    private(set) var readingActivity = false
+    private(set) var activityMessage: String?
+    private(set) var activityVisit = UUID()
+    private var reader: Task<Void, Never>?
+
     private var target: Target?
     private var generation: Int?
     private var operation: Task<Bool, Never>?
@@ -18,7 +24,57 @@ public final class HabitBook {
 
     public init() {}
 
+    func hideActivity() {
+        activityVisit = UUID()
+        reader?.cancel()
+        reader = nil
+        activity = nil
+        activityMessage = nil
+        readingActivity = false
+    }
+
+    func readActivity(
+        revision: String, on target: Target, current: @escaping @MainActor () -> Target?
+    ) async {
+        guard !Task.isCancelled, self.target == target, reader == nil, operation == nil,
+              let snapshot, snapshot.revision == revision, let generation else { return }
+        guard current() == target else { close(); return }
+        hideActivity()
+        let token = activityVisit
+        readingActivity = true
+        let task = Task { @MainActor in
+            defer {
+                if self.activityVisit == token {
+                    self.reader = nil
+                    self.readingActivity = false
+                }
+            }
+            do {
+                guard self.activityVisit == token, current() == target else { throw CancellationError() }
+                let chart = try await target.connection.habitActivity(
+                    revision, generation: generation, expectedHostID: target.expectedHostID
+                )
+                guard await target.connection.chatActionGeneration == generation,
+                      self.activityVisit == token, current() == target else { throw ConnectionError.stopped }
+                try Task.checkCancellation()
+                guard chart.checkedMs >= snapshot.checkedMs else { throw CommandError(code: .failedPrecondition, message: "Refresh Habits to check the clock.") }
+                self.activity = chart
+            } catch {
+                let ready = await target.connection.chatActionGeneration
+                guard self.activityVisit == token else { return }
+                if current() != target || ready != generation {
+                    self.close()
+                } else if !Task.isCancelled {
+                    self.activityMessage = "Couldn’t verify activity. Refresh Habits and try again."
+                }
+            }
+        }
+        reader = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
     public func close() {
+        hideActivity()
         visit = UUID()
         operation?.cancel()
         operation = nil
@@ -54,6 +110,7 @@ public final class HabitBook {
             message = "Check your habit and refresh the list before trying again."
             return false
         }
+        hideActivity()
         saving = true
         message = nil
         return await perform(request, on: target, current: current)

@@ -1050,6 +1050,28 @@ public actor Connection {
         return servers
     }
 
+    public func habitActivity(
+        _ revision: String, generation: Int, expectedHostID: String?
+    ) async throws -> BNHabitActivity {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard revision.isEmpty || BastionID.isValid(revision) else { throw Self.otherKind }
+        let request = BNReadHabitActivity.with { $0.expectedRevision = revision }
+        let reply = try await enqueue(.readHabitActivity(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "Refresh Habits and check activity again.")
+        }
+        guard case .habitActivity(let chart) = reply.result, chart.unknownFields.data.isEmpty,
+              chart.revision.utf8.elementsEqual(revision.utf8), chart.checkedMs >= Limits.habitPastMs,
+              chart.checkedMs <= UInt64(Int64.max) - Limits.habitFutureMs,
+              chart.calls.count == Int(Limits.habitPastMs / Limits.habitBucketMs),
+              chart.calls.allSatisfy({ $0 <= UInt64(Int64.max) }) else { throw Self.otherKind }
+        return chart
+    }
+
     public func habits(generation: Int, expectedHostID: String?) async throws -> BNHabitBook {
         try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
@@ -1986,6 +2008,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
         switch command {
+        case .readHabitActivity:
+            throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:
             throw CommandError(code: .failedPrecondition, message: "A Redis read requires the current Mac connection.")
         case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
