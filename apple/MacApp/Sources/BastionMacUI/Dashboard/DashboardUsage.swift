@@ -311,6 +311,30 @@ final class DashboardUsage: ObservableObject {
         return usage
     }
 
+    // The Usage picker and Classic Overview share a period. Notion's Limits block always reports today.
+    private var homeDay: DashboardUsage?
+
+    static func forHome(_ dashboard: DashboardModel) -> DashboardUsage {
+        let page = of(dashboard)
+        if page.data.period == .today { return page }
+        if let day = page.homeDay { return day }
+        let day = DashboardUsage(dashboard: dashboard)
+        day.usage = { [weak page] in page?.usage() }
+        day.accounts = { [weak page] in page?.accounts() ?? [] }
+        page.homeDay = day
+        return day
+    }
+
+    var homeLimits: DashboardUsageData {
+        let disconnected = DashboardUsageData(notConnected: true)
+        guard data.period == .today, !hostChanged else { return disconnected }
+        if let app = dashboard?.registeredApp(), usage() === app.usage {
+            guard !data.hostID.isEmpty, app.work.isConnected(data.hostID),
+                  app.work.connection(data.hostID) === connection else { return disconnected }
+        }
+        return data
+    }
+
     private init(dashboard: DashboardModel) {
         self.dashboard = dashboard
         openWorkspace = { _, _ in }
