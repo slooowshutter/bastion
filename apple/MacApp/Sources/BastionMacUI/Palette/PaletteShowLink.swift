@@ -41,6 +41,24 @@ extension PaletteController {
             })
             return ([item], nil)
         }
+        if target.hasPrefix("data:") {
+            let name = String(target.dropFirst("data:".count))
+            guard ["home", "settings", "sql-rows", "sql-structure", "sql-console"].contains(name)
+            else { return unsupported }
+            guard let data = owner.data, let destination = data.localDestination(name) else {
+                let note = switch name {
+                case "sql-rows", "sql-structure": "Open the table in Data first. This link can only show a page already loaded."
+                case "settings", "sql-console": "Select an available connection in Data first."
+                default: "Select a connected workspace and finish any running query first."
+                }
+                return ([], note)
+            }
+            return row(destination.title) { [weak data] bar, window in
+                guard let data, window.data === data else { return }
+                bar.close()
+                destination.run()
+            }
+        }
         if target.hasPrefix("project:") {
             let name = target.dropFirst("project:".count)
             guard let section = DockProjectSection.allCases.first(where: { $0.rawValue.lowercased() == name })
