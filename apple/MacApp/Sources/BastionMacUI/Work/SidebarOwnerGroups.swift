@@ -255,8 +255,13 @@ extension SidebarView {
             })
         }
         menu.addItem(.separator())
-        menu.addItem(DockMenuAction.item("Remove…") { [weak self] in self?.edit(group, in: source, removing: true) })
-        if ownerBusy { for item in menu.items { item.isEnabled = false } }
+        let remove = DockMenuAction.item("Remove…") { [weak self] in self?.edit(group, in: source, removing: true) }
+        menu.addItem(remove)
+        if ownerBusy {
+            for item in menu.items { item.isEnabled = false }
+        } else {
+            remove.attributedTitle = NSAttributedString(string: remove.title, attributes: [.foregroundColor: SidebarColors.red])
+        }
         return menu
     }
 
