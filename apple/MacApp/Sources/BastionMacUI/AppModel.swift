@@ -372,10 +372,12 @@ public final class AppModel {
 
     // MARK: - What every controller of the window gets (fix wave "mac")
 
+    var artifactSheet: WorkspaceArtifactsSheet?
+
     /// The owners of the sheets over the window: a sheet of one holds back
     /// the sheets of the others, and the keyboard stays with it.
     enum SheetOwner {
-        case work, chat, review, usage, archive, pairing, moves
+        case work, chat, review, usage, archive, pairing, moves, artifacts
     }
 
     /// True while a sheet of another owner than `owner` is over the window.
@@ -383,7 +385,7 @@ public final class AppModel {
         // Card A28c: the review has no sheet of its own; it is an owner only to be held back by the others.
         let open: [SheetOwner: Bool] = [
             .work: work.sheet != nil, .chat: chat.hasSheet, .usage: usage.hasSheet,
-            .archive: archive.hasSheet, .pairing: pairing.hasSheet, .moves: moveSheetIsOpen,
+            .archive: archive.hasSheet, .pairing: pairing.hasSheet, .moves: moveSheetIsOpen, .artifacts: artifactSheet != nil,
         ]
         return open.contains { $0.key != owner && $0.value }
     }
@@ -572,6 +574,7 @@ public final class AppModel {
         chat.saveDrafts()
         chat.saveSeen()
         stopping = true
+        artifactSheet?.dismiss()
         endMachineRun()
         presence.stop()
         for id in order {
@@ -1922,6 +1925,7 @@ public final class AppModel {
         // terminals are in the Terminal drawer then.
         chat.follow()
         review.follow()
+        artifactSheet?.checkPresentation()
         // A terminal of `open_agent_login` belongs to no workspace: it shows
         // in every one while it is open (card A42).
         let shown = inputs.map { input in

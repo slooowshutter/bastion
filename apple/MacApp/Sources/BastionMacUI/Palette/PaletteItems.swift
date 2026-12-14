@@ -331,6 +331,22 @@ extension PaletteController {
            selection.project?.chief != true {
             list.append(PaletteCommand(id: "feed.open", title: "Workspace: Show activity feed") { [weak owner] in owner?.feed.open() })
         }
+        if let app = owner.review?.feedApp, let target = WorkspaceArtifactsSheet.Target(app), let card {
+            let generation = rowGeneration
+            list.append(PaletteCommand(id: "workspace.artifacts", title: "Workspace: Artifacts", keepOpen: true) {
+                [weak self, weak app, weak card] in
+                guard let self, let app, let card, self.card === card, self.rowGeneration == generation,
+                      let owner = self.owner, owner.palette === self, owner.review === app.review,
+                      let window = owner.window, window === card.window, !owner.root.hasSheet,
+                      // The card frame includes its click-through shadow. Check the visible commands.
+                      !card.scroll.visibleRect.isEmpty, !PageCover.isCovered(card.scroll), let responder = window.firstResponder,
+                      (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true,
+                      WorkspaceArtifactsSheet.Target(app) == target else { return }
+                // Closing the palette restores the responder that should receive focus after the sheet.
+                self.close()
+                WorkspaceArtifactsSheet.present(target, in: app)
+            })
+        }
         if let data = owner.data, let key = owner.search?.key {
             let current = { [weak owner, weak data, weak model = data.model] () -> DataController? in
                 guard let owner, let data, let model, owner.data === data, owner.search?.key == key,

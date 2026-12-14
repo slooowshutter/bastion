@@ -217,6 +217,8 @@ public final class ReviewController {
     private var filesPass: UUID?
     private var fileDiffRequest: UUID?
     private var editorVisit = UUID()
+    /// Also changes on a round trip to a different workspace or after reconnecting.
+    var artifactVisit: UUID { editorVisit }
     private var diffSource: EditorFileSource?
     private var removedLinesPass: UUID?
 
