@@ -74,6 +74,11 @@ struct PhoneUsageSheet: View {
                         if let request, let host {
                             if let waiting = host.waiting {
                                 PhoneUsageWaitList(now: host.now, model: changes?.model, recordID: request.recordID,
+                                    accountNow: {
+                                        guard selected?.id == request.recordID, let clock = host.turns?.turnClock?(),
+                                              clock.host.recordID == request.recordID else { return nil }
+                                        return clock.host.now()
+                                    },
                                     accountSummary: { rows in
                                         guard selected?.id == request.recordID,
                                               machines.count(where: { $0.id == request.recordID }) == 1 else { return nil }

@@ -150,6 +150,12 @@ final class DashboardUsage: ObservableObject {
                 host.work, app.usage.now().addingTimeInterval(offset))
     }
 
+    func waitUpdates(local: Date) -> [Date] {
+        guard let rows = waiting?.rows, let first = rows.first, let live = waitHost(),
+              first.hostID == live.origin.host, first.connection === connection else { return [] }
+        return UsageWait.accountUpdates(rows.map(\.policy), now: live.now, local: local)
+    }
+
     /// The chat stream remains useful even while the limits report is loading.
     /// A reconnect retires the window names until a report from that visit arrives.
     func waitingAccounts(locale: Locale) -> String? {

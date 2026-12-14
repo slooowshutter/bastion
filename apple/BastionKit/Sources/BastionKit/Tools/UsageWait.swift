@@ -145,7 +145,12 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
             guard let waits = groups[key] else { continue }
             let who = "\(AgentKinds.name(ofKind: key.kind)) · \(key.account)"
             let count = waits.count == 1 ? "1 chat" : "\(waits.count) chats"
-            let time = Date(timeIntervalSince1970: Double(key.reset) / 1000).formatted(format)
+            let reset = Date(timeIntervalSince1970: Double(key.reset) / 1000)
+            let seconds = reset.timeIntervalSince(now)
+            let remaining = seconds < 60 ? "<1 min" : Duration.seconds(seconds).formatted(
+                .units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2,
+                       fractionalPart: .hide(rounded: .down)).locale(locale))
+            let time = "\(reset.formatted(format)) (in \(remaining))"
             let window = key.window(in: latest, now: now).map { "\($0) resets" } ?? "Reset"
             var scheduled = 0
             var uncertain = false
@@ -164,6 +169,21 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         }
         if incomplete { lines.append("Some wait details are unavailable.") }
         return lines.joined(separator: "\n")
+    }
+
+    /// Map verified host deadlines to the screen's clock. A restart can precede its account reset.
+    public static func accountUpdates(_ rows: [Self], now: Date, local: Date) -> [Date] {
+        guard now.timeIntervalSince1970 > 0, now < .distantFuture else { return [] }
+        var times = Set<Date>()
+        for row in rows {
+            for stamp in [row.chat.resetsAtMs, row.chat.continuesAtMs] {
+                let deadline = Date(timeIntervalSince1970: Double(stamp) / 1000)
+                guard deadline > now, deadline < .distantFuture else { continue }
+                times.insert(local.addingTimeInterval(deadline.timeIntervalSince(now)))
+            }
+        }
+        guard !times.isEmpty else { return [] }
+        return [local] + times.sorted()
     }
 
     public static func restartExplanation(_ rows: [Self]) -> String? {

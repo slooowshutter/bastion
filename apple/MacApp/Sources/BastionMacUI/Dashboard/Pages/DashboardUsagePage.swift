@@ -93,15 +93,22 @@ private struct DashboardUsageBody: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     summary(warnings)
-                    if let waits = usage.waitingAccounts(locale: locale) {
-                        Text(verbatim: waits)
-                            .font(look.ui(DashboardMetrics.bodyFont))
-                            .foregroundStyle(look.body)
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: DashboardUsageMetrics.lineWidth, alignment: .leading)
-                            .padding(.horizontal, 2)
-                            .accessibilityIdentifier("usage.wait.accounts")
+                    let updates = usage.waitUpdates(local: Date())
+                    if !updates.isEmpty {
+                        TimelineView(.explicit(updates)) { _ in
+                            TimelineView(.everyMinute) { _ in
+                                if let waits = usage.waitingAccounts(locale: locale) {
+                                    Text(verbatim: waits)
+                                        .font(look.ui(DashboardMetrics.bodyFont))
+                                        .foregroundStyle(look.body)
+                                        .lineSpacing(4)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: DashboardUsageMetrics.lineWidth, alignment: .leading)
+                                        .padding(.horizontal, 2)
+                                        .accessibilityIdentifier("usage.wait.accounts")
+                                }
+                            }
+                        }
                     }
                     cards(width: inner, warnings: warnings, reader: reader)
                     DashboardUsageHistory(model: model, usage: usage)
