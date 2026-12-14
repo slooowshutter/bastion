@@ -77,6 +77,7 @@ public final class GetStartedController {
     public let view = GetStartedView()
     weak var app: AppModel?
     var sleepRow: DashboardMachineSleep?
+    var tailnet: GetStartedTailnet?
     public private(set) var model = GetStartedModel()
     public var source = GetStartedSource() {
         didSet { refresh() }
@@ -184,6 +185,7 @@ public final class GetStartedController {
         }
         if view.model != model { view.show(model) }
         refreshSleep()
+        refreshTailnet()
     }
 
     /// "github.com/owner/name" of an origin, for people.
@@ -344,6 +346,7 @@ public final class GetStartedController {
         case .choose(let machineID):
             model.choose(machineID)
         case .addMachine:
+            clearTailnet()
             machinesBeforeAdd = Set(source.machines().map(\.id))
             source.addMachine()
         case .logIn(let tool):
@@ -422,6 +425,7 @@ public final class GetStartedController {
 
     /// The tab was closed by its close button: it does not open by itself again.
     private func closedByPerson() {
+        clearTailnet()
         defaults?.set(true, forKey: Self.doneKey)
     }
 }

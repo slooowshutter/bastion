@@ -70,6 +70,7 @@ public final class GetStartedView: NSView {
     private var expand: GSButton?
     private weak var currentAction: GSButton?
     private weak var sleepCard: GetStartedSleepCard?
+    private weak var tailnetCard: GetStartedTailnetCard?
 
     public init() {
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: 1100, height: 800)))
@@ -94,18 +95,26 @@ public final class GetStartedView: NSView {
         if window == nil { removeExpansion() }
         needsLayout = true
         owner?.refreshSleep()
+        owner?.refreshTailnet()
     }
 
     override public func viewDidHide() {
         super.viewDidHide()
         removeExpansion()
         owner?.refreshSleep()
+        owner?.clearTailnet()
     }
 
     override public func viewDidUnhide() {
         super.viewDidUnhide()
         needsLayout = true
         owner?.refreshSleep()
+        owner?.refreshTailnet()
+    }
+
+    func updateTailnet() {
+        tailnetCard?.show(owner?.tailnet)
+        needsLayout = true
     }
 
     func updateSleep() {
@@ -373,6 +382,12 @@ public final class GetStartedView: NSView {
         let add = button(GetStartedText.addMachine, .secondary, id: GetStartedID.addMachine, .addMachine)
         let other = GSChoice(lead: GSTile(.studio, size: 38), words: [title, detail], trail: add, selected: false)
         cards.append(other)
+        if let owner, owner.app != nil {
+            let card = GetStartedTailnetCard()
+            card.show(owner.tailnet)
+            tailnetCard = card
+            cards.append(card)
+        }
         return GSStack(spacing: 10, cards)
     }
 
