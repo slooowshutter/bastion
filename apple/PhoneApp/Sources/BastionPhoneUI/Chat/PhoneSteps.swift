@@ -283,6 +283,7 @@ struct PhoneStepsView: View {
     @State private var open: Bool
     @State private var shown: Set<String>
     @Environment(\.phoneOpenStep) private var push
+    @Environment(\.phoneStepFiles) private var files
     @Environment(\.dynamicTypeSize) private var setting
 
     /// `open` and `shown`: how the pictures draw it.
@@ -393,6 +394,19 @@ struct PhoneStepsView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(steps) { step in
                 row(step)
+                if let files, let link = files.files[step.id], link.matches(step) {
+                    Button { files.open(link) } label: {
+                        Label("View changes", systemImage: "doc.text.magnifyingglass")
+                            .phoneFont(S.titleSize, .medium)
+                            .foregroundStyle(C.accent)
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .padding(.leading, S.iconWidth + S.gap)
+                    .accessibilityLabel(Text(verbatim: "View changes to " + link.file.path))
+                    .accessibilityIdentifier("chat.step.changes." + step.id)
+                }
                 if shown.contains(step.id) {
                     detail(step).transition(.opacity)
                 }

@@ -1543,7 +1543,25 @@ enum FixtureContent {
             }
             for (index, tab) in tabs.enumerated() {
                 let age = UInt64(max(0, sample.ageSeconds)) * 1000 + UInt64(index)
-                let events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
+                var events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
+                if sample.id == FixtureChanges.sampleID, FixtureChanges.historyEnabled,
+                   ProcessInfo.processInfo.arguments.contains("--fixture"),
+                   ProcessInfo.processInfo.arguments.contains("--fixture-step-file"),
+                   let first = events.first, let path = FixtureChanges.summary.files.first?.path {
+                    var read = BNAgentEvent()
+                    read.seq = first.seq + 1
+                    read.tsMs = first.tsMs
+                    read.turnID = first.turnID
+                    read.itemID = "fixture-overview"
+                    read.itemCompleted.item.itemID = read.itemID
+                    read.itemCompleted.item.kind = .toolCall
+                    read.itemCompleted.item.name = "Read"
+                    read.itemCompleted.item.title = path
+                    read.itemCompleted.item.toolKind = .read
+                    read.itemCompleted.item.status = .completed
+                    read.itemCompleted.item.output = "Overview series"
+                    events.append(read)
+                }
                 stored[tab.id] = events
                 var record = chat(
                     id: tab.id, workspace: space.workspaceID, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)

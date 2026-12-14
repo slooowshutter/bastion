@@ -795,11 +795,36 @@ private struct ChatList: View {
     var preview: PhoneChangesPreview?
     @State private var changes: (id: PhoneChangesPreview.ID, summary: PhoneChangesSummary)?
     @State private var sheet: PhoneChangesEntry?
+    @Environment(\.scenePhase) private var phase
+
+    private var fileLinks: PhoneStepFileLinks? {
+        guard phase == .active, let preview, let steps = preview.steps, let changes,
+              preview.id == changes.id, steps.owner == changes.summary.stepOwner, !changes.summary.stepFiles.isEmpty
+        else { return nil }
+        return PhoneStepFileLinks(files: changes.summary.stepFiles) { [sheet = $sheet, reader] link in
+            let id = UUID()
+            guard sheet.wrappedValue == nil,
+                  let entry = steps.entry(for: link, preview: preview.entry, visit: id, visible: { reader.visit == id })
+            else { return }
+            reader.visit = id
+            sheet.wrappedValue = entry
+        }
+    }
+
+    private func closeStep() {
+        reader.visit = nil
+        if sheet?.step != nil { sheet = nil }
+    }
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
     // Row appearances happen during lazy layout. Recording them must not ask the
     // same stack to lay itself out again while the user is dragging.
-    private final class Reader { var scroll = ChatScroll() }
+    @MainActor private final class Reader {
+        var scroll = ChatScroll()
+        // A binding captured before presentation can still return its pre-tap
+        // value during the sheet's first layout. Check the live visit instead.
+        var visit: UUID?
+    }
     @State private var reader = Reader()
     @State private var atTop = false
 
@@ -835,6 +860,7 @@ private struct ChatList: View {
                         .padding(.bottom, K.listBottom)
                 }
             }
+            .environment(\.phoneStepFiles, fileLinks)
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(ChatPullGesture(transcriptAtTop: atTop))
@@ -858,7 +884,13 @@ private struct ChatList: View {
                 guard let preview, let summary = await preview.read(), !Task.isCancelled else { return }
                 changes = (preview.id, summary)
             }
-            .sheet(item: $sheet) { PhoneChangesSheet(entry: $0) }
+            .sheet(item: $sheet, onDismiss: { reader.visit = nil }) {
+                PhoneChangesSheet(entry: $0, title: $0.step == nil ? "Changes" : "File changes")
+            }
+            .onChange(of: preview?.steps?.owner) { closeStep() }
+            .onChange(of: preview?.id) { closeStep() }
+            .onChange(of: phase) { if phase != .active { closeStep() } }
+            .onDisappear { closeStep() }
             .onChange(of: changes?.id) { _, shown in
                 guard shown != nil, let last = blocks.last?.id, reader.scroll.atBottom(newest: last) else { return }
                 proxy.scrollTo(last, anchor: .bottom)

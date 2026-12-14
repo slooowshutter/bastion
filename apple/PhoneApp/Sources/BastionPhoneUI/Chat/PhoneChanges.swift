@@ -5,6 +5,7 @@ import os
 
 struct PhoneChangesEntry: Identifiable {
     let id: PhoneGitKey
+    var step: PhoneStepFile.Visit?
     let source: @MainActor () -> PhoneChangesSource?
 
     static func available(_ key: PhoneGitKey, on hosts: [PhoneHost]) -> Bool {
@@ -48,10 +49,7 @@ struct PhoneChangesSource: Sendable {
     let file: @Sendable (String, String) async throws -> BNFileDiff
 
     static func valid(_ path: String) -> Bool {
-        !path.isEmpty && !path.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.isBidiControl }
-            && path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
-                !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git"
-            }
+        BNWorkspaceDiff.validStepPath(path)
     }
 
     func diff(_ entry: BNDiffEntry) async throws -> PhoneFileChanges {
