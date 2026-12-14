@@ -67,6 +67,7 @@ struct FeedOutline: View {
     let now: Date
     let show: (DashboardAgent) -> Void
     let openPending: (WorkspaceFeed.Event) -> Void
+    var commits: FeedCommits.Display?
     @State private var expanded = true
 
     var body: some View {
@@ -76,7 +77,7 @@ struct FeedOutline: View {
                     FeedWaits(events: group.waiting, look: look, now: now, show: show, openPending: openPending)
                 }
                 ForEach(group.days) { day in
-                    FeedDay(day: day, layout: .byChat, look: look, show: show)
+                    FeedDay(day: day, layout: .byChat, look: look, show: show, commits: commits)
                 }
             }
             .padding(.top, 8)
@@ -103,6 +104,7 @@ struct FeedDay: View {
     let show: (DashboardAgent) -> Void
     var calendar = Calendar.current
     var usage: FeedFigures.Display?
+    var commits: FeedCommits.Display?
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: layout == .cards ? 8 : 0) {
@@ -113,6 +115,7 @@ struct FeedDay: View {
                 Text("\(day.events.count)").font(look.mono(11))
             }
             .foregroundStyle(look.soft).padding(.vertical, 4)
+            FeedCommitDay(day: day, display: commits, look: look)
             if let totals = usage?.figures(on: day.id, calendar: calendar) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Workspace usage · Includes unmatched and deleted chats")
@@ -168,7 +171,9 @@ struct FeedDay: View {
     }
 
     @ViewBuilder private func action(_ event: WorkspaceFeed.Event) -> some View {
-        if let agent = event.agent {
+        if event.commit, let open = commits?.changes {
+            FeedCommitLink(event: event, open: open)
+        } else if let agent = event.agent {
             Button { show(agent) } label: {
                 if layout == .log {
                     Image(systemName: "arrow.up.right").frame(width: 18, height: 20)

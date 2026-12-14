@@ -15,6 +15,7 @@ struct FeedLanes: View {
     let openPending: (WorkspaceFeed.Event) -> Void
     let calendar: Calendar
     let report: WorkspaceTurnReport?
+    var commits: FeedCommits.Display?
     @State private var picked: Choice?
 
     var body: some View {
@@ -32,6 +33,7 @@ struct FeedLanes: View {
                     .monospacedDigit().fixedSize(horizontal: false, vertical: true)
             }
             .onChange(of: day.id) { _, date in picked = Choice(date: date) }
+            FeedCommitDay(day: day, display: commits, look: look)
             if let date = day.id, let report, let interval = calendar.dateInterval(of: .day, for: date),
                interval.start < Date(timeIntervalSince1970: Double(report.toMs) / 1_000),
                interval.end > Date(timeIntervalSince1970: Double(report.fromMs) / 1_000),
@@ -40,7 +42,7 @@ struct FeedLanes: View {
                     .accessibilityIdentifier("feed.usage.day")
             }
             FeedStrip(day: day, lanes: day.lanes, visible: day.events.filter(filter.includes),
-                      filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending)
+                      filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending, commits: commits)
                 .id(day.id)
         }
     }
@@ -70,6 +72,7 @@ private struct FeedStrip: View {
     let reader: ScrollViewProxy
     let show: (DashboardAgent) -> Void
     let openPending: (Event) -> Void
+    let commits: FeedCommits.Display?
     @State private var hovered: String?
     @State private var selected: Event?
     @State private var reveal: Event?
@@ -215,6 +218,8 @@ private struct FeedStrip: View {
             Spacer(minLength: 0)
             if event.request != nil {
                 FeedAnswer(event: event, open: openPending)
+            } else if event.commit, let open = commits?.changes {
+                FeedCommitLink(event: event, open: open)
             } else if let agent = event.agent {
                 Button { show(agent) } label: { Image(systemName: "arrow.up.right") }
                     .help("Open chat").accessibilityLabel("Open chat")

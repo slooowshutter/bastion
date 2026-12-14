@@ -11,6 +11,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     private weak var installedView: NSView?
     private var active = false
     let figures = FeedFigures()
+    let commits = FeedCommits()
     private var windowVisible: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
     private var visit = UUID()
     private let defaults: UserDefaults
@@ -56,7 +57,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 
     func register() {
         guard let dock = owner?.dock, dock.panel(Self.id) == nil else { return }
-        let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures))
+        let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures, commits: commits))
         installedView = view
         view.sizingOptions = []
         view.identifier = NSUserInterfaceItemIdentifier(Self.id)
@@ -140,7 +141,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         figures.follow()
     }
 
-    private func currentReview() -> FeedReview? {
+    private func currentTarget() -> MenuTarget? {
         guard active, visible, windowIsVisible, let feed, let owner, let app,
               !owner.root.isHome, !owner.chief.isOn,
               let location = owner.dock.model.group(holding: Self.id), location.active == Self.id,
@@ -149,18 +150,41 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
               view.window === owner.window, view.superview === group, !view.isHiddenOrHasHiddenAncestor,
               let target = menuTarget(in: group), app.review.key == feed.key,
               target.selection.workspace.createdMs == feed.createdMs else { return nil }
-        return app.review.feedReview(for: target.selection, visit: reviewVisit)
+        return target
+    }
+
+    private func commitSource(_ target: MenuTarget) -> FeedCommits.Target? {
+        let selected = target.selection
+        guard let app, let view = target.existing, let project = selected.project,
+              let request = BranchHistory.Request(workspace: selected.workspace, project: project),
+              request == feed?.branch,
+              let source = FeedReview.Source(selected, in: app),
+              let page = app.review.chatPageReview(for: selected),
+              page.connection == ObjectIdentifier(target.host.connection) else { return nil }
+        return .init(view: view, machine: target.host, source: source, reviewVisit: page.visit, request: request)
+    }
+
+    func commitTarget() -> FeedCommits.Target? { currentTarget().flatMap { commitSource($0) } }
+
+    var canCheckCommits: Bool { owner?.palette.isOpen == false }
+
+    func openCommitChanges(for target: FeedCommits.Target) {
+        guard canCheckCommits, commitTarget() == target else { return }
+        owner?.review?.openDrawer(.changes)
     }
 
     private func refreshReview() {
-        let next = currentReview()
+        let target = currentTarget()
+        commits.follow(self, target: target.flatMap { commitSource($0) })
+        let next = target.flatMap { app?.review.feedReview(for: $0.selection, visit: reviewVisit) }
         guard review != next else { return }
         if next == nil { reviewVisit = UUID() }
         review = next
     }
 
     func openReview(_ drawer: DrawerKind, for displayed: FeedReview) {
-        guard let owner, !owner.palette.isOpen, review == displayed, currentReview() == displayed else { return }
+        guard let owner, !owner.palette.isOpen, review == displayed, let target = currentTarget(),
+              app?.review.feedReview(for: target.selection, visit: reviewVisit) == displayed else { return }
         switch drawer {
         case .changes where displayed.changes != nil, .checks where displayed.checks != nil:
             owner.review?.openDrawer(drawer)
@@ -280,6 +304,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 private struct WorkspaceFeedView: View {
     @ObservedObject var panel: WorkspaceFeedPanel
     @ObservedObject var figures: FeedFigures
+    @ObservedObject var commits: FeedCommits
 
     var body: some View {
         Group {
@@ -287,8 +312,11 @@ private struct WorkspaceFeedView: View {
                 let review = panel.review.map { shown in
                     FeedReviewLinks(review: shown) { panel.openReview($0, for: shown) }
                 }
-                WorkspaceTimeline(feed: figures.includingRecords(in: feed), show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
-                                  live: panel.visible, selection: $panel.layout, figures: figures.display, review: review)
+                let branch = commits.current
+                WorkspaceTimeline(feed: figures.includingRecords(in: feed).including(branch?.report),
+                                  show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
+                                  live: panel.visible, selection: $panel.layout, figures: figures.display, review: review,
+                                  commits: branch)
                     .id(feed.key)
             } else {
                 Text("Choose a ready workspace to see its feed.")
@@ -310,18 +338,21 @@ struct WorkspaceTimeline: View {
     @State private var localLayout: WorkspaceFeed.Layout
     private let selection: Binding<WorkspaceFeed.Layout>?
     private let figures: FeedFigures.Display?
+    private let commits: FeedCommits.Display?
     private let review: FeedReviewLinks?
     private var layout: WorkspaceFeed.Layout { selection?.wrappedValue ?? localLayout }
 
     init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
          live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all,
-         selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil, review: FeedReviewLinks? = nil) {
+         selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil, review: FeedReviewLinks? = nil,
+         commits: FeedCommits.Display? = nil) {
         self.feed = feed
         self.show = show
         self.openPending = openTest
         self.live = live
         self.selection = selection
         self.figures = figures
+        self.commits = commits
         self.review = review
         _localLayout = State(initialValue: layout)
         _filter = State(initialValue: filter)
@@ -351,6 +382,7 @@ struct WorkspaceTimeline: View {
     private func content(now: Date, reader: ScrollViewProxy) -> some View {
         let calendar = Calendar.current
         let daily = figures?.daily(in: feed, layout: layout, filter: filter)
+        let code = filter == .all || filter == .code ? commits : nil
         return LazyVStack(alignment: .leading, spacing: 12) {
             header(now: now)
             ViewThatFits(in: .horizontal) {
@@ -359,12 +391,13 @@ struct WorkspaceTimeline: View {
             }
             if layout == .lanes, feed.count(.all) > 0 {
                 FeedLanes(days: feed.laneDays(calendar: calendar), filter: $filter, look: look, now: now, reader: reader,
-                          show: show, openPending: openPending, calendar: calendar, report: daily?.report)
+                          show: show, openPending: openPending, calendar: calendar, report: daily?.report, commits: code)
             } else if feed.count(filter) == 0 {
                 Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
             } else if layout == .byChat {
                 ForEach(feed.groups(filter)) { group in
-                    FeedOutline(group: group, look: look, now: now, show: show, openPending: openPending)
+                    FeedOutline(group: group, look: look, now: now, show: show, openPending: openPending,
+                                commits: group.id == nil ? code : nil)
                 }
             } else {
                 let waits = feed.waiting.filter(filter.includes)
@@ -372,7 +405,7 @@ struct WorkspaceTimeline: View {
                     FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending)
                 }
                 ForEach(feed.days(filter, calendar: calendar)) { day in
-                    FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily)
+                    FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily, commits: code)
                 }
             }
             Text(figures?.report == nil
@@ -474,6 +507,7 @@ struct WorkspaceTimeline: View {
             }
             if let review { review }
             if let figures { FeedFigureHeader(figures: figures, look: look) }
+            if let commits { FeedCommitHeader(display: commits, look: look) }
         }
     }
 
