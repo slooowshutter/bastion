@@ -1528,7 +1528,14 @@ struct PhoneLiveRoot: View {
                     guard drawer == .project(project.id), project.current(model),
                           row.projectID == project.id.project, row.currentHost(project.source, in: model) != nil else { return }
                 }
-                openRow(row, chatID: chatID)
+                if chatID == nil, row.fromSyncedHost, row.chats.count > 1, row.menu?.ready == true {
+                    let owners = contents.groupHosts.filter { $0.recordID == row.recordID }
+                    guard owners.count == 1, let owner = owners.first,
+                          let target = row.chatForStatus(on: owner, in: model) else { return }
+                    openRow(row, chatID: target)
+                } else {
+                    openRow(row, chatID: chatID)
+                }
             },
             workspaceAction: { action, row, source in
                 guard let host = row.currentHost(source, in: model) else { return }
@@ -1609,7 +1616,18 @@ struct PhoneLiveRoot: View {
                     searchStart = start
                     drawerOpen = false
                     showing = .newWorkspace
-                }))
+                }),
+            replies: { row in
+                guard loaded, atRoot, scenePhase == .active, !flow.isOpen, contents.place == drawerPlace,
+                      drawer == (project.map { DrawerMode.project($0.id) } ?? .menu),
+                      showing == nil, ideaFlow.sheet == nil, ideaFlow.viewing == nil, searchStart == nil,
+                      archiveUndo.confirmation == nil, archiveUndo.failure == nil, archiveUndo.restoring == nil,
+                      railRestoring == nil, !ideaUnavailable, notifier.opening == nil,
+                      contents.rows.count(where: { $0.id == row.id }) == 1,
+                      let owner = contents.groupHosts.first(where: { $0.recordID == row.recordID }) else { return nil }
+                return PhoneDrawerReply(row, owner: owner, place: contents.place, project: project,
+                                        model: model, controls: agentControls)
+            })
     }
 
     /// Talk of the drawer and of the Dashboard: the Ideas place, where the talk shows and stops, and a new talk

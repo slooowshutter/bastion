@@ -27,6 +27,25 @@ struct PhoneDrawerSearchChat: Identifiable {
 }
 
 extension PhoneDrawerRow {
+    /// The workspace dot can belong to a different chat than the newest one.
+    @MainActor func chatForStatus(on owner: PhoneDrawerGroups, in model: PhoneModel) -> String? {
+        guard fromSyncedHost, menu?.ready == true, let host = currentHost(owner, in: model),
+              host.work.workspaces.filter({ $0.workspaceID == workspace.id }).map(\.state) == [.ready],
+              host.work.projects.count(where: { $0.projectID == projectID }) == 1 else { return nil }
+        let current = host.work.chats(ofWorkspace: workspace.id)
+        let dots = current.map { PhoneRoot.dot(of: $0, facts: model.chatFacts, on: host) }
+        let status = AgentDot.of(workspace: dots)
+        guard PhoneAgentState(status) == workspace.state, current.count == chats.count else { return nil }
+        let candidates = current.indices.compactMap { dots[$0] == status ? current[$0] : nil }
+        guard let first = candidates.first else { return nil }
+        let watched = model.chatRecordID == recordID ? model.chat?.chatID : nil
+        let target = candidates.first(where: { $0.chatID == watched }) ?? first
+        guard chats.filter({ $0.id == target.chatID }).map(\.state) == [workspace.state],
+              host.work.chats.count(where: { $0.chatID == target.chatID }) == 1,
+              containsChat(target.chatID, on: model.hosts) else { return nil }
+        return target.chatID
+    }
+
     /// A result may still be under the finger when a replacement snapshot arrives.
     @MainActor func containsChat(_ id: String, on hosts: [PhoneHost]) -> Bool {
         guard !id.isEmpty, let target = chats.first(where: { $0.id == id }),
