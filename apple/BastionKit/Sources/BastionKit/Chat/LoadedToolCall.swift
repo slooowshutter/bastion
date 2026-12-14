@@ -39,6 +39,20 @@ public struct LoadedToolCall: Identifiable, Sendable {
         self.line = safeLine
     }
 
+    /// A snapshot leaves the transcript behind. Never keep a command, file
+    /// action, raw identifier or unfiltered value in the displayed copy.
+    func recorded(at end: UInt64, hideInput: Bool) -> Self {
+        let cut = hideInput || inputCut
+        let text = cut ? "" : ToolCallText.safe(line.inputJSON)
+        let result = line.outputCut ? "" : ToolCallText.safe(line.output)
+        let row = ToolLine(id: "recorded-\(end)", verb: line.verb, name: "", isPath: false, status: line.status,
+                           command: "", output: result, outputCut: line.outputCut, inputJSON: text)
+        var recorded = Self(line: row, when: when, inputCut: cut)
+        recorded.durationMs = durationMs
+        recorded.measuredStartMs = measuredStartMs
+        return recorded
+    }
+
     public var statusWithDuration: String {
         duration.map { "\(status) · \($0)" } ?? status
     }

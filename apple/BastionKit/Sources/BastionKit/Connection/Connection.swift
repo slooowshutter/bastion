@@ -751,6 +751,28 @@ public actor Connection {
         return value
     }
 
+    /// The caller owns the visible selection. This read never watches a chat.
+    public func recentToolHistory(
+        _ chat: BNChat, generation: Int, expectedHostID: String
+    ) async throws -> RecentToolHistory {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let target = RecentToolHistory.target(chat) else {
+            throw CommandError(code: .failedPrecondition, message: "No recorded history is available for this chat.")
+        }
+        let reply = try await enqueue(.readRecentTools(target), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read recent calls.")
+        }
+        guard case .recentTools(let page) = reply.result,
+              let history = RecentToolHistory(page, target: target) else {
+            throw CommandError(code: .failedPrecondition, message: "Recent calls could not be verified.")
+        }
+        return history
+    }
+
     /// One explicit read. A preview must not follow the user to another host or session.
     public func agentTurnPreview(
         _ request: AgentTurnCalls.Request, generation: Int, expectedHostID: String
