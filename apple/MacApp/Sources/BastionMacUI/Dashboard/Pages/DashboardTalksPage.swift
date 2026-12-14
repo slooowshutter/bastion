@@ -37,7 +37,7 @@ enum DashboardTalksWords {
     static func count(_ n: Int) -> String { n == 1 ? "1 talk" : "\(n) talks" }
     static let from = "With your voice agent on your iPhone"
     static let emptyTitle = "No talks yet"
-    static let emptyText = "Talk to your voice agent on your iPhone. Each talk shows here word for word, with the ideas it saved."
+    static let emptyText = "Start a conversation here or on your iPhone. Each talk shows here with the ideas it saved."
     static let reading = "Reading your talks…"
     /// A talk that runs, in place of its date.
     static let now = "Now"
@@ -93,13 +93,18 @@ struct DashboardTalksPage: View {
 private struct DashboardTalksBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var talks: DashboardTalks
+    // Both widths present the same sheet even when the two-pane layout replaces its bar.
+    @State private var showingTalk = false
 
     var body: some View {
         let look = model.look
         let rows = talks.rows
         let front = talks.front
         DashboardTwoPanes(look: look, isEmpty: rows.isEmpty) {
-            TalksTop(model: model, talks: talks, count: rows.count)
+            TalksTop(model: model, talks: talks, count: rows.count) {
+                guard model.page == .talks, !model.isFixture else { return }
+                showingTalk = true
+            }
         } list: {
             TalksList(model: model, talks: talks, rows: rows, front: front?.id)
         } front: {
@@ -112,9 +117,18 @@ private struct DashboardTalksBody: View {
             TalksEmpty(model: model, talks: talks)
         }
         // Read each time the page comes forward: shown, its tab in front again, the app there at last.
-        .onAppear { talks.refresh() }
+        .onAppear {
+            if model.takeOverviewTalk() { showingTalk = true }
+            talks.refresh()
+        }
         .onChange(of: model.forward) { _, _ in talks.refresh() }
         .onChange(of: model.appGeneration) { _, _ in talks.refresh() }
+        .sheet(isPresented: $showingTalk, onDismiss: {
+            model.talkRoom.close()
+            if model.page == .talks { talks.refresh(again: true) }
+        }) {
+            MacTalkPanel(model: model, room: model.talkRoom)
+        }
     }
 }
 
@@ -124,6 +138,7 @@ private struct TalksTop: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var talks: DashboardTalks
     let count: Int
+    let showTalk: () -> Void
 
     var body: some View {
         let look = model.look
@@ -136,6 +151,13 @@ private struct TalksTop: View {
                 headline(look)
             }
             Spacer(minLength: 12)
+            if !model.isFixture {
+                Button(action: showTalk) {
+                    Label("Talk…", systemImage: "mic")
+                }
+                .accessibilityLabel("Talk…")
+                .accessibilityIdentifier("talk.show")
+            }
             DashboardRefreshButton(look: look, isLoading: talks.lists.isLoading, id: DashboardTalksID.refresh) { talks.refresh(again: true) }
         }
         .frame(minHeight: 32)

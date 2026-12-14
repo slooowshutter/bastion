@@ -111,11 +111,26 @@ impl Engine {
         let setup = self.talk_setup();
         let mut order = Vec::new();
         let (list, owner) = voice_list(&self.paths().voice_file(), &setup.api, setup.loopback, Some(&mut order)).await?;
-        *lock(&self.inner.speech_voices) = Some(SpeechVoices {
+        let listing = SpeechVoices {
             order,
             owner,
             ids: list.voices.iter().map(|voice| voice.voice_id.clone()).collect(),
-        });
+        };
+        let engine = self.clone();
+        crate::helpers::blocking(move || {
+            // A previous order's late reply must not replace a newer listing.
+            let guard = crate::vault::lock();
+            let Some((primary, _)) = vault_view(engine.paths())? else {
+                return Ok(());
+            };
+            let keys =
+                crate::vault::ordered_keys_locked(&guard, engine.paths(), crate::voice_providers::ELEVENLABS_ID, "", primary.expose())?;
+            if listing.matches(&keys) {
+                *lock(&engine.inner.speech_voices) = Some(listing);
+            }
+            Ok(())
+        })
+        .await?;
         Ok(list)
     }
 }
@@ -129,9 +144,13 @@ pub(crate) struct SpeechVoices {
 }
 
 impl SpeechVoices {
+    fn matches(&self, keys: &[Secret]) -> bool {
+        self.order.iter().copied().eq(keys.iter().map(TalkKey::of))
+    }
+
     pub(crate) fn prioritize(&self, voice: &str, keys: &mut [Secret]) {
         if self.ids.iter().any(|id| id == voice)
-            && self.order.iter().copied().eq(keys.iter().map(TalkKey::of))
+            && self.matches(keys)
             && let Some(index) = self.order.iter().position(|key| *key == self.owner)
         {
             keys[..=index].rotate_right(1);
@@ -1234,6 +1253,108 @@ mod tests {
         assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["other"]));
         tokio::fs::remove_file(&file).await?;
         assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["primary"]));
+        Ok(())
+    }
+
+    // Let the owner edit the Vault after the old GET arrives but before its body is sent.
+    async fn e4068_held_list(
+        engine: &Engine,
+        edit: impl AsyncFnOnce() -> Result<(), Box<dyn std::error::Error>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncBufReadExt;
+        use tokio::net::{TcpListener, TcpStream};
+
+        async fn receive(listener: &TcpListener) -> std::io::Result<TcpStream> {
+            let (mut socket, _) = listener.accept().await?;
+            let mut lines = tokio::io::BufReader::new(&mut socket).lines();
+            while let Some(line) = lines.next_line().await? {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            Ok(socket)
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        engine.set_talk_setup(crate::talk::TalkSetup {
+            api: format!("http://{}", listener.local_addr()?),
+            loopback: true,
+            ..Default::default()
+        });
+        let server = async {
+            let mut probe = receive(&listener).await?;
+            probe
+                .write_all(b"HTTP/1.1 400 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await?;
+            let mut request = receive(&listener).await?;
+            edit().await?;
+            let body = r#"{"voices":[{"voice_id":"older"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            request.write_all(reply.as_bytes()).await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let old = async { Ok::<_, Box<dyn std::error::Error>>(engine.speech_voices().await?) };
+        let (list, ()) = tokio::try_join!(old, server)?;
+        assert_eq!(list.voices[0].voice_id, "older");
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4068_old_priority_reply_preserves_the_new_private_voice_owner() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = speech_engine().await?;
+        let order = |first: &str, second: &str| pb::ChangeVaultPool {
+            provider_id: crate::voice_providers::ELEVENLABS_ID.into(),
+            action: Some(pb::change_vault_pool::Action::Order(pb::VaultKeyOrder {
+                previous_ids: vec![second.into(), first.into()],
+                key_ids: vec![first.into(), second.into()],
+            })),
+            ..Default::default()
+        };
+        engine.change_vault_pool(order("primary", "second")).await?;
+        let voice = "elevenlabs:sample";
+        let ok = Some((200, "sound"));
+        e4068_held_list(&engine, async || {
+            engine.change_vault_pool(order("second", "primary")).await?;
+            discover(&engine).await?;
+            assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["primary"]));
+            Ok(())
+        })
+        .await?;
+        assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["primary"]));
+        let (failure, seen) = voice_replies(vec![Some((400, "")), Some((500, ""))], async |api| {
+            engine.set_talk_setup(crate::talk::TalkSetup {
+                api,
+                loopback: true,
+                ..Default::default()
+            });
+            engine.speech_voices().await
+        })
+        .await?;
+        assert!(failure.is_err());
+        assert_eq!(seen, ["second", "second"]);
+        assert_eq!(speak_with(&engine, voice, vec![ok]).await?, (true, vec!["primary"]));
+        assert_eq!(speak_with(&engine, "elevenlabs:older", vec![ok]).await?, (true, vec!["second"]));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4068_removed_key_cannot_repopulate_the_cache() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = speech_engine().await?;
+        e4068_held_list(&engine, async || {
+            engine
+                .change_vault_pool(pb::ChangeVaultPool {
+                    provider_id: crate::voice_providers::ELEVENLABS_ID.into(),
+                    action: Some(pb::change_vault_pool::Action::RemoveId("second".into())),
+                    ..Default::default()
+                })
+                .await?;
+            Ok(())
+        })
+        .await?;
+        assert!(lock(&engine.inner.speech_voices).is_none());
         Ok(())
     }
 

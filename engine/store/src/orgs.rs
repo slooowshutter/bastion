@@ -306,6 +306,21 @@ impl Store {
         Ok(())
     }
 
+    /// Keep each chat's own choice and all unrelated organization edits.
+    pub fn set_reset_default(&self, id: &str, previous: &str, value: &str) -> Result<()> {
+        if !matches!(value, "on" | "off") || !matches!(previous, "" | "on" | "off") {
+            return Err(StoreError::Invalid("choose on or off".into()));
+        }
+        let changed = self.conn().execute(
+            "UPDATE organization SET continue_at_reset = ?3 WHERE organization_id = ?1 AND continue_at_reset = ?2",
+            [id, previous, value],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::Refused("the restart default changed, review it again".into()));
+        }
+        Ok(())
+    }
+
     /// Every login, in the order of `created_ms`, then of the ID.
     pub fn git_logins(&self) -> Result<Vec<GitLoginRow>> {
         let mut stmt = self

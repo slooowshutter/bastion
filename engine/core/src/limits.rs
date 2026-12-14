@@ -1029,6 +1029,18 @@ pub const IDEA_LIST_MAX: usize = 1_000;
 /// Encoded `ideas` of one `ideas` (768 KiB, below `MAX_MESSAGE_FRAME`).
 pub const IDEA_LIST_BYTES: usize = 786_432;
 
+// Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
+pub const HABIT_MAX: usize = 32;
+pub const HABIT_HISTORY: usize = 6;
+pub const HABIT_UPCOMING: usize = 5;
+pub const HABIT_EPOCH_MS: u64 = 367_200_000;
+pub const HABIT_WEEK_MS: u64 = 604_800_000;
+pub const HABIT_CHECK_EVERY: Duration = Duration::from_secs(60);
+pub const HABIT_PAST_MS: u64 = 14_400_000;
+pub const HABIT_FUTURE_MS: u64 = 28_800_000;
+pub const HABIT_BUCKET_MS: u64 = 600_000;
+pub const HABIT_AXIS_MS: u64 = 7_200_000;
+
 /// The `title` of a feedback, in UTF-8 bytes, after the trim (CONTRACTS-10.md 3).
 pub const FEEDBACK_TITLE_MAX_BYTES: usize = 300;
 
@@ -1047,6 +1059,11 @@ pub const VOICE_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 // The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
 // `Limits.swift`.
+
+/// Mono PCM for the Talk stream (CONTRACTS-11.md §3).
+pub const TALK_SAMPLE_HZ: u32 = 16_000;
+/// Keep the last spoken words on release (CONTRACTS-mac-talk.md §2).
+pub const TALK_HOLD_TAIL_MS: u64 = 1_200;
 
 /// The `pcm` of one `talk_audio`, in bytes (0.5 s of 16 kHz 16 bit mono).
 pub const TALK_AUDIO_MAX_BYTES: usize = 16_000;
@@ -1229,6 +1246,9 @@ pub const IDEA_URL_MAX_BYTES: usize = 2_048;
 // walk of the finder uses `FILE_LIST_MAX`, and a file it reads
 // `FILE_READ_MAX_BYTES`.
 
+/// Default port for a Redis URL with no explicit port (CONTRACTS-redis.md §1).
+pub const REDIS_DEFAULT_PORT: u16 = 6379;
+
 /// Connections in one `data_connections`; more set `cut` (CONTRACTS-13.md
 /// 3.2).
 pub const DATA_CONNECTIONS_MAX: usize = 50;
@@ -1253,6 +1273,9 @@ pub const DATA_PAGE_ROWS: usize = 200;
 
 /// Rows of one console result (CONTRACTS-13.md 3.8).
 pub const DATA_QUERY_ROWS_MAX: usize = 1_000;
+
+/// Visual comparison of plan and actual rows per loop (CONTRACTS-13.md).
+pub const DATA_PLAN_ESTIMATE_FACTOR: usize = 4;
 
 /// The text of one cell in a page or a console result, cut at a character
 /// boundary (CONTRACTS-13.md 3.11).

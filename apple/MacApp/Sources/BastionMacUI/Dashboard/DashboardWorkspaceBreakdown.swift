@@ -81,14 +81,14 @@ struct DashboardWorkspaceBreakdown: View {
             } else if report.costPartial || report.tokensPartial {
                 Text("Some amounts are missing. Totals and bars cover reported values only.")
             }
-            if let id = report.topID, let label = labels[id], label.opens {
+            if let id = report.topID, let label = labels[id], label.opens, let amount = label.value.reportedCost, amount > 0 {
                 Button {
                     guard request == usage.workspaceRequest else { return }
                     expanded = id
                     reveal = id
                     reader.scrollTo("usage.workspace.step.\(id)", anchor: .center)
                 } label: {
-                    Text(verbatim: "Most expensive · \(label.title) · \(WorkspaceSpend.dollars(label.value.costUsd))")
+                    Text(verbatim: "Most expensive · \(label.title) · \(WorkspaceSpend.reportedDollars(amount))")
                         .multilineTextAlignment(.leading)
                 }
                 .buttonStyle(.plain)
@@ -174,7 +174,7 @@ struct DashboardWorkspaceBreakdown: View {
     }
 
     private func cost(_ amount: Double?) -> String {
-        amount.map(WorkspaceSpend.dollars) ?? "not reported"
+        amount.map(WorkspaceSpend.reportedDollars) ?? "not reported"
     }
 
     private func split(input: UInt64?, output: UInt64?) -> some View {

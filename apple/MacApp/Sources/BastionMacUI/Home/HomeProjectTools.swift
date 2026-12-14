@@ -17,11 +17,26 @@ struct HomeProjectTools: View {
                 .font(look.ui(M.nameFont, .semibold)).foregroundStyle(look.strong)
                 .accessibilityAddTraits(.isHeader)
             if let rows = source.hub?.report(item.id, visit: visit) {
+                if let review = source.hub?.reviewAccess(item, visit: visit) {
+                    Text("Organizations using a server on this Mac share its login. Workspaces can override organization access.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        if current() { review() }
+                    } label: {
+                        Text(verbatim: "Review access in \(item.organization)…")
+                            .font(look.ui(M.quietFont, .medium)).foregroundStyle(look.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "Review access in \(item.organization) on \(item.project.machine), Account Settings, Tools"))
+                    .accessibilityIdentifier("home.project.tools.access")
+                } else if !rows.isEmpty {
+                    Text("Mac-wide status. Access depends on the organization and workspace.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if rows.isEmpty {
                     Text("This Mac reports no MCP servers.")
                 } else {
-                    Text("Mac-wide status. Access depends on the organization and workspace.")
-                        .fixedSize(horizontal: false, vertical: true)
                     ForEach(rows) { row in
                         DashboardFlow(spacing: M.lineGap, lineSpacing: M.sideGap) {
                             Text(verbatim: row.name).font(look.ui(M.quietFont, .medium))

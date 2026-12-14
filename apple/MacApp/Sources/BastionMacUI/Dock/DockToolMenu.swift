@@ -72,17 +72,43 @@ struct DockToolMenu {
         return model.connections.count
     }
 
+    /// Validate before changing the dock, including its pending tab destination.
+    /// A standalone dock owns its actions and has no live workspace to pin.
+    static func actionCheck(_ group: DockGroupView, machines: [DockPlusSource.Machine]?) -> (@MainActor (String?) -> Bool)? {
+        guard let owner = group.window?.windowController as? DockWindowController, let app = owner.review?.feedApp else { return nil }
+        let layout = owner.dock.model
+        let visit = Visit(owner, group, app, dockAction: true)
+        // Without a workspace a terminal can target any connected machine,
+        // independently of the machine being shown in the sidebar.
+        var terminals: [String: Visit] = [:]
+        for machine in machines ?? [] where machine.isConnected {
+            terminals[machine.id] = Visit(owner, group, app, dockAction: true, terminal: machine.id)
+        }
+        return { [weak owner, weak group, weak app, weak window = group.window, terminals] machine in
+            guard let owner, let group, let app, let window, group.window === window,
+                  owner.dock.model == layout else { return false }
+            let expected = if let machine { terminals[machine] } else { visit }
+            guard let expected else { return false }
+            return Visit(owner, group, app, dockAction: true, terminal: machine) == expected
+        }
+    }
+
     /// A menu can survive a round trip to a different project or a reconnect.
     private struct Visit: Equatable {
         let destination: DockGroup
         let selection: WorkSelection?
-        let machine: LiveMachineTarget
-        let generation: Int
-        let epoch: UInt32
+        let currentHost: String?
+        let chief: Bool
+        let machine: LiveMachineTarget?
+        let generation: Int?
+        let epoch: UInt32?
         let sidebar: Int?
         let home: Int?
 
-        @MainActor init?(_ owner: DockWindowController, _ group: DockGroupView, _ app: AppModel) {
+        @MainActor init?(
+            _ owner: DockWindowController, _ group: DockGroupView, _ app: AppModel,
+            dockAction: Bool = false, terminal: String? = nil
+        ) {
             guard let host = app.host as? DockAppHost, host.controller === owner, app.review.feedApp === app,
                   owner.work === app.work, owner.chat === app.chat, owner.review === app.review,
                   owner.reviewHost === host.reviewHost, owner.workShell === host.workShell, owner.search === host.search,
@@ -91,28 +117,41 @@ struct DockToolMenu {
                   owner.dock.groupView(group.group.id) === group, owner.dock.model.group(group.group.id) == group.group,
                   !group.isHiddenOrHasHiddenAncestor, owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
                   !owner.root.hasSheet, window.attachedSheet == nil, !app.anySheetOpen(), NSApp.modalWindow == nil,
-                  !owner.palette.isOpen, !owner.chief.isOn, app.work.chiefWorkspace == nil,
-                  !owner.root.isHome || HomeStage.sidebarGroup(in: owner.dock) == group.group.id,
-                  let id = app.work.currentHostID, let machine = LiveMachineTarget.resolve(id, in: app),
+                  !owner.palette.isOpen, !app.stopping,
+                  !owner.root.isHome || HomeStage.sidebarGroup(in: owner.dock) == group.group.id else { return nil }
+            destination = group.group
+            selection = app.work.selected
+            currentHost = app.work.currentHostID
+            chief = owner.chief.isOn
+            sidebar = (host.workShell.view.list as? WorkPanelView)?.sidebar.workspaceVisit
+            home = owner.root.isHome ? owner.dashboard?.model.forward : nil
+            guard chief == (app.work.chiefWorkspace != nil), !chief || dockAction else { return nil }
+            // Reset and Open again are local even before a machine is connected.
+            if dockAction, terminal == nil, !chief, selection == nil {
+                machine = currentHost.flatMap { LiveMachineTarget.resolve($0, in: app) }
+                generation = currentHost.flatMap { app.dashboardGeneration($0) }
+                epoch = currentHost.flatMap { app.hosts[$0]?.state.epoch }
+                return
+            }
+            guard let id = terminal ?? app.work.chiefWorkspace?.hostID ?? currentHost, let machine = LiveMachineTarget.resolve(id, in: app),
                   let live = app.hosts[id], let epoch = live.state.epoch,
                   let generation = app.dashboardGeneration(id), app.review.isReady(id),
                   app.review.connection(id) === machine.connection else { return nil }
             // The Sidebar is how the owner picks the first workspace.
-            if let selected = app.work.selected {
-                guard owner.projectTab?.target != nil, selected.hostID == id,
+            if chief {
+                guard terminal == nil, let place = app.work.chiefWorkspace, place.hostID == id,
+                      selection?.hostID == id, selection?.workspace.workspaceID == place.workspaceID else { return nil }
+            } else if let selected = selection {
+                guard owner.projectTab?.target != nil, currentHost == id, selected.hostID == id,
                       BastionID.isValid(selected.workspace.workspaceID), BastionID.isValid(selected.workspace.projectID),
                       live.work.workspaces.filter({ $0.workspaceID == selected.workspace.workspaceID }) == [selected.workspace],
                       let project = selected.project, live.work.projects.filter({ $0.projectID == project.projectID }) == [project],
                       let key = app.review.key, key.hostID == id, key.workspaceID == selected.workspace.workspaceID,
                       app.review.movedReason(key) == nil else { return nil }
             }
-            destination = group.group
-            selection = app.work.selected
             self.machine = machine
             self.generation = generation
             self.epoch = epoch
-            sidebar = (host.workShell.view.list as? WorkPanelView)?.sidebar.workspaceVisit
-            home = owner.root.isHome ? owner.dashboard?.model.forward : nil
         }
     }
 }

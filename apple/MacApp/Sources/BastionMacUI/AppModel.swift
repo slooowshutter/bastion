@@ -141,7 +141,11 @@ public final class AppModel {
         var welcomeOS = ""
         /// Part 30, card A3001. How far the host's clock is ahead of this Mac's, in seconds, from `Welcome.host_time_ms`
         /// of the last connection (`hostClockOffset`): the ring of a held action of Chief counts on the host's clock.
-        var clockOffset: TimeInterval = 0
+        var verifiedClockOffset: TimeInterval?
+        var clockOffset: TimeInterval {
+            get { verifiedClockOffset ?? 0 }
+            set { verifiedClockOffset = newValue }
+        }
         /// Card A976. The token that `connect` read for this connection: a
         /// forward to the host carries it (CONTRACTS-6.md 11.2), and the
         /// Keychain is not asked again on the main thread.
@@ -1096,7 +1100,7 @@ public final class AppModel {
             host.welcomeHostID = welcome.hostID
             host.welcomeBuild = welcome.build
             host.welcomeOS = welcome.os
-            host.clockOffset = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
+            host.verifiedClockOffset = Connection.verifiedHostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
             hosts[hostID] = host
             connections[hostID, default: 0] += 1
             presence.hostReady(hostID, version: welcome.protocol)

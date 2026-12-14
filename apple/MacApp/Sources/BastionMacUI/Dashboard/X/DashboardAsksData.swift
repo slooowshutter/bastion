@@ -54,6 +54,15 @@ struct DashboardBuildSource: Equatable {
     }
 }
 
+/// Destination identity while the retry sheet is open. The app advances
+/// the host generation on every welcome, even on the same connection.
+fileprivate struct DashboardRetryTarget: Equatable {
+    let owner: ObjectIdentifier
+    let appGeneration: Int
+    let machine: LiveMachineTarget?
+    let generation: Int?
+}
+
 /// The sheet of Build it as the owner fills it.
 struct DashboardBuildDraft: Equatable {
     let source: DashboardBuildSource
@@ -68,6 +77,7 @@ struct DashboardBuildDraft: Equatable {
     var retryOf: DashboardAskRow?
     var suggestedProject: BNProject?
     var connection: ObjectIdentifier?
+    fileprivate var retryTarget: DashboardRetryTarget?
 
     mutating func choose(_ project: BNProject) {
         projectID = project.projectID
@@ -129,6 +139,8 @@ enum DashboardAskRetry: Equatable {
 @MainActor
 final class DashboardAsks: ObservableObject {
     @Published private(set) var retries: [DashboardRowKey: DashboardAskRetry] = [:]
+    // The failed Ask's project can differ from the one chosen for the retry.
+    private var retryProjects: [DashboardRowKey: String] = [:]
     @Published private(set) var lists = DashboardHostLists<BNAsk>()
     /// The last Build it of each item, while the page lives.
     @Published private(set) var builds: [DashboardIdeasItem.ID: DashboardBuildState] = [:]
@@ -223,24 +235,84 @@ final class DashboardAsks: ObservableObject {
     private func live(_ row: DashboardAskRow) -> WorkState? {
         let hostID = row.id.hostID
         guard row.ask.state == "failed", !row.ask.sourceID.isEmpty, !row.ask.askID.isEmpty,
+              row.ask.askID.utf8.elementsEqual(row.id.id.utf8),
               row.ask.door == "idea" || row.isPost, let commands, commands.isReady(hostID),
               !lists.waiting.contains(hostID), lists.errors[hostID] == nil,
-              lists.lists[hostID]?.contains(row.ask) == true else { return nil }
-        return commands.hosts().first { $0.chip.id == hostID }?.work
+              let matches = lists.lists[hostID]?.filter({ $0.askID == row.id.id }),
+              matches.count == 1, let ask = matches.first, ask == row.ask,
+              ask.askID.utf8.elementsEqual(row.ask.askID.utf8),
+              ask.sourceID.utf8.elementsEqual(row.ask.sourceID.utf8),
+              ask.sourceTitle.utf8.elementsEqual(row.ask.sourceTitle.utf8),
+              ask.note.utf8.elementsEqual(row.ask.note.utf8) else { return nil }
+        return work(on: hostID)
+    }
+
+    private func retryTarget(_ host: String, commands: DashboardCommands) -> DashboardRetryTarget? {
+        guard let dashboard else { return nil }
+        let owner = ObjectIdentifier(dashboard)
+        guard let work = commands.liveWork else {
+            // In-memory dashboards have no pairing or host listener.
+            return .init(owner: owner, appGeneration: dashboard.appGeneration, machine: nil, generation: nil)
+        }
+        guard let app = dashboard.registeredApp(), ObjectIdentifier(app.work) == work,
+              let machine = LiveMachineTarget.resolve(host, in: app), !machine.welcome.isEmpty,
+              ObjectIdentifier(machine.connection) == commands.connectionID(host),
+              let generation = app.dashboardGeneration(host) else { return nil }
+        return .init(owner: owner, appGeneration: dashboard.appGeneration, machine: machine, generation: generation)
+    }
+
+    private func retryChoices(_ work: WorkState) -> (projects: [BNProject], agents: [BNAgent]) {
+        // Count raw IDs before hiding Chief or moving the default agent
+        // first. Neither transformation should hide an ambiguous destination.
+        let projects = WorkController.withoutChief(work).projects
+        let projectIDs = Dictionary(grouping: work.projects, by: \.projectID)
+        let projectNames = Dictionary(grouping: projects) { PairSheetModel.shown($0.name) }
+        let uniqueProjects = projects.filter {
+            let name = PairSheetModel.shown($0.name)
+            return !$0.projectID.isEmpty && !name.isEmpty && projectIDs[$0.projectID]?.count == 1 && projectNames[name]?.count == 1
+        }
+        let preferred = dashboard?.registeredApp()?.chat.chatSettings.newChatAgent
+        let agents = Self.agents(work.agents, preferred: preferred)
+        let registry = work.agents.isEmpty ? agents : work.agents
+        let agentIDs = Dictionary(grouping: registry, by: \.agentID)
+        let agentNames = Dictionary(grouping: registry) { Self.agentName($0) }
+        let uniqueAgents = agents.filter {
+            !$0.agentID.isEmpty && agentIDs[$0.agentID]?.count == 1 && agentNames[Self.agentName($0)]?.count == 1
+        }
+        return (uniqueProjects, uniqueAgents)
     }
 
     func retryDraft(for row: DashboardAskRow) -> DashboardBuildDraft? {
         guard retries[row.id] == nil || retries[row.id] == .stale else { return nil }
-        guard live(row) != nil else {
+        guard let work = live(row), let commands, let target = retryTarget(row.id.hostID, commands: commands) else {
             retries[row.id] = .stale
             return nil
         }
-        var result = draft(source: DashboardBuildSource(retrying: row))
-        result.retryOf = row
-        result.note = row.ask.note
-        result.projectID = row.ask.projectID
-        result.agentID = row.ask.agent.isEmpty ? "claude" : row.ask.agent
-        return result
+        let choices = retryChoices(work)
+        return DashboardBuildDraft(
+            source: DashboardBuildSource(retrying: row), askID: BastionID.make(), projects: choices.projects, agents: choices.agents,
+            projectID: row.ask.projectID, agentID: row.ask.agent.isEmpty ? "claude" : row.ask.agent,
+            note: row.ask.note, retryOf: row, connection: commands.connectionID(row.id.hostID), retryTarget: target)
+    }
+
+    private func reviewed(_ draft: DashboardBuildDraft, for row: DashboardAskRow) -> Bool {
+        guard draft.source == DashboardBuildSource(retrying: row),
+              draft.source.hostID.utf8.elementsEqual(row.id.hostID.utf8),
+              draft.source.item.key.id.utf8.elementsEqual(row.ask.sourceID.utf8),
+              let commands, commands.connectionID(row.id.hostID) == draft.connection,
+              let target = draft.retryTarget, retryTarget(row.id.hostID, commands: commands) == target,
+              let work = live(row) else { return false }
+        let choices = retryChoices(work)
+        guard let project = choices.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
+              let previous = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
+              project.createdMs == previous.createdMs, project.kind == previous.kind,
+              project.name.utf8.elementsEqual(previous.name.utf8),
+              project.organizationID.utf8.elementsEqual(previous.organizationID.utf8),
+              let agent = choices.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) }),
+              let original = draft.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) })
+        else { return false }
+        return agent == original && agent.name.utf8.elementsEqual(original.name.utf8)
+            && agent.command.elementsEqual(original.command) { $0.utf8.elementsEqual($1.utf8) }
     }
 
     private func valid(_ row: DashboardAskRow, project: String, agent: String) -> Bool {
@@ -251,11 +323,11 @@ final class DashboardAsks: ObservableObject {
 
     func resend(_ row: DashboardAskRow) {
         guard case .unconfirmed(let start, _) = retries[row.id], let commands else { return }
-        guard valid(row, project: start.projectID, agent: start.agent) else {
+        guard let label = retryProjects[row.id], valid(row, project: start.projectID, agent: start.agent) else {
             retries[row.id] = .unconfirmed(start, "Check the Mac, project and agent. Refresh before retrying.")
             return
         }
-        send(start, source: DashboardBuildSource(retrying: row), project: project(row), retry: row, commands: commands)
+        send(start, source: DashboardBuildSource(retrying: row), project: label, retry: row, commands: commands)
     }
 
     /// Start: `start_build` to the source's host with the sheet's ask ID; the project and agent are kept as the ones
@@ -264,7 +336,7 @@ final class DashboardAsks: ObservableObject {
         guard !deleting(draft.source.item) else { return }
         if let row = draft.retryOf {
             guard retries[row.id] == nil || retries[row.id] == .stale else { return }
-            guard draft.source.item == row.item, valid(row, project: draft.projectID, agent: draft.agentID) else {
+            guard reviewed(draft, for: row) else {
                 retries[row.id] = .stale
                 return
             }
@@ -324,7 +396,10 @@ final class DashboardAsks: ObservableObject {
         let hostID = source.hostID
         let askID = start.askID
         if case .starting? = builds[item] { return }
-        if let retry { retries[retry.id] = .sending }
+        if let retry {
+            retryProjects[retry.id] = project
+            retries[retry.id] = .sending
+        }
         receipts[item] = nil
         if opening?.receipt.source == item { opening = nil }
         let connection = commands.connectionID(hostID)
@@ -335,7 +410,10 @@ final class DashboardAsks: ObservableObject {
             guard let self else { return }
             switch answer {
             case .success(.ask(let ask)) where ask.askID == askID && (retry == nil || Self.confirms(start, ask)):
-                if let retry { self.retries[retry.id] = .sent }
+                if let retry {
+                    self.retryProjects[retry.id] = nil
+                    self.retries[retry.id] = .sent
+                }
                 if let projectCreated, Self.confirms(start, ask), ask.createdMs > 0,
                    ask.state == "starting" || ask.state == "started" {
                     self.receipts[item] = .init(source: item, askID: askID, created: ask.createdMs, project: start.projectID,
@@ -387,7 +465,7 @@ final class DashboardAsks: ObservableObject {
                 opening = (receipt, visit, id, false, "The Mac or project changed. Check Asks.")
                 return
             }
-            commands.send(host, .listAsks(BNListAsks())) { [weak self] result in
+            let finish: @MainActor (DashboardCommands.Answer) -> Void = { [weak self] result in
                 guard let self, opening?.id == id else { return }
                 guard current() else { opening = nil; return }
                 let problem: String?
@@ -398,6 +476,21 @@ final class DashboardAsks: ObservableObject {
                 case .failure(let error): problem = PairSheetModel.shown(error.text)
                 }
                 if opening?.id == id { opening = (receipt, visit, id, false, problem) }
+            }
+            if dashboard.isFixture {
+                commands.send(host, .listAsks(BNListAsks()), finish)
+                return
+            }
+            Task { @MainActor in
+                do {
+                    guard let app = dashboard.registeredApp() else { throw ConnectionError.stopped }
+                    let list = try await receipt.lookup(in: app) {
+                        self.opening?.id == id && current()
+                    }
+                    finish(.success(.asks(list)))
+                } catch {
+                    finish(.failure(DashboardCommandFailure(AppModel.text(of: error))))
+                }
             }
         }, leave: { [weak self] in
             if self?.opening?.receipt == receipt, self?.opening?.visit == visit { self?.opening = nil }
@@ -445,6 +538,7 @@ final class DashboardAsks: ObservableObject {
                 // A refresh can settle a lost reply without sending a command again.
                 for (id, state) in self.retries where id.hostID == hostID {
                     if case .unconfirmed(let start, _) = state, rows.contains(where: { Self.confirms(start, $0) }) {
+                        self.retryProjects[id] = nil
                         self.retries[id] = .sent
                     }
                 }

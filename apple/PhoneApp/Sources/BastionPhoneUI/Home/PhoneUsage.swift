@@ -52,6 +52,7 @@ struct PhoneUsageSource: Sendable {
     var homeLimits: (id: PhoneModelSpendSource.ID, current: @MainActor @Sendable () -> Bool)?
     var split: PhoneUsageSplitSource?
     var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
+    var resetDefaults: (@MainActor @Sendable (PhoneMachineRow) -> [UsageChange<ResetDefault>.Target]?)?
     var waiting: (@MainActor @Sendable () -> [UsageWaitAction.Target]?)?
 
     @MainActor
@@ -77,6 +78,18 @@ struct PhoneUsageSource: Sendable {
             source.models = PhoneModelSpendSource.live(model, recordID: recordID)
             if let verified = source.models {
                 if verified.id.epoch != nil {
+                    if let link = PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
+                                                   generation: verified.id.machine.generation)?.id,
+                       link.source == verified.id.machine, link.epoch == verified.id.epoch {
+                        source.resetDefaults = { row in
+                            guard let live = PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
+                                                              generation: model.modelListsConnection[recordID, default: 0]),
+                                  live.id == link, live.matches(row) else { return nil }
+                            return targets(on: model, verified: verified) { work in
+                                work.organizations.compactMap { ResetDefault($0, in: work.organizations) }
+                            }
+                        }
+                    }
                     source.daily = PhoneUsageDailySource.live(model, recordID: recordID)
                     source.turns = PhoneWorkspaceTurnsSource.live(model, recordID: recordID)
                     let owners = host.work.organizations
@@ -126,7 +139,7 @@ struct PhoneUsageSource: Sendable {
         return source
     }
 
-    /// Both switches use the current host stream and recheck pairing,
+    /// The switches use the current host stream and recheck pairing,
     /// generation and epoch without requiring a spend or limits query.
     @MainActor private static func targets<Policy: UsageLimitPolicy>(
         on model: PhoneModel, verified: PhoneModelSpendSource, policies: (WorkState) -> [Policy]?
@@ -222,7 +235,7 @@ struct PhoneUsageReport: Sendable {
 
     mutating func read(_ report: BNUsageReport, workspaces known: [BNWorkspace]) {
         tokensCut = report.cut
-        let rows = report.rows.map(UsageRowValue.init)
+        let rows = UsageRowValue.pricedRows(in: report)
         breakdown = WorkspaceBreakdown(rows: rows, cut: report.cut, partial: WorkspaceBreakdown.partialTokens(report))
         tokensError = breakdown == nil ? "The workspace report was invalid." : nil
         let groups = Dictionary(grouping: known, by: \.workspaceID)

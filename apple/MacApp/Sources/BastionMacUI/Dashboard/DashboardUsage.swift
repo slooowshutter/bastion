@@ -111,6 +111,7 @@ final class DashboardUsage: ObservableObject {
     private weak var connection: Connection?
     private weak var switchingApp: AppModel?
     @Published private(set) var switching: [AccountSwitchAction.Target] = []
+    @Published private(set) var resetDefaults: [UsageChange<ResetDefault>.Target] = []
     @Published private(set) var waiting: Waiting?
     @Published private var limitOwners: [BNOrganization]?
     private var limitReport: DashboardUsageWarning.Report?
@@ -136,6 +137,41 @@ final class DashboardUsage: ObservableObject {
             guard let rows else { return "Waiting chats couldn’t be verified on \(machine)." }
             return UsageWait.summary(rows.map(\.policy))
         }
+    }
+
+    private func waitHost() -> (origin: DashboardUsageWarning.Report.WaitOrigin, work: WorkState, now: Date)? {
+        guard let source = verifiedHost(), source.unambiguous, let app = switchingApp, !app.stopping,
+              let stream = app.dashboardGeneration(source.id) else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first,
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, host.work == source.work,
+              let offset = host.verifiedClockOffset, offset.isFinite else { return nil }
+        return (.init(host: source.id, welcome: host.welcomeHostID, stream: stream, epoch: epoch),
+                host.work, app.usage.now().addingTimeInterval(offset))
+    }
+
+    func waitUpdates(local: Date) -> [Date] {
+        guard let rows = waiting?.rows, let first = rows.first, let live = waitHost(),
+              first.hostID == live.origin.host, first.connection === connection else { return [] }
+        return UsageWait.accountUpdates(rows.map(\.policy), now: live.now, local: local)
+    }
+
+    /// The chat stream remains useful even while the limits report is loading.
+    /// A reconnect retires the window names until a report from that visit arrives.
+    func waitingAccounts(locale: Locale) -> String? {
+        guard let rows = waiting?.rows, let first = rows.first, let live = waitHost(),
+              first.hostID == live.origin.host, first.connection === connection else { return nil }
+        var latest: [LimitPoint] = []
+        if !data.loadingLimits, data.summary.error.isEmpty, let report = limitReport,
+           report.waitOrigin == live.origin, report.matches(live.work.organizations),
+           !report.cut, report.waitWindows.allSatisfy({
+               live.now.timeIntervalSince1970 * 1000 - Double($0.tsMs) <= Double(UsageSummary.span)
+           }) {
+            latest = report.waitWindows
+        }
+        return UsageWait.accountSummary(rows.map(\.policy), in: live.work, latest: latest,
+                                        now: live.now, timeZone: data.timeZone, locale: locale)
     }
 
     /// A reconnect can replace the connection without changing the machine's ID.
@@ -176,6 +212,8 @@ final class DashboardUsage: ObservableObject {
         if let chosen, preference(for: chosen.policy.account.name) != chosen { clearPreference() }
         let next = source?.switches ?? []
         if switching != next { switching = next }
+        let defaults = restartTargets(source)
+        if resetDefaults != defaults { resetDefaults = defaults }
         let waits = source?.waiting
         if waiting != waits { waiting = waits }
         let owners = source?.work.organizations
@@ -212,6 +250,28 @@ final class DashboardUsage: ObservableObject {
 
     /// Check the current selection even if a streamed update has not redrawn the row yet.
     func currentSwitches() -> [AccountSwitchAction.Target] { verifiedHost()?.switches ?? [] }
+
+    func currentResetDefault(_ id: String) -> UsageChange<ResetDefault>.Target? {
+        restartTargets(verifiedHost()).first { $0.policy.id == id }
+    }
+
+    private func restartTargets(_ source: Source?) -> [UsageChange<ResetDefault>.Target] {
+        // Protocol 1 omits the preference. Its empty field cannot establish the default.
+        guard let source, source.unambiguous, !source.work.organizations.isEmpty, let app = switchingApp, !app.stopping,
+              app.pairing.protocolVersion(ofHost: source.id) == Limits.protocolVersion,
+              let stream = app.dashboardGeneration(source.id) else { return [] }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first, fact.name.utf8.elementsEqual(source.machine.utf8),
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, host.work.organizations == source.work.organizations
+        else { return [] }
+        let owners = host.work.organizations
+        return owners.compactMap { owner in
+            guard let policy = ResetDefault(owner, in: owners) else { return nil }
+            return .init(hostID: source.id, machine: source.machine, connection: source.connection,
+                         policy: policy, revision: stream, epoch: epoch)
+        }
+    }
 
     func preference(for name: String) -> UsageChange<ClaudePreference>.Target? {
         guard let source = verifiedHost(), source.unambiguous, limitOwners == source.work.organizations,
@@ -415,6 +475,7 @@ final class DashboardUsage: ObservableObject {
         Task {
             var summary = next.summary
             let owners = self.verifiedHost()?.work.organizations
+            let waitOrigin = self.waitHost()?.origin
             var report: DashboardUsageWarning.Report?
             do {
                 let generation = await host.connection.chatActionGeneration
@@ -425,6 +486,7 @@ final class DashboardUsage: ObservableObject {
                     report = DashboardUsageWarning.Report(owners: owners, samples: visible, range: fromMs..<toMs, cut: samples.cut)
                     if let generation, await host.connection.chatActionGeneration == generation {
                         report?.generation = generation
+                        report?.waitOrigin = waitOrigin
                     }
                 }
             } catch {
@@ -505,7 +567,13 @@ final class DashboardUsage: ObservableObject {
             result.workspaces = DashboardUsageBreakdown(reports.0)
             result.breakdown = WorkspaceBreakdown(rows: result.workspaces.rows, cut: result.workspaces.cut,
                                                   partial: result.workspaces.partial)
-            result.chats = DashboardUsageBreakdown(reports.1)
+            var chats = reports.1.rows.map(UsageRowValue.init)
+            // CHAT has no price coverage. Keep the token counts if the host sends unexpected pricing metadata.
+            if !reports.1.priceCoverage.isEmpty {
+                for index in chats.indices { chats[index].costUsd = 0 }
+            }
+            result.chats = DashboardUsageBreakdown(rows: chats, cut: reports.1.cut,
+                                                  partial: WorkspaceBreakdown.partialTokens(reports.1))
             result.loadingRows = false
             self.turnOrigin = origin
             self.data = result
@@ -743,7 +811,9 @@ final class DashboardUsage: ObservableObject {
                                             home: board.isInHome, revision: reportAsks, offset: host.clockOffset,
                                             placement: board.placement)
         let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
-        return .init(origin: .init(visit: visit, targets: targets), connection: host.connection, work: host.work)
+        return .init(
+            origin: .init(visit: visit, targets: targets), connection: host.connection,
+            work: host.work, verifiedOffset: host.verifiedClockOffset)
     }
 
     func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
@@ -912,7 +982,7 @@ final class DashboardUsage: ObservableObject {
               let range = WorkspaceSpend.previous(request.interval, relativeTo: request.period == .today ? .previousDay : .rolling,
                                                   in: request.timeZone) else { return nil }
         let current = data.spend
-        guard current.total != nil, !current.partial else { return nil }
+        guard let total = current.total, total > 0, !current.partial else { return nil }
         let end = Date(timeIntervalSince1970: Double(range.upperBound) / 1000)
         let offset = request.timeZone.secondsFromGMT(for: end) / 60
         do {

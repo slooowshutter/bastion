@@ -336,7 +336,7 @@ struct DataSQLFormatter {
             choices = scanner.completion(tokens, caret: scalars.distance(from: scalars.startIndex, to: cursor),
                                          location: selection.location, explicit: explicit, index: catalog.completions)
         }
-        let edit = choices == nil ? scanner.correction(tokens, document: document, catalog: catalog) : nil
+        let edit = choices == nil ? scanner.correction(tokens, document: document, selection: selection, catalog: catalog) : nil
         return Advice(correction: edit, choices: choices)
     }
 
@@ -420,8 +420,15 @@ struct DataSQLFormatter {
         return (alias, relation, next)
     }
 
+    // These can yield a value without parentheses or a column lookup.
+    private static let valueWords: Set<String> = [
+        "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP",
+        "CURRENT_USER", "SESSION_USER", "SYSTEM_USER", "CURRENT_ROLE", "CURRENT_CATALOG",
+        "CURRENT_SCHEMA", "CURRENT_PATH", "DEFAULT", "UNKNOWN",
+    ]
+
     private func correction(
-        _ tokens: [Token], document: String, catalog: DataSQLSuggestion.Catalog
+        _ tokens: [Token], document: String, selection: NSRange, catalog: DataSQLSuggestion.Catalog
     ) -> DataSQLSuggestion.Edit? {
         let scalars = document.unicodeScalars
         func key(_ i: Int) -> String { tokens.indices.contains(i) ? tokens[i].key : "" }
@@ -483,25 +490,71 @@ struct DataSQLFormatter {
         guard let source, catalog.kind == (sqlite ? .sqlite : .postgres),
               let scope = resolveRelation(at: source.name, in: source.space, key: key, index: catalog.completions),
               scope.next == tokens.count, let fields = catalog.completions.columnNames[scope.id] else { return nil }
+        let declaredAlias = scope.next > source.name + 1
+        let implicit = DataSQLCompletion.Index.implicitNames(sqlite: sqlite)
+        var implicitField = false
+        var qualifier: Token?
         var candidate: Token?
         var i = key(1) == "DISTINCT" ? 2 : 1
+        let bare = key(i + 1) != "."
+        if bare, selection.length != 0 || scope.next != source.name + 1 { return nil }
         while i < source.from {
-            if key(i + 3) == "." {
-                guard scope.next == source.name + 1, source.space == key(i), key(i + 1) == "." else { return nil }
+            if bare {
+                guard !Self.valueWords.contains(key(i)), key(i) != scope.alias else { return nil }
+            } else {
+                if key(i + 3) == "." {
+                    guard scope.next == source.name + 1, source.space == key(i), key(i + 1) == "." else { return nil }
+                    i += 2
+                }
+                guard key(i + 1) == "." else { return nil }
+                if key(i) != scope.alias {
+                    guard declaredAlias, qualifier == nil, selection.length == 0, Self.bareTableName(key(i)) else { return nil }
+                    qualifier = tokens[i]
+                }
                 i += 2
             }
-            guard key(i) == scope.alias, key(i + 1) == ".", Self.bareTableName(key(i + 2)) else { return nil }
-            if !fields.contains(key(i + 2).lowercased()) {
-                guard candidate == nil else { return nil }
-                candidate = tokens[i + 2]
+            guard Self.bareTableName(key(i)) else { return nil }
+            let field = key(i).lowercased()
+            if declaredAlias && (implicit.contains(field) || Self.valueWords.contains(key(i)) || (sqlite && key(i) == key(source.name))) {
+                implicitField = true
             }
-            i += 3
+            if !fields.contains(field) {
+                guard candidate == nil else { return nil }
+                candidate = tokens[i]
+            }
+            i += 1
             if i == source.from { break }
             guard key(i) == ",", i + 1 < source.from else { return nil }
             i += 1
         }
+        if let qualifier {
+            // Every projected column must already resolve. Correct only the
+            // qualifier at the caret, never the declaration or a second name.
+            let target = range(qualifier)
+            guard candidate == nil, !implicitField, target.location <= selection.location, selection.location <= NSMaxRange(target),
+                  abs(qualifier.key.utf8.count - scope.alias.utf8.count) <= 1,
+                  DataSQLSuggestion.Catalog.oneEdit(Array(qualifier.key.utf8), Array(scope.alias.utf8)) else { return nil }
+            for name in [qualifier.key, scope.alias] {
+                let folded = name.lowercased()
+                guard !Self.valueWords.contains(name), !implicit.contains(folded), !fields.contains(folded),
+                      !catalog.contains(name, in: nil), !catalog.namespaces.contains(folded) else { return nil }
+            }
+            return .init(range: target, old: string(qualifier.range), name: string(tokens[scope.next - 1].range),
+                         namespace: scope.id, kind: .alias)
+        }
         guard let candidate else { return nil }
-        return catalog.completions.columnEdit(string(candidate.range), range: range(candidate), relation: scope.id, sqlite: sqlite)
+        let target = range(candidate)
+        // Without a qualifier, only check the word being edited. A table
+        // name itself can refer to an entire row.
+        if bare {
+            guard target.location <= selection.location, selection.location <= NSMaxRange(target),
+                  !catalog.contains(candidate.key, in: nil) else { return nil }
+        }
+        let edit = catalog.completions.columnEdit(string(candidate.range), range: target, relation: scope.id, sqlite: sqlite)
+        if bare, let edit, Self.valueWords.contains(edit.name.uppercased()) || catalog.contains(edit.name, in: nil) {
+            return nil
+        }
+        return edit
     }
 
     private mutating func layout(_ bounds: Range<Int>) throws -> String {

@@ -39,7 +39,7 @@ final class ArmedWhileStill {
     /// Since when it has been in view, still, on the screen; nil: it is not.
     private var since: TimeInterval?
     /// Each start; a wait that an older start began arms nothing.
-    private var starts = 0
+    private(set) var starts = 0
 
     /// True once the block has been in view and still for `delay`.
     var isArmed: Bool {

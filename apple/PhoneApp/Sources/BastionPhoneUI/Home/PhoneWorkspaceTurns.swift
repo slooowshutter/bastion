@@ -10,6 +10,7 @@ struct PhoneWorkspaceTurnsSource: Sendable {
     let turns: @Sendable (AgentTurnReport.Request) async throws -> AgentTurnReport
     let calls: @Sendable (AgentTurnCalls.Request) async throws -> AgentTurnCalls
     let preview: @Sendable (AgentTurnCalls.Request) async throws -> AgentTurnPreview
+    var turnClock: (@MainActor @Sendable () -> PhoneModel.TurnClock?)?
 
     @MainActor static func live(_ model: PhoneModel, recordID: String) -> Self? {
         let active: @MainActor @Sendable () -> PhoneMachineLink? = { [weak model] in
@@ -30,6 +31,10 @@ struct PhoneWorkspaceTurnsSource: Sendable {
             try await connection.agentTurnCalls(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
         }, preview: { request in
             try await connection.agentTurnPreview(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, turnClock: { [weak model] in
+            var source = link.source
+            source.epoch = link.epoch
+            return model?.turnClock(on: source)
         })
     }
 }
@@ -41,7 +46,7 @@ struct PhoneWorkspaceTurns {
     let workspaces: [String: BNWorkspace]
     let selected: @MainActor () -> PhoneMachineRow?
 
-    private func live(_ id: String) -> WorkState? {
+    private func live(_ id: String) -> (work: WorkState, now: Date)? {
         guard let row = selected(), row.recordID == source.link.source.recordID,
               source.link.source == request.id.machine, let epoch = source.link.epoch, epoch == request.id.epoch,
               request.range.tokensFromMs < request.range.toMs,
@@ -61,13 +66,13 @@ struct PhoneWorkspaceTurns {
               !prior.chief, !project.chief, project.projectID.utf8.elementsEqual(original.projectID.utf8),
               project.createdMs > 0, project.createdMs == prior.createdMs, project.createdMs <= space.createdMs,
               project.organizationID.utf8.elementsEqual(prior.organizationID.utf8) else { return nil }
-        return work
+        return (work, now)
     }
 
     /// The shared reader calls this before and after the report, calls and
     /// preview. Its selection also binds each detail to one recorded turn.
     func current(_ query: AgentTurnReport.Request, in id: String) -> Bool {
-        guard query.workspaceID.utf8.elementsEqual(id.utf8), let work = live(id),
+        guard query.workspaceID.utf8.elementsEqual(id.utf8), let work = live(id)?.work,
               let space = workspaces[id], query.createdMs >= space.createdMs else { return false }
         let chats = work.chats.filter { $0.chatID == query.chatID }
         guard chats.count == 1, let chat = chats.first else { return false }
@@ -75,7 +80,14 @@ struct PhoneWorkspaceTurns {
     }
 
     func view(_ id: String, visit: UUID, expanded: @escaping @MainActor () -> Bool) -> WorkspaceUsageTurns<UUID>? {
-        guard expanded(), let work = live(id) else { return nil }
+        guard expanded(), let work = live(id)?.work else { return nil }
+        let clock = source.turnClock?()
+        var chats = work.chats
+        if let clock {
+            for index in chats.indices where chats[index].hasTurnStartedMs && !clock.allows(chats[index]) {
+                chats[index].clearTurnStartedMs()
+            }
+        }
         let running = Set(work.chats.compactMap { chat -> String? in
             guard chat.workspaceID == id, chat.state == .running,
                   AgentDot.of(chat: chat, seenSeq: chat.lastSeq, lastTurnFailed: false) == .working else { return nil }
@@ -83,7 +95,7 @@ struct PhoneWorkspaceTurns {
         })
         return WorkspaceUsageTurns(
             visit: visit, hostID: source.link.source.hostID, workspaceID: id,
-            interval: request.range.tokensFromMs..<request.range.toMs, chats: work.chats, running: running,
+            interval: request.range.tokensFromMs..<request.range.toMs, chats: chats, running: running, hostNow: clock?.host.now(),
             current: { expanded() && current($0, in: id) },
             readTurns: { try await source.turns($0) },
             readCalls: { try await source.calls($0) },

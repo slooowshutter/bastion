@@ -149,9 +149,12 @@ struct DataExplainView: View {
 
     private func step(_ step: DataExplainPlan.Step, index: Int, longest: Double?) -> some View {
         let slowest = index == plan.slowest
-        let label = ["Step \(index + 1), level \(step.level + 1)", step.title, step.scan, step.facts,
-                     slowest ? "Slowest including child steps" : nil,
-                     selected == index ? step.details.joined(separator: ", ") : nil]
+        let warning = step.estimateWarning
+        let details = selected == index ? step.explainedDetails : []
+        let tip = selected == index && slowest ? step.scanTip : nil
+        let label = ["Step \(index + 1), level \(step.level + 1)", step.title, step.operation, step.facts,
+                     slowest ? "Slowest including child steps" : nil, warning,
+                     details.isEmpty ? nil : details.joined(separator: ", "), tip]
             .compactMap { $0 }.joined(separator: ", ")
         return Button {
             selected = index
@@ -160,7 +163,8 @@ struct DataExplainView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if slowest { Text("Slowest including child steps").foregroundStyle(DataLook.amber) }
                 Text(verbatim: step.title).font(DataLook.mono()).foregroundStyle(DataLook.text)
-                if let scan = step.scan { Text(verbatim: scan).foregroundStyle(DataLook.soft) }
+                if let operation = step.operation { Text(verbatim: operation).foregroundStyle(DataLook.soft) }
+                if let warning { Text(verbatim: warning).foregroundStyle(DataLook.amber) }
                 Text(verbatim: step.facts).monospacedDigit().foregroundStyle(DataLook.soft)
                 if let elapsed = step.inclusive, let longest, longest > 0 {
                     GeometryReader { proxy in
@@ -169,9 +173,10 @@ struct DataExplainView: View {
                     }
                     .frame(height: 3)
                 }
-                if selected == index, !step.details.isEmpty {
-                    Text(verbatim: step.details.joined(separator: "\n")).font(DataLook.mono()).foregroundStyle(DataLook.soft)
+                if !details.isEmpty {
+                    Text(verbatim: details.joined(separator: "\n")).font(DataLook.mono()).foregroundStyle(DataLook.soft)
                 }
+                if let tip { Text(verbatim: tip).foregroundStyle(DataLook.soft) }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

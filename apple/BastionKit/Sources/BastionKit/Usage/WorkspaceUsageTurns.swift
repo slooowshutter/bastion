@@ -16,14 +16,14 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
     /// connection generation or report changes. Supply every chat on this Mac.
     public init?(
         visit: Visit, hostID: String, workspaceID: String, interval: Range<UInt64>,
-        chats: [BNChat], running: Set<String> = [],
+        chats: [BNChat], running: Set<String> = [], hostNow: Date? = nil,
         current: @escaping @MainActor (AgentTurnReport.Request) -> Bool,
         readTurns: @escaping @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport,
         readCalls: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls,
         readPreview: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnPreview
     ) {
         guard ChatToolAccess.validID(hostID) else { return nil }
-        let rows = WorkspaceUsageTask.rows(workspaceID: workspaceID, interval: interval, chats: chats, running: running)
+        let rows = WorkspaceUsageTask.rows(workspaceID: workspaceID, interval: interval, chats: chats, running: running, hostNow: hostNow)
         guard !rows.isEmpty else { return nil }
         self.rows = rows
         scope = Reader.Scope(visit: visit, host: Data(hostID.utf8), interval: interval, workspace: workspaceID)
@@ -42,19 +42,13 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: "Task · \(row.title)").fontWeight(.medium)
                     if row.running {
-                        Text("Still running now").foregroundStyle(.secondary)
+                        let time = row.elapsed.map { " · \($0) since turn start, including waits" } ?? ""
+                        Text(verbatim: "Still running now" + time).foregroundStyle(.secondary)
                             .accessibilityIdentifier("usage.turns.running." + row.id)
                     }
-                    if let shown = reader.selection, shown.scope == scope, shown.request == row.request {
-                        Button("Hide recorded turns") { reader.close() }
-                            .accessibilityLabel(Text(verbatim: "Hide recorded turns for \(row.title)"))
-                            .accessibilityIdentifier("usage.turns.hide")
-                        details(shown)
-                    } else {
-                        Button("Recorded turns") { open(row) }
-                            .accessibilityLabel(Text(verbatim: "Recorded turns for \(row.title)"))
-                            .accessibilityIdentifier("usage.turns.read." + row.id)
-                    }
+                    let shown = reader.selection.flatMap { $0.scope == scope && $0.matches(row) ? $0 : nil }
+                    disclosures(row, shown: shown)
+                    if let shown { details(shown, row: row) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .contain)
@@ -64,8 +58,8 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
         .fixedSize(horizontal: false, vertical: true)
         .privacySensitive()
         .onChange(of: scope) { reader.close() }
-        .onChange(of: rows.map(\.request)) { _, requests in
-            if let shown = reader.selection, !requests.contains(shown.request) { reader.close() }
+        .onChange(of: rows) {
+            if let shown = reader.selection, !rows.contains(where: shown.matches) { reader.close() }
         }
         .onDisappear { reader.close() }
         .onKeyPress(.escape) {
@@ -75,11 +69,39 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
         }
     }
 
-    private func open(_ row: WorkspaceUsageTask) {
-        reader.open(row.request, in: scope, current: current, read: readTurns)
+    @ViewBuilder private func disclosures(_ row: WorkspaceUsageTask, shown: Reader.Selection?) -> some View {
+        let result = shown?.resultSequence != nil
+        let turns = shown != nil && !result
+        let title = turns ? "Hide recorded turns" : "Recorded turns"
+        Button(title) {
+            if turns { reader.close() } else { open(row, result: false) }
+        }
+        .accessibilityLabel(Text(verbatim: "\(title) for \(row.title)"))
+        .accessibilityIdentifier(turns ? "usage.turns.hide" : "usage.turns.read." + row.id)
+        if row.resultSequence != nil {
+            let label = result ? "Hide result" : "Latest result"
+            let toggle = {
+                if result { reader.close() } else { open(row, result: true) }
+            }
+            Button(label, action: toggle)
+                .accessibilityLabel(Text(verbatim: "\(label) for \(row.title)"))
+                .accessibilityHint("Most recent recorded turn in this period")
+                .accessibilityIdentifier("usage.turns.result." + row.id)
+                .onKeyPress(.return) { toggle(); return .handled }
+        } else if !row.running {
+            Text("Result unavailable").foregroundStyle(.secondary)
+        }
     }
 
-    @ViewBuilder private func details(_ shown: Reader.Selection) -> some View {
+    private func open(_ row: WorkspaceUsageTask, result: Bool) {
+        if result {
+            reader.openResult(row, in: scope, current: current, read: readTurns, preview: readPreview)
+        } else {
+            reader.open(row.request, in: scope, current: current, read: readTurns)
+        }
+    }
+
+    @ViewBuilder private func details(_ shown: Reader.Selection, row: WorkspaceUsageTask) -> some View {
         switch shown.phase {
         case .reading:
             Text("Reading recorded turns…")
@@ -87,9 +109,15 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
             Text(verbatim: reason)
                 .accessibilityIdentifier("usage.turns.error")
             Button("Try again") {
-                reader.open(shown.request, in: scope, current: current, read: readTurns)
+                open(row, result: shown.resultSequence != nil)
             }
             .accessibilityIdentifier("usage.turns.retry")
+        case .missing(let reason):
+            Text(verbatim: reason).foregroundStyle(.secondary)
+        case .result(let value):
+            WorkspaceUsageResultView(value: value)
+        case .ready where shown.resultSequence != nil:
+            Text("Reading the latest result…")
         case .ready(let report):
             AgentTurnChart(report: report, readCalls: { item in
                 try await reader.inspect(item, in: shown.id, current: current, read: readCalls)
@@ -98,5 +126,25 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
             })
             .id(shown.id)
         }
+    }
+}
+
+struct WorkspaceUsageResultView: View {
+    let value: WorkspaceUsageResult
+    @Environment(\.timeZone) private var zone
+
+    var body: some View {
+        let day = AgentTurnChartState.stamp(value.recordedMs, zone: zone, dateOnly: true)
+        let time = AgentTurnChartState.stamp(value.recordedMs, zone: zone)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: "\(value.title) · \(day) \(time)").font(.caption.weight(.semibold))
+            Text(verbatim: value.text)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("usage.turns.result.detail")
     }
 }

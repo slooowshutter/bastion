@@ -13,6 +13,7 @@ struct DashboardWorkspaceTurns: View {
         let origin: Origin
         let connection: Connection
         let work: WorkState
+        var verifiedOffset: TimeInterval? = nil
 
         @MainActor func allows(_ id: String, from loaded: Origin, through end: UInt64, chat: ChatController) -> Bool {
             let host = origin.visit.host.id
@@ -71,6 +72,7 @@ struct DashboardWorkspaceTurns: View {
         return WorkspaceUsageTurns(
             visit: visit, hostID: host.welcome, workspaceID: row.id, interval: period.interval,
             chats: source.work.chats, running: source.running(in: row.id),
+            hostNow: source.verifiedOffset.map { Date().addingTimeInterval($0) },
             current: { request in
                 guard visible, revision == visit, expanded(), request.workspaceID == row.id,
                       let fresh = usage.workspaceTurns(row, period: period, checkCover: true),

@@ -30,10 +30,13 @@ struct FeedCommitHeader: View {
 
     static func summary(_ report: BranchHistory) -> String {
         let count = commitCount(report.commits.count)
+        return (report.cut ? "\(count) shown · Partial history" : count) + "\n" + source(report)
+    }
+
+    private static func source(_ report: BranchHistory) -> String {
         let base = report.remoteBase ? "origin tracking base" : "local base"
         let name = ToolCallText.safe(report.request.target.baseBranch)
-        return (report.cut ? "\(count) shown · Partial history" : count)
-            + "\nChecked head \(shortSHA(report.head)) · \(base) \(shortSHA(report.base)) (\(name))"
+        return "Checked head \(shortSHA(report.head)) · \(base) \(shortSHA(report.base)) (\(name))"
     }
 
     var body: some View {
@@ -46,15 +49,16 @@ struct FeedCommitHeader: View {
                     .accessibilityIdentifier("feed.commits.check")
                 if display.busy {
                     Text("Checking…")
-                } else if display.report == nil && display.problem == nil {
+                } else if let report = display.report {
+                    Text(verbatim: Self.source(report))
+                        .monospacedDigit()
+                        .accessibilityLabel(Text(verbatim: Self.summary(report)))
+                        .accessibilityIdentifier("feed.commits.summary")
+                } else if display.problem == nil {
                     Text("Local branch history")
                 }
             }
-            if let report = display.report {
-                Text(verbatim: Self.summary(report))
-                    .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.body)
-                    .accessibilityIdentifier("feed.commits.summary")
-            } else if let problem = display.problem {
+            if display.report == nil, let problem = display.problem {
                 Text(verbatim: problem).foregroundStyle(look.amber)
                     .accessibilityIdentifier("feed.commits.status")
             }

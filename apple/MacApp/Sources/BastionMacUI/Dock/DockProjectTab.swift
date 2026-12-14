@@ -16,7 +16,7 @@ import BastionKit
 
     private weak var owner: DockWindowController?
     private let style: StyleModel
-    private lazy var content = DockProjectSettings()
+    private(set) lazy var content = DockProjectSettings()
 
     init(owner: DockWindowController, style: StyleModel) {
         self.owner = owner
@@ -45,15 +45,15 @@ import BastionKit
     }
 
     /// A pasted destination must already have an unambiguous live project when the row appears.
-    var linkTarget: Target? {
+    func linkTarget(for link: DockProjectLink) -> Target? {
         guard let owner, owner.projectTab === self, !owner.home.isOn, !owner.chief.isOn,
               owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
-              let target, DockProjectSettings.available(work: owner.work, chat: owner.chat) else { return nil }
+              let target, DockProjectSettings.available(link, work: owner.work, chat: owner.chat) else { return nil }
         return target
     }
 
-    func follow(_ section: DockProjectSection, for expected: Target) {
-        guard let owner, linkTarget == expected, !owner.palette.isOpen, !owner.root.hasSheet,
+    func follow(_ link: DockProjectLink, for expected: Target) {
+        guard let owner, linkTarget(for: link) == expected, !owner.palette.isOpen, !owner.root.hasSheet,
               owner.window?.attachedSheet == nil else { return }
         let dock = owner.dock
         let panels = [Self.id] + DockReviewHost.kinds.map(DockReviewHost.panelID) + [DockAppHost.searchID]
@@ -63,9 +63,9 @@ import BastionKit
             $0.window != nil && !$0.isHiddenOrHasHiddenAncestor
         }) else { return }
         show(expected, in: group)
-        guard linkTarget == expected, dock.model.group(holding: Self.id)?.active == Self.id,
+        guard linkTarget(for: link) == expected, dock.model.group(holding: Self.id)?.active == Self.id,
               content.view.window === owner.window else { return }
-        content.choose(section)
+        content.reveal(link)
     }
 
     private var panel: DockPanel {
@@ -78,13 +78,18 @@ import BastionKit
         guard let owner else { return }
         let visible = owner.dock.panel(Self.id)?.view.window != nil
         defer { wasVisible = visible }
-        guard visible, !placementOnly || !wasVisible else { return }
+        guard visible else {
+            if wasVisible { content.endLink() }
+            return
+        }
+        guard !placementOnly || !wasVisible else { return }
         content.refresh(work: owner.work, chat: owner.chat, style: style)
     }
 
     /// Register before the dock drops unknown tabs from a saved workspace.
     func enter(saved: DockLayout?) {
         guard let owner else { return }
+        if wasVisible { content.endLink() }
         let included = saved?.panels.contains(Self.id) == true || AppearanceSettings.current.layout == .notion
         guard regularProject != nil, included else {
             owner.dock.forget(Self.id)

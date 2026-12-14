@@ -348,7 +348,7 @@ public final class DockAppHost: AppHost {
     private func change(added: [DockPanel], removed: [String]) {
         // Card A913. A chat or a terminal that the "+" of a group asked for
         // opens in that group, in front, and the layout stays the person's.
-        let target = added.contains { $0.id.hasPrefix("chat:") || $0.id.hasPrefix("term:") } ? dock.takeExpectedGroup() : nil
+        let target = dock.takeExpectedTab(in: added)
         if isStandard, target == nil {
             for id in removed { dock.forget(id) }
             for panel in added { dock.register(panel) }
@@ -359,8 +359,8 @@ public final class DockAppHost: AppHost {
         for id in removed { dock.remove(id) }
         for panel in added {
             dock.register(panel)
-            if let target, panel.id.hasPrefix("chat:") || panel.id.hasPrefix("term:") {
-                dock.change { $0.add(panel.id, to: target) }
+            if let target, panel.id == target.panel, dock.model.group(target.group) != nil {
+                dock.change { $0.add(panel.id, to: target.group) }
             } else if panel.id.hasPrefix("chat:") {
                 addBehind(panel.id, to: workHome)
             }

@@ -711,21 +711,20 @@ public enum ChatRows {
                         flush()
                         rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
                     } else {
-                        let recorded = !entry.isStreaming && !entry.turnID.isEmpty && !entry.id.isEmpty && entry.id == item.itemID
-                        var line = toolLine(item, recorded: recorded)
-                        if recorded, entry.toolDurationMs != nil || item.toolKind == .mcp || line.recordedResult != nil {
+                        let recorded = !entry.isStreaming && !entry.turnID.isEmpty && !entry.id.isEmpty
+                            && entry.id.utf8.elementsEqual(item.itemID.utf8)
+                        var line = toolLine(item, recorded: recorded, fileReferences: fileReferences)
+                        if recorded, entry.toolDurationMs != nil || item.toolKind == .mcp || line.recordedResult != nil
+                            || line.editCount != nil || line.fileBytes != nil {
                             if let call = observations[line] {
                                 line.hubCall = HubCallName(item)
                                 line.recordedDuration = call.duration
                             } else {
+                                // Another entry claiming this ID leaves the text, but no verified result or destination.
                                 line.recordedResult = nil
+                                line.editCount = nil
+                                line.fileBytes = nil
                             }
-                        }
-                        // Some agents send only the basename. A title cut at the host's
-                        // limit could also happen to name a different file.
-                        if fileReferences, line.isPath, line.status == .done, item.title.contains("/"),
-                           item.title.unicodeScalars.count < Limits.toolTitleMax, relativeFile(item.title) != nil {
-                            line.fileBytes = Data(item.title.utf8)
                         }
                         group.append((item, line))
                     }
@@ -1060,18 +1059,24 @@ public enum ChatRows {
         return (String(path), line)
     }
 
-    private static func toolLine(_ item: BNItem, recorded: Bool) -> ToolLine {
+    private static func toolLine(_ item: BNItem, recorded: Bool, fileReferences: Bool) -> ToolLine {
         let input = jsonObject(item.inputJson)
         let isExecute = item.toolKind == .execute
         let command = isExecute ? (input?["command"] as? String ?? "") : ""
         var line = ToolLine(
             id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
             status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
-        if recorded, item.toolKind == .edit, item.status == .completed, !item.redacted,
-           !item.inputCut, !item.textCut, !item.outputCut, item.inputJson.utf8.count <= Limits.toolInputEventMaxBytes, let input {
-            line.editCount = EditCount(tool: item.name, input: input)
-        } else if recorded, let input {
+        if recorded, item.toolKind != .edit, let input {
             line.recordedResult = ToolCallResult.summary(item, input: input)
+        }
+        guard recorded, line.isPath, line.status == .done, !item.redacted, !item.synthetic,
+              !item.inputCut, !item.textCut, !item.outputCut, input?["cut"] == nil,
+              item.inputJson.utf8.count <= Limits.toolInputEventMaxBytes else { return line }
+        if item.toolKind == .edit, let input { line.editCount = EditCount(tool: item.name, input: input) }
+        // A basename or a title cut at the host's limit could name a different file.
+        if fileReferences, item.title.contains("/"), item.title.unicodeScalars.count < Limits.toolTitleMax,
+           relativeFile(item.title) != nil {
+            line.fileBytes = Data(item.title.utf8)
         }
         return line
     }

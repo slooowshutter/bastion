@@ -21,7 +21,7 @@ struct DashboardUsageBreakdown: Equatable {
     let total: UInt64?
 
     init(_ report: BNUsageReport) {
-        self.init(rows: report.rows.map(UsageRowValue.init), cut: report.cut, partial: WorkspaceBreakdown.partialTokens(report))
+        self.init(rows: UsageRowValue.pricedRows(in: report), cut: report.cut, partial: WorkspaceBreakdown.partialTokens(report))
     }
 
     init(rows: [UsageRowValue] = [], cut: Bool = false, partial: Bool = false) {
@@ -31,7 +31,7 @@ struct DashboardUsageBreakdown: Equatable {
         self.total = UsageRowValue.sum(rows.flatMap(\.buckets))
     }
 
-    /// The wire has no presence bit for a zero cost, so it cannot establish that the work was free.
+    /// A raw amount without price coverage cannot establish that the work was free.
     static func cost(_ value: Double) -> String {
         guard value.isFinite && value > 0 else { return "Not available" }
         let cost = UsageBoard.costText(value)

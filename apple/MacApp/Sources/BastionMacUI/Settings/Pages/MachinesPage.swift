@@ -110,6 +110,7 @@ private struct MachinesContent: View {
         let tokens = model.tokens
         if let feed, let app = model.app {
             MachinesList(model: model, feed: feed, health: MachinesHealthFeed.of(app), thisMac: thisMac, found: found)
+                .id(ObjectIdentifier(feed))
         } else {
             // A picture of the window, with no app: nothing to show or to do.
             if found == nil { MachinesEmpty(tokens: tokens) }
@@ -121,6 +122,7 @@ private struct MachinesContent: View {
 private struct MachinesList: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var feed: MachinesFeed
+    @StateObject private var latency = MachinesLatency()
     /// Card A1903: the health of each machine, under its row.
     @ObservedObject var health: MachinesHealthFeed
     let thisMac: MachinesThisMac
@@ -134,11 +136,16 @@ private struct MachinesList: View {
                 MachinesEmpty(tokens: tokens)
             }
             ForEach(lines) { line in
-                MachineRowView(tokens: tokens, line: line) { anchor in feed.openMenu(forHost: line.id, under: anchor) }
-                    .settingsRow(MachinesPageRows.host(line.id), model: model)
+                MachineRowView(tokens: tokens, line: line, latency: latency.time(for: line)) { anchor in
+                    feed.openMenu(forHost: line.id, under: anchor)
+                }
+                .settingsRow(MachinesPageRows.host(line.id), model: model)
                 if found == nil, let facts = feed.facts.first(where: { $0.id == line.id }) {
                     MachineHealthPanel(
                         feed: health, hostID: line.id, name: line.name, isLocal: facts.isLocal, isReady: facts.connection == .ready, tokens: tokens)
+                    if facts.connection == .ready && !facts.failed {
+                        MachinesLoad(model: model, feed: feed, line: line)
+                    }
                 }
             }
             MachinesButtons(model: model, feed: feed, found: found)
@@ -147,11 +154,27 @@ private struct MachinesList: View {
         .onAppear {
             feed.watch(true)
             health.watch(true)
+            latency.show(feed, in: model, found: found)
+        }
+        .onChange(of: found) {
+            latency.filter(found)
         }
         .onDisappear {
+            latency.show(nil, in: model)
             feed.watch(false)
             health.watch(false)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if belongsToPage(note) { latency.show(nil, in: model) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if belongsToPage(note) { latency.show(feed, in: model, found: found) }
+        }
+    }
+
+    private func belongsToPage(_ note: Notification) -> Bool {
+        guard let window = note.object as? NSWindow else { return false }
+        return (window.windowController as? SettingsWindowController)?.model === model
     }
 }
 
@@ -171,10 +194,12 @@ private struct MachinesEmpty: View {
 struct MachineRowView: View {
     let tokens: StyleTokens
     let line: MachineEntry
+    var latency: String? = nil
     let openMenu: (NSView?) -> Void
 
     var body: some View {
         let mute = MachinesMetrics.mute(tokens)
+        let time = latency.map { ", \($0)" } ?? ""
         HStack(spacing: MachinesMetrics.rowSpacing) {
             line.glyph.view(size: MachinesMetrics.glyph, color: Color(tokens.soft))
                 .frame(width: MachinesMetrics.glyphBox, height: MachinesMetrics.glyphBox)
@@ -216,16 +241,16 @@ struct MachineRowView: View {
                     Circle()
                         .fill(Color(nsColor: StatusBarLook.toneColor(line.state.tone)))
                         .frame(width: MachinesMetrics.stateDot, height: MachinesMetrics.stateDot)
-                    Text(line.state.word)
+                    Text(verbatim: line.state.word + time)
                         .foregroundStyle(Color(tokens.soft))
                         .monospacedDigit()
                         .lineLimit(1)
                         .text(tokens, MachinesMetrics.stateFont)
                 }
                 .fixedSize()
-                .help(line.state.sentence)
+                .help(line.state.sentence + time)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(line.state.sentence)
+                .accessibilityLabel(line.state.sentence + time)
                 MachinesMoreButton(tokens: tokens, name: line.name, action: openMenu)
                     .accessibilityIdentifier("machines.more.\(line.id)")
             }

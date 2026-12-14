@@ -153,7 +153,10 @@ struct DictationWave: View {
     /// The level now, where the clock of the bars reads it.
     @State private var latest: Float = 0
 
-    init(level: Float, listening: Bool, picture: [Float]? = nil) {
+    private let sample: (@MainActor () -> Float)?
+
+    init(level: Float, listening: Bool, picture: [Float]? = nil, sample: (@MainActor () -> Float)? = nil) {
+        self.sample = sample
         self.level = level
         self.listening = listening
         self.picture = picture
@@ -181,10 +184,14 @@ struct DictationWave: View {
         .onChange(of: level, initial: true) { latest = level }
         .task {
             guard picture == nil else { return }
+            // Discard the interval before the live panel opened.
+            _ = sample?()
             while true {
                 do { try await Task.sleep(for: .seconds(Z.waveStep)) } catch { return }
                 // The bars slide one place as the next step comes: they never stop.
-                withAnimation(.linear(duration: Z.waveStep)) { push(latest) }
+                guard !Task.isCancelled else { return }
+                let value = sample?() ?? latest
+                withAnimation(.linear(duration: Z.waveStep)) { push(value) }
             }
         }
     }

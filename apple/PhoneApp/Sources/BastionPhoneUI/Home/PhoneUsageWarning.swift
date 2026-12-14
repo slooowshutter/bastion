@@ -116,6 +116,36 @@ extension UsageAllowance {
         return readings.max { $0.used < $1.used }?.text
     }
 
+    @MainActor static func waitingAccounts(
+        _ rows: [UsageWaitAction.Target], on host: PhoneUsageSource, selected: PhoneMachineRow?,
+        report: PhoneUsageReport?, zone: TimeZone, locale: Locale
+    ) -> String? {
+        guard let selected, let source = host.models, source.current(), let epoch = source.id.epoch,
+              let live = host.turns, live.link.source == source.id.machine, live.link.epoch == epoch,
+              live.link.source.connection == host.connectionID, live.link.source.recordID == selected.id,
+              let current = live.current(selected), let clock = live.turnClock?(), clock.host.recordID == selected.id,
+              current.work.organizations == host.organizations, host.waiting?() == rows else { return nil }
+        let now = clock.host.now()
+        guard now.timeIntervalSince1970 > 0, now < .distantFuture else { return nil }
+        var latest: [LimitPoint] = []
+        if let report, report.splitRevision(on: host, selected: selected.id) != nil {
+            let since = PhoneUsageRange(.week, now: now, timeZone: zone).limitsFromMs
+            for account in accounts(report, host: host) where account.organization != nil && account.usageNote == nil {
+                let windows = account.windows.compactMap { window -> LimitPoint? in
+                    guard let point = window.point, point.kind == account.id.kind,
+                          point.account.utf8.elementsEqual(account.id.name.utf8), point.tsMs >= since,
+                          point.window.utf8.elementsEqual(window.id.name.utf8),
+                          window.reset == Date(timeIntervalSince1970: Double(point.resetsAtMs) / 1000),
+                          window.percent == point.usedPercent || window.expired else { return nil }
+                    return point
+                }
+                if windows.count == account.windows.count { latest.append(contentsOf: windows) }
+            }
+        }
+        return UsageWait.accountSummary(rows.map(\.policy), in: current.work, latest: latest,
+                                        now: now, timeZone: zone, locale: locale)
+    }
+
     static func summary(_ accounts: [PhoneHomeUsageAccount], now: Date) -> String {
         var incomplete = false
         let readings = accounts.map { account in

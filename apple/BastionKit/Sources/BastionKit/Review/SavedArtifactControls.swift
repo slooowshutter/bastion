@@ -5,9 +5,15 @@ struct SavedArtifactControls: View {
     let reader: WorkspaceArtifactReader
     let page: WorkspaceArtifact
 
+    var notice: String? {
+        if let message = library.message { return message }
+        guard let saved = library.saved(page), saved.item.revision != page.revision else { return nil }
+        return SavedArtifactLibrary.differentVersion
+    }
+
     var body: some View {
         VStack(alignment: .leading) {
-            if let message = library.message {
+            if let message = notice {
                 Text(verbatim: message).font(.footnote).accessibilityIdentifier("artifacts.saved.notice")
             }
             if library.busy {
@@ -28,11 +34,9 @@ struct SavedArtifactControls: View {
                     }
                     .accessibilityHint("Review removal of the saved copy")
                     .accessibilityIdentifier("artifacts.saved")
-                    if !library.browsing && !library.showingArchives {
+                    if library.message == nil && !library.browsing && !library.showingArchives {
                         Text("This copy stays in Saved when the workspace is archived.").font(.footnote)
                     }
-                } else {
-                    Text("A different version is saved. Open Saved to review it.").font(.footnote)
                 }
             } else if !library.browsing {
                 Button { library.save(page) } label: {

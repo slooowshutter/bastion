@@ -333,6 +333,13 @@ private struct PermissionCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large)
+                    .overlay {
+                        if model.page == .needsYou, item.commandKeys != nil,
+                           model.needsYou.answers[key] == nil, !model.needsYou.tooTall.contains(key) {
+                            NeedsYouApprovalKeys(model: model, item: item, token: token)
+                                .frame(width: DashboardAgentMark.large, height: DashboardAgentMark.large)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 0) {
                     (Text(item.agent.name).fontWeight(.medium).foregroundColor(look.strong)
                         + Text(" wants to ").foregroundColor(look.muted)

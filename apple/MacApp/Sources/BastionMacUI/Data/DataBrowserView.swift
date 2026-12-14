@@ -8,18 +8,22 @@ struct DataBrowserView: View {
     var settingsLink: DataConnectionLink?
     var settingsPage: DataConnectionSettings?
     var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
+    var openRedis: (@MainActor () -> Void)?
+    var redis: RedisBrowserView?
     @State private var choosingTable = false
     @State private var focusTableSearch = false
     @State private var inspecting = false
 
     var body: some View {
         GeometryReader { box in
-            if model.browsing {
+            if let redis {
+                redis.id(ObjectIdentifier(redis.model))
+            } else if model.browsing {
                 browser(width: box.size.width)
             } else if let settingsPage {
                 settingsPage
             } else {
-                DataHomeView(model: model, windowButton: windowButton, settingsLink: settingsLink)
+                DataHomeView(model: model, windowButton: windowButton, settingsLink: settingsLink, openRedis: openRedis)
                     .id(ObjectIdentifier(model))
             }
         }

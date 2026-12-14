@@ -407,16 +407,10 @@ struct WorkspaceTimeline: View {
 
     var body: some View {
         ScrollViewReader { reader in
-            ScrollView {
-                if live {
-                    TimelineView(.everyMinute) { tick in content(now: tick.date, reader: reader) }
-                } else {
-                    content(now: .now, reader: reader)
-                }
-            }
-            .onChange(of: headerRing?.start, initial: true) { _, visit in
-                guard let visit, panel?.headerRing?.start == visit else { return }
-                reader.scrollTo("feed.top", anchor: .top)
+            if live {
+                TimelineView(.everyMinute) { tick in timeline(now: tick.date, reader: reader) }
+            } else {
+                timeline(now: .now, reader: reader)
             }
         }
         .font(look.ui(13))
@@ -424,7 +418,27 @@ struct WorkspaceTimeline: View {
         .background(Color(Theme.style.sheet))
     }
 
-    private func content(now: Date, reader: ScrollViewProxy) -> some View {
+    private func timeline(now: Date, reader: ScrollViewProxy) -> some View {
+        var waits = feed.waiting.filter(filter.includes)
+        let pinned = layout == .log ? waits.firstIndex { $0.request != nil } : nil
+        let first = pinned.map { waits.remove(at: $0) }
+        return VStack(spacing: 0) {
+            if let first {
+                FeedWaitRow(event: first, look: look, now: now, show: show, openPending: openPending, layout: .log)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+            }
+            ScrollView {
+                content(now: now, reader: reader, waits: waits)
+            }
+        }
+        .onChange(of: headerRing?.start, initial: true) { _, visit in
+            guard let visit, panel?.headerRing?.start == visit else { return }
+            reader.scrollTo("feed.top", anchor: .top)
+        }
+    }
+
+    private func content(now: Date, reader: ScrollViewProxy, waits: [WorkspaceFeed.Event]) -> some View {
         let calendar = Calendar.current
         let daily = figures?.daily(in: feed, layout: layout, filter: filter)
         let inspection = turnSource(calendar: calendar, now: now)
@@ -452,9 +466,8 @@ struct WorkspaceTimeline: View {
                                 commits: group.id == nil ? code : nil, inspection: inspection)
                 }
             } else {
-                let waits = feed.waiting.filter(filter.includes)
                 if !waits.isEmpty {
-                    FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending)
+                    FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending, layout: layout)
                 }
                 ForEach(feed.readingDays(filter, layout: layout, calendar: calendar)) { day in
                     Section {
@@ -584,6 +597,10 @@ struct WorkspaceTimeline: View {
                     .accessibilityIdentifier("feed.summary")
             }
             if let review { review }
+            if figures != nil || commits != nil {
+                FeedHeaderFigures(feed: feed, layout: layout, look: look, usage: figures?.report,
+                                  history: commits?.report, now: now)
+            }
             if let figures { FeedFigureHeader(figures: figures, look: look) }
             if let commits { FeedCommitHeader(display: commits, look: look) }
         }

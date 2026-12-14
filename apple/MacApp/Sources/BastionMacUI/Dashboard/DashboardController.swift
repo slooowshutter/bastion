@@ -144,7 +144,7 @@ final class DashboardController {
 
     var isDetached: Bool { detached != nil }
 
-    var canOpenWindow: Bool {
+    private var unblockedParent: NSWindow? {
         guard !ownerClosed, let owner, owner.dashboard === self, let parent = owner.window,
               parent.windowController === owner, parent.contentView === owner.root, !parent.isMiniaturized,
               !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
@@ -153,7 +153,12 @@ final class DashboardController {
               }),
               owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
               parent.attachedSheet == nil, NSApp.modalWindow == nil, TourPresenter.current == nil,
-              model.registeredApp()?.anySheetOpen() != true else { return false }
+              model.registeredApp()?.anySheetOpen() != true else { return nil }
+        return parent
+    }
+
+    var canOpenWindow: Bool {
+        guard let parent = unblockedParent else { return false }
         if let detached { return presentationWindow === detached.window && detached.window.attachedSheet == nil }
         return view.window == nil || view.window === parent
     }
@@ -161,10 +166,27 @@ final class DashboardController {
     var allowsPresentationAction: Bool {
         guard !ownerClosed else { return false }
         guard isDetached else { return true }
-        guard canOpenWindow, let owner, owner.window?.isVisible == true, !owner.home.isOn,
+        return canOpenWindow && detachedVisible
+    }
+
+    private var detachedVisible: Bool {
+        guard let owner, owner.window?.isVisible == true, !owner.home.isOn,
               let window = presentationWindow, window.isVisible, !window.isMiniaturized,
               !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { return false }
         return true
+    }
+
+    // The Talk panel is already attached. Other actions still require a sheet-free Dashboard.
+    func hostsTalkSheet(_ sheet: NSWindow) -> Bool {
+        guard let detached, unblockedParent != nil, let window = presentationWindow,
+              window === detached.window else { return false }
+        return model.talkRoom.owns(sheet, on: window, in: model)
+    }
+
+    func allowsTalk(_ sheet: NSWindow?) -> Bool {
+        guard isDetached else { return allowsPresentationAction && (isInHome || isInFront) }
+        guard let sheet else { return false }
+        return hostsTalkSheet(sheet) && detachedVisible
     }
 
     func openWindow() {

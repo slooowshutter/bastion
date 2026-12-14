@@ -31,14 +31,31 @@ struct DashboardOverviewPage: View {
     /// Explanation for hosts without per-turn reports.
     static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
     /// What the lanes say of the time they know.
-    static let lanesNote = "Bastion knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
+    static let lanesNote = "Bars show elapsed time in the current turn, including waits. Other marks show current status or the last reported change."
 
     var body: some View {
-        // Part 22, card A2207: Home's Overview while the layout is Notion (CONTRACTS-22.md 7); in Classic, this page.
-        if model.layout() == .notion || model.titleProject != nil {
-            HomeOverview(model: model)
-        } else {
-            classic
+        VStack(spacing: 0) {
+            if model.layout() == .notion || model.titleProject != nil {
+                HomeOverview(model: model)
+            } else {
+                classic
+            }
+            if let destination = model.talkDestination {
+                let visit = model.overviewVisit
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        model.openOverviewTalk(destination, visit: visit)
+                    } label: {
+                        Label("Talk…", systemImage: "mic")
+                    }
+                    .accessibilityLabel("Talk…")
+                    .accessibilityIdentifier("overview.talk")
+                    .help("Open the Talk panel to choose a Mac and start a conversation")
+                }
+                .padding(.vertical, DashboardMetrics.pageItemPadding)
+                .dashboardColumn()
+            }
         }
     }
 
@@ -673,9 +690,10 @@ private struct Inbox: View {
         // that failed.
         let waiting = items.filter { $0.status == .needsYou }
         let failed = items.filter { $0.status == .failed }
+        let missed = model.missedStarts
         VStack(alignment: .leading, spacing: 0) {
             head("Needs you", waiting.count, look)
-            if items.isEmpty {
+            if items.isEmpty && missed.isEmpty {
                 HStack(spacing: 8) {
                     DashboardGlyph(icon: .check, size: 14, color: look.muted)
                     Text("Nothing needs you right now").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
@@ -692,6 +710,12 @@ private struct Inbox: View {
                         ForEach(failed) { agent in InboxItem(model: model, agent: agent) }
                     }
                 }
+                if !missed.isEmpty {
+                    head("Couldn’t start", missed.count, look)
+                    VStack(spacing: 4) {
+                        ForEach(missed) { agent in InboxItem(model: model, agent: agent) }
+                    }
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -699,6 +723,7 @@ private struct Inbox: View {
         .background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(look.well))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.inbox")
+        .onChange(of: model.overviewVisit, initial: true) { model.refreshInboxStarts() }
     }
 
     private func head(_ title: String, _ count: Int, _ look: DashboardLook) -> some View {
@@ -748,6 +773,11 @@ private struct InboxItem: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             openChat
+            if let action = model.inboxStarts[agent.chatKey] {
+                AgentsActionButton(model: model, link: AgentsLink.of(model), action: action)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
             if let item = model.inboxApproval(for: agent), let visit = item.follow?.visit, let key = item.frontKey {
                 let expanded = review == visit
                 Button {
@@ -784,7 +814,10 @@ private struct InboxItem: View {
 
     private var openChat: some View {
         let look = model.look
-        let failed = agent.status == .failed
+        let start = model.inboxStarts[agent.chatKey] != nil
+        let failed = agent.status == .failed || start
+        let ask = failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)"
+        let detail = start ? (agent.taskIsCode ? "Open the chat" : agent.name) : ask
         return Button {
             model.openChat(agent)
         } label: {
@@ -794,13 +827,13 @@ private struct InboxItem: View {
                     Text(agent.taskIsCode ? agent.name : agent.task)
                         .font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)")
+                    Text(detail)
                         .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.body)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber, mark: look.onStatus)
                         if failed {
-                            Text("Failed")
+                            Text(start ? "Couldn’t start" : "Failed")
                         } else if let at = agent.waitsSinceMs {
                             // Card A955c: only when the app knows when the wait began.
                             Text("Waiting for you · \(DashboardModel.span(Double(model.nowMs) / 1000 - Double(at) / 1000))")
@@ -835,6 +868,7 @@ private struct Timeline: View {
     var body: some View {
         let look = model.look
         let leads = model.shownLeads
+        let turns = DashboardRunningTurn.readings(leads, in: model)
         // Card A955c. The agents this view shows, as the Agents block counts them.
         let shown = leads + leads.flatMap { model.subAgents(of: $0) }
         let running = shown.filter { $0.status == .running }.count
@@ -906,7 +940,7 @@ private struct Timeline: View {
 
             VStack(spacing: 0) {
                 ForEach(leads) { agent in
-                    LaneRow(model: model, agent: agent, names: names, lane: lane)
+                    LaneRow(model: model, agent: agent, names: names, lane: lane, turn: turns[agent.id])
                 }
             }
             .padding(.horizontal, 16)
@@ -934,6 +968,7 @@ private struct LaneRow: View {
     let agent: DashboardAgent
     let names: CGFloat
     let lane: CGFloat
+    let turn: DashboardRunningTurn?
 
     var body: some View {
         let look = model.look
@@ -996,6 +1031,18 @@ private struct LaneRow: View {
                 }
             }
             .frame(width: lane, height: DashboardMetrics.laneRow, alignment: .leading)
+            .overlay(alignment: .bottomTrailing) {
+                if let turn {
+                    let start = Date(timeIntervalSince1970: Double(model.spanStartMs) / 1000)
+                    Capsule()
+                        .fill(look.tone(.running).text)
+                        .frame(width: lane * turn.fraction(from: start, to: model.now), height: 3)
+                        .padding(.bottom, 3)
+                        .accessibilityLabel(Text(verbatim: turn.label))
+                        .accessibilityIdentifier("overview.turn." + agent.id)
+                        .help(turn.label)
+                }
+            }
             .clipped()
         }
         .frame(height: DashboardMetrics.laneRow)
@@ -1006,7 +1053,7 @@ private struct LaneRow: View {
     private func mark() -> (x: CGFloat, label: String, atEnd: Bool)? {
         let start = Double(model.spanStartMs)
         let now = Double(model.nowMs)
-        if agent.status == .running { return (lane, "Working now", true) }
+        if agent.status == .running { return (lane, turn?.elapsed ?? "Working now", true) }
         guard let changed = agent.changedMs else { return nil }
         let at = Double(changed)
         guard at >= start, at <= now + 60_000 else { return nil }

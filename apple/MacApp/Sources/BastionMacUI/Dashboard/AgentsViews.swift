@@ -101,6 +101,7 @@ struct AgentsTree: View {
 
     var body: some View {
         let rows = AgentsData.tree(state, folded: folded)
+        let turns = DashboardRunningTurn.readings(rows.map(\.agent), in: model)
         let depth = max(1, rows.map { $0.branches.count }.max() ?? 0)
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
             ForEach(rows) { row in
@@ -112,8 +113,9 @@ struct AgentsTree: View {
                             AgentsLines(branches: row.branches, indent: indent, look: model.look)
                                 .frame(width: CGFloat(row.branches.count) * indent)
                         }
-                        AgentsCard(model: model, agent: row.agent, isFront: row.id == front, children: row.childCount,
-                                   open: !folded.contains(row.id), keys: AgentsTreeKeys(row.agent, in: model, link: link),
+                        AgentsCard(model: model, agent: row.agent, turn: turns[row.id], isFront: row.id == front,
+                                   children: row.childCount, open: !folded.contains(row.id),
+                                   keys: AgentsTreeKeys(row.agent, in: model, link: link),
                                    select: select) { fold(row.id) }
                     }
                 }
@@ -159,6 +161,7 @@ private struct AgentsLines: View {
 struct AgentsCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
+    let turn: DashboardRunningTurn?
     let isFront: Bool
     let children: Int
     let open: Bool
@@ -191,8 +194,19 @@ struct AgentsCard: View {
             HStack(spacing: 8) {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: model.ago(at)))
+                        .accessibilityIdentifier("\(AgentsID.card(agent.id)).activity")
                 }
                 Spacer(minLength: 0)
+                if let turn {
+                    Text(verbatim: "Turn \(turn.elapsed)")
+                        .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.body).lineLimit(1)
+                        .help(turn.label)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: turn.label))
+                        .accessibilityIdentifier("\(AgentsID.card(agent.id)).elapsed")
+                }
                 if children > 0 {
                     Button(action: fold) {
                         HStack(spacing: 3) {
@@ -272,22 +286,32 @@ struct AgentsMonitor: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: agent.id, look: look)
+                    .overlay {
+                        if let request = detail.request, let displayed, displayed.follow == request.live,
+                           request.commandKeys != nil, !link.arming.tooTall,
+                           !link.isSending(request.requestID, of: agent) {
+                            AgentsApprovalKeys(model: model, link: link, agent: agent, request: request,
+                                               generation: displayed.generation)
+                                .frame(width: DashboardMetrics.tile, height: DashboardMetrics.tile)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
                     Text(callout ? agent.model : role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
                     if let project = agent.project {
-                        HStack(spacing: 5) {
-                            project.mark
-                            Text(project.name).lineLimit(1).truncationMode(.middle)
-                        }
-                        .font(look.ui(DashboardMetrics.smallFont))
-                        .foregroundStyle(look.body)
-                        .help(callout ? project.name : project.title)
-                        .accessibilityIdentifier("\(AgentsID.monitor).project")
+                        AgentsProjectLink(model: model, link: link, agent: agent, project: project,
+                                          callout: callout, viewport: visible)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 DashboardBadge(status: agent.status, look: look)
+            }
+            if detail.request == nil, let turn = DashboardRunningTurn.readings([agent], in: model)[agent.id] {
+                Text(verbatim: turn.label)
+                    .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
+                    .foregroundStyle(look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("agents.turn.elapsed")
             }
             if let request = detail.request {
                 let machine = callout ? request.verifiedMachine(for: agent, in: model, link: link) : nil

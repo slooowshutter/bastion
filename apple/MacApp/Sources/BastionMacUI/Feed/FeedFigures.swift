@@ -298,10 +298,6 @@ struct FeedFigureHeader: View {
                 Text(message).foregroundStyle(look.amber)
                     .accessibilityIdentifier("feed.usage.status")
             }
-            if let report = figures.report {
-                FeedFigureLine(totals: report.total, look: look)
-                    .accessibilityIdentifier("feed.usage.total")
-            }
         }
         .font(look.ui(11)).foregroundStyle(look.soft)
         .fixedSize(horizontal: false, vertical: true)
@@ -314,6 +310,11 @@ struct FeedFigureLine: View {
 
     static func words(_ totals: WorkspaceTurnReport.Figures) -> String {
         guard totals.turns > 0 else { return "No turns reported." }
+        let words = values(totals)
+        return "\(words.counts) · Agent time \(words.time)\nCost \(words.cost) · Tokens \(words.tokens)"
+    }
+
+    static func values(_ totals: WorkspaceTurnReport.Figures) -> (counts: String, time: String, cost: String, tokens: String) {
         func amount(_ value: String?, _ partial: Bool) -> String {
             guard let value else { return "not reported" }
             return value + (partial ? " (partial)" : "")
@@ -327,7 +328,7 @@ struct FeedFigureLine: View {
         let tokens = amount(totals.tokens.map { UsageBoard.tokensText($0) }, totals.tokensPartial)
         let chats = "\(totals.chats) \(totals.chats == 1 ? "chat" : "chats")"
         let turns = "\(totals.turns) \(totals.turns == 1 ? "turn" : "turns")"
-        return "\(turns) in \(chats) · Agent time \(time)\nCost \(cost) · Tokens \(tokens)"
+        return ("\(turns) in \(chats)", time, cost, tokens)
     }
 
     var body: some View {

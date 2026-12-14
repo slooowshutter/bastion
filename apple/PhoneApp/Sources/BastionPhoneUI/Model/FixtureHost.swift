@@ -337,6 +337,8 @@ actor FixtureWorld {
     private var chiefFailedTold = false
     private var memory: BNOwnerMemories?
     private(set) var memoryReads = 0
+    private var habitBook: BNHabitBook?
+    private(set) var habitReads = 0
     private let terminalSample: Result<Data, any Error>
     let usage: FixtureUsage?
     /// Set when the sample cannot be built: the dial fails with it.
@@ -349,6 +351,7 @@ actor FixtureWorld {
     /// `ChiefSamples` dated from `now`.
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
+         habits: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-habits"),
          machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
          phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled,
          usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move"),
@@ -359,12 +362,14 @@ actor FixtureWorld {
         self.phoneAlerts = phoneAlerts
         self.terminalSample = terminalSample
         if ownerMemory { memory = BNOwnerMemories() }
+        if habits { habitBook = BNHabitBook() }
         xNow = now
         xAccount = PhoneXSample.account(now: now)
         asks = FixtureContent.asks(now: now)
         xMarks = FixtureContent.xMarks(now: now)
         do {
-            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait, workspacePins: workspacePins)
+            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait,
+                                                  workspacePins: workspacePins, habits: habits)
             usage = FixtureUsage(content)
             base = content.snapshot
             if FixtureTransport.artifactFixture, let project = content.snapshot.projects.first,
@@ -514,6 +519,30 @@ actor FixtureWorld {
     /// A `host` event of Chief with its number.
     typealias ChiefEvent = (seq: UInt64, event: BNHostEvent.OneOf_Event)
 
+    func listHabits() -> BNHabitBook? {
+        habitReads += 1
+        guard var result = habitBook else { return nil }
+        result.checkedMs = Self.ms(Date())
+        return result
+    }
+
+    func readHabitActivity(_ request: BNReadHabitActivity) -> BNHabitActivity? {
+        guard let book = habitBook, request.unknownFields.data.isEmpty,
+              request.expectedRevision.utf8.elementsEqual(book.revision.utf8) else { return nil }
+        var result = BNHabitActivity()
+        result.revision = book.revision
+        result.checkedMs = Self.ms(Date())
+        // The isolated fixture produces manual reports without completing any tool calls.
+        result.calls = Array(repeating: 0, count: Int(Limits.habitPastMs / Limits.habitBucketMs))
+        return result
+    }
+
+    func changeHabit(_ request: BNChangeHabit) -> Bool {
+        guard var book = habitBook, book.applyFixtureChange(request, to: base, now: Self.ms(Date())) else { return false }
+        habitBook = book
+        return true
+    }
+
     func listMemory() -> BNOwnerMemories? {
         memoryReads += 1
         return memory
@@ -622,6 +651,16 @@ actor FixtureWorld {
         return (changed, told(.organizationUpserted(changed)))
     }
 
+    func setResetDefault(_ request: BNSetResetDefault) -> (BNOrganization, ChiefEvent)? {
+        guard let index = base.organizations.firstIndex(where: { $0.organizationID == request.organizationID }),
+              let policy = ResetDefault(base.organizations[index], in: base.organizations),
+              request == policy.request else { return nil }
+        var changed = policy.owner
+        changed.continueAtReset = request.continueAtReset
+        base.organizations[index] = changed
+        return (changed, told(.organizationUpserted(changed)))
+    }
+
     func setRestart(_ request: BNCheckedChatAction) -> ChiefEvent? {
         guard case .continueAtReset(let enabled)? = request.action, request.hasExpected,
               var chat = record(chat: request.expected.chatID), chat == request.expected, chat.state == .limitWait,
@@ -708,11 +747,16 @@ actor FixtureWorld {
 
     /// `create_chat`: a chat with no event yet, in a workspace that is ready.
     /// Nil when the workspace is not there or not ready, as a host refuses it.
-    func createChat(in workspaceID: String, agent: String, model: String = "", effort: String = "", now: Date) -> FixtureChange? {
+    func createChat(in workspaceID: String, agent: String, model: String = "", effort: String = "", now: Date,
+                    forBuild: Bool = false) -> FixtureChange? {
         guard base.workspaces.contains(where: { $0.workspaceID == workspaceID && $0.state == .ready }) else { return nil }
         chatsMade += 1
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var chat = FixtureContent.chat(id: "chat-made-\(chatsMade)", workspace: workspaceID, title: "", state: .idle, activeMs: nowMs, events: [])
+        if forBuild {
+            chat.chatID = BastionID.make()
+            chat.title = "Recorded build"
+        }
         chat.agent = agent.isEmpty ? "claude" : agent
         chat.model = model
         chat.effort = effort
@@ -730,7 +774,7 @@ actor FixtureWorld {
     /// `create_workspace`: a workspace that is `CREATING`, named at once
     /// (a host names it in its first step). Nil for a project that is not
     /// there or not a git project.
-    func createWorkspace(in projectID: String, now: Date) -> FixtureChange? {
+    func createWorkspace(in projectID: String, now: Date, forBuild: Bool = false) -> FixtureChange? {
         guard base.projects.contains(where: { $0.projectID == projectID && $0.kind == .git }) else { return nil }
         workspacesMade += 1
         let name = FixtureContent.madeNames[(workspacesMade - 1) % FixtureContent.madeNames.count]
@@ -741,6 +785,11 @@ actor FixtureWorld {
         space.branch = "marc/\(name)"
         space.state = .creating
         space.step = .worktree
+        if forBuild {
+            space.workspaceID = BastionID.make()
+            space.state = .ready
+            space.step = .unspecified
+        }
         space.createdMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         base.workspaces.append(space)
         // Card A3000: its level can change, as that of a sample workspace.
@@ -1183,10 +1232,11 @@ actor FixtureWorld {
     }
 
     /// The workspace of an ask is made: it started there.
-    func asked(_ askID: String, startedIn workspaceID: String) {
+    func asked(_ askID: String, startedIn workspaceID: String, chatID: String = "") {
         guard let index = asks.firstIndex(where: { $0.askID == askID }) else { return }
         asks[index].state = "started"
         asks[index].workspaceID = workspaceID
+        asks[index].chatID = chatID
     }
 
     /// `list_talks`: each with its last part only, and no lines or ideas.
@@ -1435,7 +1485,8 @@ enum FixtureContent {
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
 
-    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false, workspacePins: Bool = false) throws -> Made {
+    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false,
+                     workspacePins: Bool = false, habits: Bool = false) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = BNHostSnapshot()
         snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
@@ -1453,8 +1504,9 @@ enum FixtureContent {
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
         let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
         let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
-        if daily || turns { organization.createdMs = firstTurnMs }
-        if waits || priority || split || daily || turns {
+        let resetDefault = ProcessInfo.processInfo.arguments.contains("--fixture-reset-default")
+        if daily || turns || resetDefault { organization.createdMs = firstTurnMs }
+        if waits || priority || split || daily || turns || resetDefault {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
         }
@@ -1469,8 +1521,8 @@ enum FixtureContent {
         organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
-        project.projectID = turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
-        if turns || FixtureChanges.historyEnabled { project.createdMs = firstTurnMs }
+        project.projectID = habits || turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
+        if habits || turns || FixtureChanges.historyEnabled { project.createdMs = firstTurnMs }
         if FixtureChanges.historyEnabled { project.settings.baseBranch = "main" }
         project.name = "bastion"
         project.organizationID = organization.organizationID
@@ -1489,6 +1541,12 @@ enum FixtureContent {
             other.organizationID = empty.organizationID
         }
         other.kind = .git
+        if FixtureTransport.receiptFixture {
+            project.projectID = BastionID.make()
+            other.projectID = BastionID.make()
+            project.createdMs = firstTurnMs
+            other.createdMs = firstTurnMs
+        }
         snapshot.projects = [project, other]
         if ProcessInfo.processInfo.arguments.contains("--fixture-running-servers") {
             var sample = BNProject()
@@ -1642,6 +1700,11 @@ enum FixtureContent {
                 var record = chat(
                     id: tab.id, workspace: space.workspaceID, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
                 record.account = account.name
+                if tab.id == "tab-review", ProcessInfo.processInfo.arguments.contains("--fixture-running-review"),
+                   ProcessInfo.processInfo.arguments.contains("--fixture-turn-clock"),
+                   let event = events.first, case .turnStarted? = event.body {
+                    record.turnStartedMs = event.tsMs
+                }
                 if tab.id == "tab-review" && ProcessInfo.processInfo.arguments.contains("--fixture-agent-family") {
                     record.parentChatID = "tab-rule"
                 }
@@ -2001,6 +2064,8 @@ actor FixtureTransport: Transport {
     private var listedArtifacts = false
     fileprivate static let artifactFixture = ["--fixture", "--fixture-agent-turns", "--fixture-workspace-artifacts"]
         .allSatisfy(ProcessInfo.processInfo.arguments.contains)
+    fileprivate static let receiptFixture = ["--fixture", "--fixture-build-receipt"]
+        .allSatisfy(ProcessInfo.processInfo.arguments.contains)
     fileprivate static let artifactPages = [page("current", "Current walk"), page("prior", "Previous walk")]
     // The saved prior.html snapshot differs from the later contents in the archive.
     fileprivate static let archivePages = [page("overlook", "Archived overlook"), page("prior", "Revised walk")]
@@ -2208,6 +2273,24 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.agentStatus = status
             return [.message(reply)]
+        case .listHabits:
+            guard let list = await world.listHabits() else {
+                return failed(command, .invalidArgument, "Habits are unavailable on this fixture.")
+            }
+            reply.commandResult.habitBook = list
+            return [.message(reply)]
+        case .readHabitActivity(let request):
+            guard let activity = await world.readHabitActivity(request) else {
+                return failed(command, .failedPrecondition, "The fixture habits changed.")
+            }
+            reply.commandResult.habitActivity = activity
+            return [.message(reply)]
+        case .changeHabit(let request):
+            guard await world.changeHabit(request) else {
+                return failed(command, .failedPrecondition, "The fixture habits changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .listOwnerMemories:
             guard let list = await world.listMemory() else {
                 return failed(command, .invalidArgument, "Memory is unavailable on this fixture.")
@@ -2277,6 +2360,12 @@ actor FixtureTransport: Transport {
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-event-first") {
                 return hostEvents([event]) + [.message(reply)]
             }
+            return [.message(reply)] + hostEvents([event])
+        case .setResetDefault(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
+            guard let (organization, event) = await world.setResetDefault(request) else {
+                return failed(command, .failedPrecondition, "The restart default changed.")
+            }
+            reply.commandResult.organization = organization
             return [.message(reply)] + hostEvents([event])
         case .setAccountChange(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
             guard let (organization, event) = await world.setAccountChange(request) else {
@@ -2803,9 +2892,15 @@ actor FixtureTransport: Transport {
             case .success(let ask):
                 reply.commandResult.ask = ask
                 // The rest runs after the answer, as on a host: the workspace, then the ask started there.
-                guard ask.state == "starting", let change = await world.createWorkspace(in: ask.projectID, now: Date()),
+                guard ask.state == "starting", let change = await world.createWorkspace(in: ask.projectID, now: Date(), forBuild: Self.receiptFixture),
                     let workspace = change.workspace
                 else { return [.message(reply)] }
+                if Self.receiptFixture,
+                   let built = await world.createChat(in: workspace.workspaceID, agent: ask.agent, now: Date(), forBuild: true),
+                   let chat = built.chat {
+                    await world.asked(ask.askID, startedIn: workspace.workspaceID, chatID: chat.chatID)
+                    return [.message(reply)] + told(change) + told(built)
+                }
                 await world.asked(ask.askID, startedIn: workspace.workspaceID)
                 setUpLater(workspace.workspaceID)
                 return [.message(reply)] + told(change)

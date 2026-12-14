@@ -319,6 +319,7 @@ struct IdeasScreen: View {
     /// The post that "New category…" asks a name for.
     @State private var naming: String?
     @Environment(\.phoneDeleteIdea) private var deletion
+    @Environment(\.phoneBuildReceipt) private var receipt
     @Environment(\.openURL) private var openURL
 
     init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
@@ -397,10 +398,9 @@ struct IdeasScreen: View {
             }
             .refreshable { await actions.refresh() }
             .overlay(alignment: .bottom) {
-                if let started {
-                    BuildStartedBanner(project: started.project, showAsks: { [$page, $started] in
+                if started != nil {
+                    BuildStartedBanner(shown: $started, showAsks: { [$page] in
                         $page.wrappedValue = .asks
-                        $started.wrappedValue = nil
                     })
                     .padding(.horizontal, PhoneTheme.Metric.side)
                     .padding(.bottom, X.bannerBottom)
@@ -411,6 +411,7 @@ struct IdeasScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .onChange(of: page) { _, shown in
+            started = nil
             clearSwipe()
             if shown == .asks { Task { await actions.refreshAsks() } }
         }
@@ -423,8 +424,10 @@ struct IdeasScreen: View {
             retrying = nil
             started = nil
         }
-        .onChange(of: filter) { _, _ in clearSwipe() }
-        .onChange(of: search) { _, _ in clearSwipe() }
+        .onChange(of: filter) { started = nil; clearSwipe() }
+        .onChange(of: search) { started = nil; clearSwipe() }
+        .onChange(of: building?.id) { if building != nil { started = nil } }
+        .onChange(of: naming) { started = nil }
         .onChange(of: values.ideaBuildVersion) { _, _ in clearSwipe() }
         .onChange(of: values.filterRequest, initial: true) { _, request in
             guard request.count > 0 else { return }
@@ -449,9 +452,9 @@ struct IdeasScreen: View {
                     if let target = proposal.target, !actions.canBuildIdea(target, request) {
                         throw IdeasError.refused("The idea or Mac changed. Reopen Build it.")
                     }
-                    try await actions.startBuild(request, askID)
-                    let project = values.build.projects.first { $0.id == request.projectID }?.name ?? ""
-                    BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
+                    try await BuildStartedNote.start(request, askID, choices: values.build, receipt: receipt, in: $started) {
+                        try await actions.startBuild(request, askID)
+                    }
                 })
         }
         .xNewCategoryAlert(postID: $naming) { [actions] postID, name in actions.markPost(postID, .category(name)) }

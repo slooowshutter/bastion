@@ -465,7 +465,7 @@ final class AgentsLink: ObservableObject {
     private var sending: Set<String> = []
     /// The last answer that failed: its request's key, and the words of the failure.
     private var failure: (key: String, text: String)?
-    /// State of a turn command follows the chat if the owner switches agents while it is in flight.
+    /// Keep a duplicate-send lock per chat even after the feedback's visit ends.
     @Published var turnCalls: [ChatKey: AgentsCall] = [:]
     /// The block of the agent in front, kept while its chat does not change.
     private var kept: (agent: String, stamp: Stamp, detail: AgentsDetail)?

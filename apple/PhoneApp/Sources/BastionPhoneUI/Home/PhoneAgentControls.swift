@@ -78,8 +78,8 @@ final class PhoneAgentControls {
     private var calls: [PhoneChatRef: Call] = [:]
 
     private struct Call {
-        let expected: BNChat
-        var waiting: Bool
+        let id = UUID()
+        let turn: PhoneAgentTurn
         var message: String
     }
 
@@ -162,7 +162,7 @@ final class PhoneAgentControls {
             retries[PhoneChatRef(recordID: id, chatID: chat)] = model.watchedRetry()
         }
         return PhoneAgentDetails(home: home, hosts: model.hosts, sources: PhoneDrawerGroups.live(model),
-                                 generations: model.modelListsConnection, retries: retries)
+                                 generations: model.modelListsConnection, retries: retries, turnClock: model.turnClock(on:))
     }
 
     func toolAccess(_ id: PhoneAgentFamily.ID, in home: PhoneHomeValues,
@@ -245,14 +245,26 @@ final class PhoneAgentControls {
         guard item.parent == nil, item.chat.parentID.isEmpty,
               let (host, source, generation) = model.agentSource(on: row.recordID) else { return nil }
         let ref = PhoneChatRef(recordID: host.id, chatID: item.chat.id)
-        let retry = model.chatRecordID == host.id && model.chat?.chatID == item.chat.id
-            ? model.watchedRetry() : model.previousStarts[ref]
+        let retry = self.retry(for: ref)
         guard item.chat.state == .working || retry != nil else { return nil }
         return PhoneAgentTurn(row, chat: item.chat, host: host, source: source, generation: generation, retry: retry)
     }
 
+    private func retry(for ref: PhoneChatRef) -> PhoneAgentRetry? {
+        model.chatRecordID == ref.recordID && model.chat?.chatID == ref.chatID
+            ? model.watchedRetry() : model.previousStarts[ref]
+    }
+
+    private func published(_ turn: PhoneAgentTurn) -> Bool {
+        guard let (host, source, generation) = model.agentSource(on: turn.ref.recordID),
+              source == turn.source, generation == turn.generation else { return false }
+        // A retry sends the latest session sequence, which can be ahead of the host snapshot.
+        return host.work.chats.contains(turn.retry?.published ?? turn.expected)
+    }
+
     func status(_ turn: PhoneAgentTurn) -> String? {
-        guard let call = calls[turn.ref], call.waiting || call.expected == turn.expected else { return nil }
+        guard let call = calls[turn.ref], call.turn == turn, published(turn),
+              turn.retry == nil || retry(for: turn.ref) == turn.retry else { return nil }
         return call.message
     }
 
@@ -274,10 +286,9 @@ final class PhoneAgentControls {
         let turn = confirmation.turn
         guard status(turn) == nil, target(item) == turn, !Task.isCancelled,
               let connection = model.connection(ofRecord: turn.ref.recordID) else { return false }
-        calls = calls.filter { ref, call in
-            call.waiting || model.hosts.first(where: { $0.id == ref.recordID })?.work.chats.contains(call.expected) == true
-        }
-        calls[turn.ref] = Call(expected: turn.expected, waiting: true, message: turn.retry == nil ? "Requesting stop…" : "Requesting retry…")
+        calls = calls.filter { published($0.value.turn) }
+        let call = Call(turn: turn, message: turn.retry == nil ? "Requesting stop…" : "Requesting retry…")
+        calls[turn.ref] = call
         let message: String
         do {
             try await connection.checkedChatAction(turn.request, generation: confirmation.generation)
@@ -286,7 +297,9 @@ final class PhoneAgentControls {
             // Host messages can contain command text. A lost reply must never cause a replay.
             message = Self.failure(error, retry: turn.retry != nil)
         }
-        calls[turn.ref] = Call(expected: turn.expected, waiting: false, message: message)
+        guard calls[turn.ref]?.id == call.id else { return true }
+        if target(item) == turn { calls[turn.ref]?.message = message }
+        else { calls[turn.ref] = nil }
         return true
     }
 

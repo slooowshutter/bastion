@@ -751,6 +751,18 @@ message Command {
     ListArchivedArtifacts list_archived_artifacts = 373;
     ReadArchivedArtifact read_archived_artifact = 374;
     SaveArchivedArtifact save_archived_artifact = 375;
+    ListRedisSources list_redis_sources = 376;
+    ScanRedis scan_redis = 377;
+    ReadRedisKey read_redis_key = 378;
+    ReadRedisEntries read_redis_entries = 379;
+    ReadRedisStream read_redis_stream = 380;
+    RedisTarget read_redis_server = 381;
+    SetResetDefault set_reset_default = 382;
+    ListHabits list_habits = 383;
+    ChangeHabit change_habit = 384;
+    ReadRedisMetadata read_redis_metadata = 385;
+    ReadHabitActivity read_habit_activity = 386;
+    McpHeaderKeys mcp_header_keys = 387;
   }
 }
 
@@ -939,7 +951,175 @@ message CommandResult {
     ChatPreview chat_preview = 228;
     SavedArtifacts saved_artifacts = 229;
     ArchivedArtifacts archived_artifacts = 230;
+    RedisSources redis_sources = 231;
+    RedisBatch redis_batch = 232;
+    RedisKey redis_key = 233;
+    RedisEntries redis_entries = 234;
+    RedisStreamPage redis_stream_page = 235;
+    RedisServerFacts redis_server_facts = 236;
+    HabitBook habit_book = 237;
+    RedisMetadata redis_metadata = 238;
+    HabitActivity habit_activity = 239;
+    McpHeaderList mcp_header_list = 240;
   }
+}
+
+// CONTRACTS-redis.md. All reads are private and scoped to one workspace.
+message ListRedisSources {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+}
+
+message RedisSource {
+  string source_id = 1;
+  string host = 2;
+  uint32 port = 3;
+  bool tls = 4;
+  uint32 database = 5;
+  DataTag tag = 6;
+  DataSource source = 7;
+}
+
+message RedisSources {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  repeated RedisSource sources = 3;
+  bool cut = 4;
+}
+
+message RedisTarget {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  string source_id = 3;
+}
+
+message ScanRedis {
+  RedisTarget target = 1;
+  uint64 cursor = 2;
+  string pattern = 3;
+  string kind = 4;
+}
+
+message RedisBatch {
+  ScanRedis request = 1;
+  uint64 next_cursor = 2;
+  repeated bytes keys = 3;
+  optional uint64 database_size = 4;
+}
+
+// An explicit measurement of already loaded keys, without reading their values.
+message ReadRedisMetadata {
+  RedisTarget target = 1;
+  repeated bytes keys = 2;
+}
+
+message RedisMeasurement {
+  string kind = 1;
+  optional int64 ttl_ms = 2;
+  optional uint64 memory_bytes = 3;
+}
+
+message RedisMetadata {
+  ReadRedisMetadata request = 1;
+  // Exactly one row for each key in request order.
+  repeated RedisMeasurement rows = 2;
+}
+
+message ReadRedisKey {
+  RedisTarget target = 1;
+  bytes key = 2;
+}
+
+message RedisKey {
+  ReadRedisKey request = 1;
+  string kind = 2;
+  optional int64 ttl_ms = 3;
+  optional uint64 memory_bytes = 4;
+  optional bytes value = 5;
+  bool cut = 6;
+  optional uint64 element_count = 7;
+  optional uint64 string_bytes = 8;
+}
+
+// One explicitly requested page of an existing collection.
+message ReadRedisEntries {
+  ReadRedisKey source = 1;
+  string kind = 2;
+  uint64 cursor = 3;
+  bool reverse = 4;
+}
+
+message RedisEntry {
+  optional bytes field = 1;
+  bytes value = 2;
+  optional string score = 3;
+}
+
+message RedisEntries {
+  ReadRedisEntries request = 1;
+  uint64 count = 2;
+  uint64 next_cursor = 3;
+  repeated RedisEntry entries = 4;
+}
+
+message RedisStreamId {
+  uint64 milliseconds = 1;
+  uint64 sequence = 2;
+}
+
+message ReadRedisStream {
+  ReadRedisKey source = 1;
+  RedisStreamId before = 2;
+}
+
+message RedisStreamGroup {
+  bytes name = 1;
+  uint64 consumers = 2;
+  uint64 pending = 3;
+  RedisStreamId last_delivered = 4;
+  optional uint64 lag = 5;
+}
+
+message RedisStreamField {
+  bytes name = 1;
+  bytes value = 2;
+}
+
+message RedisStreamEntry {
+  RedisStreamId id = 1;
+  repeated RedisStreamField fields = 2;
+}
+
+message RedisStreamPage {
+  ReadRedisStream request = 1;
+  repeated RedisStreamGroup groups = 2;
+  repeated RedisStreamEntry entries = 3;
+}
+
+// A single owner-initiated read. No raw INFO text is returned.
+message RedisServerFacts {
+  RedisTarget target = 1;
+  string redis_version = 2;
+  string valkey_version = 3;
+  optional uint64 uptime_seconds = 4;
+  optional uint64 used_bytes = 5;
+  optional uint64 peak_bytes = 6;
+  optional uint64 limit_bytes = 7;
+  string eviction_policy = 8;
+  optional uint64 hits = 9;
+  optional uint64 misses = 10;
+  optional uint64 commands_per_second = 11;
+  optional uint64 connected_clients = 12;
+  optional uint64 client_limit = 13;
+  optional uint64 blocked_clients = 14;
+  repeated RedisDatabaseFacts databases = 15;
+}
+
+message RedisDatabaseFacts {
+  uint64 database = 1;
+  uint64 keys = 2;
+  uint64 expiring = 3;
+  optional uint64 average_ttl_ms = 4;
 }
 
 // Starts the login shell of the host user.
@@ -1091,6 +1271,15 @@ message SetAccountChange {
   repeated AgentAccount expected_accounts = 4;
   string expected_account_change = 5;
   string account_change = 6;
+}
+
+// A checked change to just the organization's default. Replies with Organization.
+message SetResetDefault {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  string expected_continue_at_reset = 4;
+  string continue_at_reset = 5;
 }
 
 // ------------------------------------------------------------ GitHub logins
@@ -2727,10 +2916,20 @@ message UsageRow {
   string turn_id = 16;
 }
 
+message UsagePriceCoverage {
+  string key = 1;
+  // Model rows, including those without a price. A turn can span models.
+  uint64 rows = 2;
+  // Rows with a known price, including explicit zero.
+  uint64 reported = 3;
+}
+
 message UsageReport {
   repeated UsageRow rows = 1;
   // More rows than USAGE_ROWS_MAX.
   bool cut = 2;
+  // Only for MODEL or WORKSPACE alone. All returned rows in order or absent.
+  repeated UsagePriceCoverage price_coverage = 3;
 }
 
 message LimitHistory {
@@ -3067,6 +3266,50 @@ message UpsertMcpServer {
 // The result is `done`.
 message RemoveMcpServer {
   string server_id = 1;
+}
+
+// Local approver only. Never persisted or replayed. The host checks every
+// target field before reading or editing the server's static header keys.
+message McpHeaderTarget {
+  string server_id = 1;
+  uint64 created_ms = 2;
+  string url = 3;
+  string header_name = 4;
+}
+
+message McpHeaderKey {
+  string key_id = 1;
+  string name = 2;
+}
+
+message McpHeaderList {
+  McpHeaderTarget target = 1;
+  string revision = 2;
+  repeated McpHeaderKey keys = 3;
+}
+
+message McpHeaderValue {
+  // For add, name only. For replace, key_id only.
+  string key_id = 1;
+  string name = 2;
+  string value = 3;
+}
+
+message McpHeaderOrder {
+  repeated string key_ids = 1;
+}
+
+message McpHeaderKeys {
+  McpHeaderTarget target = 1;
+  string expected_revision = 2;
+  oneof action {
+    Done read = 3;
+    McpHeaderValue add = 4;
+    McpHeaderValue replace = 5;
+    McpHeaderKey rename = 6;
+    string remove_id = 7;
+    McpHeaderOrder order = 8;
+  }
 }
 
 // Writes one secret of a server into the protected store of the host
@@ -6210,6 +6453,78 @@ message StartPlan {
 message StopPlan {
   string plan_id = 1;
   string lane_id = 2;
+}
+
+// CONTRACTS-habits.md. Counts only. The note is owner text, never an instruction.
+message ListHabits {}
+
+message HabitRun {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+  uint64 ran_ms = 3;
+  bool manual = 4;
+  uint64 workspaces = 5;
+  uint64 chats = 6;
+  uint64 turns = 7;
+  uint64 failed_turns = 8;
+  uint64 calls = 9;
+  uint64 failed_calls = 10;
+}
+
+message HabitDraft {
+  string habit_id = 1;
+  string project_id = 2;
+  uint64 project_created_ms = 3;
+  string project_name = 4;
+  string name = 5;
+  string note = 6;
+}
+
+message Habit {
+  HabitDraft task = 1;
+  uint64 created_ms = 2;
+  // Zero while paused.
+  uint64 next_ms = 3;
+  repeated uint64 skipped_ms = 4;
+  repeated HabitRun history = 5;
+  // Retained even while paused, after history eviction and on clock rollback.
+  uint64 last_slot_ms = 6;
+}
+
+message ReadHabitActivity {
+  string expected_revision = 1;
+}
+
+// A read-time snapshot only. Never saved in a HabitBook.
+message HabitActivity {
+  string revision = 1;
+  uint64 checked_ms = 2;
+  // Counts of completed tool calls by interval, oldest first.
+  repeated uint64 calls = 3;
+}
+
+message HabitBook {
+  string revision = 1;
+  uint64 checked_ms = 2;
+  repeated Habit habits = 3;
+}
+
+message HabitSlot {
+  string habit_id = 1;
+  uint64 at_ms = 2;
+}
+
+message ChangeHabit {
+  string expected_revision = 1;
+  oneof action {
+    HabitDraft create = 2;
+    string pause = 3;
+    string resume = 4;
+    string run_now = 5;
+    HabitSlot skip = 6;
+    HabitSlot restore = 7;
+    string remove = 8;
+  }
 }
 
 // ---------------------------------------------------------------- owner memories

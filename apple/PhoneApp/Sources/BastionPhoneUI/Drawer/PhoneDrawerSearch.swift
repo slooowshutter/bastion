@@ -119,7 +119,7 @@ struct PhoneDrawerSearchRow: View {
     init(chat result: PhoneDrawerSearchChat, marked: Bool = false, open: @escaping @MainActor () -> Void) {
         self.marked = marked
         title = result.chat.title
-        detail = "\(result.row.workspace.name) · \(result.machine)"
+        detail = result.detail
         symbol = "bubble.left"
         spoken = "Chat, \(title), \(detail), \(result.chat.state.spoken)"
         id = "drawer.result.\(result.row.recordID).\(result.row.workspace.id).\(result.chat.id)"

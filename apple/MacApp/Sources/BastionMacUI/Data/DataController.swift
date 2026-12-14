@@ -17,6 +17,8 @@ final class DataController {
     private let slot = DataWindowSlot()
     private var placement = UUID()
     private var detachedSettings: DataConnectionSettings?
+    private(set) var redis: RedisBrowserModel?
+    private var redisVisit = UUID()
     private var settingsPanel: NSHostingView<DataConnectionSettings>? {
         owner?.dock.panel(DataConnectionSettings.panelID)?.view as? NSHostingView<DataConnectionSettings>
     }
@@ -75,6 +77,7 @@ final class DataController {
         let ready = owner.review?.isReady(next.hostID) == true
         let connection = ready ? owner.review?.connection(next.hostID) : nil
         guard next != key || currentConnection !== connection else {
+            redis?.validate()
             if settingsPanel?.rootView.visit != nil, validWindowTitle(owner) == nil {
                 settingsPanel?.rootView = DataConnectionSettings(model: model)
             }
@@ -143,6 +146,7 @@ final class DataController {
     }
 
     private func present(_ next: DataModel) {
+        leaveRedis()
         presentation?.window.close()
         placement = UUID()
         settingsPanel?.rootView = DataConnectionSettings(model: next)
@@ -209,9 +213,68 @@ final class DataController {
             guard let self, self.model === model, self.placement == placement else { return }
             self.openSettings(source, revision: revision)
         }
+        let open: @MainActor () -> Void = { [weak self, weak model, placement, redisVisit] in
+            guard let self, self.model === model, self.placement == placement, self.redisVisit == redisVisit else { return }
+            self.openRedis()
+        }
+        let page = redis.map { browser in
+            RedisBrowserView(model: browser, data: model) { [weak self, weak browser] in
+                guard let self, let browser, self.redis === browser else { return }
+                self.leaveRedis()
+                self.applyColors()
+            }
+        }
         view.rootView = DataBrowserView(model: model, windowButton: model.workspaceID.isEmpty ? nil : move,
-                                       settingsLink: link, settingsPage: detachedSettings)
+                                       settingsLink: link, settingsPage: detachedSettings,
+                                       openRedis: !sample && !model.workspaceID.isEmpty ? open : nil, redis: page)
         if let page = settingsPanel?.rootView { settingsPanel?.rootView = page }
+    }
+
+    private func leaveRedis() {
+        redis?.close()
+        redis = nil
+        redisVisit = UUID()
+    }
+
+    private func redisTarget() -> (AppModel, LiveMachineTarget, BNWorkspace)? {
+        guard !sample, let owner = settingsOwner, !model.browsing, detachedSettings == nil,
+              let app = owner.dashboard?.model.registeredApp() ?? SettingsWindowController.app,
+              app.work === owner.work, owner.chat === app.chat, let key,
+              let machine = LiveMachineTarget.resolve(key.hostID, in: app), !machine.welcome.isEmpty,
+              currentConnection === machine.connection, let host = app.hosts[key.hostID],
+              let selected = owner.work?.selected?.workspace,
+              host.work.workspaces.count(where: { $0.workspaceID == key.workspaceID }) == 1,
+              let space = host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
+              space.createdMs > 0, selected.createdMs == space.createdMs, selected.projectID == space.projectID,
+              space.state == .ready, space.archivedMs == 0, space.moveID.isEmpty,
+              space.movedMs == 0, space.movedToHostID.isEmpty, !host.work.isChiefWorkspace(key.workspaceID),
+              let window = owner.window, NSApp.modalWindow == nil, TourPresenter.current == nil,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
+              !view.isHiddenOrHasHiddenAncestor else { return nil }
+        if let presentation {
+            guard presentation.allowsInteraction(with: view, for: window) else { return nil }
+        } else {
+            guard tabActive(owner), view.window === window, view.superview === slot, !PageCover.isCovered(view) else { return nil }
+        }
+        return (app, machine, space)
+    }
+
+    private func openRedis() {
+        guard redis == nil, !model.busy, let (app, target, workspace) = redisTarget(),
+              let generation = app.dashboardGeneration(target.record.id) else { return }
+        let browser = RedisBrowserModel(
+            workspace: workspace, connection: target.connection, expectedHostID: target.welcome
+        ) { [weak self, weak app, redisVisit, placement] in
+            guard let self, let app, self.redisVisit == redisVisit, self.placement == placement,
+                  app.dashboardGeneration(target.record.id) == generation,
+                  let (current, machine, space) = redisTarget(), current === app,
+                  machine == target, space.workspaceID == workspace.workspaceID,
+                  space.createdMs == workspace.createdMs, space.projectID == workspace.projectID else { return false }
+            return true
+        }
+        redis = browser
+        applyColors()
+        browser.discover(revision: browser.revision)
     }
 
     private var settingsOwner: DockWindowController? {
@@ -236,6 +299,7 @@ final class DataController {
     }
 
     private func openSettings(_ source: BNDataConnection, revision: UUID) {
+        guard redis == nil else { return }
         guard let owner = settingsOwner, let parent = owner.window,
               let discovery = model.discoveryID, revision == model.pickerID,
               !model.browsing, !model.busy, model.uniqueConnection(source.connectionID),
@@ -284,6 +348,7 @@ final class DataController {
     /// Only reveal existing results. Page switches normally load a missing
     /// table or schema, which a pasted link must never trigger.
     func localDestination(_ name: String) -> (title: String, run: @MainActor () -> Void)? {
+        guard redis == nil else { return nil }
         let title: String
         let page: DataPage?
         switch name {
@@ -331,7 +396,7 @@ final class DataController {
                   window.work?.selected == workspace, data.validWindowTitle(window) != nil,
                   window.dock.model == layout, visible(window) == shown, data.placement == placement,
                   data.settingsPanel?.rootView.visit == dockedVisit, data.detachedSettings?.visit == detachedVisit,
-                  browser.discoveryID == discovery, browser.filterSource == source, browser.exportID == export,
+                  data.redis == nil, browser.discoveryID == discovery, browser.filterSource == source, browser.exportID == export,
                   browser.selected == selected, browser.uniqueConnection(selected.connectionID),
                   browser.search == search, browser.kind == kind, browser.tag == tag,
                   browser.browsing == browsing, browser.page == origin, !browser.busy, !browser.isRunning,
@@ -391,7 +456,7 @@ final class DataController {
     }
 
     func openWindow() {
-        guard let owner, owner.data === self, let parent = owner.window,
+        guard redis == nil, let owner, owner.data === self, let parent = owner.window,
               parent.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
               let title = validWindowTitle(owner) else { return }
         if let presentation {
@@ -406,6 +471,7 @@ final class DataController {
         placement = UUID()
         let detached = DataWindow(parent: parent, title: title, browser: view) { [weak self] closed in
             guard let self, self.presentation === closed else { return }
+            self.leaveRedis()
             self.presentation = nil
             self.detachedSettings = nil
             self.placement = UUID()
@@ -434,7 +500,8 @@ final class DataController {
         // A running console belongs to its tab. Bring it forward without cancelling it.
         if !model.isRunning {
             model.home()
-            if detachedSettings != nil {
+            if detachedSettings != nil || redis != nil {
+                leaveRedis()
                 detachedSettings = nil
                 applyColors()
             }
@@ -491,6 +558,10 @@ final class DataController {
         // The separate browser stays visible when another dock tab is active.
         guard presentation == nil else { return }
         if group?.active != Self.panelID || (dock.model.maximized != nil && dock.model.maximized != group?.id) {
+            if redis != nil {
+                leaveRedis()
+                applyColors()
+            }
             model.structureCode.cancel()
             if model.isRunning { model.stop() }
         }

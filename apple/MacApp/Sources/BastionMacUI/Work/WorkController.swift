@@ -158,6 +158,8 @@ public final class WorkController: ObservableObject {
     /// Counts the sheets, so that an answer for a sheet that is closed
     /// changes nothing.
     private var sheetNumber = 0
+    /// An empty organization has no project record to pin the clone sheet to.
+    private var firstRepositoryScope: (@MainActor () -> Bool)?
     /// Card A1703. "Log in" of "Add a project": the login whose terminal the owner uses, and the sheet to show again,
     /// on its list, once the login works (CONTRACTS-17.md 4.2 rule 3).
     private var waitingLogin: WaitingLogin?
@@ -808,17 +810,21 @@ public final class WorkController: ObservableObject {
         return .success(made)
     }
 
-    private func homeConnection(_ hostID: String, in model: DashboardModel) -> Connection? {
+    private func homeConnection(_ hostID: String, in model: DashboardModel, checkingSheet: Bool = false) -> Connection? {
         guard let owner = model.owner, owner.work === self, model.page == .overview,
               owner.home.isOn || owner.dashboard?.isInFront == true, !owner.chief.isOn,
-              !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
-              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, sheet == nil, !chatSheetIsOpen(),
+              owner.window?.attachedSheet == nil, !owner.palette.isOpen,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, !chatSheetIsOpen(),
               !savingGroups.contains(hostID), panel?.sidebar.ownerBusy != true,
               panel?.sidebar.ownerForm == nil, panel?.sidebar.workspacePress == nil,
               panel?.sidebar.renamer.field == nil, panel?.list.renamer.field == nil,
               isConnected(hostID), let link = connection(hostID),
               let source = NeedsYouWork.of(model)?.source,
               !HomeProjectSummary.unavailable(host: hostID, machines: source.machines()) else { return nil }
+        if checkingSheet {
+            guard case .addProject = sheet, sheetHostID == hostID, let overlay,
+                  overlay.superview === owner.root, !overlay.isHidden, overlay.content is AddProjectSheet else { return nil }
+        } else if owner.root.hasSheet || sheet != nil { return nil }
         return link
     }
 
@@ -839,12 +845,16 @@ public final class WorkController: ObservableObject {
     }
 
     func homeOrganizationTargets(in model: DashboardModel) -> [HomeOrganizationTarget] {
+        homeOrganizationTargets(in: model, checkingSheet: false)
+    }
+
+    private func homeOrganizationTargets(in model: DashboardModel, checkingSheet: Bool) -> [HomeOrganizationTarget] {
         guard model.layout() == .notion, creatingFromHome == nil else { return [] }
         let all = hosts()
         return all.compactMap { host in
             let chip = host.chip
             guard !chip.id.isEmpty, all.count(where: { $0.chip.id == chip.id }) == 1,
-                  let link = homeConnection(chip.id, in: model) else { return nil }
+                  let link = homeConnection(chip.id, in: model, checkingSheet: checkingSheet) else { return nil }
             let label = HomeOrganization.label(chip.name, id: chip.id, duplicate: all.count(where: { $0.chip.name == chip.name }) > 1)
             return HomeOrganizationTarget(id: chip.id, machine: label, connection: ObjectIdentifier(link),
                                           host: currentHostID, selectedHost: selectedHostID, workspace: selectedWorkspaceID,
@@ -905,6 +915,32 @@ public final class WorkController: ObservableObject {
             confirmed(HomeOrganizationReceipt(id: ref, name: command.name, target: target, generation: generation))
         }
         return nil
+    }
+
+    func firstRepository(_ owner: HomeOrganization, in model: DashboardModel, checkingSheet: Bool = false) -> HomeFirstRepositoryChoice? {
+        let id = owner.id
+        guard !owner.unavailable, creatingHomeOrganization == nil, waitingLogin == nil,
+              let place = homeOrganizationTargets(in: model, checkingSheet: checkingSheet).first(where: { $0.id == id.hostID }),
+              place.machine.utf8.elementsEqual(owner.machine.utf8),
+              let host = hosts().first(where: { $0.chip.id == id.hostID }),
+              !Self.withoutChief(host.work).projects.contains(where: { $0.organizationID == id.organizationID && $0.kind == .git }),
+              let addition = HomeRepositoryTarget(organizationID: id.organizationID, on: host, in: model.registeredApp()),
+              ObjectIdentifier(addition.machine.connection) == place.connection,
+              addition.machine.record.name.utf8.elementsEqual(owner.machine.utf8),
+              let record = addition.organization, record.createdMs > 0, !record.name.isEmpty,
+              record.name.utf8.elementsEqual(owner.name.utf8) else { return nil }
+        return HomeFirstRepositoryChoice(place: place, addition: addition, appGeneration: model.appGeneration)
+    }
+
+    func addFirstRepository(_ choice: HomeFirstRepositoryChoice, for owner: HomeOrganization, in model: DashboardModel,
+                            visible: @escaping @MainActor () -> Bool) {
+        guard visible(), firstRepository(owner, in: model) == choice else { return }
+        let current: @MainActor () -> Bool = { [weak self, weak model] in
+            guard let self, let model, visible() else { return false }
+            return self.firstRepository(owner, in: model, checkingSheet: self.sheet != nil) == choice
+        }
+        openAddProject(onHost: choice.place.id, fromHome: choice.addition, current: current)
+        if case .addProject = sheet { firstRepositoryScope = current }
     }
 
     func addHomeRepository(_ choice: HomeProjectChoice, in model: DashboardModel) {
@@ -1043,7 +1079,19 @@ public final class WorkController: ObservableObject {
     }
 
     public func send(_ action: AddProjectAction) {
-        guard case .addProject = sheet else { return }
+        guard case .addProject(let adding) = sheet else { return }
+        if let scope = firstRepositoryScope {
+            if case .cancel = action {
+                closeSheet()
+                return
+            }
+            guard initialRead(scope, sheet: sheetNumber) else { return }
+            if case .confirm(let request) = action, adding.request != request { return }
+            if case .setOrganization(let id) = action, id != adding.organizationID {
+                guard adding.organizations.count(where: { $0.organizationID == id }) == 1 else { return }
+                firstRepositoryScope = nil
+            }
+        }
         switch action {
         case .setMode(let mode):
             changeAdd {
@@ -1131,6 +1179,7 @@ public final class WorkController: ObservableObject {
         guard case .addProject(var model) = sheet, hostID != sheetHostID, !model.busy, model.clone?.isRunning != true, model.added == nil,
             model.machines.contains(where: { $0.id == hostID }), let state = work(of: hostID)
         else { return }
+        firstRepositoryScope = nil
         sheetHostID = hostID
         sheetNumber += 1
         model.machineID = hostID
@@ -1156,7 +1205,7 @@ public final class WorkController: ObservableObject {
         loadRepos()
     }
 
-    /// Only the initial reads are tied to the Home selection. Picking a different machine starts a new sheet.
+    /// Picking a different machine starts a new sheet.
     private func initialRead(_ current: (@MainActor () -> Bool)?, sheet number: Int) -> Bool {
         guard let current else { return true }
         guard number == sheetNumber, case .addProject = sheet else { return false }
@@ -1171,6 +1220,7 @@ public final class WorkController: ObservableObject {
     private func listFolder(_ token: String, initial: (@MainActor () -> Bool)? = nil) {
         let number = sheetNumber
         let hostID = sheetHostID
+        let initial = initial ?? firstRepositoryScope
         changeAdd {
             $0.picker.loading = true
             $0.picker.error = nil
@@ -1219,13 +1269,14 @@ public final class WorkController: ObservableObject {
         guard model.loginWorks else { return }
         let number = sheetNumber
         let hostID = sheetHostID
+        let scope = initial ?? firstRepositoryScope
         var list = BNListRepos()
         list.gitLoginID = model.loginID
         list.owner = model.repoOwner
         model.reposLoading = true
         model.reposError = nil
         Task {
-            guard self.initialRead(initial, sheet: number) else { return }
+            guard self.initialRead(scope, sheet: number) else { return }
             if initial != nil {
                 guard case .addProject(let adding) = self.sheet, adding.loginID == list.gitLoginID,
                       adding.repoOwner == list.owner, !adding.loginPicked else { return }
@@ -1238,7 +1289,7 @@ public final class WorkController: ObservableObject {
                 model.reposLoading = false
                 switch result {
                 case .success(.repos(let repos)):
-                    guard initial?() != false else {
+                    guard scope?() != false else {
                         model.reposError = "The Mac or project changed. Open Add repository again."
                         return
                     }
@@ -1283,16 +1334,19 @@ public final class WorkController: ObservableObject {
             body = .createProject(create)
         }
         let number = sheetNumber
+        let scope = firstRepositoryScope
         changeAdd {
             $0.busy = true
             $0.error = nil
             $0.clone = clone
         }
         Task {
+            guard self.initialRead(scope, sheet: number) else { return }
             let (_, result) = await self.runWithID(body, onHost: hostID, id: commandID)
             switch result {
             case .success(.project(let project)):
                 guard number == self.sheetNumber else { return }
+                self.firstRepositoryScope = nil
                 // "Open a folder" keeps its single answer: the sheet closes, the project is in the list.
                 guard case .open = request else {
                     self.changeAdd(sheet: number) { model in
@@ -1371,6 +1425,7 @@ public final class WorkController: ObservableObject {
             waitForLogin(open, model: model, onHost: hostID)
             return
         }
+        let scope = firstRepositoryScope
         var create = BNCreateGitLogin()
         create.name = Self.newLoginName(taken: logins.map(\.name))
         changeAdd {
@@ -1378,6 +1433,7 @@ public final class WorkController: ObservableObject {
             $0.error = nil
         }
         Task {
+            guard self.initialRead(scope, sheet: number) else { return }
             let failure: String
             switch await self.run(.createGitLogin(create), onHost: hostID) {
             case .success(.gitLogin(let login)):
@@ -1409,6 +1465,7 @@ public final class WorkController: ObservableObject {
     /// The sheet steps aside and the login's terminal comes in front, as "New login" of the Account page shows it
     /// (card A949): among the terminals of no workspace.
     private func waitForLogin(_ login: BNGitLogin, model: AddProjectModel, onHost hostID: String) {
+        firstRepositoryScope = nil
         waitingLogin = WaitingLogin(hostID: hostID, loginID: login.gitLoginID, organizationID: model.organizationID, model: model)
         sheet = nil
         sheetNumber += 1
@@ -2010,6 +2067,7 @@ public final class WorkController: ObservableObject {
 
     /// Opens a sheet. For the fixture mode too, which shows a sheet with no host.
     func open(_ sheet: Sheet, onHost hostID: String) {
+        firstRepositoryScope = nil
         self.sheet = sheet
         sheetHostID = hostID
         sheetNumber += 1
@@ -2018,6 +2076,7 @@ public final class WorkController: ObservableObject {
 
     private func closeSheet() {
         guard sheet != nil else { return }
+        firstRepositoryScope = nil
         sheet = nil
         sheetNumber += 1
         changed()

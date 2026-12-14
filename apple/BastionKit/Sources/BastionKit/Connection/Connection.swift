@@ -1030,6 +1030,97 @@ public actor Connection {
         return .read(kind, in: [agent], statuses: [check.agentID: status])
     }
 
+    /// One explicit home-folder check. A reconnect must never restart an agent.
+    public func listAgentServers(
+        _ keys: AgentInventoryKeys, generation: Int, expectedHostID: String
+    ) async throws -> [BNAgentServer] {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard BastionID.isValid(expectedHostID), let request = keys.homeServerRequest else { throw Self.otherKind }
+        let reply = try await enqueue(.listAgentInventory(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "The Mac could not read this agent’s servers.")
+        }
+        guard case .agentInventory(let inventory) = reply.result, let servers = keys.servers(from: inventory) else {
+            throw Self.otherKind
+        }
+        return servers
+    }
+
+    public func mcpHeaderKeys(
+        _ request: BNMcpHeaderKeys, generation: Int, expectedHostID: String
+    ) async throws -> BNMcpHeaderList {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard !expectedHostID.isEmpty, request.validAction else {
+            throw CommandError(code: .invalidArgument, message: "Check this server and the header keys.")
+        }
+        let reply = try await enqueue(.mcpHeaderKeys(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "Couldn’t confirm the header keys. Reopen this server and check its settings.")
+        }
+        guard case .mcpHeaderList(let list) = reply.result, request.accepts(list) else { throw Self.otherKind }
+        return list
+    }
+
+    public func habitActivity(
+        _ revision: String, generation: Int, expectedHostID: String?
+    ) async throws -> BNHabitActivity {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard revision.isEmpty || BastionID.isValid(revision) else { throw Self.otherKind }
+        let request = BNReadHabitActivity.with { $0.expectedRevision = revision }
+        let reply = try await enqueue(.readHabitActivity(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "Refresh Habits and check activity again.")
+        }
+        guard case .habitActivity(let chart) = reply.result, chart.unknownFields.data.isEmpty,
+              chart.revision.utf8.elementsEqual(revision.utf8), chart.checkedMs >= Limits.habitPastMs,
+              chart.checkedMs <= UInt64(Int64.max) - Limits.habitFutureMs,
+              chart.calls.count == Int(Limits.habitPastMs / Limits.habitBucketMs),
+              chart.calls.allSatisfy({ $0 <= UInt64(Int64.max) }) else { throw Self.otherKind }
+        return chart
+    }
+
+    public func habits(generation: Int, expectedHostID: String?) async throws -> BNHabitBook {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.listHabits(.init()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "This Mac couldn’t read Habits. Check that Bastion is up to date.")
+        }
+        guard case .habitBook(let book) = reply.result, try HabitBook.valid(book) else { throw Self.otherKind }
+        return book
+    }
+
+    public func changeHabit(_ change: BNChangeHabit, generation: Int, expectedHostID: String?) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard HabitBook.valid(change) else {
+            throw CommandError(code: .invalidArgument, message: "Check your habit and refresh the list before trying again.")
+        }
+        let reply = try await enqueue(.changeHabit(change), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "This Mac couldn’t update Habits. Refresh before trying again.")
+        }
+        guard case .done(let receipt) = reply.result, receipt.unknownFields.data.isEmpty else { throw Self.otherKind }
+    }
+
     public func ownerMemories(generation: Int, expectedHostID: String?) async throws -> BNOwnerMemories {
         try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(.listOwnerMemories(.init()), id: BastionID.make(), boundTo: generation)
@@ -1453,6 +1544,100 @@ public actor Connection {
         return reply
     }
 
+    /// Discovery only reads the workspace's env files. Redis is contacted
+    /// separately, on an explicit scan or key selection.
+    public func listRedisSources(_ request: BNListRedisSources, generation: Int, expectedHostID: String) async throws -> BNRedisSources {
+        let reply = try await redisRead(.listRedisSources(request), generation, expectedHostID)
+        guard case .redisSources(let list) = reply, try list.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return list
+    }
+
+    public func scanRedis(_ request: BNScanRedis, generation: Int, expectedHostID: String) async throws -> BNRedisBatch {
+        let reply = try await redisRead(.scanRedis(request), generation, expectedHostID)
+        guard case .redisBatch(let batch) = reply, try batch.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return batch
+    }
+
+    public func readRedisKey(_ request: BNReadRedisKey, generation: Int, expectedHostID: String) async throws -> BNRedisKey {
+        let reply = try await redisRead(.readRedisKey(request), generation, expectedHostID)
+        guard case .redisKey(let key) = reply, try key.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return key
+    }
+
+    public func readRedisEntries(_ request: BNReadRedisEntries, generation: Int, expectedHostID: String) async throws -> BNRedisEntries {
+        let reply = try await redisRead(.readRedisEntries(request), generation, expectedHostID)
+        guard case .redisEntries(let page) = reply, try page.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return page
+    }
+
+    public func readRedisStream(_ request: BNReadRedisStream, generation: Int, expectedHostID: String) async throws -> BNRedisStreamPage {
+        let reply = try await redisRead(.readRedisStream(request), generation, expectedHostID)
+        guard case .redisStreamPage(let page) = reply, try page.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return page
+    }
+
+    public func readRedisServer(_ target: BNRedisTarget, generation: Int, expectedHostID: String) async throws -> BNRedisServerFacts {
+        let reply = try await redisRead(.readRedisServer(target), generation, expectedHostID)
+        guard case .redisServerFacts(let facts) = reply, try facts.confirms(target) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return facts
+    }
+
+    public func readRedisMetadata(_ request: BNReadRedisMetadata, generation: Int, expectedHostID: String) async throws -> BNRedisMetadata {
+        let reply = try await redisRead(.readRedisMetadata(request), generation, expectedHostID)
+        guard case .redisMetadata(let batch) = reply, try batch.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return batch
+    }
+
+    private func redisRead(_ command: BNCommand.OneOf_Body, _ generation: Int, _ hostID: String) async throws -> BNCommandResult.OneOf_Result {
+        try Task.checkCancellation()
+        guard BastionID.isValid(hostID) else { throw ConnectionError.stopped }
+        try checkTarget(generation, hostID)
+        let valid = switch command {
+        case .listRedisSources(let request): request.validRedisRequest
+        case .scanRedis(let request): request.validRedisRequest
+        case .readRedisKey(let request): request.validRedisRequest
+        case .readRedisEntries(let request): request.validRedisRequest
+        case .readRedisStream(let request): request.validRedisRequest
+        case .readRedisServer(let target): target.validRedisRequest
+        case .readRedisMetadata(let request): try request.validRedisRequest
+        default: false
+        }
+        guard valid else { throw CommandError(code: .invalidArgument, message: "Check the Redis selection and filters.") }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, hostID)
+        guard reply.unknownFields.data.isEmpty, let result = reply.result else { throw Self.otherKind }
+        if case .error(let error) = result {
+            guard error.unknownFields.data.isEmpty else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: "The Mac could not complete this Redis read. Check the connection.")
+        }
+        return result
+    }
+
+    /// One receipt lookup. A reconnect must never resume a tap from an earlier visit.
+    public func listAsks(generation: Int, expectedHostID: String) async throws -> [BNAsk] {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.listAsks(BNListAsks()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not check this build. Check Asks.")
+        }
+        guard case .asks(let list) = reply.result, list.asks.count <= Limits.asksListMax else {
+            throw Self.otherKind
+        }
+        return list.asks
+    }
+
     /// The user confirmed one revision on one Mac. Losing the connection
     /// means we must check the list again before offering another attempt.
     public func deleteIdea(_ request: BNDeleteIdea, generation: Int, expectedHostID: String) async throws {
@@ -1541,6 +1726,22 @@ public actor Connection {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
         guard case .done = reply.result else { throw Self.otherKind }
+    }
+
+    public func setResetDefault(_ policy: ResetDefault, generation: Int) async throws -> BNOrganization {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "Update Bastion on the Mac to change automatic restarts.")
+        }
+        let reply = try await enqueue(.setResetDefault(policy.request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the change. Review the current restart setting.")
+        }
+        guard case .organization(let updated) = reply.result, policy.matches(updated) else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested restart setting.")
+        }
+        return updated
     }
 
     public func setAccountChange(_ policy: AccountSwitch, generation: Int) async throws -> BNOrganization {
@@ -1826,6 +2027,12 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
         switch command {
+        case .mcpHeaderKeys:
+            throw CommandError(code: .failedPrecondition, message: "Header keys require the current Mac connection.")
+        case .readHabitActivity:
+            throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
+        case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:
+            throw CommandError(code: .failedPrecondition, message: "A Redis read requires the current Mac connection.")
         case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
              .listArchivedArtifacts, .readArchivedArtifact, .saveArchivedArtifact:
             throw CommandError(code: .failedPrecondition, message: "Opening a page requires its current connection.")
@@ -1963,6 +2170,14 @@ public actor Connection {
     /// gives `lost` at once and nothing is sent.
     public func talk(_ talkID: String) -> TalkLink {
         listen(on: .talk(talkID))
+    }
+
+    /// Permission may return after a reconnect. Check the original selection in the same actor turn as listen.
+    public func talk(_ talkID: String, generation: Int, expectedHostID: String) throws -> TalkLink {
+        try Task.checkCancellation()
+        guard BastionID.isValid(talkID) else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        return talk(talkID)
     }
 
     /// Part 28 (CONTRACTS-28.md 2). One dictation: subscribes

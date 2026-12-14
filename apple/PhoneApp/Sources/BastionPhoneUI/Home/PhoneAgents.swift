@@ -78,6 +78,23 @@ struct PhoneAgentsFilter {
         Self.uniqueProjects(home.projects).filter { organization == nil || home.organizations[$0]?.owner == organization }
     }
 
+    @MainActor func currentProject(
+        for target: PhoneAgentDetails.Target, in home: PhoneHomeValues, details: PhoneAgentDetails, controls: PhoneAgentControls
+    ) -> PhoneHomeOrganizations.Repository? {
+        guard let agent = details.current(target), target.projectCreated > 0,
+              controls.currentDashboardRow(agent.row, in: home) else { return nil }
+        let matches = home.projects.filter { $0.recordID == target.id.recordID && $0.projectID == target.id.projectID }
+        guard matches.count == 1, let project = matches.first, includes(project, in: home.organizations),
+              project.recordID.utf8.elementsEqual(target.id.recordID.utf8),
+              project.projectID.utf8.elementsEqual(target.id.projectID.utf8),
+              !project.name.isEmpty, project.name.utf8.elementsEqual(agent.project.utf8),
+              home.organizations[project]?.online == true else { return nil }
+        let destination = home.organizations.repository(project)
+        guard destination.pairing == target.pairing, destination.created == target.projectCreated,
+              (destination.owner?.organization ?? "") == target.organization else { return nil }
+        return destination
+    }
+
     func includes(_ project: PhoneProject, in catalog: PhoneHomeOrganizations) -> Bool {
         (projectID == nil || project.id == projectID) && (organization == nil || catalog[project]?.owner == organization)
             && (repository == nil || repository == catalog.repository(project))
@@ -186,12 +203,14 @@ struct PhoneAgentsScreen: View {
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
-    @State private var filter = PhoneAgentsFilter()
+    @State var filter = PhoneAgentsFilter()
+    @State private var projectVisit = UUID()
     @State private var layout = PhoneProjectLayout.list
     @State private var drill: PhoneProjectDashboard.Drill?
     @State private var displayedMonth: Date?
     @State private var unavailable = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         let matches = filter.groups(rows: home.rows, projects: home.projects, page: page, organizations: home.organizations)
@@ -208,7 +227,10 @@ struct PhoneAgentsScreen: View {
                 if stale {
                     Label(home.summary, systemImage: "clock").font(.footnote).foregroundStyle(.secondary)
                 }
-                if (page == .projects || filter.query.isEmpty) && (!home.organizations.choices.isEmpty || filter.organization != nil) {
+                if page == .projects, filter.repository != nil {
+                    Button("Show all projects") { filter = PhoneAgentsFilter() }
+                        .accessibilityIdentifier("projects.clearRepository")
+                } else if (page == .projects || filter.query.isEmpty) && (!home.organizations.choices.isEmpty || filter.organization != nil) {
                     PhoneHomeOrganizationPicker(
                         choices: home.organizations.choices,
                         selection: Binding(get: { filter.organization }, set: { filter.chooseOwner($0) }),
@@ -315,7 +337,8 @@ struct PhoneAgentsScreen: View {
                                 && (selection == nil || selection?.wrappedValue == target)
                         }
                     }
-                    PhoneAgentDetailView(agent: agent, family: family, access: access, inspect: { next in
+                    PhoneAgentDetailView(agent: agent, family: family, access: access,
+                                         openProject: projectAction(target, details: details), inspect: { next in
                         guard inspecting == target, let live = controls?.details(in: home),
                               let current = PhoneAgentFamily(target, in: live), current.id == family?.id,
                               current.members.contains(where: { $0.target == next.target }) else {
@@ -354,6 +377,8 @@ struct PhoneAgentsScreen: View {
                 Button("OK", role: .cancel) {}
             }
         }
+        // The stack restores the previous search on pop. A project jump starts a new visit.
+        .id(projectVisit)
         .onChange(of: inspecting.map { current($0, details: details) == nil }) {
             if let inspecting, current(inspecting, details: details) == nil {
                 self.inspecting = nil
@@ -373,6 +398,29 @@ struct PhoneAgentsScreen: View {
     private func current(_ target: PhoneAgentDetails.Target, details: PhoneAgentDetails) -> PhoneAgentDetails.Agent? {
         guard let agent = details.current(target), includes(agent.row) else { return nil }
         return agent
+    }
+
+    private func projectAction(_ target: PhoneAgentDetails.Target, details: PhoneAgentDetails) -> (@MainActor () -> Void)? {
+        guard let controls, let project = filter.currentProject(for: target, in: home, details: details, controls: controls) else {
+            return nil
+        }
+        return {
+            guard inspecting == target, phase == .active, !unavailable,
+                  selection == nil || selection?.wrappedValue == target,
+                  filter.currentProject(for: target, in: home, details: controls.details(in: home), controls: controls) == project
+            else { return }
+            // A search, a state filter or an old dashboard drill could hide this workspace.
+            var destination = PhoneAgentsFilter()
+            destination.chooseRepository(project)
+            filter = destination
+            drill = nil
+            displayedMonth = nil
+            layout = .list
+            selection?.wrappedValue = nil
+            inspecting = nil
+            page = .projects
+            projectVisit = UUID()
+        }
     }
 
     private func includes(_ row: PhoneDrawerRow) -> Bool {
@@ -417,6 +465,7 @@ struct PhoneAgentsTree: View {
     private func agent(_ item: PhoneAgentsTreeRow) -> some View {
         let row = item.workspace
         let chat = item.chat
+        let match = details?.agents(row).first(where: { $0.id == item.id })
         let key = row.id + "." + chat.id
         return HStack(alignment: .top, spacing: PhoneTheme.Home.gap) {
             VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -432,16 +481,19 @@ struct PhoneAgentsTree: View {
                                 .accessibilityHidden(true)
                             Text(chat.state.spoken)
                             Spacer(minLength: 0)
-                            Text(chat.age).foregroundStyle(.secondary)
+                            if match?.turnStarted == nil { Text(chat.age).foregroundStyle(.secondary) }
                         }
                         .phoneFont(PhoneTheme.Home.detailSize)
+                        if let start = match?.turnStarted {
+                            PhoneAgentElapsed(start: start).phoneFont(PhoneTheme.Home.detailSize).foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .accessibilityHint("Opens this agent’s chat")
                 .accessibilityIdentifier("agent." + key)
-                if let inspect, let match = details?.agents(row).first(where: { $0.id == item.id }) {
+                if let inspect, let match {
                     PhoneAgentDetailButton(agents: [match], id: "agent." + key, context: chat.title,
                                            title: "Agent details", choose: inspect)
                 }

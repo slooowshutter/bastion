@@ -79,6 +79,113 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         return waiting + (armed == 1 ? " 1 automatic restart is scheduled." : " \(armed) automatic restarts are scheduled.")
     }
 
+    private struct AccountReset: Hashable {
+        let kind: String
+        let account: String
+        let reset: UInt64
+        let ownerSince: UInt64
+
+        /// Each supplied point is the latest reading of one official window.
+        /// Conflicting or missing readings cannot identify a limit by time alone.
+        func window(in latest: [LimitPoint], now: Date) -> String? {
+            var match: String?
+            var seen = Set<String>()
+            for point in latest where AgentKinds.orClaude(point.kind) == kind
+                && point.account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == account.lowercased() {
+                guard point.kind == kind, point.account.utf8.elementsEqual(account.utf8),
+                      point.tsMs > 0, point.tsMs >= ownerSince,
+                      Date(timeIntervalSince1970: Double(point.tsMs) / 1000) <= now,
+                      point.resetsAtMs > 0, point.resetsAtMs > point.tsMs,
+                      Date(timeIntervalSince1970: Double(point.resetsAtMs) / 1000) < .distantFuture,
+                      seen.insert(point.window).inserted else { return nil }
+                guard point.resetsAtMs == reset else { continue }
+                let time = Date(timeIntervalSince1970: Double(reset) / 1000)
+                guard let allowance = UsageAllowance(percent: point.usedPercent, reset: time, now: now) else { return nil }
+                guard allowance == .reached else { continue }
+                guard match == nil, OrganizationAccounts.display(point.window) == point.window,
+                      point.window == "session" || point.window.wholeMatch(of: /weekly_[a-z0-9._-]+/) != nil
+                else { return nil }
+                match = UsageBoard.windowTitle(point.window)
+            }
+            return match
+        }
+    }
+
+    /// The account is where the chat waited. An automatic restart can choose
+    /// another account or occur before this account's own reset.
+    public static func accountSummary(
+        _ rows: [Self], in work: WorkState, latest: [LimitPoint], now: Date, timeZone: TimeZone, locale: Locale
+    ) -> String? {
+        guard !rows.isEmpty, now.timeIntervalSince1970 > 0, now < .distantFuture,
+              let live = list(in: work), live == rows else { return nil }
+        let owners = work.organizations.filter { OrganizationAccounts.verified($0, in: work.organizations) }
+        let spaces = Set(work.workspaces.filter {
+            $0.state == .ready && $0.moveID.isEmpty && $0.movedToHostID.isEmpty && $0.movedMs == 0
+        }.map(\.workspaceID))
+        var groups: [AccountReset: [Self]] = [:]
+        var incomplete = false
+        for row in live {
+            let chat = row.chat
+            let id = AgentKinds.orClaude(chat.agent)
+            let kind = work.agents.first(where: { $0.agentID == id }).map { AgentKinds.id($0.kind) } ?? id
+            let reset = Date(timeIntervalSince1970: Double(chat.resetsAtMs) / 1000)
+            guard row.canChange, spaces.contains(chat.workspaceID), now < reset, reset < .distantFuture,
+                  !row.account.isEmpty, row.account.utf8.elementsEqual(chat.account.utf8),
+                  let owner = owners.first(where: { $0.organizationID == row.organizationID }),
+                  owner.accounts.contains(where: { $0.agent == kind && $0.name.utf8.elementsEqual(row.account.utf8) })
+            else { incomplete = true; continue }
+            let key = AccountReset(kind: kind, account: row.account, reset: chat.resetsAtMs, ownerSince: owner.createdMs)
+            groups[key, default: []].append(row)
+        }
+        guard !groups.isEmpty else { return nil }
+        let format = Date.FormatStyle(date: .abbreviated, time: .standard, locale: locale, timeZone: timeZone)
+        let order = groups.keys.sorted { ($0.reset, $0.kind, $0.account) < ($1.reset, $1.kind, $1.account) }
+        var lines: [String] = []
+        for key in order {
+            guard let waits = groups[key] else { continue }
+            let who = "\(AgentKinds.name(ofKind: key.kind)) · \(key.account)"
+            let count = waits.count == 1 ? "1 chat" : "\(waits.count) chats"
+            let reset = Date(timeIntervalSince1970: Double(key.reset) / 1000)
+            let seconds = reset.timeIntervalSince(now)
+            let remaining = seconds < 60 ? "<1 min" : Duration.seconds(seconds).formatted(
+                .units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2,
+                       fractionalPart: .hide(rounded: .down)).locale(locale))
+            let time = "\(reset.formatted(format)) (in \(remaining))"
+            let window = key.window(in: latest, now: now).map { "\($0) resets" } ?? "Reset"
+            var scheduled = 0
+            var uncertain = false
+            for wait in waits where wait.chat.continuesAtMs != 0 {
+                let restart = Date(timeIntervalSince1970: Double(wait.chat.continuesAtMs) / 1000)
+                if wait.automatic, restart > now, restart < .distantFuture { scheduled += 1 }
+                else { uncertain = true }
+            }
+            let status = switch scheduled {
+            case 0: uncertain ? "Restart schedule unavailable" : "No automatic restart scheduled"
+            case 1: "1 automatic restart scheduled"
+            default: "\(scheduled) automatic restarts scheduled"
+            }
+            lines.append("\(who) · \(count) · \(window) \(time) · \(status)")
+            if uncertain, scheduled > 0 { incomplete = true }
+        }
+        if incomplete { lines.append("Some wait details are unavailable.") }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Map verified host deadlines to the screen's clock. A restart can precede its account reset.
+    public static func accountUpdates(_ rows: [Self], now: Date, local: Date) -> [Date] {
+        guard now.timeIntervalSince1970 > 0, now < .distantFuture else { return [] }
+        var times = Set<Date>()
+        for row in rows {
+            for stamp in [row.chat.resetsAtMs, row.chat.continuesAtMs] {
+                let deadline = Date(timeIntervalSince1970: Double(stamp) / 1000)
+                guard deadline > now, deadline < .distantFuture else { continue }
+                times.insert(local.addingTimeInterval(deadline.timeIntervalSince(now)))
+            }
+        }
+        guard !times.isEmpty else { return [] }
+        return [local] + times.sorted()
+    }
+
     public static func restartExplanation(_ rows: [Self]) -> String? {
         var times = Set<UInt64>()
         var shared = false

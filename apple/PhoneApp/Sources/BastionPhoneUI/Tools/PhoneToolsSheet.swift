@@ -40,6 +40,10 @@ struct PhoneToolsSheet: View {
                             case .connected(let accounts, let servers)?:
                                 PhoneToolsContent(accounts: accounts, servers: servers, machine: machine, retry: retry,
                                                   selected: { selectedID == machine.id })
+                                if let model, machines.count(where: { $0.id == machine.id }) == 1 {
+                                    PhoneToolsInventory(machine: machine, model: model, selected: { selectedID == machine.id })
+                                        .id(machine.id)
+                                }
                             case nil: Text("Reconnect to this Mac to see its tools.")
                             }
                         } else {
@@ -108,6 +112,9 @@ struct PhoneToolsContent: View {
                     }
                 }
                 if let problem = server.problem { Text(verbatim: problem) }
+                if server.state == .needsLogin {
+                    Text("On your Mac, open Dashboard → Tools → MCP servers and choose Log in.")
+                }
                 if let machine, let retry, let target = retry.target(machine, server) {
                     if retry.sending == target || retry.waiting == target {
                         ProgressView("Connecting…").tint(C.accent)

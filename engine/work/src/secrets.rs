@@ -17,9 +17,10 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bastion_core::{EngineError, Paths};
+use bastion_protocol::ids::new_id;
 use bastion_protocol::pb::ErrorCode;
 
 use crate::helpers::lock;
@@ -36,12 +37,17 @@ const VERSION: u32 = 1;
 pub struct SecretStore {
     folder: PathBuf,
     corrupt: bool,
-    /// Keyed `<server_id>/<slot>`, as in the file.
-    memory: Arc<std::sync::Mutex<BTreeMap<String, Secret>>>,
+    memory: Arc<std::sync::Mutex<Memory>>,
     /// One write at a time: each write starts from the memory that the last one
     /// left. Held by the blocking work itself, so a `put` whose future is dropped
     /// still keeps the next write out until its own write is done.
     write: Arc<std::sync::Mutex<()>>,
+}
+
+/// Readers see the slots and their revision together. Only the slots go to disk.
+struct Memory {
+    revision: String,
+    secrets: BTreeMap<String, Secret>,
 }
 
 /// The form of the file (7.1).
@@ -70,7 +76,7 @@ impl SecretStore {
             match std::fs::read(path.join(FILE_NAME)) {
                 Ok(bytes) => Ok(Some(bytes)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error),
+                Err(error) => Err(error.into()),
             }
         })
         .await?;
@@ -87,7 +93,10 @@ impl SecretStore {
         Ok(SecretStore {
             folder,
             corrupt,
-            memory: Arc::new(std::sync::Mutex::new(secrets)),
+            memory: Arc::new(std::sync::Mutex::new(Memory {
+                revision: new_id(),
+                secrets,
+            })),
             write: Arc::new(std::sync::Mutex::new(())),
         })
     }
@@ -104,7 +113,34 @@ impl SecretStore {
 
     /// One slot of a server, from memory. `None`: no value.
     pub async fn get(&self, server_id: &str, slot: &str) -> Result<Option<Secret>, SecretError> {
-        Ok(self.memory().get(&key(server_id, slot)).cloned())
+        Ok(lock(&self.memory).secrets.get(&key(server_id, slot)).cloned())
+    }
+
+    pub(crate) fn header_snapshot(&self, server_id: &str) -> Result<(String, Option<Secret>), SecretError> {
+        if self.corrupt {
+            return Err(SecretError::Corrupt);
+        }
+        let memory = lock(&self.memory);
+        Ok((memory.revision.clone(), memory.secrets.get(&key(server_id, "header")).cloned()))
+    }
+
+    pub(crate) async fn replace_header(
+        &self,
+        server_id: &str,
+        expected_revision: &str,
+        value: Option<Secret>,
+    ) -> Result<Option<String>, SecretError> {
+        let key = key(server_id, "header");
+        // A cancelled request must not start a queued write after the caller has gone.
+        let expected = Arc::<str>::from(expected_revision);
+        self.change_if(Some(Arc::downgrade(&expected)), move |secrets| {
+            if let Some(value) = value {
+                secrets.insert(key, value);
+            } else {
+                secrets.remove(&key);
+            }
+        })
+        .await
     }
 
     /// Removes one slot. No value: Ok.
@@ -125,7 +161,8 @@ impl SecretStore {
     /// The slots of the server that hold a value, from memory: `McpServer.secrets_set`.
     pub fn slots(&self, server_id: &str) -> Vec<String> {
         let prefix = key(server_id, "");
-        self.memory()
+        lock(&self.memory)
+            .secrets
             .keys()
             .filter_map(|key| key.strip_prefix(&prefix))
             .map(str::to_string)
@@ -137,36 +174,49 @@ impl SecretStore {
         self.corrupt
     }
 
-    fn memory(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Secret>> {
-        lock(&self.memory)
+    async fn change(&self, edit: impl FnOnce(&mut BTreeMap<String, Secret>) + Send + 'static) -> Result<(), SecretError> {
+        self.change_if(None, edit).await.map(drop)
     }
 
     /// In one blocking task, under the write lock: applies `edit` to a copy of
     /// the memory, writes the whole file, and keeps the copy once the file was
     /// renamed. Dropping the future cannot split this work.
-    async fn change(&self, edit: impl FnOnce(&mut BTreeMap<String, Secret>) + Send + 'static) -> Result<(), SecretError> {
+    async fn change_if(
+        &self,
+        expected: Option<Weak<str>>,
+        edit: impl FnOnce(&mut BTreeMap<String, Secret>) + Send + 'static,
+    ) -> Result<Option<String>, SecretError> {
         if self.corrupt {
             return Err(SecretError::Corrupt);
         }
         let (write, memory, folder) = (self.write.clone(), self.memory.clone(), self.folder.clone());
-        let written = blocking(move || {
+        blocking(move || {
             let _one_write = lock(&write);
             // The store opens at the start of the engine (21.4): a file that was
             // made unreadable since then is kept as it is too.
             match std::fs::read(folder.join(FILE_NAME)) {
-                Ok(bytes) if parse(&bytes).is_none() => return Ok(None),
+                Ok(bytes) if parse(&bytes).is_none() => return Err(SecretError::Corrupt),
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
-            let mut secrets = lock(&memory).clone();
+            let mut secrets = {
+                let current = lock(&memory);
+                if expected.is_some_and(|revision| revision.upgrade().as_deref() != Some(current.revision.as_str())) {
+                    return Ok(None);
+                }
+                current.secrets.clone()
+            };
             edit(&mut secrets);
+            let revision = new_id();
             write_file(&folder, &encode(&secrets)?)?;
-            *lock(&memory) = secrets;
-            Ok(Some(()))
+            *lock(&memory) = Memory {
+                revision: revision.clone(),
+                secrets,
+            };
+            Ok(Some(revision))
         })
-        .await?;
-        written.ok_or(SecretError::Corrupt)
+        .await
     }
 }
 
@@ -258,10 +308,143 @@ fn write_file(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::helpers::write_via(&new, &folder.join(FILE_NAME), FILE_MODE, |file| file.write_all(bytes))
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> Result<T, SecretError> {
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, SecretError> + Send + 'static) -> Result<T, SecretError> {
     match tokio::task::spawn_blocking(work).await {
-        Ok(result) => Ok(result?),
+        Ok(result) => result,
         Err(error) => Err(SecretError::Io(std::io::Error::other(format!("the file task: {error}")))),
+    }
+}
+
+#[cfg(test)]
+mod e4109_tests {
+    use super::*;
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn e4109_revision_is_private_and_reopening_or_changing_another_slot_retires_it() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let store = SecretStore::open(&paths).await?;
+        let server = new_id();
+        let other = new_id();
+        let (initial, empty) = store.header_snapshot(&server)?;
+        assert!(empty.is_none() && bastion_protocol::ids::is_valid_id(&initial));
+        assert_eq!(store.header_snapshot(&other)?.0, initial);
+        assert!(store.replace_header(&server, &new_id(), None).await?.is_none());
+        assert!(!tokio::fs::try_exists(store.folder.join(FILE_NAME)).await?);
+
+        let value = Secret::new(new_id());
+        store.put(&server, "header", &value).await?;
+        let (before, held) = store.header_snapshot(&server)?;
+        assert_ne!(before, initial);
+        assert!(held.as_ref() == Some(&value));
+        store.put(&other, "env:A", &Secret::new(new_id())).await?;
+        let after = store.header_snapshot(&server)?.0;
+        assert_ne!(before, after);
+        assert!(store.replace_header(&server, &before, None).await?.is_none());
+        assert_eq!(store.header_snapshot(&server)?.0, after);
+        store.remove(&other, "env:A").await?;
+        let latest = store.header_snapshot(&server)?.0;
+        assert_ne!(latest, after);
+        let bytes = tokio::fs::read(store.folder.join(FILE_NAME)).await?;
+        assert!(!bytes.windows(latest.len()).any(|part| part == latest.as_bytes()));
+        drop(store);
+
+        let reopened = SecretStore::open(&paths).await?;
+        let (fresh, held) = reopened.header_snapshot(&server)?;
+        assert_ne!(fresh, latest);
+        assert!(held.as_ref() == Some(&value));
+        assert!(reopened.replace_header(&server, &latest, None).await?.is_none());
+        assert!(tokio::fs::read(reopened.folder.join(FILE_NAME)).await? == bytes);
+        reopened.remove_server(&server).await?;
+        let (removed, held) = reopened.header_snapshot(&server)?;
+        assert!(removed != fresh && held.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4109_only_one_simultaneous_edit_can_replace_the_header() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let store = SecretStore::open(&paths).await?;
+        let server = new_id();
+        let unrelated = Secret::new(new_id());
+        store.put(&server, "env:B", &unrelated).await?;
+        let (expected, _) = store.header_snapshot(&server)?;
+        let first = Secret::new(new_id());
+        let second = Secret::new(new_id());
+        let (a, b) = tokio::join!(
+            store.replace_header(&server, &expected, Some(first.clone())),
+            store.replace_header(&server, &expected, Some(second.clone())),
+        );
+        let (revision, winner) = match (a?, b?) {
+            (Some(revision), None) => (revision, first),
+            (None, Some(revision)) => (revision, second),
+            _ => return Err("expected exactly one committed header".into()),
+        };
+        assert_ne!(revision, expected);
+        let (current, value) = store.header_snapshot(&server)?;
+        assert_eq!(current, revision);
+        assert!(value.as_ref() == Some(&winner));
+        let reader = SecretStore::open(&paths).await?;
+        assert!(reader.get(&server, "header").await?.as_ref() == Some(&winner));
+        let cleared = store.replace_header(&server, &current, None).await?.ok_or("missing revision")?;
+        assert_ne!(cleared, current);
+        assert_eq!(store.header_snapshot(&server)?, (cleared, None));
+        assert!(store.get(&server, "env:B").await?.as_ref() == Some(&unrelated));
+        assert_eq!(SecretStore::open(&paths).await?.slots(&server), ["env:B"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4109_failed_or_corrupt_writes_do_not_advance_the_revision() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let store = SecretStore::open(&paths).await?;
+        let server = new_id();
+        store.put(&server, "header", &Secret::new(new_id())).await?;
+        let before = store.header_snapshot(&server)?;
+        let blocked = store.folder.join(NEW_NAME);
+        tokio::fs::create_dir(&blocked).await?;
+        let failed = store.replace_header(&server, &before.0, None).await;
+        assert!(matches!(failed, Err(SecretError::Io(_))));
+        assert!(store.header_snapshot(&server)? == before);
+        tokio::fs::remove_dir(&blocked).await?;
+
+        let file = store.folder.join(FILE_NAME);
+        tokio::fs::write(&file, b"{").await?;
+        let corrupt = SecretStore::open(&paths).await?;
+        assert!(matches!(corrupt.header_snapshot(&server), Err(SecretError::Corrupt)));
+        for checked in [&store, &corrupt] {
+            let result = checked.replace_header(&server, &before.0, None).await;
+            assert!(matches!(result, Err(SecretError::Corrupt)));
+        }
+        assert!(tokio::fs::read(file).await? == b"{");
+        Ok(())
+    }
+
+    #[test]
+    fn e4109_a_cancelled_queued_header_change_never_starts_after_release() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let store = runtime.block_on(SecretStore::open(&paths))?;
+        let server = new_id();
+        let before = store.header_snapshot(&server)?;
+        let held = lock(&store.write);
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = store.replace_header(&server, &before.0, Some(Secret::new(new_id()))) => panic!("write ran during another commit"),
+                () = std::future::ready(()) => {}
+            }
+        });
+        drop(held);
+        // Shutdown joins the queued blocking work without guessing its timing.
+        drop(runtime);
+        assert!(store.header_snapshot(&server)? == before);
+        assert!(!store.folder.join(FILE_NAME).try_exists()?);
+        Ok(())
     }
 }
 

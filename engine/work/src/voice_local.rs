@@ -92,6 +92,8 @@ pub(crate) struct EarsSetup {
     pub languages: Vec<String>,
 }
 
+pub(crate) const INPUT_REFUSED: &str = "Azure Speech refused the available keys. Check them in Settings → Vault.";
+
 impl EarsSetup {
     pub(crate) async fn open(&self, keys: &Keys) -> Result<Ears, azure_speech::SpeechError> {
         keys.attempt(&self.key.key, |value| async move {
@@ -104,6 +106,22 @@ impl EarsSetup {
                 .map_err(|error| (error.status, error))
         })
         .await
+    }
+
+    pub(crate) async fn reopen(&self, keys: &Keys, reopens: &mut u32, lost: &'static str) -> Result<Ears, &'static str> {
+        while *reopens < VOICE_EARS_REOPENS {
+            *reopens += 1;
+            match self.open(keys).await {
+                Ok(ears) => return Ok(ears),
+                // open already tried every eligible key. Only connection failures need another walk.
+                Err(error) if error.status.is_some_and(crate::vault::key_refused) => return Err(INPUT_REFUSED),
+                Err(error) => {
+                    tracing::warn!(status = ?error.status, "Azure Speech did not reconnect");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+        Err(lost)
     }
 }
 
@@ -408,25 +426,23 @@ impl Core {
 
     async fn heard(&mut self, heard: Heard, keys: &Keys) -> bool {
         match heard {
-            Heard::Lost(cause) => {
-                tracing::warn!(%cause, "the ears of the voice agent were lost");
+            Heard::Lost(_) => {
+                // The socket close reason can include provider text.
+                tracing::warn!("the ears of the voice agent were lost");
                 self.ears = None;
                 self.ears_started = None;
-                while self.reopens < VOICE_EARS_REOPENS {
-                    self.reopens += 1;
-                    match self.setup.ears.open(keys).await {
-                        Ok(ears) => {
-                            self.ears = Some(ears);
-                            return true;
+                match self.setup.ears.reopen(keys, &mut self.reopens, "the ears were lost").await {
+                    Ok(ears) => {
+                        self.ears = Some(ears);
+                        true
+                    }
+                    Err(cause) => {
+                        if self.events.send(Received::Lost(cause.into())).is_err() {
+                            tracing::debug!("the voice agent already closed");
                         }
-                        Err(error) => {
-                            tracing::warn!(%error, "the ears of the voice agent did not open again");
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                        }
+                        false
                     }
                 }
-                let _ = self.events.send(Received::Lost("the ears were lost".to_string()));
-                false
             }
             Heard::Hypothesis(text) => {
                 self.ask_again = None;
@@ -681,8 +697,8 @@ impl Core {
                 None => {
                     if error {
                         tracing::warn!("a turn of the brain of the voice agent ended with an error");
-                    }
-                    if !self.asked_again && !self.unsaid.is_empty() {
+                    } else if !self.asked_again && !self.unsaid.is_empty() && matches!(strip_tags(&turn.raw).trim(), "…" | "...") {
+                        // Only the explicit pause signal authorizes another request.
                         self.ask_again = Some(Instant::now() + VOICE_ASK_AGAIN);
                     }
                 }
@@ -734,7 +750,13 @@ impl Core {
 
     /// Sends the voice at the pace of the phone. False: the part ends.
     fn pace(&mut self) -> bool {
-        for (event_id, pcm) in self.speaker.pace() {
+        let Ok(pieces) = self.speaker.pace() else {
+            if self.events.send(Received::Lost(OUTPUT_FAILED.into())).is_err() {
+                tracing::debug!("talk ended before voice failure could be reported");
+            }
+            return false;
+        };
+        for (event_id, pcm) in pieces {
             self.emit(FromAgent::Audio { event_id, pcm });
         }
         if self.ending && !self.speaker.busy() && self.turn.is_none() {
@@ -760,6 +782,70 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 // ------------------------------------------------------------------ voice
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use prost::bytes::Bytes;
+
+    fn queued(pieces: Vec<Piece>) -> Pending {
+        let (sender, received) = mpsc::channel(pieces.len().max(1));
+        for piece in pieces {
+            assert!(sender.try_send(piece).is_ok());
+        }
+        Pending {
+            text: "test".into(),
+            pieces: received,
+            task: tokio::spawn(async {}),
+            done: false,
+            began: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn e4044_failed_empty_or_incomplete_sound_stops_before_later_sentences() {
+        for pieces in [
+            vec![Piece::Failed],
+            vec![Piece::End],
+            vec![],
+            vec![Piece::Sound(Bytes::from_static(&[0])), Piece::End],
+            vec![Piece::Sound(Bytes::from_static(&[0, 0])), Piece::Failed],
+        ] {
+            let mut speaker = Speaker::new();
+            speaker.queue.push_back(queued(pieces));
+            let mut later = queued(vec![Piece::Sound(Bytes::from_static(&[1, 2])), Piece::End]);
+            let (hold, released) = tokio::sync::oneshot::channel::<()>();
+            later.task = tokio::spawn(async move {
+                std::future::pending::<()>().await;
+                drop(hold);
+            });
+            speaker.queue.push_back(later);
+            assert!(speaker.pace().is_err());
+            assert_eq!(speaker.event_id, 0);
+            speaker.stop();
+            assert!(matches!(
+                tokio::time::timeout(bastion_core::limits::VOICE_AZURE_WAIT, released).await,
+                Ok(Err(_))
+            ));
+            assert!(!speaker.busy());
+        }
+    }
+
+    #[tokio::test]
+    async fn e4044_complete_pcm_sends_once_even_with_odd_sized_chunks() {
+        let mut speaker = Speaker::new();
+        speaker.queue.push_back(queued(vec![
+            Piece::Sound(Bytes::from_static(&[1])),
+            Piece::Sound(Bytes::from_static(&[2])),
+            Piece::End,
+        ]));
+        assert_eq!(speaker.pace(), Ok(vec![(1, vec![1, 2])]));
+        assert_eq!(speaker.pace(), Ok(vec![]));
+    }
+}
+
+/// Only a local socket may turn this failure into a message for the phone.
+pub(crate) const OUTPUT_FAILED: &str = "Voice output failed. Check the voice and its key in Settings → Vault.";
 
 struct Pending {
     text: String,
@@ -847,15 +933,27 @@ impl Speaker {
     }
 
     /// The pieces to send now, with their event IDs.
-    fn pace(&mut self) -> Vec<(u64, Vec<u8>)> {
+    fn pace(&mut self) -> Result<Vec<(u64, Vec<u8>)>, ()> {
         let now = Instant::now();
         let mut out = Vec::new();
         let ahead = VOICE_AHEAD.as_millis() as u64;
         while let Some(front) = self.queue.front_mut() {
-            while let Ok(piece) = front.pieces.try_recv() {
-                match piece {
-                    Piece::Sound(bytes) => self.buffer.extend(bytes.iter()),
-                    Piece::End => front.done = true,
+            while !front.done {
+                match front.pieces.try_recv() {
+                    Ok(Piece::Sound(bytes)) => self.buffer.extend(bytes.iter()),
+                    Ok(Piece::End) => {
+                        if (!front.began && self.buffer.is_empty()) || !self.buffer.len().is_multiple_of(size_of::<i16>()) {
+                            tracing::warn!("the voice returned empty or incomplete PCM");
+                            return Err(());
+                        }
+                        front.done = true;
+                    }
+                    Ok(Piece::Failed) => return Err(()),
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        tracing::warn!("the voice stopped before the sentence finished");
+                        return Err(());
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => break,
                 }
             }
             if self.started.is_none() && self.sound_ends.is_some_and(|end| end <= now) {
@@ -913,7 +1011,7 @@ impl Speaker {
         if self.queue.is_empty() && self.buffer.is_empty() && self.sound_ends.is_some_and(|end| end <= now) {
             self.started = None;
         }
-        out
+        Ok(out)
     }
 
     /// The sentences of the current answer that the phone has played.
@@ -1747,5 +1845,83 @@ for line in sys.stdin:
         assert!(lost.contains("usage limit"), "{lost}");
         let _ = inputs.send(Input::Close);
         let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn e4043_only_a_successful_ellipsis_arms_the_silence_timer() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let keys = Keys::default();
+        let phrase = |text: &str| Heard::Phrase {
+            text: text.to_owned(),
+            end_ms: 0,
+        };
+        for (partial, error, wait) in [
+            ("", true, false),
+            ("…", true, false),
+            ("A partial answer", true, false),
+            ("", false, false),
+            ("...", false, true),
+            ("…", false, true),
+        ] {
+            // Drive the local turn directly. Empty endpoints keep the spawned workers offline.
+            let mut setup = test_setup(PathBuf::new(), dir.path().join("brain"), Vec::new(), None);
+            setup.brain = BrainSetup::Chat(ChatSetup {
+                url: String::new(),
+                auth: Default::default(),
+                keys: keys.clone(),
+                model: String::new(),
+                extra: Default::default(),
+            });
+            if let VoiceSetup::Azure { site, .. } = &mut setup.voice {
+                site.tts.clear();
+            }
+            let (brain, server, calls) = Brain::start(&setup).await?;
+            let mut core = Core {
+                speaker: Speaker::new(),
+                setup,
+                events: mpsc::unbounded_channel().0,
+                ears: None,
+                ears_started: None,
+                reopens: 0,
+                brain,
+                account_index: 0,
+                history: Vec::new(),
+                in_flight_message: None,
+                server,
+                calls,
+                inputs: mpsc::unbounded_channel().1,
+                mic: mpsc::channel(TALK_AUDIO_QUEUE).1,
+                turn: None,
+                unsent: Vec::new(),
+                unsaid: Vec::new(),
+                last_end: Instant::now(),
+                note: None,
+                ask_again: None,
+                asked_again: false,
+                ending: false,
+                pending: HashMap::new(),
+                calls_made: 0,
+                last_said: String::new(),
+                warned_mic: false,
+            };
+            assert!(core.heard(phrase("First question"), &keys).await);
+            core.brain.stop();
+            if !partial.is_empty() {
+                assert!(core.thought(BrainEvent::Text(partial.to_owned())).await);
+            }
+            assert!(core.thought(BrainEvent::End { error }).await);
+            core.speaker.stop();
+            assert_eq!(core.ask_again.is_some(), wait);
+            assert!(core.in_flight_message.is_none());
+            assert!(core.heard(phrase("New request"), &keys).await);
+            core.brain.stop();
+            assert!(core.ask_again.is_none());
+            assert!(
+                core.in_flight_message
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("New request"))
+            );
+        }
+        Ok(())
     }
 }

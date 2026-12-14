@@ -407,14 +407,16 @@ private struct NeedsYouList: View {
                             .focusable().focused($focused, equals: todo.id)
                     }
                 }
-                // Card A1712: what was answered here, the agents' and the tests' and to-dos', the newest first.
-                let done = (model.needsYouDone + work.doneToday).sorted { $0.at > $1.at }
-                if !done.isEmpty {
-                    NeedsYouGroupHead(title: "Done today", count: done.count, look: look, tone: notion ? .green : nil).padding(.top, 12)
-                    VStack(spacing: 0) {
-                        ForEach(done) { done in DoneRow(model: model, done: done) }
+                let done = (model.needsYouDone + work.doneToday(kind: kind)).sorted { $0.at > $1.at }
+                let deadlines = Set(done.compactMap(\.expires))
+                if deadlines.isEmpty {
+                    completed(done)
+                } else {
+                    // A Later deadline can pass between updates of the Dashboard's minute clock.
+                    TimelineView(.explicit([model.clock()] + deadlines.sorted())) { _ in
+                        let now = model.clock()
+                        completed(done.filter { $0.expires.map { $0 > now } ?? true })
                     }
-                    .accessibilityIdentifier(NeedsYouID.done)
                 }
             }
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
@@ -429,6 +431,25 @@ private struct NeedsYouList: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(NeedsYouID.list)
+    }
+
+    @ViewBuilder private func completed(_ rows: [NeedsYouDone]) -> some View {
+        if !rows.isEmpty {
+            NeedsYouGroupHead(title: "Done today", count: rows.count, look: model.look,
+                              tone: model.layout() == .notion ? .green : nil).padding(.top, 12)
+            VStack(spacing: 0) {
+                ForEach(rows) { done in
+                    if done.fromProgress {
+                        DoneRow(model: model, done: done)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text(verbatim: "\(done.title), \(model.doneWords(done))"))
+                    } else {
+                        DoneRow(model: model, done: done)
+                    }
+                }
+            }
+            .accessibilityIdentifier(NeedsYouID.done)
+        }
     }
 }
 
@@ -579,7 +600,7 @@ private struct NeedsYouOwnRow: View {
     }
 }
 
-/// An item answered from here: its words, then how and when.
+/// A local confirmation or a verified test result from another visit.
 private struct DoneRow: View {
     @ObservedObject var model: DashboardModel
     let done: NeedsYouDone

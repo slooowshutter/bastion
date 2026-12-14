@@ -131,7 +131,7 @@ import Foundation
         guard !showingArchives, !busy, selection == nil, active, let access else { return }
         browsing = true
         list = nil
-        perform { try await Self.fetch(access) }
+        perform { (try await Self.fetch(access), nil) }
     }
 
     func choose(_ entry: SavedArtifactList.Entry, reader: WorkspaceArtifactReader) {
@@ -158,10 +158,15 @@ import Foundation
         return Choice(item: entry, space: workspace, list: list)
     }
 
+    static let differentVersion = "A different version is saved. Open Saved to review it."
+
     func save(_ page: WorkspaceArtifact) {
         guard active, !browsing, selection == nil, !busy, let access, saved(page) == nil else { return }
         let visit = archive
         guard !showingArchives || visit != nil else { return }
+        if let visit {
+            guard let names = visit.list, page.origin == .archived(names.visit) else { return }
+        } else if page.origin != .workspace { return }
         let workspace = visit?.source.workspace ?? access.workspace
         // Saving is the first point at which the person asked to read the
         // library. An already saved path must not silently toggle or overwrite.
@@ -169,9 +174,13 @@ import Foundation
         perform { [weak self] in
             let snapshot: SavedArtifactList
             if let prior { snapshot = prior } else { snapshot = try await Self.fetch(access) }
-            if snapshot.entry(for: workspace, path: page.path) != nil { return snapshot }
             _ = try await access.check(workspace, list: snapshot)
             guard self?.active == true else { throw ConnectionError.stopped }
+            if let entry = snapshot.entry(for: workspace, path: page.path) {
+                guard entry.revision == page.revision else { return (snapshot, Self.differentVersion) }
+                guard entry.wire.bytes == UInt64(page.html.utf8.count) else { throw SavedArtifactList.changed }
+                return (snapshot, "This version was already saved.")
+            }
             let updated: SavedArtifactList
             if let visit {
                 guard self?.archive === visit, let names = visit.list else { throw ArchivedArtifactList.changed }
@@ -180,7 +189,10 @@ import Foundation
                 updated = try await access.connection.saveArtifact(page, workspace: workspace, in: snapshot)
             }
             _ = try await access.check(workspace, list: updated)
-            return updated
+            // Both save commands verify the exact added entry before returning.
+            return (updated, visit == nil
+                ? "Saved. This copy stays available after you archive the workspace."
+                : "Saved a copy from the archived workspace.")
         }
     }
 
@@ -200,7 +212,7 @@ import Foundation
             guard self?.active == true else { throw ConnectionError.stopped }
             let updated = try await access.connection.removeSavedArtifact(choice.item, workspace: choice.space, in: choice.list)
             _ = try await access.check(choice.space, list: updated)
-            return updated
+            return (updated, "Copy removed from Saved. The original file is unchanged.")
         }
     }
 
@@ -212,24 +224,22 @@ import Foundation
     }
 
     private func perform(onRemoval reader: WorkspaceArtifactReader? = nil,
-                         _ work: @escaping @MainActor () async throws -> SavedArtifactList) {
+                         _ work: @escaping @MainActor () async throws -> (SavedArtifactList, String?)) {
         busy = true
         message = nil
         task = Task { [weak self] in
             guard !Task.isCancelled else { return }
             guard self?.active == true else { self?.dismiss(); return }
             do {
-                let updated = try await work()
+                let (updated, notice) = try await work()
                 guard !Task.isCancelled, let self else { return }
                 guard active else { return dismiss() }
                 list = updated
-                if let reader {
-                    if browsing {
-                        reader.back()
-                        selection = nil
-                    }
-                    message = "Copy removed from Saved. The original file is unchanged."
+                if let reader, browsing {
+                    reader.back()
+                    selection = nil
                 }
+                message = notice
                 busy = false
                 task = nil
             } catch {

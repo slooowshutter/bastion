@@ -178,7 +178,7 @@ public final class UsageController: ObservableObject {
             do {
                 let report = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
                 workspacesComplete = !report.cut
-                summary.workspaces = report.rows.map(UsageRowValue.init)
+                summary.workspaces = UsageRowValue.pricedRows(in: report)
             } catch {
                 // With both refused, the line says the limits' error.
                 if summary.error.isEmpty { summary.error = "The week by workspace could not be read: \(AppModel.text(of: error))." }

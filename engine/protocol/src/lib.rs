@@ -22,6 +22,20 @@ impl std::fmt::Debug for pb::SetMcpSecret {
     }
 }
 
+/// A header edit may contain an unvalidated label as well as a credential.
+impl std::fmt::Debug for pb::McpHeaderValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("McpHeaderValue(<redacted>)")
+    }
+}
+
+/// Both the request and its receipt carry the server's private URL.
+impl std::fmt::Debug for pb::McpHeaderTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("McpHeaderTarget(<redacted>)")
+    }
+}
+
 /// Prints the value of `SetVaultKey` as its length only: it is a secret
 /// (CONTRACTS-18.md 2.1).
 impl std::fmt::Debug for pb::SetVaultKey {

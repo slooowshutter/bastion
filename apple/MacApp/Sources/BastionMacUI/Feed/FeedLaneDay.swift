@@ -11,6 +11,15 @@ import SwiftUI
         return choices
     }
 
+    static func start(_ event: WorkspaceFeed.Event) -> UInt64? {
+        guard event.pending, event.filter == .agents, let request = event.request,
+              event.ms == request.since, event.ms >= DashboardState.knownFrom,
+              let agent = event.agent, agent.status == .needsYou, agent.id == event.chatID,
+              request.target.shown == AgentsLink.shown(agent), request.since >= request.target.chatCreated,
+              request.since >= request.target.workspaceCreated else { return nil }
+        return request.since
+    }
+
     /// The Feed only holds current requests. Every known wait ends at
     /// the same instant, so their union begins at the earliest start.
     static func waiting(on date: Date?, in days: [WorkspaceFeed.Day], now: Date, calendar: Calendar) -> UInt64? {
@@ -19,11 +28,7 @@ import SwiftUI
         var earliest = end
         for day in days where day.id != nil {
             for event in day.events where event.pending && event.filter == .agents {
-                guard let request = event.request, event.ms == request.since, event.ms >= DashboardState.knownFrom,
-                      let agent = event.agent, agent.status == .needsYou, agent.id == event.chatID,
-                      request.target.shown == AgentsLink.shown(agent), request.since >= request.target.chatCreated,
-                      request.since >= request.target.workspaceCreated else { continue }
-                earliest = min(earliest, request.since)
+                if let since = Self.start(event) { earliest = min(earliest, since) }
             }
         }
         let start = max(WorkspaceStages.ms(interval.start), earliest)

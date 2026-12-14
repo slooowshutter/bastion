@@ -123,6 +123,45 @@ pub fn find(folder: &Path, project: &ProjectRow) -> Found {
 }
 
 fn find_within(folder: &Path, project: &ProjectRow, caps: Caps) -> Found {
+    let mut candidates = Vec::new();
+    let mut sqlite_files = Vec::new();
+    visit_files(folder, project, caps, |order, path, env| {
+        if let Some(file) = env {
+            candidates.extend(postgres_of(path, order, file.values()));
+        } else if path == "supabase/config.toml" || path.ends_with("/supabase/config.toml") {
+            if let Some(bytes) = read_small(folder, project, path) {
+                candidates.extend(local_supabase(path, order, &bytes));
+            }
+        } else if is_sqlite_name(path.rsplit('/').next().unwrap_or(path)) {
+            if sqlite_files.len() >= caps.sqlite_files {
+                warn!(path, limit = caps.sqlite_files, "the finder keeps no more SQLite files, skipped");
+                return;
+            }
+            if is_sqlite_file(folder, project, path) {
+                sqlite_files.push(path.to_string());
+            }
+        }
+    });
+
+    let mut connections: Vec<Connection> = merge(candidates).into_iter().map(Group::connection).collect();
+    connections.extend(sqlite_files.into_iter().map(sqlite_connection));
+    let cut = connections.len() > caps.connections;
+    connections.truncate(caps.connections);
+    Found { connections, cut }
+}
+
+/// Visit only the checked env files, in discovery order. Other files stay unopened.
+pub(super) fn visit_env(folder: &Path, project: &ProjectRow, mut visit: impl FnMut(&str, &EnvFile)) -> bool {
+    visit_files(folder, project, CAPS, |_, path, env| {
+        if let Some(file) = env {
+            visit(path, file);
+        }
+    })
+}
+
+/// Env parsing and the walk limits are the same for every finder. Only SQL
+/// needs the names of the remaining files interleaved with the env sources.
+fn visit_files(folder: &Path, project: &ProjectRow, caps: Caps, mut visit: impl FnMut(usize, &str, Option<&EnvFile>)) -> bool {
     let mut items = Vec::new();
     let (mut skipped, mut walk_cut) = (0, false);
     files::walk_folder(folder, b"", project, &mut items, &mut skipped, &mut walk_cut, caps.walk);
@@ -132,8 +171,6 @@ fn find_within(folder: &Path, project: &ProjectRow, caps: Caps) -> Found {
     let mut paths: Vec<String> = items.into_iter().filter_map(|item| String::from_utf8(item.path).ok()).collect();
     paths.sort();
 
-    let mut candidates = Vec::new();
-    let mut sqlite_files = Vec::new();
     let mut env_files = 0;
     // Each folder's `.env`, read once, for the `${NAME}` of every `.env.*`
     // of that folder (2.2 rule 5). It comes before them in byte order.
@@ -142,6 +179,7 @@ fn find_within(folder: &Path, project: &ProjectRow, caps: Caps) -> Found {
         let (folder_part, name) = path.rsplit_once('/').unwrap_or(("", path));
         if is_env_file(name) {
             if env_files >= caps.env_files {
+                walk_cut = true;
                 warn!(path, limit = caps.env_files, "the finder reads no more env files, skipped");
                 continue;
             }
@@ -151,30 +189,15 @@ fn find_within(folder: &Path, project: &ProjectRow, caps: Caps) -> Found {
             env_files += 1;
             let beside = if name == ".env" { None } else { dot_envs.get(folder_part) };
             let file = EnvFile::read(&bytes, beside);
-            candidates.extend(postgres_of(path, order, file.values()));
+            visit(order, path, Some(&file));
             if name == ".env" {
                 dot_envs.insert(folder_part, file);
             }
-        } else if path == "supabase/config.toml" || path.ends_with("/supabase/config.toml") {
-            if let Some(bytes) = read_small(folder, project, path) {
-                candidates.extend(local_supabase(path, order, &bytes));
-            }
-        } else if is_sqlite_name(name) {
-            if sqlite_files.len() >= caps.sqlite_files {
-                warn!(path, limit = caps.sqlite_files, "the finder keeps no more SQLite files, skipped");
-                continue;
-            }
-            if is_sqlite_file(folder, project, path) {
-                sqlite_files.push(path.clone());
-            }
+        } else {
+            visit(order, path, None);
         }
     }
-
-    let mut connections: Vec<Connection> = merge(candidates).into_iter().map(Group::connection).collect();
-    connections.extend(sqlite_files.into_iter().map(sqlite_connection));
-    let cut = connections.len() > caps.connections;
-    connections.truncate(caps.connections);
-    Found { connections, cut }
+    walk_cut
 }
 
 /// 2.1 rule 1: `.env`, or a name that starts with `.env.`, but not one that
@@ -192,7 +215,7 @@ fn is_sqlite_name(name: &str) -> bool {
 
 /// The bytes of a file to read whole: `None`, with the path in the log, when
 /// it cannot be read or is above `FILE_READ_MAX_BYTES` (2.1).
-fn read_small(folder: &Path, project: &ProjectRow, path: &str) -> Option<Vec<u8>> {
+pub(super) fn read_small(folder: &Path, project: &ProjectRow, path: &str) -> Option<Vec<u8>> {
     match files::read_small(folder, project, path) {
         Ok(files::Small::Bytes(bytes)) => Some(bytes),
         Ok(files::Small::NotPlain) => None,
@@ -243,7 +266,7 @@ struct Candidate {
     source: pb::DataSource,
 }
 
-fn source(path: &str, key: &str) -> pb::DataSource {
+pub(super) fn source(path: &str, key: &str) -> pb::DataSource {
     pb::DataSource {
         path: path.to_string(),
         key: key.to_string(),
@@ -459,7 +482,7 @@ fn sqlite_connection(path: String) -> Connection {
 /// 2.6: `PRODUCTION` when the path or the key of a source holds `prod`, with
 /// no regard to case; else `LOCAL` for a local host and every SQLite file;
 /// else `REMOTE`.
-fn tag_of(sources: &[pb::DataSource], local: bool) -> pb::DataTag {
+pub(super) fn tag_of(sources: &[pb::DataSource], local: bool) -> pb::DataTag {
     let prod = |text: &str| text.to_ascii_lowercase().contains("prod");
     if sources.iter().any(|source| prod(&source.path) || prod(&source.key)) {
         pb::DataTag::Production

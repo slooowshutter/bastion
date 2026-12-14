@@ -7,10 +7,13 @@ private typealias M = HomeOverviewMetrics
 /// The host has already supplied these assignments. None of the names
 /// establish a sign-in, a live session, or access to a tool.
 struct HomeRepositories<Details: View>: View {
+    let model: DashboardModel
     let owner: HomeOrganization
     let items: [HomeProjectSummary]
     let current: HomeProjectSummary?
     let wide: Bool
+    let hasGit: Bool
+    let selected: @MainActor () -> Bool
     let choose: @MainActor (HomeProjectSummary) -> Void
     @ViewBuilder let details: (HomeProjectSummary) -> Details
     @Environment(\.notionTokens) private var tokens
@@ -42,9 +45,13 @@ struct HomeRepositories<Details: View>: View {
             if items.isEmpty {
                 Text(verbatim: "No projects in \(owner.title) yet.")
             }
-            if !items.contains(where: { $0.projectKind == .git }) && !owner.unavailable {
-                Text(verbatim: "In the Sidebar, choose New workspace → Add a project… → Clone from GitHub. Select \(owner.machine) and \(owner.name).")
-                    .fixedSize(horizontal: false, vertical: true)
+            if !hasGit {
+                if let controller = model.owner?.work {
+                    HomeFirstRepository(controller: controller, model: model, owner: owner, selected: selected)
+                        .id(owner.id)
+                } else {
+                    Text(verbatim: "Clone from GitHub is unavailable for \(owner.title).")
+                }
             }
             if !items.isEmpty {
                 Divider()

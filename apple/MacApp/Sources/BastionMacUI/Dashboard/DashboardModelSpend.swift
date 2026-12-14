@@ -17,7 +17,7 @@ struct DashboardModelSpend: View {
                     ModelBreakdown(usage: usage, look: look, request: request)
                         .id(request.revision)
                 } else if let amount = usage.data.spend.total {
-                    Text(verbatim: "\(WorkspaceSpend.dollars(amount)) reported across workspaces")
+                    Text(verbatim: "\(WorkspaceSpend.reportedDollars(amount)) reported across workspaces")
                 } else {
                     Text("No prices reported across workspaces.")
                 }
@@ -97,7 +97,7 @@ private struct ModelBreakdown: View {
     }
 
     private func detail(_ part: ModelSpend.Part) -> String {
-        let amount = WorkspaceSpend.dollars(part.amount)
+        let amount = WorkspaceSpend.reportedDollars(part.amount)
         guard let share = part.share else { return amount }
         return amount + " · " + share.formatted(.percent.precision(.fractionLength(0...1)))
     }
@@ -109,7 +109,7 @@ private struct ModelBreakdown: View {
         func tone(_ index: Int) -> Color {
             look.accent.opacity(1 - 0.7 * Double(index) / Double(items.count))
         }
-        let amount = WorkspaceSpend.dollars(total)
+        let amount = WorkspaceSpend.reportedDollars(total)
         let layout = beside ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DashboardMetrics.gap))
             : AnyLayout(VStackLayout(alignment: .leading))
         return VStack(alignment: .leading, spacing: 6) {
@@ -174,7 +174,7 @@ private struct ModelBreakdown: View {
             if spend.cut {
                 Text("Partial report. Some models are missing, so shares are unavailable.")
             } else if spend.partial {
-                Text("Some prices are missing. Shares use reported prices only.")
+                Text(total > 0 ? "Some prices are missing. Shares use reported prices only." : "Some prices are missing.")
             } else {
                 Text("Only prices reported by agents are included.")
             }

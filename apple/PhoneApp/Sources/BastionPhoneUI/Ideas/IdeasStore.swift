@@ -34,6 +34,7 @@ struct IdeasHost: Sendable {
     /// Build it and Asks; empty with no record.
     var work: @MainActor @Sendable () -> WorkState = { WorkState() }
     var deletionMachine: @MainActor @Sendable () -> PhoneMachineLink.ID? = { nil }
+    var retryMachine: (@MainActor @Sendable () -> PhoneMachineLink.ID?)?
     var newChatModel: @MainActor @Sendable () -> NewChatModel? = { nil }
 }
 
@@ -69,6 +70,14 @@ extension IdeasHost {
             },
             work: { model.hosts.first?.work ?? WorkState() },
             deletionMachine: { PhoneIdeaDelete.machine(model)?.id },
+            retryMachine: {
+                guard let host = model.hosts.first, let paired = host.record.firstHostID, BastionID.isValid(paired),
+                      let connection = model.connection(ofRecord: host.id),
+                      let link = PhoneMachineLink(host.id, hosts: model.hosts, connection: connection,
+                                                  generation: model.modelListsConnection[host.id, default: 0]),
+                      link.id.source.generation > 0, link.id.commandGeneration > 0, link.id.epoch != nil else { return nil }
+                return link.id
+            },
             newChatModel: { model.defaultNewChatModel })
     }
 }

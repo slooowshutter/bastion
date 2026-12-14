@@ -371,6 +371,18 @@ public enum Limits {
     public static let ideaListMax = 1_000
     /// Encoded `ideas` of one `ideas`, in bytes (768 KiB, `IDEA_LIST_BYTES`).
     public static let ideaListBytes = 786_432
+
+    // Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
+    public static let habitMax = 32
+    public static let habitHistory = 6
+    public static let habitUpcoming = 5
+    public static let habitEpochMs: UInt64 = 367_200_000
+    public static let habitWeekMs: UInt64 = 604_800_000
+    public static let habitCheckEvery: TimeInterval = 60
+    public static let habitPastMs: UInt64 = 14_400_000
+    public static let habitFutureMs: UInt64 = 28_800_000
+    public static let habitBucketMs: UInt64 = 600_000
+    public static let habitAxisMs: UInt64 = 7_200_000
     /// The `title` of a feedback, in UTF-8 bytes, after the trim
     /// (`FEEDBACK_TITLE_MAX_BYTES`).
     public static let feedbackTitleMaxBytes = 300
@@ -386,6 +398,9 @@ public enum Limits {
     // The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
     // `limits.rs`.
 
+    /// Talk's mono PCM sample rate and right Option tail (CONTRACTS-mac-talk.md).
+    public static let talkSampleHz = 16_000
+    public static let talkHoldTailMs = 1_200
     /// The `pcm` of one `talk_audio`, in bytes (`TALK_AUDIO_MAX_BYTES`).
     public static let talkAudioMaxBytes = 16_000
     /// Pieces of the agent's audio that wait for the phone (`TALK_AUDIO_QUEUE`).
@@ -429,6 +444,9 @@ public enum Limits {
     // The database browser: CONTRACTS-13.md section 1. Each is also in
     // `limits.rs`, but `dataHistoryMax` (the app's only).
 
+    /// Default port for a Redis URL with no explicit port (`REDIS_DEFAULT_PORT`).
+    public static let redisDefaultPort = 6379
+
     /// Connections in one `data_connections` (`DATA_CONNECTIONS_MAX`).
     public static let dataConnectionsMax = 50
     /// Env files that the finder reads in one workspace (`DATA_ENV_FILES_MAX`).
@@ -447,6 +465,8 @@ public enum Limits {
     public static let dataPageRows = 200
     /// Rows of one console result (`DATA_QUERY_ROWS_MAX`).
     public static let dataQueryRowsMax = 1_000
+    /// PostgreSQL row estimate warning factor (`DATA_PLAN_ESTIMATE_FACTOR`).
+    public static let dataPlanEstimateFactor = 4
     /// The text of one cell in a page or a console result, in bytes
     /// (`DATA_CELL_MAX_BYTES`).
     public static let dataCellMaxBytes = 4_096
@@ -523,6 +543,9 @@ public enum Limits {
     public static let startChildTextMaxBytes = 200
     /// Starts in one `chat_starts` (`CHAT_STARTS_LIST_MAX`).
     public static let chatStartsListMax = 500
+
+    /// Maximum rows per agent inventory list (INVENTORY_ITEMS_MAX).
+    public static let inventoryItemsMax = 1_000
 
     /// The inventory session waits this long for no pending server, in seconds (`INVENTORY_WAIT`).
     public static let inventoryWait: TimeInterval = 30

@@ -1,12 +1,16 @@
 import SwiftUI
 
-struct WorkspaceUsageTask: Identifiable {
+struct WorkspaceUsageTask: Identifiable, Equatable {
     let request: AgentTurnReport.Request
     let title: String
     let running: Bool
+    var elapsed: String?
+    var resultSequence: UInt64?
     var id: String { request.chatID }
 
-    static func rows(workspaceID: String, interval: Range<UInt64>, chats: [BNChat], running: Set<String>) -> [Self] {
+    static func rows(
+        workspaceID: String, interval: Range<UInt64>, chats: [BNChat], running: Set<String>, hostNow: Date? = nil
+    ) -> [Self] {
         guard WorkspaceTurnReport.valid(workspaceID, fromMs: interval.lowerBound, toMs: interval.upperBound) else { return [] }
         // Check for duplicates before filtering. Another workspace may claim the same chat.
         let grouped = Dictionary(grouping: chats, by: \.chatID)
@@ -18,9 +22,31 @@ struct WorkspaceUsageTask: Identifiable {
             let label = !title.isEmpty && title.utf8.count <= Limits.titleMaxBytes &&
                 !title.unicodeScalars.contains { $0.properties.isBidiControl || $0.properties.generalCategory == .control }
                 ? ToolCallText.safe(title) : "Untitled chat"
-            return Self(request: request, title: label, running: chat.state == .running && running.contains(chat.chatID))
+            var row = Self(request: request, title: label, running: chat.state == .running && running.contains(chat.chatID))
+            if row.running, let hostNow, chat.runningTurnStart(hostNow: hostNow) != nil,
+               let now = UInt64(exactly: (hostNow.timeIntervalSince1970 * 1000).rounded(.down)), now >= chat.turnStartedMs {
+                row.elapsed = ChatRows.duration(now - chat.turnStartedMs)
+            }
+            // A past turn must not stand in for the answer to work still in progress.
+            if chat.state == .idle || chat.state == .exited,
+               chat.pendingApprovals == 0, !chat.hasRetry, !chat.hasTurnStartedMs, chat.queued == 0, chat.lastSeq > 0 {
+                row.resultSequence = chat.lastSeq
+            }
+            return row
         }
         .sorted { ($0.request.createdMs, $0.id) < ($1.request.createdMs, $1.id) }
+    }
+}
+
+struct WorkspaceUsageResult {
+    let title: String
+    let text: String
+    let recordedMs: UInt64
+
+    @MainActor init(_ preview: AgentTurnPreview) {
+        title = preview.failure == nil ? "Result" : "Error"
+        text = RecordedTurnReader.text(preview.failure ?? preview.response)
+        recordedMs = preview.request.turn.endMs
     }
 }
 
@@ -36,6 +62,8 @@ final class WorkspaceUsageTurnsReader<Visit: Equatable>: ObservableObject {
     enum Phase {
         case reading
         case ready(AgentTurnReport)
+        case result(WorkspaceUsageResult)
+        case missing(String)
         case unavailable(String)
     }
 
@@ -43,7 +71,12 @@ final class WorkspaceUsageTurnsReader<Visit: Equatable>: ObservableObject {
         let id = UUID()
         let scope: Scope
         let request: AgentTurnReport.Request
+        let resultSequence: UInt64?
         var phase = Phase.reading
+
+        func matches(_ row: WorkspaceUsageTask) -> Bool {
+            request == row.request && (resultSequence == nil || resultSequence == row.resultSequence)
+        }
     }
 
     @Published private(set) var selection: Selection?
@@ -58,11 +91,29 @@ final class WorkspaceUsageTurnsReader<Visit: Equatable>: ObservableObject {
     func open(_ request: AgentTurnReport.Request, in scope: Scope,
               current: @escaping @MainActor (AgentTurnReport.Request) -> Bool,
               read: @escaping @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport) {
+        start(request, in: scope, current: current, read: read)
+    }
+
+    private typealias Preview = @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnPreview
+
+    func openResult(_ row: WorkspaceUsageTask, in scope: Scope,
+                    current: @escaping @MainActor (AgentTurnReport.Request) -> Bool,
+                    read: @escaping @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport,
+                    preview: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnPreview) {
+        guard let sequence = row.resultSequence else { return }
+        start(row.request, in: scope, current: current, read: read, result: (sequence, preview))
+    }
+
+    private func start(_ request: AgentTurnReport.Request, in scope: Scope,
+                       current: @escaping @MainActor (AgentTurnReport.Request) -> Bool,
+                       read: @escaping @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport,
+                       result: (sequence: UInt64, preview: Preview)? = nil) {
         guard request.workspaceID == scope.workspace, request.fromMs == max(scope.interval.lowerBound, request.createdMs),
               request.toMs == scope.interval.upperBound, current(request) else { return }
-        if let selection, selection.scope == scope, selection.request == request, case .reading = selection.phase { return }
+        if let selection, selection.scope == scope, selection.request == request,
+           selection.resultSequence == result?.sequence, task != nil { return }
         close()
-        let shown = Selection(scope: scope, request: request)
+        let shown = Selection(scope: scope, request: request, resultSequence: result?.sequence)
         selection = shown
         task = Task { [weak self] in
             guard !Task.isCancelled, self?.selection?.id == shown.id else { return }
@@ -77,8 +128,34 @@ final class WorkspaceUsageTurnsReader<Visit: Equatable>: ObservableObject {
             }
             guard !Task.isCancelled, let self, self.selection?.id == shown.id else { return }
             guard current(request) else { self.close(); return }
-            self.task = nil
             self.selection?.phase = phase
+            if let result, case .ready(let report) = phase {
+                let latest = await self.latest(in: report, id: shown.id, current: current, preview: result.preview)
+                guard !Task.isCancelled, self.selection?.id == shown.id else { return }
+                guard current(request) else { self.close(); return }
+                self.selection?.phase = latest
+            }
+            self.task = nil
+        }
+    }
+
+    private func latest(in report: AgentTurnReport, id: UUID,
+                        current: @MainActor (AgentTurnReport.Request) -> Bool, preview: Preview) async -> Phase {
+        // The report is newest first. The ID order within a tie says nothing about which came last.
+        guard let turn = report.turns.first else { return .missing("No recorded turns in this period.") }
+        guard report.turns.dropFirst().first?.endMs != turn.endMs else {
+            return .missing("Several turns share the latest time. Choose one in Recorded turns.")
+        }
+        guard turn.outcome == .completed || turn.outcome == .failed,
+              let item = AgentTurnCalls.Request(turn: turn, in: report), AgentTurnPreview.target(item) != nil else {
+            return .missing("The latest turn has no verified result. Check Recorded turns.")
+        }
+        do {
+            let value = try await inspect(item, in: id, current: current, read: preview)
+            guard value.request == item else { return .unavailable("This reply belongs to a different turn.") }
+            return .result(WorkspaceUsageResult(value))
+        } catch {
+            return .unavailable("Couldn’t verify this result on the Mac.")
         }
     }
 
@@ -117,7 +194,7 @@ final class WorkspaceUsageTurnsReader<Visit: Equatable>: ObservableObject {
             throw error
         }
         try check()
-        // Both readers in AgentTurnChart also verify the returned request.
+        // Each caller also verifies the returned request.
         return value
     }
 }

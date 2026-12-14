@@ -4,14 +4,41 @@ import BastionKit
 /// The command palette uses only the public fields of already listed rows.
 /// Nothing in a result needs a chat session, idea body, transcript or post JSON.
 enum PaletteContentKind: String {
-    case chat = "Chat", idea = "Idea", post = "Bookmark"
+    case chat = "Chat", idea = "Idea", post = "Bookmark", workspace = "Workspace"
 
     var symbol: String {
         switch self {
         case .chat: "bubble.left"
         case .idea: "lightbulb"
         case .post: "bookmark"
+        case .workspace: "folder"
         }
+    }
+
+    var group: String {
+        switch self {
+        case .chat: "Chats"
+        case .idea, .post: "Ideas"
+        case .workspace: "Workspaces"
+        }
+    }
+}
+
+/// A reconnect can replace a workspace even when the connection object stays the same.
+private enum PaletteWorkspaceSource: Equatable {
+    case fixture(registration: Int)
+    case live(app: ObjectIdentifier, registration: Int, machine: LiveMachineTarget, generation: Int, epoch: UInt32)
+
+    @MainActor init?(_ id: String, in owner: DockWindowController) {
+        guard let model = owner.dashboard?.model else { return nil }
+        if model.isFixture {
+            self = .fixture(registration: model.appGeneration)
+            return
+        }
+        guard let app = model.registeredApp(), (app.host as? DockAppHost)?.controller === owner,
+              app.work === owner.work, app.chat === owner.chat, let machine = LiveMachineTarget.resolve(id, in: app),
+              let generation = app.dashboardGeneration(id), let epoch = app.hosts[id]?.state.epoch else { return nil }
+        self = .live(app: ObjectIdentifier(app), registration: model.appGeneration, machine: machine, generation: generation, epoch: epoch)
     }
 }
 
@@ -20,12 +47,14 @@ private struct PaletteContent: Equatable {
         case chat(workspace: String, project: String, created: UInt64, chatCreated: UInt64)
         case idea(created: Int64, edited: Int64)
         case post(saved: Int64, sequence: Int64)
+        case workspace(PaletteWorkspaceSource, projectCreated: UInt64, workspace: BNWorkspace)
 
         var kind: PaletteContentKind {
             switch self {
             case .chat: .chat
             case .idea: .idea
             case .post: .post
+            case .workspace: .workspace
             }
         }
     }
@@ -59,6 +88,7 @@ extension PaletteController {
         let matches = loadedContent(in: owner).enumerated().compactMap { offset, content in
             content.match(words).map { (content, $0, offset) }
         }.sorted { a, b in
+            if (a.0.target.kind == .workspace) != (b.0.target.kind == .workspace) { return b.0.target.kind == .workspace }
             let left = a.0.target.kind == .chat
             let right = b.0.target.kind == .chat
             if left != right { return left }
@@ -71,6 +101,8 @@ extension PaletteController {
         for index in rows.indices { rows[index].group = "Files" }
         let selection = owner.work?.selected
         let created = selection?.workspace.createdMs
+        let originProject = selection?.workspace.projectID
+        let projectCreated = selection?.project?.createdMs
         let origin = selection.map { DashboardRowKey(hostID: $0.hostID, id: $0.workspace.workspaceID) }
         let reviewKey = owner.review?.key
         let home = owner.home.isOn
@@ -91,6 +123,14 @@ extension PaletteController {
                       owner.work?.selected?.workspace.createdMs == created,
                       owner.work?.selected.map({ DashboardRowKey(hostID: $0.hostID, id: $0.workspace.workspaceID) }) == origin,
                       self.items.indices.contains(index), self.items[index].key == key else { return false }
+                if kind == .workspace {
+                    guard owner.work?.selected?.workspace.projectID == originProject,
+                          owner.work?.selected?.project?.createdMs == projectCreated,
+                          !card.field.isHiddenOrHasHiddenAncestor, !card.scroll.visibleRect.isEmpty, !PageCover.isCovered(card.scroll),
+                          let responder = window.firstResponder,
+                          (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true
+                    else { return false }
+                }
                 guard self.loadedContent(in: owner).contains(result) else { return false }
                 if case .chat(let workspace, _, _, let created) = result.target {
                     guard let store = chat?.workHost(result.id.hostID)?.work else { return false }
@@ -104,7 +144,7 @@ extension PaletteController {
             rows.append(PaletteItem(
                 key: key, label: result.title, hits: match.hits.filter { $0 < end },
                 detail: result.detail.isEmpty ? nil : result.detail, detailHits: match.hits.filter { $0 > end }.map { $0 - end - 1 },
-                group: kind == .chat ? "Chats" : "Ideas", glyph: .content(kind), aside: .text(result.machine),
+                group: kind.group, glyph: .content(kind), aside: .text(result.machine),
                 run: { [weak self, weak owner] in
                     guard let self, let owner, self.selected == index, current(), let list = self.card?.list else { return }
                     owner.root.layoutSubtreeIfNeeded()
@@ -135,8 +175,23 @@ extension PaletteController {
             // of both a cached identity and a current link is never a match.
             guard fixture || link != nil else { continue }
             let machine = PairSheetModel.shown(name)
+            let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            if let source = PaletteWorkspaceSource(id, in: owner) {
+                let projects = Dictionary(grouping: host.work.projects, by: \.projectID)
+                for space in host.work.workspaces where space.state == .ready {
+                    let ws = space.workspaceID
+                    guard !ws.isEmpty, spaces[ws]?.count == 1, !host.work.isChiefWorkspace(ws), !space.projectID.isEmpty,
+                          let matches = projects[space.projectID], matches.count == 1, let project = matches.first,
+                          !project.chief, project.projectID.utf8.elementsEqual(space.projectID.utf8) else { continue }
+                    let title = WorkspaceHeader.title(space).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !title.isEmpty else { continue }
+                    results.append(PaletteContent(
+                        target: .workspace(source, projectCreated: project.createdMs, workspace: space),
+                        id: DashboardRowKey(hostID: id, id: ws), connection: link.map(ObjectIdentifier.init), machine: machine,
+                        title: PairSheetModel.shown(title), detail: PairSheetModel.shown(space.branch)))
+                }
+            }
             if let chat = owner.chat, chat.isReady(id), chat.connection(id) === link {
-                let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
                 let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
                 let byChat = Dictionary(grouping: host.work.chats, by: \.chatID)
                 let connection = link.map(ObjectIdentifier.init)
@@ -186,7 +241,12 @@ extension PaletteController {
     private func openContent(_ result: PaletteContent, in owner: DockWindowController) {
         let key = result.id
         guard !isOpen, !owner.root.hasSheet, owner.window?.attachedSheet == nil else { return }
-        if case .chat(let workspace, _, _, _) = result.target {
+        if case .workspace = result.target {
+            // Returning focus while the palette closes can change the workspace list.
+            guard owner.palette === self, self.owner === owner, loadedContent(in: owner).contains(result) else { return }
+            owner.home.leave()
+            owner.work?.show(workspaceID: key.id, onHost: key.hostID)
+        } else if case .chat(let workspace, _, _, _) = result.target {
             let agent = DashboardAgent(id: key.id, hostID: key.hostID, workspaceID: workspace, name: "", model: "", task: "", status: .idle)
             DashboardController.openChat(agent, in: owner)
         } else if let dashboard = owner.dashboard {

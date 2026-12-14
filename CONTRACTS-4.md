@@ -258,6 +258,8 @@ Part 3 carried one call at a time (CONTRACTS-3.md 16.1). A call of part 4 can wa
 
 ### 6.3 A Streamable HTTP server
 
+For an explicitly ordered HEADER list, [ordered static HTTP credentials](CONTRACTS-mcp-header-keys.md) governs the first initialize, storage, requests and target changes. This leaves single-header behavior intact.
+
 1. **Each message** is one `POST` to `url` with `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version: <the version of initialize>` (not on `initialize` itself), `Mcp-Session-Id` when the server gave one, and the login header: `HEADER`: `<header_name>: <secret>`; `OAUTH`: `Authorization: Bearer <access token>`.
 2. **The answer.** `200` with `application/json`: one JSON-RPC message. `200` with `text/event-stream`: events, read until the answer with the `id` of the request; an event is its `data:` lines joined with a line end; an event with an `event:` other than `message` is skipped; `id:` and `retry:` are not used (no resume in part 4). A request of the server inside the stream is answered with a `POST` (`ping`: `{}`; any other: -32601). `202` for a notification. A body above `MCP_MESSAGE_MAX_BYTES` fails the call.
 3. **Session.** `Mcp-Session-Id` of the answer to `initialize` is kept in memory. `404` with a session: the engine runs `initialize` again one time and sends the call again. At a stop: `DELETE` with the session, at most `MCP_CONNECT_WAIT`, an error only logged.

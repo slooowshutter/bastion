@@ -20,7 +20,7 @@ struct DataRowsView: View {
                     }
                     .padding(.horizontal, 16).frame(height: DataLook.row)
                 } else {
-                    DataFilterBar(model: model, columns: columns)
+                    DataFilterBar(model: model, columns: columns).id(model.structureID)
                 }
             }
             if let result = model.rows {
@@ -52,46 +52,40 @@ struct DataRowsView: View {
 }
 
 private struct DataFilterBar: View {
+    private struct Session {
+        let id = UUID()
+        let source: DataRowFilterSource
+        let link: Connection
+        let generation: Int
+        let codec: DataRowFilterSQL
+        var converted: Bool
+    }
+
     @ObservedObject var model: DataModel
     let columns: [BNDataColumn]
     @State private var draft: [DataRowFilter] = []
     @State private var version = UUID()
     @State private var appliedID: UUID?
+    @State private var session: Session?
+    @State private var sql: String?
+    @State private var issue: DataRowFilterSQL.Failure?
     @FocusState private var focused: UUID?
 
     var body: some View {
         let source = model.filterSource
         let edit = version
         return VStack(spacing: 6) {
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(Array(draft.enumerated()), id: \.element.id) { index, row in
-                        condition(row, index: index, source: source, edit: edit)
-                    }
-                }
+            if let sql, let session {
+                editor(sql, session: session, source: source, edit: edit)
+            } else {
+                conditions(source, edit)
             }
-            .frame(height: min(174, max(0, CGFloat(draft.count) * 36 - 6)))
-            HStack(spacing: 12) {
-                Button { if current(source, edit) { add() } } label: { Label("Add a condition", systemImage: "plus") }
-                    .disabled(draft.count >= Limits.dataFiltersMax)
-                    .accessibilityLabel("Add a condition")
-                Spacer(minLength: 0)
-                Button("Clear") {
-                    guard current(source, edit) else { return }
-                    if model.filters.isEmpty { reset() }
-                    else { model.apply([], from: source) { reset() } }
-                }
-                Button { apply(source, edit) } label: {
-                    Text("Apply  ↩").font(DataLook.ui(12.5, .medium)).foregroundStyle(DataLook.work)
-                        .padding(.horizontal, 12).frame(height: 28)
-                        .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
-                }
-                .disabled(invalid).accessibilityLabel("Apply").accessibilityIdentifier("data.apply")
-            }
-            .foregroundStyle(DataLook.soft)
-            if invalid {
-                Text("Use at most \(Limits.dataFilterValueMaxBytes) bytes per value, with no NUL characters.")
-                    .foregroundStyle(DataLook.mute)
+            if let issue {
+                Text(verbatim: issue.rawValue).foregroundStyle(DataLook.amber)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: issue.rawValue))
+                    .accessibilityIdentifier("data.filter.issue")
             }
         }
         .disabled(!model.acceptsFilters(from: source))
@@ -100,11 +94,152 @@ private struct DataFilterBar: View {
             reset()
             if draft.isEmpty { add() }
         }
+        .onDisappear { version = UUID() }
         .onChange(of: model.filterID) { _, id in
             // External resets, including the grid's empty state, replace the draft.
             if appliedID != id { reset() }
         }
         .onExitCommand { model.filterOpen = false }
+    }
+
+    @ViewBuilder private func conditions(_ source: DataRowFilterSource, _ edit: UUID) -> some View {
+        ScrollView {
+            VStack(spacing: 6) {
+                ForEach(Array(draft.enumerated()), id: \.element.id) { index, row in
+                    condition(row, index: index, source: source, edit: edit)
+                }
+            }
+        }
+        .frame(height: min(174, max(0, CGFloat(draft.count) * 36 - 6)))
+        HStack(spacing: 12) {
+            Button { if current(source, edit) { add() } } label: { Label("Add a condition", systemImage: "plus") }
+                .disabled(draft.count >= Limits.dataFiltersMax)
+                .accessibilityLabel("Add a condition")
+            Spacer(minLength: 0)
+            Button("SQL") { startSQL(source, edit) }
+                .help("Edit the conditions as a WHERE clause")
+                .accessibilityLabel("Write the filter as SQL").accessibilityIdentifier("data.filter.sql")
+            Button("Clear") {
+                guard current(source, edit), sql == nil else { return }
+                if model.filters.isEmpty { reset() }
+                else if let session { checked(session, source, edit) { model.apply([], from: source) { reset() } } }
+                else { model.apply([], from: source) { reset() } }
+            }
+            applyButton("Apply  ↩") { apply(source, edit) }.disabled(invalid)
+        }
+        .foregroundStyle(DataLook.soft)
+        if invalid {
+            Text("Use at most \(Limits.dataFilterValueMaxBytes) bytes per value, with no NUL characters.")
+                .foregroundStyle(DataLook.mute)
+        }
+    }
+
+    @ViewBuilder private func editor(_ value: String, session: Session, source: DataRowFilterSource, edit: UUID) -> some View {
+        DataRowFilterSQLField(value: value) { changed in
+            guard self.session?.id == session.id, let sql, !sql.utf8.elementsEqual(changed.utf8) else { return }
+            self.sql = changed
+            version = UUID()
+            issue = nil
+        } apply: { text in
+            guard self.session?.id == session.id, sql?.utf8.elementsEqual(text.utf8) == true else { return }
+            finishSQL(session, source, version, apply: true)
+        } cancel: {
+            if self.session?.id == session.id { cancelSQL() }
+        }
+        .id(session.id).frame(height: 78)
+        .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+        HStack(spacing: 12) {
+            Button("Conditions") { finishSQL(session, source, edit, apply: false) }
+                .help("Return to the condition rows without applying")
+                .accessibilityIdentifier("data.filter.conditions")
+            Button("Cancel") { if current(source, edit) { cancelSQL() } }
+                .help("Discard SQL edits")
+            Spacer(minLength: 0)
+            applyButton("Apply  ⌘↩") { finishSQL(session, source, edit, apply: true) }
+        }
+        .foregroundStyle(DataLook.soft)
+    }
+
+    private func applyButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(DataLook.ui(12.5, .medium)).foregroundStyle(DataLook.work)
+                .padding(.horizontal, 12).frame(height: 28)
+                .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .accessibilityLabel("Apply").accessibilityIdentifier("data.apply")
+    }
+
+    private func liveConnection() -> Connection? {
+        guard model.currentDiscovery, !model.cut, let schema = model.schema, !schema.cut,
+              model.connectionState(model.selectedID) == .open, let kind = model.selected?.kind,
+              (kind == .postgres && schema.server.hasPrefix("PostgreSQL ")) ||
+                (kind == .sqlite && schema.server.hasPrefix("SQLite ") && model.namespace == "main")
+        else { return nil }
+        return model.explainConnection()
+    }
+
+    private func startSQL(_ source: DataRowFilterSource, _ edit: UUID) {
+        guard current(source, edit), sql == nil else { return }
+        guard let link = liveConnection(), let kind = model.selected?.kind else { issue = .changed; return }
+        do {
+            let codec = try DataRowFilterSQL(kind: kind, columns: columns)
+            let value = try codec.render(draft.map(\.condition))
+            Task {
+                let generation = await link.chatActionGeneration
+                guard current(source, edit), sql == nil else { return }
+                guard let generation, liveConnection() === link else { issue = .changed; return }
+                if let session, session.link !== link || session.generation != generation || session.source.grid != source.grid {
+                    issue = .changed
+                    return
+                }
+                session = Session(source: source, link: link, generation: generation, codec: codec,
+                                  converted: session?.converted == true)
+                sql = value
+                focused = nil
+                issue = nil
+                version = UUID()
+            }
+        } catch { issue = error }
+    }
+
+    private func cancelSQL() {
+        if session?.converted != true { session = nil }
+        sql = nil
+        issue = nil
+        version = UUID()
+    }
+
+    private func checked(_ session: Session, _ source: DataRowFilterSource, _ edit: UUID,
+                         perform: @escaping @MainActor () -> Void) {
+        guard current(source, edit), self.session?.id == session.id else { return }
+        Task {
+            let generation = await session.link.chatActionGeneration
+            guard current(source, edit), self.session?.id == session.id else { return }
+            guard source.grid == session.source.grid, source.schema == session.source.schema,
+                  source.panel == session.source.panel, generation == session.generation,
+                  liveConnection() === session.link else { issue = .changed; return }
+            perform()
+        }
+    }
+
+    private func finishSQL(_ session: Session, _ source: DataRowFilterSource, _ edit: UUID, apply: Bool) {
+        guard current(source, edit), let sql else { return }
+        do {
+            let filters = try session.codec.parse(sql)
+            checked(session, source, edit) {
+                if apply {
+                    model.apply(filters, from: source) { reset() }
+                } else {
+                    // Hand edits can reorder or remove applied clauses. No ×
+                    // should commit such edits before the owner presses Apply.
+                    if !filters.elementsEqual(draft.map(\.condition), by: DataRowFilter.same) {
+                        draft = filters.map { DataRowFilter(applied: nil, condition: $0) }
+                        self.session?.converted = true
+                    }
+                    cancelSQL()
+                }
+            }
+        } catch { issue = error }
     }
 
     private func condition(_ row: DataRowFilter, index: Int, source: DataRowFilterSource, edit: UUID) -> some View {
@@ -196,6 +331,9 @@ private struct DataFilterBar: View {
 
     private func reset() {
         guard !model.relatedFilter else { return }
+        session = nil
+        sql = nil
+        issue = nil
         draft = model.filters.map { DataRowFilter(applied: $0, condition: $0) }
         appliedID = model.filterID
         focused = nil
@@ -204,6 +342,7 @@ private struct DataFilterBar: View {
 
     private func add() {
         guard let column = columns.first, draft.count < Limits.dataFiltersMax else { return }
+        issue = nil
         let row = DataRowFilter(applied: nil, condition: .with { $0.column = column.name; $0.op = .equal })
         draft.append(row)
         focused = row.id
@@ -211,22 +350,28 @@ private struct DataFilterBar: View {
     }
 
     private func update(_ id: UUID, source: DataRowFilterSource, change: (inout BNDataFilter) -> Void) {
-        guard model.acceptsFilters(from: source), let index = draft.firstIndex(where: { $0.id == id }) else { return }
+        guard sql == nil, model.acceptsFilters(from: source), let index = draft.firstIndex(where: { $0.id == id }) else { return }
         // TextField can publish the same value again when Return commits it.
         var condition = draft[index].condition
         change(&condition)
         guard !DataRowFilter.same(condition, draft[index].condition) else { return }
+        issue = nil
         draft[index].condition = condition
         version = UUID()
     }
 
     private func apply(_ source: DataRowFilterSource, _ edit: UUID) {
-        guard current(source, edit), !invalid else { return }
-        model.apply(draft.map(\.condition), from: source) { reset() }
+        guard current(source, edit), sql == nil, !invalid else { return }
+        if let session {
+            checked(session, source, edit) { model.apply(draft.map(\.condition), from: source) { reset() } }
+        } else {
+            model.apply(draft.map(\.condition), from: source) { reset() }
+        }
     }
 
     private func remove(_ row: DataRowFilter, source: DataRowFilterSource, edit: UUID) {
         guard current(source, edit), let index = draft.firstIndex(where: { $0.id == row.id }) else { return }
+        issue = nil
         guard let applied = row.applied else {
             draft.remove(at: index)
             version = UUID()

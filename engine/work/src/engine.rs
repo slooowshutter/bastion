@@ -117,6 +117,7 @@ struct LoginState {
 pub(crate) struct Inner {
     pub(crate) options: EngineOptions,
     pub(crate) owner_memories: Mutex<()>,
+    pub(crate) next_habit: std::sync::atomic::AtomicU64,
     tokens: Mutex<FolderTokens>,
     /// The commands that run now, by their ID: a second command with the
     /// same ID waits for the result of the first.
@@ -522,6 +523,7 @@ impl Engine {
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
                 owner_memories: Mutex::new(()),
+                next_habit: std::sync::atomic::AtomicU64::new(0),
                 lines: Mutex::new(HashMap::new()),
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
@@ -644,6 +646,7 @@ impl Engine {
         crate::progress::start(&engine);
         // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
         crate::machine::start(&engine);
+        crate::habits::start(&engine);
         // Part 30 (CONTRACTS-30.md 5.2 step 7, sections 6 and 8.5), card S3001: the held actions, the wakes and the plans go on.
         crate::chief::start(&engine);
         // The terminal of a login that lived through the restart, or got a
@@ -1110,6 +1113,7 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::McpHeaderKeys(_) if !caller.local || !approver => refused("Manage header keys on the Mac that runs this server."),
             Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
             // Part 30 (CONTRACTS-30.md section 3 rule 5 and 4.3): the command
@@ -1259,6 +1263,10 @@ impl Engine {
                 .store_blocking(move |engine| engine.prefer_claude_account(request))
                 .await
                 .map(Outcome::Organization),
+            Body::SetResetDefault(request) => self
+                .store_blocking(move |engine| engine.set_reset_default(request))
+                .await
+                .map(Outcome::Organization),
             Body::SetAccountChange(request) => self
                 .store_blocking(move |engine| engine.set_account_change(request))
                 .await
@@ -1330,6 +1338,13 @@ impl Engine {
                 .store_blocking(move |engine| engine.archived_artifact(read))
                 .await
                 .map(Outcome::File),
+            Body::ListRedisSources(list) => self.list_redis_sources(list).await.map(Outcome::RedisSources),
+            Body::ScanRedis(scan) => self.scan_redis(scan).await.map(Outcome::RedisBatch),
+            Body::ReadRedisKey(read) => self.read_redis_key(read).await.map(Outcome::RedisKey),
+            Body::ReadRedisEntries(read) => self.read_redis_entries(read).await.map(Outcome::RedisEntries),
+            Body::ReadRedisServer(read) => self.read_redis_server(read).await.map(Outcome::RedisServerFacts),
+            Body::ReadRedisMetadata(read) => self.read_redis_metadata(read).await.map(Outcome::RedisMetadata),
+            Body::ReadRedisStream(read) => self.read_redis_stream(read).await.map(Outcome::RedisStreamPage),
             Body::SaveArchivedArtifact(save) => self
                 .store_blocking(move |engine| engine.save_archived_artifact(save))
                 .await
@@ -1375,6 +1390,7 @@ impl Engine {
             Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
             Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
             Body::SetMcpSecret(set) => self.set_mcp_secret(set).await.map(done),
+            Body::McpHeaderKeys(request) => self.mcp_header_keys(request).await.map(Outcome::McpHeaderList),
             Body::BeginMcpLogin(begin) => self.begin_mcp_login(begin).await.map(Outcome::McpLogin),
             Body::FinishMcpLogin(finish) => self.finish_mcp_login(finish).await.map(Outcome::McpServer),
             Body::ReconnectMcpServer(re) => self.reconnect_mcp_server(&re.server_id).await.map(Outcome::McpServer),
@@ -1441,6 +1457,12 @@ impl Engine {
                     .await
                     .map(|_| done(()))
             }
+            Body::ListHabits(_) => self.store_blocking(Engine::list_habits).await.map(Outcome::HabitBook),
+            Body::ReadHabitActivity(read) => self
+                .store_blocking(move |engine| engine.read_habit_activity(&read.expected_revision))
+                .await
+                .map(Outcome::HabitActivity),
+            Body::ChangeHabit(change) => self.store_blocking(move |engine| engine.change_habit(change)).await.map(done),
             Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
             Body::ChangeOwnerMemory(change) => self
                 .store_blocking(move |engine| engine.change_owner_memory(change))
@@ -1780,6 +1802,36 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    fn set_reset_default(&self, request: pb::SetResetDefault) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id)
+            || request.organization_name.trim().is_empty()
+            || !matches!(request.expected_continue_at_reset.as_str(), "" | "on" | "off")
+            || !matches!(request.continue_at_reset.as_str(), "on" | "off")
+        {
+            return Err(EngineError::invalid("choose an organization and turn automatic restart on or off"));
+        }
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.created_ms != request.created_ms
+                || org.name != request.organization_name
+                || org.continue_at_reset != request.expected_continue_at_reset
+            {
+                return Err(StoreError::Refused(
+                    "the organization or restart default changed, review it again".into(),
+                ));
+            }
+            if org.continue_at_reset != request.continue_at_reset {
+                store.set_reset_default(&org.organization_id, &org.continue_at_reset, &request.continue_at_reset)?;
+                org.continue_at_reset = request.continue_at_reset;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
     }
 
     fn set_account_change(&self, request: pb::SetAccountChange) -> Result<pb::Organization, EngineError> {
@@ -2129,11 +2181,21 @@ impl Engine {
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
-        // A private read for one selection belongs to this request alone. Never share it with a
-        // concurrent caller that happens to supply the same command ID.
+        // A private read or credential change belongs to this request alone. Never share it
+        // with a concurrent caller that happens to supply the same command ID.
         if matches!(
             body,
-            Body::ReadTurnPreview(_)
+            Body::McpHeaderKeys(_)
+                | Body::SetMcpSecret(_)
+                | Body::ListVault(_)
+                | Body::SetVaultKey(_)
+                | Body::RemoveVaultKey(_)
+                | Body::ChangeVaultPool(_)
+                | Body::ListVoiceProviders(_)
+                | Body::SetVoiceProvider(_)
+                | Body::RemoveVoiceProvider(_)
+                | Body::ReadHabitActivity(_)
+                | Body::ReadTurnPreview(_)
                 | Body::ReadRecentTools(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
@@ -2143,6 +2205,13 @@ impl Engine {
                 | Body::ListArchivedArtifacts(_)
                 | Body::ReadArchivedArtifact(_)
                 | Body::SaveArchivedArtifact(_)
+                | Body::ListRedisSources(_)
+                | Body::ScanRedis(_)
+                | Body::ReadRedisKey(_)
+                | Body::ReadRedisEntries(_)
+                | Body::ReadRedisServer(_)
+                | Body::ReadRedisMetadata(_)
+                | Body::ReadRedisStream(_)
         ) {
             return answer(self.run(body, caller, &command_id).await);
         }
@@ -3439,6 +3508,47 @@ mod part8_tests {
         .await
         .expect("the engine");
         (engine, paths)
+    }
+
+    #[tokio::test]
+    async fn e4114_owner_commands_never_follow_an_unrelated_id() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let (engine, paths) = s8_engine(temp.path()).await;
+        let device = new_id();
+        let file = paths.devices_file();
+        let local = device.clone();
+        tokio::task::spawn_blocking(move || DeviceStore::open(&file)?.issue(&local, "Mac")).await??;
+        let command_id = new_id();
+        let other = pb::CommandResult {
+            command_id: command_id.clone(),
+            result: Some(Outcome::Done(pb::Done {})),
+        };
+        let (_hold, waiting) = watch::channel(Some(other));
+        engine
+            .inner
+            .running
+            .lock()
+            .map_err(|_| "command state")?
+            .insert(command_id.clone(), waiting);
+        let run = |body, local| {
+            let cmd = pb::Command {
+                command_id: command_id.clone(),
+                body: Some(body),
+            };
+            Upper::execute_from(&engine, cmd, &caller(&device, local))
+        };
+        let request = Body::McpHeaderKeys(pb::McpHeaderKeys::default());
+        let Some(Outcome::Error(error)) = run(request.clone(), false).await.result else {
+            return Err("accepted remote edit".into());
+        };
+        assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
+        let local = run(request, true).await;
+        assert!(matches!(local.result, Some(Outcome::Error(error)) if error.code == ErrorCode::InvalidArgument as i32));
+        assert!(matches!(
+            run(Body::ListVault(pb::ListVault::default()), true).await.result,
+            Some(Outcome::Vault(_))
+        ));
+        Ok(())
     }
 
     /// The seven commands that only an approver that is not `cli` sends.

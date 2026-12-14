@@ -6,6 +6,7 @@ struct DataHomeView: View {
     @ObservedObject var appearance = AppearanceSettings.current
     var windowButton: DataWindowButton?
     var settingsLink: DataConnectionLink?
+    var openRedis: (@MainActor () -> Void)?
     @State private var hovered: String?
     @State private var sort: Int?
     @State private var descending = false
@@ -38,6 +39,7 @@ struct DataHomeView: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("data.home")
     }
 
@@ -50,6 +52,16 @@ struct DataHomeView: View {
                         if let current { open(current, revision: revision) }
                     }
                 if stacked { Spacer(minLength: 0) } else { connectionFilters }
+                if let openRedis {
+                    Button(action: openRedis) {
+                        Label("Redis", systemImage: "square.stack.3d.up")
+                            .fixedSize().padding(.horizontal, 7).frame(height: 28)
+                            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .disabled(model.busy)
+                    .help("Find Redis connections in this workspace")
+                    .accessibilityIdentifier("data.redis.open")
+                }
                 if compact, let current {
                     Button { inspecting.toggle() } label: { Image(systemName: "sidebar.right") }
                         .accessibilityLabel("Show connection")

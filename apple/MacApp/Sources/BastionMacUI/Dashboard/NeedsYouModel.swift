@@ -30,7 +30,7 @@ import BastionKit
 // scrolled content, so the owner's own scroll moves nothing and a sideways move
 // counts. The delays and holds read a monotonic clock (`uptime`).
 
-/// What "Done today" lists: a request answered from this page, by the owner, since the app started.
+/// A local confirmation, or a test answer reported by current workspace progress.
 struct NeedsYouDone: Equatable, Identifiable, Sendable {
     /// Host, chat and request.
     let id: String
@@ -39,6 +39,9 @@ struct NeedsYouDone: Equatable, Identifiable, Sendable {
     /// "Allowed once", "Denied", the title of a choice.
     let how: String
     let at: Date
+    var localTest: NeedsYouTestReceipt?
+    var fromProgress = false
+    var expires: Date?
 }
 
 /// Card A959g. The parts of a card that must be wholly in view: the request box ("What will happen", or a notice)
@@ -585,6 +588,7 @@ extension DashboardModel {
 
     /// "Allowed once, by you at 2:25 PM".
     func doneWords(_ done: NeedsYouDone) -> String {
-        "\(done.how), by you at \(clock(of: done.at))"
+        let who = done.fromProgress ? "" : ", by you"
+        return "\(done.how)\(who) at \(clock(of: done.at))"
     }
 }

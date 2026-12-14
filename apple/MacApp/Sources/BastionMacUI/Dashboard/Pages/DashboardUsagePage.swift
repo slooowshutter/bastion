@@ -57,6 +57,7 @@ struct DashboardUsagePage: View {
 private struct DashboardUsageBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var usage: DashboardUsage
+    @Environment(\.locale) private var locale
     @State private var measure: WorkspaceBreakdown.Measure?
 
     /// What the page leaves out, and why.
@@ -92,6 +93,23 @@ private struct DashboardUsageBody: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     summary(warnings)
+                    let updates = usage.waitUpdates(local: Date())
+                    if !updates.isEmpty {
+                        TimelineView(.explicit(updates)) { _ in
+                            TimelineView(.everyMinute) { _ in
+                                if let waits = usage.waitingAccounts(locale: locale) {
+                                    Text(verbatim: waits)
+                                        .font(look.ui(DashboardMetrics.bodyFont))
+                                        .foregroundStyle(look.body)
+                                        .lineSpacing(4)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: DashboardUsageMetrics.lineWidth, alignment: .leading)
+                                        .padding(.horizontal, 2)
+                                        .accessibilityIdentifier("usage.wait.accounts")
+                                }
+                            }
+                        }
+                    }
                     cards(width: inner, warnings: warnings, reader: reader)
                     DashboardUsageHistory(model: model, usage: usage)
                     Text(Self.leftOut)
@@ -187,10 +205,17 @@ private struct DashboardUsageBody: View {
     }
 
     @ViewBuilder private var switching: some View {
-        if !usage.switching.isEmpty {
-            DashboardAccountSwitch(usage: usage, look: look)
-                .id(usage.data.hostID)
-                .id(model.forward)
+        if !usage.switching.isEmpty || !usage.resetDefaults.isEmpty {
+            VStack(spacing: DashboardMetrics.gap) {
+                if !usage.switching.isEmpty { DashboardAccountSwitch(usage: usage, look: look) }
+                if !usage.resetDefaults.isEmpty {
+                    DashboardResetDefault(usage: usage, look: look)
+                        .id(model.appGeneration)
+                        .id(model.owner?.dashboard?.placement)
+                }
+            }
+            .id(usage.data.hostID)
+            .id(model.forward)
         }
     }
 
@@ -616,7 +641,7 @@ struct DashboardUsageDetails: View {
             line("Turns", row.turns.formatted())
             line("Shared turns", row.sharedTurns.formatted())
             line("Duration", ChatRows.duration(row.durationMs))
-            line("Reported cost", DashboardUsageBreakdown.cost(row.costUsd))
+            line("Reported cost", row.reportedCost.map(WorkspaceSpend.reportedDollars) ?? "Not available")
         }
         .font(look.ui(DashboardMetrics.smallFont))
         .padding(DashboardUsageMetrics.pad)

@@ -21,6 +21,7 @@ struct PhoneHomeNeeds: Equatable, Sendable {
         let key: String
         let title: String
         let detail: String
+        var test: NeedsYouTest?
 
         var id: String { kind.rawValue + "/" + key }
     }
@@ -73,8 +74,10 @@ struct PhoneHomeNeeds: Equatable, Sendable {
                 detail: context(ask.workspace, ask.machine, ask.chat.isEmpty ? "" : ask.line)))
         }
         asks = shown
+        let tests = Dictionary(grouping: needs.tests, by: \.id)
         for test in needs.tests {
-            rows.append(Item(kind: .test, key: test.id, title: test.title, detail: context(test.workspace, test.machine)))
+            rows.append(Item(kind: .test, key: test.id, title: test.title, detail: context(test.workspace, test.machine),
+                             test: tests[test.id]?.count == 1 ? test : nil))
         }
         for setup in needs.setups {
             rows.append(Item(
@@ -152,6 +155,7 @@ struct PhoneHomeNeedsList: View {
     let needs: PhoneHomeNeeds
     var expandInPlace = false
     var interacted: @MainActor () -> Void = {}
+    var tests: PhoneHomeTestVisit?
     let open: @MainActor () -> Void
     @State private var expanded = false
 
@@ -160,6 +164,11 @@ struct PhoneHomeNeedsList: View {
         VStack(spacing: 0) {
             ForEach(rows) { item in
                 row(item)
+                if let tests, let test = item.test {
+                    PhoneHomeTest(test: test, visit: tests, interacted: interacted) {
+                        expanded || needs.items.contains { $0.id == item.id }
+                    }
+                }
                 if item.id != rows.last?.id || needs.more > 0 {
                     Rectangle().fill(C.line).frame(height: PhoneTheme.Metric.hairline)
                         .padding(.leading, H.gap * 2 + H.needsSize)

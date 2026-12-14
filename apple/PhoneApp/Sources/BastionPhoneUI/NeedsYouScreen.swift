@@ -458,6 +458,51 @@ final class NeedsYouAnswers {
     /// A disconnected card can disappear. Keep its outcome separate from any replacement.
     var interruption: String?
 
+    // A reply belongs to a single submission during a single visible visit.
+    // The existing answer state still follows its original target across visits.
+    private struct TestSubmission {
+        let id = UUID()
+        let key: NeedsYouAnswerKey
+        let answer: BNTestAnswer
+        let homeVisit: UUID?
+    }
+
+    struct HomeTestAction {
+        let visit: UUID
+        let permits: @MainActor () -> Bool
+        let report: @MainActor (String) -> Void
+    }
+
+    private var visiting = false
+    private var submission: TestSubmission?
+
+    func testVisit(_ visible: Bool) {
+        visiting = visible
+        submission = nil
+    }
+
+    func dismissTestReceipt(_ id: UUID? = nil) {
+        if id == nil || submission?.id == id { submission = nil }
+    }
+
+    func staleTestReceipt(in model: PhoneModel) -> UUID? {
+        guard let submission else { return nil }
+        guard interruption == nil, model.answersOnTheirWay.isEmpty,
+              state.targets[submission.key]?.acceptsReceipt(submission.answer, in: model) == true
+        else { return submission.id }
+        return nil
+    }
+
+    func dismissHomeTestReceipt(_ visit: UUID) {
+        if submission?.homeVisit == visit { submission = nil }
+    }
+
+    func confirmedTest(in model: PhoneModel, homeVisit: UUID? = nil) -> UUID? {
+        guard let submission, submission.homeVisit == homeVisit, state.answered[submission.key] != nil,
+              staleTestReceipt(in: model) == nil else { return nil }
+        return submission.id
+    }
+
     /// What the item says when the answer did not reach its Mac.
     static func notSent(_ machine: String) -> String { "Your answer did not reach \(machine). Try again." }
 
@@ -468,11 +513,15 @@ final class NeedsYouAnswers {
     }
 
     /// The note is an instruction to the agent. Only the original question can receive it.
-    func send(_ answer: BNTestAnswer, note: String, for test: NeedsYouTest, model: PhoneModel) {
-        guard canAnswer(test, model: model), let target = test.target,
+    func send(_ answer: BNTestAnswer, note: String, for test: NeedsYouTest, model: PhoneModel,
+              home: HomeTestAction? = nil) {
+        guard home == nil || (answer == .works && home?.permits() == true),
+              canAnswer(test, model: model), let target = test.target,
               answer == .doesNotWork || ((answer == .works || answer == .later) && note.isEmpty),
               let connection = model.connection(ofRecord: test.recordID) else { return }
         let key = test.key
+        let sent = TestSubmission(key: key, answer: answer, homeVisit: home?.visit)
+        submission = (visiting || home != nil) && interruption == nil ? sent : nil
         state.targets[key] = target
         state.sending[key] = answer
         state.answered[key] = nil
@@ -484,9 +533,16 @@ final class NeedsYouAnswers {
             guard self.state.targets[key] == target else { return }
             defer {
                 if self.state.targets[key] == target { self.state.sending[key] = nil }
+                if self.submission?.id == sent.id, self.confirmedTest(in: model, homeVisit: sent.homeVisit) == nil {
+                    self.submission = nil
+                }
             }
+            @MainActor func interrupted(_ message: String) {
+                if let home { home.report(message) } else { self.interruption = message }
+            }
+            guard home?.permits() != false else { return }
             guard target == NeedsYouTestTarget(test, model: model) else {
-                self.interruption = "The test changed before your answer could be sent."
+                interrupted("The test changed before your answer could be sent.")
                 return
             }
             do {
@@ -506,7 +562,7 @@ final class NeedsYouAnswers {
                 if error is CommandError, target == NeedsYouTestTarget(test, model: model) {
                     self.state.failed[key] = message
                 } else {
-                    self.interruption = message
+                    interrupted(message)
                 }
             }
         }
@@ -552,6 +608,10 @@ private enum NeedsYouNoting: Identifiable {
 
 struct NeedsYouResponse: View {
     @Binding var response: String?
+
+    static func testAnswer(_ answers: NeedsYouAnswers, id: UUID) -> Self {
+        Self(response: Binding(get: { "Test answer sent to the workspace." }, set: { _ in answers.dismissTestReceipt(id) }))
+    }
 
     var body: some View {
         if let response {
@@ -620,7 +680,9 @@ struct NeedsYouScreen: View {
         VStack(spacing: 0) {
             NeedsYouHead(values: values, shipping: matches.visible.shippingCount)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
-            if let answers, response == nil {
+            if let answers, response == nil, let model = source?.model, let id = answers.confirmedTest(in: model) {
+                NeedsYouResponse.testAnswer(answers, id: id)
+            } else if let answers, response == nil {
                 NeedsYouResponse(response: Binding(get: { answers.interruption }, set: { answers.interruption = $0 }))
             } else {
                 NeedsYouResponse(response: $response)
@@ -649,6 +711,9 @@ struct NeedsYouScreen: View {
                             .accessibilityIdentifier("needsYou.filteredEmpty")
                     }
                     groups(matches.visible)
+                    if let source {
+                        NeedsYouDoneToday(model: source.model, filter: filter)
+                    }
                 }
                 .animation(.snappy, value: values.chief.map(\.id))
                 .animation(.snappy, value: values.tests.map(\.id))
@@ -668,6 +733,9 @@ struct NeedsYouScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
+        .onChange(of: noting?.id) { _, item in
+            if item != nil { answers?.dismissTestReceipt() }
+        }
         .sheet(item: $noting) { noting in
             switch noting {
             case .test(let test):
@@ -716,7 +784,8 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
                     NeedsYouChatActions(
                         ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
-                        open: { actions.openChat(ask) }, report: { response = $0 }, review: review, inspector: inspector, recent: recent)
+                        open: { actions.openChat(ask) }, report: { answers?.dismissTestReceipt(); response = $0 },
+                        review: review, inspector: inspector, recent: recent)
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }
@@ -998,46 +1067,22 @@ private struct SetupRow: View {
 
 // MARK: A test item
 
-private struct TestCard: View {
-    var test: NeedsYouTest
-    var project: PhoneProject?
-    var openWorkspace: (@MainActor () -> Void)?
-    var answer: @MainActor (BNTestAnswer) -> Void
-    var note: @MainActor () -> Void
-
+struct NeedsYouTestInstructions: View {
+    let test: NeedsYouTest
+    let ids: String
+    var permitsOpening: @MainActor () -> Bool = { true }
     @Environment(\.openURL) private var openURL
 
-    private var sending: Bool { test.sending != nil || !test.canAnswer }
-
-    /// The identifier of the card; its parts add ".open", ".works" and so on.
-    private var ids: String { "needsYou.test.\(test.recordID).\(test.workspaceID).\(test.itemID)" }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: W.detailGap) {
-                NeedsYouProjectHeader(test: test, project: project, openWorkspace: openWorkspace)
-                    .accessibilityIdentifier(ids + ".workspace")
-                Spacer(minLength: 0)
-                LaterButton(sending: test.sending == .later, off: sending) { answer(.later) }
-                    .fixedSize()
-                    .accessibilityIdentifier(ids + ".later")
-            }
-            opener
-            if !test.steps.isEmpty { steps }
-            if !test.expect.isEmpty { expect }
-            buttons
-            if let failure = test.failure { failureLine(failure) }
-        }
-        .padding(.vertical, N.cardVertical)
-        .phoneCardRow(first: true, last: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(ids)
+        opener
+        if !test.steps.isEmpty { steps }
+        if !test.expect.isEmpty { expect }
     }
 
     /// The title and the link: a tap opens the link in Safari.
     @ViewBuilder private var opener: some View {
         if case .web(let url, _, _) = test.link {
-            Button { openURL(url) } label: { titleAndLink }
+            Button { if permitsOpening() { openURL(url) } } label: { titleAndLink }
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityLabel("\(test.title). Opens \(linkSpoken), in Safari")
                 .accessibilityIdentifier(ids + ".open")
@@ -1096,6 +1141,8 @@ private struct TestCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
+                .accessibilityLabel(Text(verbatim: "\(index + 1). \(step)"))
+                .accessibilityIdentifier(ids + ".step.\(index + 1)")
             }
         }
         .padding(.top, N.stepsTop)
@@ -1112,9 +1159,43 @@ private struct TestCard: View {
                 .foregroundStyle(C.body)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("What to expect: \(test.expect)")
+                .accessibilityIdentifier(ids + ".expect")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, N.labelTop)
+    }
+}
+
+private struct TestCard: View {
+    var test: NeedsYouTest
+    var project: PhoneProject?
+    var openWorkspace: (@MainActor () -> Void)?
+    var answer: @MainActor (BNTestAnswer) -> Void
+    var note: @MainActor () -> Void
+
+    private var sending: Bool { test.sending != nil || !test.canAnswer }
+
+    /// The identifier of the card; its parts add ".open", ".works" and so on.
+    private var ids: String { "needsYou.test.\(test.recordID).\(test.workspaceID).\(test.itemID)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: W.detailGap) {
+                NeedsYouProjectHeader(test: test, project: project, openWorkspace: openWorkspace)
+                    .accessibilityIdentifier(ids + ".workspace")
+                Spacer(minLength: 0)
+                LaterButton(sending: test.sending == .later, off: sending) { answer(.later) }
+                    .fixedSize()
+                    .accessibilityIdentifier(ids + ".later")
+            }
+            NeedsYouTestInstructions(test: test, ids: ids)
+            buttons
+            if let failure = test.failure { failureLine(failure) }
+        }
+        .padding(.vertical, N.cardVertical)
+        .phoneCardRow(first: true, last: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ids)
     }
 
     private var buttons: some View {

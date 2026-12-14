@@ -53,7 +53,7 @@ struct PhoneHomeUsage: View {
     @State private var loader = PhoneUsageLoader()
 
     private var machineID: Binding<String?> { sharedMachine ?? $localID }
-    private var scope: String { settings == nil ? "settings.accounts" : "home.usage" }
+    private var scope: String { settings == nil ? "settings.accounts" : PhoneHomeUsageMeter.homeScope }
 
     private func ready(_ record: String) -> PhoneUsageSource? {
         guard machines.count(where: { $0.id == record }) == 1, let host = source(record),
@@ -185,7 +185,8 @@ struct PhoneHomeUsageMeter: View {
     let limit: PhoneUsageReport.Limit
     let now: Date
     var prominent = false
-    var scope = "home.usage"
+    static let homeScope = "home.usage"
+    var scope = Self.homeScope
     var settings: (@MainActor () -> Void)? = nil
     var allowance: PhoneUsageWarning?
 
@@ -282,8 +283,8 @@ struct PhoneHomeUsageMeter: View {
         .accessibilityIdentifier(scope + ".window")
     }
 
-    private func meterColor(_ percent: Double) -> Color {
-        if case .low = allowance { return C.amber }
+    func meterColor(_ percent: Double) -> Color {
+        if scope != Self.homeScope, case .low = allowance { return C.amber }
         return Self.tint(percent)
     }
 

@@ -133,8 +133,19 @@ struct PhoneAccountWindows: View {
     @State private var confirmation: PhoneAccountPicker.Confirmation?
     @State private var action: Task<Void, Never>?
 
+    // Account preference order stays authoritative in Settings. On Home,
+    // keep the same account in front when switching between windows.
+    var display: (rows: [PhoneHomeUsageAccount], highlighted: PhoneUsageReport.Window?) {
+        guard settings != nil, let session = PhoneHomeUsageAccount.highlightedSession(accounts, host: host),
+              let index = accounts.firstIndex(where: { $0.id.kind == session.kind && $0.id.name == session.account })
+        else { return (accounts, nil) }
+        var rows = accounts
+        if index != rows.startIndex { rows.insert(rows.remove(at: index), at: 0) }
+        return (rows, choice == .five ? session : nil)
+    }
+
     var body: some View {
-        let highlighted = settings == nil || choice != .five ? nil : PhoneHomeUsageAccount.highlightedSession(accounts, host: host)
+        let (rows, highlighted) = display
         let local = Date()
         let offset = host.now.timeIntervalSince(local)
         let resets = accounts.flatMap(\.windows).compactMap(\.reset).filter { $0 > host.now }.map { $0.addingTimeInterval(-offset) }.sorted()
@@ -162,7 +173,7 @@ struct PhoneAccountWindows: View {
                                 .accessibilityIdentifier("usage.accounts.week")
                         }
                     }
-                    ForEach(accounts) { account in
+                    ForEach(rows) { account in
                         PhoneHairline()
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: H.gap) { title(account) }

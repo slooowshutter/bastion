@@ -2,12 +2,23 @@ import BastionKit
 import SwiftUI
 
 struct DashboardMachineFactsPanel: View {
-    let machine: DashboardMachine
+    let hostID: String
+    let name: String
     let look: DashboardLook
     @ObservedObject var load: DashboardMachineLoad
 
     var body: some View {
-        let state = load.detailsState(for: machine.id)
+        VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
+            button
+            result
+        }
+        .font(look.ui(DashboardMetrics.smallFont))
+        .foregroundStyle(look.soft)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    var button: some View {
+        let state = load.detailsState(for: hostID)
         let visit = load.detailsVisit
         let enabled = state != .unavailable && state != .unsupported && state != .reading
         let title: String = switch state {
@@ -16,29 +27,33 @@ struct DashboardMachineFactsPanel: View {
         case .failed: "Retry Mac details"
         default: "Check Mac details"
         }
-        VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
-            DashboardSmallButton(title: title, look: look) { load.readDetails(machine.id, visit: visit) }
-                .disabled(!enabled)
-                .focusable(enabled)
-                .opacity(enabled ? 1 : 0.6)
-                .accessibilityLabel("\(title) for \(machine.name)")
-                .accessibilityIdentifier("dashboard.machines.details")
-            switch state {
-            case .unavailable:
-                Text("Connect to a verified Mac to check its details.")
-            case .unsupported:
-                Text("Mac details need a Mac with a recent Bastion engine.")
-            case .failed(let reason):
-                Text(verbatim: reason).foregroundStyle(look.amber)
-            case .report(let facts):
-                DashboardMachineFactsReport(name: machine.name, facts: facts, look: look)
-            case .closed, .reading:
-                EmptyView()
-            }
+        return DashboardSmallButton(title: title, look: look) { load.readDetails(hostID, visit: visit) }
+            .disabled(!enabled)
+            .focusable(enabled)
+            .opacity(enabled ? 1 : 0.6)
+            .accessibilityLabel("\(title) for \(name)")
+            .accessibilityIdentifier("dashboard.machines.details")
+    }
+
+    @ViewBuilder var result: some View {
+        switch load.detailsState(for: hostID) {
+        case .unavailable:
+            Text("Connect to a verified Mac to check its details.")
+        case .unsupported:
+            Text("Mac details need a Mac with a recent Bastion engine.")
+        case .failed(let reason):
+            Text(verbatim: reason).foregroundStyle(look.amber)
+        case .report(let facts):
+            DashboardMachineFactsReport(name: name, facts: facts, look: look)
+        case .closed, .reading:
+            EmptyView()
         }
-        .font(look.ui(DashboardMetrics.smallFont))
-        .foregroundStyle(look.soft)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension DashboardMachineFactsPanel {
+    init(machine: DashboardMachine, look: DashboardLook, load: DashboardMachineLoad) {
+        self.init(hostID: machine.id, name: machine.name, look: look, load: load)
     }
 }
 

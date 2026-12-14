@@ -101,3 +101,30 @@ struct AgentsToolTicker: View {
         if !Task.isCancelled { reading = next }
     }
 }
+
+/// Keep timeline updates local. Verifying a changed transcript builds the
+/// displayed calls once, not again for each clock tick.
+struct AgentsStepTimes<Content: View>: View {
+    let model: DashboardModel
+    let clock: AgentsToolClock?
+    let calls: [AgentsToolCall]
+    let content: ([String: String]) -> Content
+    @State private var reading: AgentsToolClock.Reading?
+
+    private var elapsed: [String: String] {
+        guard let reading, reading.clock == clock else { return [:] }
+        var values: [String: String] = [:]
+        for call in calls { values[call.id] = call.liveDuration(atHostMs: reading.time) }
+        return values
+    }
+
+    var body: some View {
+        content(elapsed)
+            .background {
+                if let clock, !calls.isEmpty {
+                    AgentsToolTicker(model: model, clock: clock, calls: calls,
+                                     visible: Set(calls.map(\.id)), reading: $reading)
+                }
+            }
+    }
+}

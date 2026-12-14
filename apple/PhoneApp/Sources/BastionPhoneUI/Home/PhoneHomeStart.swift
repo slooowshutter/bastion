@@ -45,7 +45,5 @@ struct PhoneHomeStart: View {
         .disabled(start.busy || (reason != nil && !hasDraft))
         .accessibilityHint(reason ?? "Choose a project and Mac, then review your first message.")
         .accessibilityIdentifier("home.start")
-        .padding(.horizontal, M.side)
-        .padding(.vertical, PhoneTheme.NewWorkspace.footGap)
     }
 }

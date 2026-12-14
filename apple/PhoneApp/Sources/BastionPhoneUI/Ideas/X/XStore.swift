@@ -101,11 +101,13 @@ final class XStore {
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let fetch: @Sendable (URL) async throws -> Data
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var recordID: String?
+    @ObservationIgnored private(set) var recordID: String?
+    private(set) var latestBuild: String?
     private(set) var hostVersion = 0
     @ObservationIgnored private var listVersion = 0
     private(set) var listing = false
     @ObservationIgnored private var listingAsks = false
+    @ObservationIgnored private var asksMachine: PhoneMachineLink.ID?
     @ObservationIgnored private var askUpdates = 0
     private(set) var loadingMore = false
     /// The `seq` of the last post of the last page the host gave: the next
@@ -170,6 +172,7 @@ final class XStore {
     func selectHost(_ id: String?) {
         guard id != recordID else { return }
         recordID = id
+        latestBuild = nil
         hostVersion += 1
         resetPosts(to: XPostFilter())
         folders = []
@@ -181,6 +184,7 @@ final class XStore {
         syncFailure = nil
         markFlights = [:]
         asks = []
+        asksMachine = nil
         startingIdeas = [:]
         retries = [:]
         asksList = .notLoaded
@@ -566,6 +570,7 @@ final class XStore {
         }
         let owner = hostVersion
         listingAsks = true
+        let machine = host.retryMachine?()
         let before = askUpdates
         defer { if owner == hostVersion { listingAsks = false } }
         if asksList != .loaded { asksList = .loading }
@@ -576,10 +581,12 @@ final class XStore {
             case .asks(let list)?:
                 olderHost = false
                 asks = list.asks
+                asksMachine = machine
                 asksList = .loaded
-                let listed = Dictionary(asks.map { ($0.askID, $0) }, uniquingKeysWith: { first, _ in first })
+                let listed = Dictionary(grouping: asks, by: \.askID)
                 retries = retries.filter { listed[$0.key] != nil }.mapValues { state in
-                    if case .unconfirmed(let start, _) = state, let ask = listed[start.askID], start.matchesRetry(ask) { return .sent }
+                    if case .unconfirmed(let start, _) = state, let rows = listed[start.askID], rows.count == 1,
+                       let ask = rows.first, start.matchesRetry(ask) { return .sent }
                     return state
                 }
             case .error(let error)?:
@@ -637,12 +644,16 @@ final class XStore {
 
     private func submit(_ start: BNStartBuild, retrying: Bool = false) async throws -> BNAsk {
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
+        latestBuild = start.askID
         let owner = hostVersion
+        let version = buildVersion
+        let machine = retrying ? host.retryMachine?() : nil
         let ticket = UUID()
         if !start.ideaID.isEmpty { startingIdeas[ticket] = start.ideaID }
         defer { if owner == hostVersion && !start.ideaID.isEmpty { startingIdeas[ticket] = nil } }
         let result = try await host.run(.startBuild(start))
         guard owner == hostVersion else { throw Self.hostChanged }
+        if retrying, version != buildVersion || machine != host.retryMachine?() { throw IdeasError.unexpected }
         switch result.result {
         case .ask(let ask)? where ask.askID == start.askID:
             if retrying {
@@ -687,18 +698,24 @@ final class XStore {
 
     private func currentFailure(_ id: String) -> BNAsk? {
         guard !olderHost, !listingAsks, asksList == .loaded, host.isReady() else { return nil }
-        return asks.first { $0.askID == id && $0.state == "failed" }
+        if let lookup = host.retryMachine {
+            guard let machine = lookup(), machine.source.recordID == recordID, machine == asksMachine else { return nil }
+        }
+        let matches = asks.filter { $0.askID == id }
+        guard matches.count == 1, let ask = matches.first, ask.askID.utf8.elementsEqual(id.utf8), ask.state == "failed" else { return nil }
+        return ask
     }
 
-    private var retryChoices: BuildItChoices {
-        var work = host.work()
-        work.projects.removeAll(where: \.chief)
-        return BuildItChoices.of(work, host: host.name(), ready: host.isReady(), lastProject: nil, lastAgent: nil)
+    private func retryChoices(_ work: WorkState) -> BuildItChoices {
+        BuildItChoices.of(work, host: host.name(), ready: host.isReady(), lastProject: nil, lastAgent: nil)
     }
 
     func retryDraft(_ id: String) -> AskRetryDraft? {
         guard canReview(id) else { return nil }
-        guard let ask = currentFailure(id), let draft = AskRetryDraft(ask, owner: hostVersion, choices: retryChoices) else {
+        let work = host.work()
+        guard let ask = currentFailure(id),
+              let draft = AskRetryDraft(ask, owner: hostVersion, choices: retryChoices(work), version: buildVersion,
+                                        machine: asksMachine, work: work) else {
             retries[id] = .problem("Check the connection and refresh Asks before trying again.")
             return nil
         }
@@ -707,14 +724,16 @@ final class XStore {
     }
 
     func startRetry(_ draft: AskRetryDraft, request: BuildRequest, askID: String) async throws {
-        guard draft.owner == hostVersion else { throw Self.hostChanged }
-        guard canReview(draft.id), currentFailure(draft.id) == draft.failed,
-              request.source == draft.source.command, BastionID.isValid(askID), !asks.contains(where: { $0.askID == askID })
+        guard draft.owner == hostVersion, draft.version == buildVersion, draft.machine == asksMachine else { throw Self.hostChanged }
+        var start = Self.build(request, askID: askID)
+        guard canReview(draft.id), let failed = currentFailure(draft.id), failed == draft.failed,
+              start.hasSource(failed), start.hasSource(draft.failed), BastionID.isValid(askID), !asks.contains(where: { $0.askID == askID })
         else { throw IdeasError.refused("Close this sheet and refresh Asks before trying again.") }
-        guard BuildItSheet.canStart(retryChoices, project: request.projectID, agent: request.agent) else {
+        let work = host.work()
+        guard draft.accepts(start, in: work),
+              BuildItSheet.canStart(retryChoices(work), project: request.projectID, agent: request.agent) else {
             throw IdeasError.refused("The project or agent is no longer available. Reopen this sheet to choose another.")
         }
-        var start = Self.build(request, askID: askID)
         if let saved = host.newChatModel(), saved.agent == start.agent { start.model = saved.model }
         await sendRetry(start, from: draft.failed)
     }
@@ -722,7 +741,7 @@ final class XStore {
     func resendRetry(_ id: String) async {
         guard case .unconfirmed(let start, _) = retries[id] else { return }
         guard let failed = currentFailure(id), start.hasSource(failed),
-              BuildItSheet.canStart(retryChoices, project: start.projectID, agent: start.agent)
+              BuildItSheet.canStart(retryChoices(host.work()), project: start.projectID, agent: start.agent)
         else {
             retries[id] = .unconfirmed(start, "Check the Mac, project and agent, then refresh Asks.")
             return

@@ -2,17 +2,18 @@ import BastionKit
 import SwiftUI
 
 struct DashboardMachineMeters: View {
-    let machine: DashboardMachine
+    let hostID: String
+    let name: String
     let look: DashboardLook
     @ObservedObject var load: DashboardMachineLoad
 
     var body: some View {
         let visit = load.visit
-        if let sample = load.meter(for: machine.id, at: .now) {
+        if let sample = load.meter(for: hostID, at: .now) {
             TimelineView(.explicit(sample.dates)) { time in
                 if visit == load.visit, time.date >= sample.localDate,
                    let end = sample.dates.last, time.date < end,
-                   load.meter(for: machine.id, at: .now) != nil {
+                   load.meter(for: hostID, at: .now) != nil {
                     bars(sample.reading, localDate: sample.localDate)
                 }
             }
@@ -41,9 +42,9 @@ struct DashboardMachineMeters: View {
         .font(look.ui(DashboardMetrics.smallFont))
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: [machine.name, cpu, ram, origin].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: [name, cpu, ram, origin].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityValue(Text("\(Text(localDate, style: .relative)) ago"))
-        .accessibilityIdentifier("dashboard.machines.meters.\(machine.id)")
+        .accessibilityIdentifier("dashboard.machines.meters.\(hostID)")
     }
 
     @ViewBuilder
@@ -54,5 +55,11 @@ struct DashboardMachineMeters: View {
                 ProgressView(value: Double(value), total: 100).progressViewStyle(.linear).tint(color)
             }
         }
+    }
+}
+
+extension DashboardMachineMeters {
+    init(machine: DashboardMachine, look: DashboardLook, load: DashboardMachineLoad) {
+        self.init(hostID: machine.id, name: machine.name, look: look, load: load)
     }
 }

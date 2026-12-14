@@ -422,9 +422,10 @@ struct PhoneDrawer: View {
             ForEach(results.chats) { result in
                 PhoneDrawerSearchRow(chat: result, marked: mark == .chat(result.id)) {
                     guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
-                    searching = false
-                    swiped = nil
-                    actions.openWorkspace(result.row, result.chat.id)
+                    result.open(actions: actions) {
+                        searching = false
+                        swiped = nil
+                    }
                 }
             }
             showAll(.chats, in: results)

@@ -237,6 +237,7 @@ final class NeedsYouWork: ObservableObject {
         let how: String
         let at: Date
         let tag: Int
+        var localTest: NeedsYouTestReceipt?
     }
 
     /// The words of a click that sends nothing: those of the A959 blocker.
@@ -258,6 +259,8 @@ final class NeedsYouWork: ObservableObject {
     @Published private(set) var failed: [String: String] = [:]
     /// What was answered from here, the newest first.
     @Published private(set) var done: [NeedsYouDone] = []
+    // A disconnect or a new clock can invalidate receipts without changing any progress.
+    @Published private var receiptSources: [NeedsYouTestReceipt.Source] = []
     /// Why a test's link did not open or its dev server did not start, by key.
     @Published private(set) var linkError: [String: String] = [:]
     /// The tests whose dev server is being started, by key.
@@ -326,13 +329,18 @@ final class NeedsYouWork: ObservableObject {
         return todos
     }
 
-    /// "Done today": what was answered from here today, the newest first.
-    var doneToday: [NeedsYouDone] {
+    var doneToday: [NeedsYouDone] { doneToday(kind: nil) }
+
+    func doneToday(kind: HomeNeedKind?) -> [NeedsYouDone] {
         guard let model else { return done }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = model.timeZone
         let today = model.clock()
-        return done.filter { calendar.isDate($0.at, inSameDayAs: today) }
+        let local = done.filter { calendar.isDate($0.at, inSameDayAs: today) }
+        guard kind == nil || kind == .test, !receiptSources.isEmpty else { return local }
+        let remote = NeedsYouTestReceipt.answers(in: self, model: model, sources: receiptSources,
+                                                local: local, now: today, calendar: calendar)
+        return (local + remote).sorted { $0.at > $1.at }
     }
 
     /// The progress of a workspace of a host, as last read.
@@ -379,6 +387,8 @@ final class NeedsYouWork: ObservableObject {
         var next = NeedsYouWorkState.make(
             hosts: hosts ?? source.hosts(), machines: source.machines(), ports: source.ports, canReview: source.canReview,
             testApp: source.testApp?())
+        let receipts = NeedsYouTestReceipt.sources(in: source, model: model, state: next)
+        if receiptSources != receipts { receiptSources = receipts }
         answered = answered.filter { key, mark in
             if let target = mark.target { return next.tests.contains { $0.id == key && $0.current == target } }
             return next.progress[mark.workspace]?.updatedMs == mark.updatedMs
@@ -561,7 +571,11 @@ final class NeedsYouWork: ObservableObject {
         tag += 1
         let mine = tag
         let key = entry.id
-        sending[key] = Sending(entry: entry, place: place(of: entry), how: how, at: model.clock(), tag: mine)
+        var send = Sending(entry: entry, place: place(of: entry), how: how, at: model.clock(), tag: mine)
+        if case .test(let test) = entry, let current = test.current, case .answerCurrentTest(let check) = command {
+            send.localTest = NeedsYouTestReceipt(current, answer: check.answer.answer)
+        }
+        sending[key] = send
         failed[key] = nil
         model.needsYou.refusal = nil
         model.needsYou.pendingWork = nil
@@ -621,7 +635,8 @@ final class NeedsYouWork: ObservableObject {
             }
             if case .chief = sent.entry { answeredChief.insert(key) }
             // One line for each answer: an item answered twice today ("Does not work", then "Works") has two.
-            done.insert(NeedsYouDone(id: "\(key)#\(sent.tag)", title: sent.entry.title, how: sent.how, at: sent.at), at: 0)
+            done.insert(NeedsYouDone(id: "\(key)#\(sent.tag)", title: sent.entry.title, how: sent.how, at: sent.at,
+                                     localTest: sent.localTest), at: 0)
         }
         let hosts = source.hosts()
         read(hosts: hosts)

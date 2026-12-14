@@ -16,7 +16,7 @@ enum ToolCallResult {
             guard let pattern = input["pattern"] as? String, !pattern.isEmpty else { return nil }
             result = search(item.output)
         case (.execute, "Bash"), (.execute, "shell"):
-            guard let command = input["command"] as? String else { return nil }
+            guard !item.synthetic, let command = input["command"] as? String else { return nil }
             result = tests(item.output, command: command)
         default:
             return nil
@@ -51,6 +51,9 @@ enum ToolCallResult {
     }
 
     private static func tests(_ output: String, command: String) -> String? {
+        if let npm = command.wholeMatch(of: #/npm test(?: -- ([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*))?/#) {
+            return npmTests(output, filter: npm.1).map { "\($0) passed" }
+        }
         guard let run = command.wholeMatch(of: /(cargo|swift) test(?: [a-zA-Z0-9_:.=-]+)*/) else { return nil }
         let lines = output.split(whereSeparator: \.isNewline)
         guard let last = lines.last else { return nil }
@@ -68,5 +71,24 @@ enum ToolCallResult {
         }
         guard let count, count > 0 else { return nil }
         return "\(count) passed"
+    }
+
+    private static func npmTests(_ output: String, filter: Substring?) -> Int? {
+        var lines = output.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        if lines.count == 1, let plain = lines[0].wholeMatch(of: /([1-9][0-9]*) passed/) {
+            return Int(plain.1)
+        }
+        // Require the whole npm script and Vitest footer. A passing suite can precede failures.
+        let script = "> vitest run" + (filter.map { " \($0)" } ?? "")
+        guard lines.count == 6, lines[0].wholeMatch(of: /> [a-zA-Z0-9_.-]+@[0-9]+\.[0-9]+\.[0-9]+ test/) != nil,
+              lines[1] == script, lines[2].isEmpty,
+              let files = lines[3].wholeMatch(of: /[ ]*Test Files +([1-9][0-9]*) passed \(([1-9][0-9]*)\)/),
+              let tests = lines[4].wholeMatch(of: /[ ]*Tests +([1-9][0-9]*) passed \(([1-9][0-9]*)\)/),
+              files.1 == files.2, tests.1 == tests.2,
+              let suites = Int(files.1), let count = Int(tests.1), suites <= count,
+              let duration = lines[5].wholeMatch(of: /[ ]*Duration +([0-9]+(?:\.[0-9]+)?)s/),
+              let seconds = Double(duration.1), seconds.isFinite, seconds > 0 else { return nil }
+        return count
     }
 }

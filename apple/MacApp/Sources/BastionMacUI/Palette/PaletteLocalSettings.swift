@@ -32,6 +32,39 @@ final class LocalSettingPreview {
 }
 
 extension PaletteController {
+    // The Settings rows remain navigation links. These actions change their values here.
+    func chatSendCommands(in rows: [(page: SettingsPage, row: SettingsPage.Row)], matching query: String) -> [(PaletteItem, Double)] {
+        guard let model = pageModel else { return [] }
+        let actions = [(ChatSetting.send, "Chat: Change send key…"), (ChatSetting.whileWorking, "Chat: Change steering or queueing…")]
+        return actions.compactMap { field, title in
+            guard let match = PaletteMatch.fuzzy(query, title) else { return nil }
+            let registered = rows.filter { $0.page.id == .chat && $0.row.id == field.id }
+            guard registered.count == 1, let (page, row) = registered.first, row == field.row,
+                  let store = page.store(model) as? ChatSettings else { return nil }
+            let choices = store.choices(of: field)
+            let saved = store.value(of: field)
+            guard let shown = choices.first(where: { $0.value == saved }) else { return nil }
+            let current: @MainActor () -> Bool = { [weak self, revision = store.sendRevision] in
+                self?.isOpen == true && self?.pageModel === model && page.store(model) === store && store.sendRevision == revision
+            }
+            let available: @MainActor () -> Bool = { [weak self, rowGeneration] in
+                self?.rowGeneration == rowGeneration && current()
+            }
+            let key = "change:\(field.id)"
+            let item = PaletteItem(
+                key: key, label: title, hits: match.hits, aside: .text(shown.label),
+                gear: { [weak self] in
+                    if available() { self?.openInSettings(.chat, row: row.id) }
+                },
+                run: { [weak self] in
+                    guard let self, available() else { return }
+                    self.pickSetting(key, title: title, label: row.label, options: choices, saved: saved,
+                                     current: current, focus: nil, leave: {}, set: { store.set(field, to: $0) })
+                }, contentAvailable: available)
+            return (item, match.score)
+        }
+    }
+
     func configureLocalSetting(_ item: inout PaletteItem, page: SettingsPage, row: SettingsPage.Row) {
         guard let model = pageModel else { return }
         let key = item.key, title = item.label
@@ -54,15 +87,19 @@ extension PaletteController {
         @MainActor func choices(_ values: [ThemeChoice], saved: @escaping @MainActor () -> String,
                      preview: LocalSettingPreview, notify: (@MainActor () -> Void)? = nil,
                      set: @escaping @MainActor (String) -> Void) {
+            let source = page.store(model)
+            let sameStore: @MainActor () -> Bool = { [weak self] in
+                self?.pageModel === model && page.store(model) === source
+            }
             let selected = saved()
             item.aside = .text(values.first { $0.value == selected }?.label ?? selected)
             item.run = { [weak self] in
-                guard let self, current() else { return }
+                guard let self, current(), sameStore() else { return }
                 let original = saved()
                 let id = preview.begin { notify?() }
                 let show: @MainActor (String?) -> Void = { preview.show($0 == original ? nil : $0, id: id) }
                 self.pickSetting(key, title: title, label: row.label, options: values, saved: original,
-                    current: { preview.id == id && saved() == original },
+                    current: { sameStore() && preview.id == id && saved() == original },
                     focus: notify == nil ? nil : show,
                     leave: { if preview.id == id { preview.end() } }, set: set)
             }
@@ -80,6 +117,10 @@ extension PaletteController {
             guard let store = page.store(model) as? AppearanceSettings,
                   let field = AppearanceRow.all.first(where: { $0.id == row.id })?.key else { return }
             switch field {
+            case .layout:
+                choices(AppearanceRow.layouts, saved: { store.layout.rawValue }, preview: store.palettePreview) {
+                    store.pickLayout($0)
+                }
             case .chatSize:
                 choices(AppearanceRow.chatSizes, saved: { AppearanceSettings.text(of: store.savedChatSize) },
                         preview: store.palettePreview, notify: { [weak store] in

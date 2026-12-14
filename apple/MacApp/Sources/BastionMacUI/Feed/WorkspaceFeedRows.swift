@@ -19,45 +19,99 @@ struct FeedWaits: View {
     let now: Date
     let show: (DashboardAgent) -> Void
     let openPending: (WorkspaceFeed.Event) -> Void
+    var layout: WorkspaceFeed.Layout = .timeline
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 9) {
-            Text("Needs you · \(events.count)").font(look.ui(12, .semibold)).foregroundStyle(look.amber)
+            if layout == .timeline {
+                Text("Needs you · \(events.count)").font(look.ui(12, .semibold)).foregroundStyle(look.amber)
+            }
             ForEach(events) { event in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: event.symbol).foregroundStyle(look.amber)
-                        .frame(width: 16).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(event.title).lineLimit(2).help(event.title)
-                        if let ask = event.request {
-                            Text(ask.word).foregroundStyle(look.body).font(look.ui(12))
-                            Text(ask.age(now: now)).foregroundStyle(look.amber).font(look.ui(11))
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            let age = event.date.flatMap { $0 <= now ? NeedsYouWords.span(now.timeIntervalSince($0)) : nil }
-                            Text([event.detail, age].compactMap { $0 }.joined(separator: " · "))
-                                .foregroundStyle(look.body).font(look.ui(11))
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if event.request != nil {
-                        FeedAnswer(event: event, open: openPending).foregroundStyle(look.accent)
-                    } else if let agent = event.agent {
-                        Button("Open chat") { show(agent) }
-                            .foregroundStyle(look.accent)
-                            .accessibilityIdentifier("feed.open." + event.id)
-                    } else {
-                        Button("Needs you") { openPending(event) }
-                            .foregroundStyle(look.accent)
-                            .accessibilityIdentifier("feed.check." + event.id)
-                    }
-                }
-                .buttonStyle(.link)
+                FeedWaitRow(event: event, look: look, now: now, show: show, openPending: openPending, layout: layout)
             }
         }
-        .padding(11)
-        .background(look.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: look.innerRadius))
-        .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.amber.opacity(0.3)))
+        .padding(layout == .timeline ? 11 : 0)
+        .background {
+            if layout == .timeline {
+                RoundedRectangle(cornerRadius: look.innerRadius).fill(look.amber.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.amber.opacity(0.3)))
+            }
+        }
+    }
+}
+
+struct FeedWaitRow: View {
+    let event: WorkspaceFeed.Event
+    let look: DashboardLook
+    let now: Date
+    let show: (DashboardAgent) -> Void
+    let openPending: (WorkspaceFeed.Event) -> Void
+    let layout: WorkspaceFeed.Layout
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: event.symbol).foregroundStyle(look.amber)
+                .frame(width: 16).accessibilityHidden(true)
+            details.frame(maxWidth: .infinity, alignment: .leading)
+            if event.request != nil {
+                FeedAnswer(event: event, open: openPending).foregroundStyle(look.accent)
+            } else if let agent = event.agent {
+                Button("Open chat") { show(agent) }
+                    .foregroundStyle(look.accent)
+                    .accessibilityIdentifier("feed.open." + event.id)
+            } else {
+                Button("Needs you") { openPending(event) }
+                    .foregroundStyle(look.accent)
+                    .accessibilityIdentifier("feed.check." + event.id)
+            }
+        }
+        .buttonStyle(.link)
+        .padding(layout == .cards ? 11 : layout == .log ? 6 : 0)
+        .background {
+            if layout == .cards || layout == .log {
+                RoundedRectangle(cornerRadius: look.innerRadius).fill(look.amber.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.amber.opacity(0.3)))
+            }
+        }
+    }
+
+    @ViewBuilder private var details: some View {
+        if let ask = event.request {
+            let when = ask.age(now: now)
+            switch layout {
+            case .report:
+                Text(verbatim: "\(event.title) · \(ask.word). \(when).")
+                    .fixedSize(horizontal: false, vertical: true)
+            case .log, .byChat:
+                let line = layout == .log ? "\(event.title) · \(ask.word)" : ask.word
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Text(verbatim: line)
+                        Text(verbatim: when).foregroundStyle(look.amber)
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: line).lineLimit(2).help(line)
+                        Text(verbatim: when).foregroundStyle(look.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(look.ui(12))
+            case .timeline, .cards, .lanes:
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(event.title).lineLimit(2).help(event.title)
+                    Text(ask.word).foregroundStyle(look.body).font(look.ui(12))
+                    Text(when).foregroundStyle(look.amber).font(look.ui(11))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
+            let age = event.date.flatMap { $0 <= now ? NeedsYouWords.span(now.timeIntervalSince($0)) : nil }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(event.title).lineLimit(2).help(event.title)
+                Text([event.detail, age].compactMap { $0 }.joined(separator: " · "))
+                    .foregroundStyle(look.body).font(look.ui(11))
+            }
+        }
     }
 }
 
@@ -75,7 +129,7 @@ struct FeedOutline: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 9) {
                 if !group.waiting.isEmpty {
-                    FeedWaits(events: group.waiting, look: look, now: now, show: show, openPending: openPending)
+                    FeedWaits(events: group.waiting, look: look, now: now, show: show, openPending: openPending, layout: .byChat)
                 }
                 ForEach(group.days) { day in
                     FeedDayHeading(day: day, now: now, calendar: .current, look: look)

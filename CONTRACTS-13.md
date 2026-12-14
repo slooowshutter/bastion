@@ -28,6 +28,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Source
 | `DATA_RESULT_BYTES` | 786432 | encoded connections, namespaces, structure or rows of one answer (as `SEARCH_RESULT_BYTES`) |
 | `DATA_PAGE_ROWS` | 200 | rows of one `read_data_rows` page |
 | `DATA_QUERY_ROWS_MAX` | 1000 | rows of one console result |
+| `DATA_PLAN_ESTIMATE_FACTOR` | see CONTRACTS.md §5 | visual comparison of reported actual rows per loop with estimated rows, never for a skipped step |
 | `DATA_CELL_MAX_BYTES` | 4096 | the text of one cell in a page or a console result |
 | `DATA_CELL_FULL_MAX_BYTES` | 524288 | the text of one cell read with `read_data_cell` |
 | `DATA_SQL_MAX_BYTES` | 65536 | one console statement |
