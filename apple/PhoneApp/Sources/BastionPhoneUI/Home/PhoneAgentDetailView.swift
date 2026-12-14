@@ -112,7 +112,7 @@ struct PhoneAgentDetailView: View {
                 Section { PhoneAgentTurns(source: source).id(source.agent) }
                 if let target = source.recentTarget() {
                     Section {
-                        PhoneAgentRecentCalls(source: source, target: target)
+                        PhoneAgentRecentCalls(source: source, target: target, showsReply: true)
                             .id(family?.members.map(\.target))
                     }
                 }
