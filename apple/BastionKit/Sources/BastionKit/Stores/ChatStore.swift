@@ -31,6 +31,7 @@ private struct ToolTimes: Equatable, Sendable {
     var start: UInt64?
     var end: UInt64?
     var invalid = false
+    var lastWasStart = false
 
     init() {}
 
@@ -39,7 +40,9 @@ private struct ToolTimes: Equatable, Sendable {
         guard !item.redacted, !item.itemID.isEmpty, !event.turnID.isEmpty,
               event.itemID.utf8.elementsEqual(item.itemID.utf8) else { invalid = true; return }
         switch item.status {
-        case .running: start = event.tsMs
+        case .running:
+            start = event.tsMs
+            lastWasStart = true
         case .completed, .failed, .declined, .cancelled: end = event.tsMs
         default: break
         }
@@ -50,6 +53,7 @@ private struct ToolTimes: Equatable, Sendable {
             invalid = true
             return
         }
+        lastWasStart = later.lastWasStart
         start = later.start ?? start
         end = later.end ?? end
     }
@@ -90,6 +94,15 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
     public var isStreaming = false
     public fileprivate(set) var commandApproval: ChatCommandApproval?
     fileprivate var toolTimes = ToolTimes()
+
+    func runningStart(in state: ChatState) -> UInt64? {
+        guard !isStreaming, state.sessionState == .running,
+              case .open(let turn, let opened) = state.toolTurn,
+              !turn.isEmpty, turnID.utf8.elementsEqual(turn.utf8),
+              toolTimes.lastWasStart, !toolTimes.invalid, toolTimes.end == nil,
+              let start = toolTimes.start, opened > 0, start >= opened, start >= tsMs else { return nil }
+        return start
+    }
 
     var toolDurationMs: UInt64? { toolTimes.elapsed }
     var toolStartedAtMs: UInt64? { toolTimes.elapsed == nil ? nil : toolTimes.start }
@@ -186,6 +199,13 @@ public struct ChatUsage: Equatable, Sendable {
 
 /// What the app holds of one chat.
 public struct ChatState: Equatable, Sendable {
+    // When older pages arrive, a known closure must take precedence over a start.
+    fileprivate enum ToolTurn: Equatable, Sendable {
+        case open(String, UInt64)
+        case closed
+    }
+    fileprivate var toolTurn: ToolTurn?
+
     /// The record of the chat. `state` follows the `session_state` events.
     /// The two counts are those of the last reset or `chat_upserted`: a view
     /// counts `queue` and `approvals`.
@@ -324,6 +344,7 @@ public enum ChatStore {
             }
         }
         state.entries = entries
+        state.toolTurn = state.toolTurn ?? older.toolTurn
         // Part 30. A prompt whose `prompt` event is in the page and whose
         // message was held already: the row learns its author now. The held
         // author of a prompt wins, as the newer event does in `apply`.
@@ -405,6 +426,7 @@ public enum ChatStore {
             put(&state, completed.item, event)
         case .sessionState(let changed)? where stored:
             state.chat.state = changed.state
+            if [.starting, .idle, .exited, .limitWait].contains(changed.state) { state.toolTurn = .closed }
         case .prompt(let prompt)? where stored:
             // Part 30. An event that names no author changes none: only the
             // first event of a prompt has to say who wrote it.
@@ -466,8 +488,10 @@ public enum ChatStore {
             }
             state.approvals.removeAll { $0.id == resolved.requestID }
         case .turnStarted? where stored:
+            state.toolTurn = .open(event.turnID, event.tsMs)
             for index in state.approvals.indices { state.approvals[index].commandTurn = nil }
         case .sessionExited? where stored:
+            state.toolTurn = .closed
             state.approvals.removeAll()
             state.startSteps = nil
             state.startStepsTsMs = 0
@@ -504,6 +528,7 @@ public enum ChatStore {
         case .checkpoint(let checkpoint)? where stored:
             state.entries.append(ChatEntry(id: "checkpoint-\(event.seq)", turnID: event.turnID, tsMs: event.tsMs, body: .checkpoint(checkpoint)))
         case .turnCompleted(let completed)? where stored:
+            state.toolTurn = .closed
             for index in state.approvals.indices { state.approvals[index].commandTurn = nil }
             // The agent can leave a block that it started (CONTRACTS-3.md 5.5).
             state.entries.removeAll { $0.isStreaming }

@@ -9,7 +9,15 @@ public struct LoadedToolCall: Identifiable, Sendable {
     public let pending: Bool
     public private(set) var durationMs: UInt64?
     private(set) var measuredStartMs: UInt64?
+    private var runningStartMs: UInt64?
     public var duration: String? { Self.formatted(durationMs) }
+
+    /// The caller supplies a current clock from the host that owns the open chat.
+    public func liveDuration(atHostMs now: UInt64?) -> String? {
+        guard line.status == .running, !pending, let start = runningStartMs, let now, now >= start,
+              now <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000) else { return nil }
+        return ChatRows.duration(now - start)
+    }
 
     static func formatted(_ durationMs: UInt64?) -> String? {
         guard let durationMs else { return nil }
@@ -67,6 +75,7 @@ public struct LoadedToolCall: Identifiable, Sendable {
             fileprivate let inputCut: Bool
             fileprivate let durationMs: UInt64?
             fileprivate let measuredStartMs: UInt64?
+            fileprivate let runningStartMs: UInt64?
             public var duration: String? { LoadedToolCall.formatted(durationMs) }
         }
 
@@ -93,7 +102,8 @@ public struct LoadedToolCall: Identifiable, Sendable {
                 if case .UNRECOGNIZED = item.toolKind { continue }
                 calls[entry.id] = Call(id: entry.id, when: entry.tsMs, status: item.status, inputCut: item.inputCut,
                                        durationMs: ChatRows.status(item.status) == .running ? nil : entry.toolDurationMs,
-                                       measuredStartMs: entry.toolStartedAtMs)
+                                       measuredStartMs: entry.toolStartedAtMs,
+                                       runningStartMs: item.status == .running ? entry.runningStart(in: state) : nil)
             }
         }
 
@@ -114,6 +124,7 @@ public struct LoadedToolCall: Identifiable, Sendable {
                 var call = Self(line: line, when: entry.when, inputCut: entry.inputCut, pending: entry.status == .pending)
                 call.durationMs = entry.durationMs
                 call.measuredStartMs = entry.measuredStartMs
+                call.runningStartMs = entry.runningStartMs
                 calls.append(call)
             }
         }
