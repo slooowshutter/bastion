@@ -570,6 +570,13 @@ impl Engine {
         // reads the new row with them.
         for slot in &lost {
             if let Err(error) = secrets.remove(&row.server_id, slot).await {
+                if slot == "header" {
+                    // A change of target is only safe after retiring the old credentials.
+                    if let Some(old) = existing.as_ref().filter(|old| old.enabled && (connect || !row.enabled)) {
+                        self.launch(old, memory);
+                    }
+                    return Err(error.into());
+                }
                 tracing::error!(%error, server = %row.name, slot = %slot, "a secret of a server that points elsewhere was not removed");
             }
         }
@@ -2398,6 +2405,23 @@ mod tests {
         }
         stored.put(&row.server_id, "header", &Secret::new("\0invalid".to_string())).await?;
         assert!(engine.mcp_header_keys(read).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4114_a_failed_header_retirement_keeps_the_original_server() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let engine = engine(temp.path()).await;
+        let (mut row, read) = header_fixture(&engine).await?;
+        let empty = engine.mcp_header_keys(read.clone()).await?;
+        let current = engine.mcp_header_keys(header_edit(&empty, header_add("Local"))).await?;
+        let blocked = engine.paths().state().join("secrets/secrets.json.new");
+        tokio::fs::create_dir(&blocked).await?;
+        row.url.push_str("/changed");
+        let attempted = engine.upsert_mcp_server(pb::UpsertMcpServer { server: Some(row) }).await;
+        tokio::fs::remove_dir(&blocked).await?;
+        assert!(attempted.is_err());
+        assert_eq!(engine.mcp_header_keys(read).await?, current);
         Ok(())
     }
 

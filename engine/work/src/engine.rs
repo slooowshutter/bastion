@@ -2181,11 +2181,21 @@ impl Engine {
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
-        // A private read for one selection belongs to this request alone. Never share it with a
-        // concurrent caller that happens to supply the same command ID.
+        // A private read or credential change belongs to this request alone. Never share it
+        // with a concurrent caller that happens to supply the same command ID.
         if matches!(
             body,
-            Body::ReadTurnPreview(_)
+            Body::McpHeaderKeys(_)
+                | Body::SetMcpSecret(_)
+                | Body::ListVault(_)
+                | Body::SetVaultKey(_)
+                | Body::RemoveVaultKey(_)
+                | Body::ChangeVaultPool(_)
+                | Body::ListVoiceProviders(_)
+                | Body::SetVoiceProvider(_)
+                | Body::RemoveVoiceProvider(_)
+                | Body::ReadHabitActivity(_)
+                | Body::ReadTurnPreview(_)
                 | Body::ReadRecentTools(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
@@ -3498,6 +3508,47 @@ mod part8_tests {
         .await
         .expect("the engine");
         (engine, paths)
+    }
+
+    #[tokio::test]
+    async fn e4114_owner_commands_never_follow_an_unrelated_id() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let (engine, paths) = s8_engine(temp.path()).await;
+        let device = new_id();
+        let file = paths.devices_file();
+        let local = device.clone();
+        tokio::task::spawn_blocking(move || DeviceStore::open(&file)?.issue(&local, "Mac")).await??;
+        let command_id = new_id();
+        let other = pb::CommandResult {
+            command_id: command_id.clone(),
+            result: Some(Outcome::Done(pb::Done {})),
+        };
+        let (_hold, waiting) = watch::channel(Some(other));
+        engine
+            .inner
+            .running
+            .lock()
+            .map_err(|_| "command state")?
+            .insert(command_id.clone(), waiting);
+        let run = |body, local| {
+            let cmd = pb::Command {
+                command_id: command_id.clone(),
+                body: Some(body),
+            };
+            Upper::execute_from(&engine, cmd, &caller(&device, local))
+        };
+        let request = Body::McpHeaderKeys(pb::McpHeaderKeys::default());
+        let Some(Outcome::Error(error)) = run(request.clone(), false).await.result else {
+            return Err("accepted remote edit".into());
+        };
+        assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
+        let local = run(request, true).await;
+        assert!(matches!(local.result, Some(Outcome::Error(error)) if error.code == ErrorCode::InvalidArgument as i32));
+        assert!(matches!(
+            run(Body::ListVault(pb::ListVault::default()), true).await.result,
+            Some(Outcome::Vault(_))
+        ));
+        Ok(())
     }
 
     /// The seven commands that only an approver that is not `cli` sends.
