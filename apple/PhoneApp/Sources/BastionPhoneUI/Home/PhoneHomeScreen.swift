@@ -121,6 +121,7 @@ struct PhoneHomeActions {
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var usageSource: (@MainActor (String) -> PhoneUsageSource?)?
     var openSettings: @MainActor () -> Void = {}
+    var interacted: @MainActor () -> Void = {}
 }
 
 struct PhoneHomeScreen: View {
@@ -161,7 +162,10 @@ struct PhoneHomeScreen: View {
                 }
                 Spacer()
                 ForEach(PhoneAgentsPage.allCases) { page in
-                    Button(page.rawValue) { browser = page }
+                    Button(page.rawValue) {
+                        actions.interacted()
+                        browser = page
+                    }
                         .font(.subheadline.weight(.medium))
                         .frame(minHeight: PhoneTheme.Metric.tap)
                         .padding(.horizontal, 4)
@@ -200,7 +204,7 @@ struct PhoneHomeScreen: View {
                                         response = "This workspace is no longer available."
                                         return
                                     }
-                                }, inspect: { inspect($0, workingOnly: false) })
+                                }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
                         }
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
@@ -228,6 +232,7 @@ struct PhoneHomeScreen: View {
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
                             let activity = PhoneActivity(home: values, now: now)
                             PhoneActivityCard(activity: activity, toolHosts: hosts) {
+                                actions.interacted()
                                 showingActivity = true
                             }
                             if activity.count > 0 {
@@ -275,7 +280,10 @@ struct PhoneHomeScreen: View {
             .foregroundStyle(C.text)
             .accessibilityAddTraits(.isHeader)
         if memoryModel != nil {
-            let memory = Button { showingMemory = true } label: {
+            let memory = Button {
+                actions.interacted()
+                showingMemory = true
+            } label: {
                 Label("Memory", systemImage: "book.closed")
                     .font(.subheadline.weight(.medium))
                     .frame(minHeight: PhoneTheme.Metric.tap)
@@ -313,7 +321,7 @@ struct PhoneHomeScreen: View {
             }
         }
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
-            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, open: actions.openNeedsYou)
+            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, open: actions.openNeedsYou)
         }
     }
 
@@ -398,6 +406,7 @@ struct PhoneHomeScreen: View {
 
     private func inspect(_ agent: PhoneAgentDetails.Agent, workingOnly: Bool = true) {
         guard shown, browser == nil, !showingActivity else { return }
+        actions.interacted()
         guard let current = controls?.details(in: values).current(agent.target), !workingOnly || current.isWorking else {
             response = "This agent is no longer available."
             return

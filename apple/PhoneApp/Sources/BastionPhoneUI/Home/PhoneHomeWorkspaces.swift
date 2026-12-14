@@ -54,6 +54,7 @@ struct PhoneHomeWorkspaces: View {
     let shown: Bool
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
     let openWorkspace: @MainActor (PhoneHomeWorkspace) -> Void
+    var interacted: @MainActor () -> Void = {}
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     @State private var all = false
 
@@ -93,7 +94,10 @@ struct PhoneHomeWorkspaces: View {
 
     @ViewBuilder private func toggle(_ count: Int) -> some View {
         if count > 0 {
-            Button(all ? "Only recent" : "All workspaces (\(count))") { all.toggle() }
+            Button(all ? "Only recent" : "All workspaces (\(count))") {
+                interacted()
+                all.toggle()
+            }
                 .phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
                 .frame(minHeight: PhoneTheme.Metric.tap)
                 .accessibilityIdentifier("home.workspaces.toggle")

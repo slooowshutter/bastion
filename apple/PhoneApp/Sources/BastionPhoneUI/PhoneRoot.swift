@@ -694,7 +694,8 @@ struct PhoneLiveRoot: View {
     @State private var pins = PhonePins()
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
     @AppStorage("phone.lastChat") private var lastChat = ""
-    @State private var restoredLastChat = false
+    @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
+    @State private var opening = PhoneOpening()
     /// Card A3000. The thread or the plan opened over the Chief tab.
     @State private var chiefPath: [PhoneChiefRoute] = []
     /// Card A3011. The threads made on this phone in this run: their composer takes the keyboard when they open.
@@ -707,6 +708,13 @@ struct PhoneLiveRoot: View {
                 PhoneTheme.Color.bg.ignoresSafeArea()
             } else if screen == .pairing {
                 PairingScreen(flow: flow)
+            } else if opening.pending && !hasOtherData {
+                VStack(spacing: PhoneTheme.Home.gap) {
+                    ProgressView("Opening last chat…")
+                    Button("Go to Home") { opening.cancel() }
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .accessibilityIdentifier("opening.home")
+                }
             } else {
                 VStack(spacing: 0) {
                     stack
@@ -727,6 +735,7 @@ struct PhoneLiveRoot: View {
             notifier.begin()
             notifier.push?.begin()
             PhoneRoot.began(model: model, flow: flow)
+            opening.begin(home: opensOnHome == true, saved: lastChat, hosts: model.hosts)
             loaded = true
             // A talk or a dictation keeps the app and its connections alive (CONTRACTS-28.md 4.3).
             await AppLife(model: model, talk: PhoneMicUses([talk, dictation])).run()
@@ -738,6 +747,7 @@ struct PhoneLiveRoot: View {
             notifier.sceneChanged(active: phase == .active)
         }
         .onChange(of: PhoneRoot.notificationRoute(notifier.opening, hosts: model.hosts), initial: true) { _, route in
+            if route != .none { opening.cancel() }
             PhoneRoot.openNotification(route, model: model, notifier: notifier) { routes in
                 // Card A3011: a thread of Chief opens over the Chief tab, as its chat is shown there.
                 if let thread = PhoneRoot.chiefThreadRoute(of: routes, model: model) {
@@ -758,6 +768,19 @@ struct PhoneLiveRoot: View {
         }
     }
 
+    private var hasOtherData: Bool {
+        model.hosts.contains { $0.id != opening.pendingRecord && $0.state == .ready && !$0.catchingUp && $0.row == nil }
+    }
+
+    private var openingDecision: PhoneOpening.Decision? {
+        guard opening.pending else { return nil }
+        let onHome = onDashboard && needsPath.isEmpty && chiefPath.isEmpty && ideaPath.isEmpty
+            && !flow.isOpen && opensOnHome != true && scenePhase != .background
+        let sheet = showing != nil || ideaFlow.sheet != nil || ideaFlow.viewing != nil || searchStart != nil
+        return opening.decision(model.hosts, onHome: onHome, sheet: sheet,
+                                drafting: !homeStart.draft.isEmpty, notification: notifier.opening != nil)
+    }
+
     private var liveRoutes: some View {
         liveContent
         .onChange(of: model.chat?.chatID) { _, chatID in
@@ -772,14 +795,15 @@ struct PhoneLiveRoot: View {
             PhoneRoot.pathChanged(routes + other + PhoneRoot.chatRoutes(of: chiefPath), model: model)
             // A notification opens a chat: its tab comes forward.
             if !routes.isEmpty { tab = .workspaces }
-            if case .chat(let recordID, let workspaceID)? = routes.first { lastChat = recordID + "\n" + workspaceID }
+            if case .chat(let recordID, let workspaceID)? = routes.first {
+                let saved = recordID + "\n" + workspaceID
+                if lastChat != saved { lastChat = saved }
+            }
         }
-        // The Drawer design opens in the last chat: once its host has said what it holds, and only when nothing
-        // else opened first.
-        .onChange(of: PhoneRoot.lastChatRoute(lastChat, hosts: model.hosts), initial: true) { _, route in
-            guard !restoredLastChat, let route else { return }
-            restoredLastChat = true
-            if path.isEmpty && needsPath.isEmpty { path = [route] }
+        .onChange(of: openingDecision, initial: true) {
+            guard let decision = openingDecision else { return }
+            opening.cancel()
+            if case .restore(let route) = decision { path = [route] }
         }
         .onChange(of: needsPath) { _, routes in
             let other = routes.isEmpty ? path : []
@@ -821,7 +845,10 @@ struct PhoneLiveRoot: View {
         .onChange(of: PhoneArchiveTarget.pruned(needsPath, hosts: model.hosts, sheet: showing)) { _, kept in
             if kept != needsPath { needsPath = kept }
         }
-        .onOpenURL { PhoneRoot.open($0, flow: flow) }
+        .onOpenURL {
+            opening.cancel()
+            PhoneRoot.open($0, flow: flow)
+        }
         // Card A1903: a Mac that goes away while it restarts, and comes back, is seen with the sheet closed too.
         .onChange(of: values.machines, initial: true) { _, machines in
             machineHealth.follow(machines)
@@ -942,7 +969,7 @@ struct PhoneLiveRoot: View {
                                     openMachines: { showing = .machines },
                                     ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) },
                                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
-                                    openSettings: { showing = .settings }),
+                                    openSettings: { showing = .settings }, interacted: { opening.cancel() }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
                                 approvalSource: loaded ? notifier : nil,
@@ -1300,6 +1327,7 @@ struct PhoneLiveRoot: View {
     private func drawerActions(for contents: PhoneDrawerValues, project: PhoneRailProject? = nil) -> PhoneDrawerActions {
         PhoneDrawerActions(
             openDashboard: {
+                opening.cancel()
                 tab = .workspaces
                 path = []
                 drawerOpen = false
@@ -1568,11 +1596,10 @@ extension PhoneRoot {
     /// The route of the chat kept in `lastChat` ("record\nworkspace"), once its host has caught up and still holds
     /// it; nil before, and for a workspace that is gone.
     static func lastChatRoute(_ kept: String, hosts: [PhoneHost]) -> PhoneLiveRoute? {
-        let parts = kept.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 2, let host = hosts.first(where: { $0.id == parts[0] }), !host.catchingUp,
-            canOpen(workspaceID: parts[1], recordID: parts[0], in: hosts)
-        else { return nil }
-        return .chat(recordID: parts[0], workspaceID: parts[1])
+        var opening = PhoneOpening()
+        opening.begin(home: false, saved: kept, hosts: hosts)
+        guard case .restore(let route) = opening.decision(hosts) else { return nil }
+        return route
     }
 }
 
