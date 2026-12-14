@@ -12,6 +12,7 @@ struct DataResultGrid: View {
     private let busy: Bool
     private let revision: UUID?
     private let selectedRows: IndexSet
+    private let revealed: [Int]
     private let inspecting: Binding<Bool>?
     @StateObject private var keys = DataGridKeys()
     @State private var hovered: Int?
@@ -28,6 +29,7 @@ struct DataResultGrid: View {
         busy = model?.busy == true
         revision = model?.gridID
         selectedRows = model?.selectedRows ?? []
+        revealed = columns == nil ? [] : model?.columnReveal?.indices ?? []
         self.inspecting = inspecting
     }
 
@@ -69,6 +71,11 @@ struct DataResultGrid: View {
                 .background {
                     if let model, let revision {
                         DataGridResponder(keys: keys, model: model, revision: revision, inspecting: inspecting)
+                            .task(id: revision) {
+                                guard let column = revealed.first else { return }
+                                await Task.yield()
+                                if !Task.isCancelled { keys.revealColumn(column, revision: revision) }
+                            }
                     }
                 }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(space)) } action: { frame in
@@ -96,11 +103,19 @@ struct DataResultGrid: View {
                     let comment = columns?[i].comment ?? ""
                     let resetting = model.sortColumn == column.name && model.descending
                     let action = resetting ? "Restore default order" : "Sort by \(column.name)"
+                    let reference = revealed.firstIndex(of: i).map { "Referenced column \($0 + 1) of \(revealed.count)" }
                     Button {
                         guard revision == model.gridID else { return }
                         model.sort(column.name)
-                    } label: { title(column, primary: (columns?[i].keyPosition ?? 0) > 0) }
-                    .help(comment.isEmpty ? action : "\(comment)\n\(action)")
+                    } label: {
+                        title(column, primary: (columns?[i].keyPosition ?? 0) > 0)
+                            .background(reference == nil ? Color.clear : DataLook.selected)
+                            .overlay(alignment: .bottom) {
+                                if reference != nil { Color.accentColor.frame(height: 3) }
+                            }
+                    }
+                    .help([reference, comment.isEmpty ? nil : comment, action].compactMap { $0 }.joined(separator: "\n"))
+                    .accessibilityHint(Text(verbatim: reference ?? ""))
                     .accessibilityIdentifier("data.sort.\(i)")
                 } else {
                     title(column)

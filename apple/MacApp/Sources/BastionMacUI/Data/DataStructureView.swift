@@ -369,11 +369,10 @@ private struct DataStructureDocument: View {
                         }
                         ForEach(table.keysOut.indices, id: \.self) { k in
                             let key = table.keysOut[k]
-                            if let position = key.fromColumns.firstIndex(of: column.name) {
-                                let target = key.toColumns.indices.contains(position) ? key.toColumns[position] : ""
+                            if let position = key.fromColumns.firstIndex(where: { $0.utf8.elementsEqual(column.name.utf8) }) {
                                 HStack(spacing: 5) {
                                     Text("Points to").foregroundStyle(DataLook.mute)
-                                    link(key.toNamespace, key.toName, target)
+                                    link(key, index: k, outgoing: true, position: position)
                                 }
                             }
                         }
@@ -445,12 +444,15 @@ private struct DataStructureDocument: View {
         }
     }
 
-    private func link(_ namespace: String, _ table: String, _ columns: String) -> some View {
+    private func link(_ key: BNDataForeignKey, index: Int, outgoing: Bool, position: Int? = nil) -> some View {
+        let namespace = outgoing ? key.toNamespace : key.fromNamespace
+        let table = outgoing ? key.toName : key.fromName
+        let names = outgoing ? key.toColumns : key.fromColumns
+        let columns = position.map { names.indices.contains($0) ? names[$0] : "" } ?? names.joined(separator: ", ")
         let prefix = namespace == model.namespace || namespace.isEmpty ? "" : namespace + "."
         let label = prefix + table + (columns.isEmpty ? "" : "." + columns)
         return Button { [grid = model.gridID, revision = model.structureID] in
-            guard model.page == .structure, model.currentStructure != nil else { return }
-            model.showTable(namespace: namespace, name: table, grid: grid, revision: revision)
+            model.showStructureKey(index, outgoing: outgoing, position: position, grid: grid, revision: revision)
         } label: {
             HStack(spacing: 3) {
                 Text(verbatim: label).font(DataLook.mono()).underline(color: DataLook.faint)
@@ -482,24 +484,24 @@ private struct DataStructureDocument: View {
                 }
             }
             ForEach(table.keysOut.indices, id: \.self) { i in
-                foreignKey(table.keysOut[i], outgoing: true, first: i == 0)
+                foreignKey(table.keysOut[i], outgoing: true, index: i)
             }
             ForEach(table.keysIn.indices, id: \.self) { i in
-                foreignKey(table.keysIn[i], outgoing: false, first: i == 0)
+                foreignKey(table.keysIn[i], outgoing: false, index: i)
             }
         }
     }
 
-    private func foreignKey(_ key: BNDataForeignKey, outgoing: Bool, first: Bool) -> some View {
+    private func foreignKey(_ key: BNDataForeignKey, outgoing: Bool, index: Int) -> some View {
         let from = key.fromColumns.joined(separator: ", ")
         let to = key.toColumns.joined(separator: ", ")
         return GridRow {
-            Text(first ? (outgoing ? "Points to" : "Pointed at by") : "").foregroundStyle(DataLook.mute)
+            Text(index == 0 ? (outgoing ? "Points to" : "Pointed at by") : "").foregroundStyle(DataLook.mute)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    if outgoing { sql(from) } else { link(key.fromNamespace, key.fromName, from) }
+                    if outgoing { sql(from) } else { link(key, index: index, outgoing: false) }
                     Image(systemName: "arrow.right").font(DataLook.ui(11)).foregroundStyle(DataLook.faint)
-                    if outgoing { link(key.toNamespace, key.toName, to) } else { sql(to) }
+                    if outgoing { link(key, index: index, outgoing: true) } else { sql(to) }
                 }
                 Text(verbatim: "ON UPDATE \(key.onUpdate)   ON DELETE \(key.onDelete)")
                     .font(DataLook.mono(11.5)).foregroundStyle(DataLook.mute)
