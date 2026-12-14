@@ -1164,6 +1164,33 @@ public actor Connection {
         }
     }
 
+    /// Only an explicit selection on this connection can authorize the viewer's read.
+    public func workspaceArtifact(
+        _ workspace: BNWorkspace, path: String, generation: Int, expectedHostID: String
+    ) async throws -> WorkspaceArtifact {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard workspace.state == .ready, BastionID.isValid(workspace.workspaceID), workspace.createdMs != 0,
+              workspace.archivedMs == 0, workspace.movedMs == 0, workspace.moveID.isEmpty,
+              workspace.movedToHostID.isEmpty, WorkspaceArtifact.accepts(path: path) else {
+            throw CommandError(code: .failedPrecondition, message: "Choose a page in a ready workspace.")
+        }
+        var request = BNReadWorkspaceArtifact()
+        request.workspaceID = workspace.workspaceID
+        request.workspaceCreatedMs = workspace.createdMs
+        request.path = path
+        let reply = try await enqueue(.readWorkspaceArtifact(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not read this page.")
+        }
+        guard case .file(let file) = reply.result else { throw Self.otherKind }
+        let artifact = try WorkspaceArtifact(file, expectedPath: path)
+        try Task.checkCancellation()
+        return artifact
+    }
+
     /// A step in a chat addresses one visible Mac. Generic review reads can be
     /// retried, but the selected step cannot authorize a different connection.
     public func diffWorkspace(workspaceID: String, generation: Int, expectedHostID: String) async throws -> BNWorkspaceDiff {
@@ -1632,6 +1659,9 @@ public actor Connection {
     public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
         if case .deleteIdea = command {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
+        }
+        if case .readWorkspaceArtifact = command {
+            throw CommandError(code: .failedPrecondition, message: "Opening a page requires its current connection.")
         }
         return try await enqueue(command, id: id, boundTo: nil)
     }
