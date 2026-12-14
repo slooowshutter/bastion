@@ -32,6 +32,29 @@ public struct WorkspaceTurnReport: Equatable, Sendable {
         }
     }
 
+    /// A position identifies a record only within this checked response.
+    /// The original query has no presence keys for price or duration.
+    public struct Record: Identifiable, Equatable, Sendable {
+        public let id: Int
+        public let chatID: String
+        public let endMs: UInt64
+        public let durationMs: UInt64?
+        public let costUSD: Double?
+        public let tokens: UInt64?
+        public let partialTokens: Bool
+    }
+
+    /// Newest first. Keep equal timestamps in the host's order.
+    public var records: [Record] {
+        turns.enumerated().map { position, turn in
+            let row = turn.value
+            return Record(id: position, chatID: row.chatID, endMs: row.tsMs,
+                          durationMs: row.durationMs > 0 ? row.durationMs : nil,
+                          costUSD: row.costUsd > 0 ? row.costUsd : nil,
+                          tokens: row.tokens, partialTokens: turn.partialTokens)
+        }.sorted { $0.endMs > $1.endMs }
+    }
+
     fileprivate struct Turn: Equatable, Sendable {
         let value: UsageRowValue
         let partialTokens: Bool
@@ -65,7 +88,7 @@ public struct WorkspaceTurnReport: Equatable, Sendable {
     }
 
     init?(_ report: BNUsageReport, hostID: String, workspaceID: String, fromMs: UInt64, toMs: UInt64) {
-        guard !report.cut, !hostID.isEmpty, Self.valid(workspaceID, fromMs: fromMs, toMs: toMs) else { return nil }
+        guard !report.cut, report.rows.count <= Limits.usageRowsMax, !hostID.isEmpty, Self.valid(workspaceID, fromMs: fromMs, toMs: toMs) else { return nil }
         var turns = [Turn]()
         for row in report.rows {
             guard row.keys.count == 2,
