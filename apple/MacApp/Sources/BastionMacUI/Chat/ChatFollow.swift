@@ -33,8 +33,7 @@ final class FollowedChat {
     /// the new one, and nothing is answered on the old.
     let connection: Connection
     /// A replay or a replacement watch must retire every drawn Dashboard approval.
-    /// nil when a new chat record could have inherited the previous approval.
-    var approvalVisit: UUID? = UUID()
+    var approvalVisit = UUID()
     /// Why the last answer sent from outside its pane failed; nil when it did not.
     var lastError: String?
 
@@ -308,7 +307,7 @@ extension ChatController {
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
         guard changedNow else { return }
         if let followed = follows.chats[key] {
-            if behind, followed.approvalVisit != nil { followed.approvalVisit = UUID() }
+            if behind { followed.approvalVisit = UUID() }
             changed()
         } else if !behind {
             caughtUp(key)
@@ -359,18 +358,7 @@ extension ChatController {
     /// A message of the `host` stream: the record of a followed chat may be in it.
     func receiveFollowed(_ message: BNHostMessage, from hostID: String) {
         for followed in follows.chats.values where followed.chat.hostID == hostID {
-            let previous = followed.model.state.chat
             followed.model.receive(message)
-            // A host upsert relabels the session record without clearing its approvals.
-            guard !followed.model.state.approvals.isEmpty else { continue }
-            let next = followed.model.state.chat
-            if previous.createdMs != next.createdMs || !previous.chatID.utf8.elementsEqual(next.chatID.utf8)
-                || !previous.workspaceID.utf8.elementsEqual(next.workspaceID.utf8)
-                || !previous.nativeSessionID.utf8.elementsEqual(next.nativeSessionID.utf8)
-                || !previous.parentChatID.utf8.elementsEqual(next.parentChatID.utf8)
-                || !previous.agent.utf8.elementsEqual(next.agent.utf8) {
-                followed.approvalVisit = nil
-            }
         }
     }
 

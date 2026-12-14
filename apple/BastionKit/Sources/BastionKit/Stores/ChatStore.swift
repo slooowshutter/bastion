@@ -751,6 +751,7 @@ public final class ChatModel {
     /// True while a `read_events` is on its way.
     public private(set) var isLoadingOlder = false
     @ObservationIgnored private let connection: Connection
+    @ObservationIgnored private var approvalsCurrent = false
 
     /// The app also calls `watchChat` of the connection, and `unwatchChat`
     /// when the view goes.
@@ -759,11 +760,18 @@ public final class ChatModel {
         self.connection = connection
     }
 
+    /// A pane and a background watch can hand this model back and forth.
+    /// Neither transfer proves the origin of an old pending question.
+    public func holdsCurrentApproval(on link: Connection) -> Bool {
+        connection === link && approvalsCurrent && !state.approvals.isEmpty
+    }
+
     /// Takes an event of the stream of this chat. One of another chat
     /// changes nothing.
     public func receive(_ event: ChatEvent) {
         switch event {
         case .reset(let id, let reset) where id == chatID:
+            approvalsCurrent = id.utf8.elementsEqual(chatID.utf8) && reset.chat.chatID.utf8.elementsEqual(chatID.utf8)
             ChatStore.reset(&state, reset)
         case .event(let id, let event) where id == chatID:
             ChatStore.apply(&state, event)
@@ -780,13 +788,28 @@ public final class ChatModel {
     public func receive(_ message: BNHostMessage) {
         switch message.body {
         case .hostEvent(let host)?:
-            if case .chatUpserted(let chat)? = host.event { ChatStore.upsert(&state, chat) }
+            if case .chatUpserted(let chat)? = host.event { upsert(chat) }
         case .resumeReset(let reset)?:
             guard case .host(let host)? = reset.state, let chat = host.snapshot.chats.first(where: { $0.chatID == chatID }) else { return }
-            ChatStore.upsert(&state, chat)
+            upsert(chat)
         default:
             break
         }
+    }
+
+    private func upsert(_ chat: BNChat) {
+        let previous = state.chat
+        guard chat.chatID == previous.chatID else { return }
+        // An upsert replaces the record without clearing a question from the
+        // previous session. Only a fresh session reset can certify it again.
+        if approvalsCurrent, !state.approvals.isEmpty {
+            approvalsCurrent = previous.createdMs == chat.createdMs && previous.chatID.utf8.elementsEqual(chat.chatID.utf8)
+                && previous.workspaceID.utf8.elementsEqual(chat.workspaceID.utf8)
+                && previous.nativeSessionID.utf8.elementsEqual(chat.nativeSessionID.utf8)
+                && previous.parentChatID.utf8.elementsEqual(chat.parentChatID.utf8)
+                && previous.agent.utf8.elementsEqual(chat.agent.utf8)
+        }
+        ChatStore.upsert(&state, chat)
     }
 
     /// Sends a prompt. It is in the queue at once, as `sending`. An error

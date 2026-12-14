@@ -14,7 +14,7 @@ struct AgentsFollow: Equatable, Sendable {
         let key = ChatKey(hostID: shown.hostID, chatID: shown.chatID)
         guard agent.status == .needsYou, chat.followsInBackground, chat.sampleState(agent.id) == nil,
               chat.slots[agent.id] == nil, let watch = chat.follows.chats[key], watch.chat == shown,
-              let visit = watch.approvalVisit, watch.connection === chat.connection(agent.hostID),
+              watch.connection === chat.connection(agent.hostID), watch.model.holdsCurrentApproval(on: watch.connection),
               !chat.isBehind(ofChat: agent.id, onHost: agent.hostID), chat.movedReason(of: shown) == nil else { return nil }
 
         let hosts = chat.hosts()
@@ -42,7 +42,7 @@ struct AgentsFollow: Equatable, Sendable {
               !AgentsRequest(row: row, moved: nil, atMs: nil).readOnly else { return nil }
         self.row = row
         self.route = route
-        self.visit = visit
+        visit = watch.approvalVisit
         seq = state.lastSeq
         question = approval.request
     }
@@ -98,12 +98,14 @@ struct AgentsFollow: Equatable, Sendable {
         }
         let requestID = question.requestID
         let chatID = route.shown.chatID
+        let sequence = seq
         return chat.enqueue(on: connection, ofHost: agent.hostID, checking: { [weak chat] in
             guard let chat else { return false }
             return current() && Self(agent, in: chat) == self
         }) { connection in
             guard connection.chatActionGeneration == generation else { throw ChatController.Unsent() }
-            try await connection.answerApproval(requestID, in: chatID, decision: decision, choiceID: choice, generation: generation)
+            try await connection.answerApproval(requestID, in: chatID, decision: decision, choiceID: choice,
+                                                generation: generation, sequence: sequence)
         }
     }
 }

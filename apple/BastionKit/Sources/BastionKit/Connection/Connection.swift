@@ -1126,6 +1126,24 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// A followed approval is actionable only while this very subscription
+    /// still ends at the event the owner saw. An event may already be queued
+    /// on the main actor when the click reaches the connection.
+    public func answerApproval(
+        _ requestID: String, in chatID: String, decision: BNApprovalOption, choiceID: String = "",
+        generation: Int, sequence: UInt64
+    ) async throws {
+        guard chatActionGeneration == generation, sequence > 0,
+              let watch = chats[chatID], let handle = watch.handle,
+              chatHandles[handle]?.utf8.elementsEqual(chatID.utf8) == true,
+              watch.epoch != nil, !watch.catchingUp, watch.replayEnd == nil,
+              watch.cursor.seq == sequence else { throw ConnectionError.stopped }
+        if let expected = deviceConfig?.expectedHostID {
+            guard !expected.isEmpty, expected.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
+        }
+        try await answerApproval(requestID, in: chatID, decision: decision, choiceID: choiceID, generation: generation)
+    }
+
     /// The first-message flow opts out of replay for these commands.
     /// Each step depends on the state confirmed by the preceding one.
     public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
