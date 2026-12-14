@@ -20,23 +20,7 @@ struct PhoneUsageWaitList: View {
     var body: some View {
         rows
             .sheet(item: Binding(get: { visit }, set: { if $0 == nil { close() } })) { pick in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: H.gap) {
-                        Text("Choose another account").phoneFont(H.sectionSize, .semibold)
-                            .accessibilityAddTraits(.isHeader)
-                        Text(verbatim: pick.context).phoneFont(H.rowSize, .medium)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("usage.wait.context")
-                        NeedsYouLimitCard(ask: pick.ask, chat: pick.target.chat, model: model,
-                            open: { close() }, report: { issue = $0; close() }, visit: pick)
-                    }
-                    .foregroundStyle(C.text)
-                    .padding(M.side)
-                }
-                .background(C.bg.ignoresSafeArea())
-                .presentationDetents([.medium, .large])
-                .presentationBackground(C.bg)
-                .onDisappear { pick.close() }
+                PhoneUsageWaitPicker(pick: pick, model: model, close: close, report: { issue = $0; close() })
             }
             .onChange(of: phase) { if phase != .active { close() } }
     }
@@ -114,5 +98,33 @@ struct PhoneUsageWaitList: View {
     private func close() {
         visit?.close()
         visit = nil
+    }
+}
+
+struct PhoneUsageWaitPicker: View {
+    let pick: PhoneUsageWaitChoice
+    let model: PhoneModel?
+    let close: @MainActor () -> Void
+    let report: @MainActor (String) -> Void
+    var fromRail = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: H.gap) {
+                Text("Choose another account").phoneFont(H.sectionSize, .semibold)
+                    .accessibilityAddTraits(.isHeader)
+                Text(verbatim: pick.context).phoneFont(H.rowSize, .medium)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("usage.wait.context")
+                NeedsYouLimitCard(ask: pick.ask, chat: pick.target.chat, model: model,
+                    open: close, report: report, visit: pick, fromRail: fromRail)
+            }
+            .foregroundStyle(C.text)
+            .padding(M.side)
+        }
+        .background(C.bg.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationBackground(C.bg)
+        .onDisappear { pick.close() }
     }
 }

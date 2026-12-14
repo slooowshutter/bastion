@@ -42,6 +42,22 @@ import SwiftUI
         "“\(ask.chat)” in \(ask.workspace) on \(selected.machine) · \(target.organization.name)"
     }
 
+    /// Resolve a card against the same local publication as Usage. Only the
+    /// selected wait may change as part of the confirmed account switch.
+    static func forAsk(
+        _ ask: NeedsYouAsk, model: PhoneModel, visible: @escaping @MainActor () -> Bool
+    ) -> PhoneUsageWaitChoice? {
+        guard visible(), let stopped = ask.stoppedAtLimit,
+              let waiting = PhoneUsageSource.live(recordID: ask.recordID, model: model)?.waiting,
+              let matches = waiting()?.filter({ $0.policy.id == ask.chatID }), matches.count == 1,
+              let selected = matches.first,
+              let pick = PhoneUsageWaitChoice(selected, recordID: ask.recordID, model: model, live: {
+                  visible() ? waiting() : nil
+              }), pick.target.chat == stopped, pick.target == model.limitTarget(ask),
+              pick.current(in: model) == pick.target else { return nil }
+        return pick
+    }
+
     func close() { closed = true }
 
     /// A remounted task must not send a second command or retry an uncertain change.

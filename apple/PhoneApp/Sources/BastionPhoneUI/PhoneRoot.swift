@@ -1109,7 +1109,8 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
                         values: needs, actions: needsActions(shipping), answers: answers,
-                        approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil ? notifier : nil,
+                        approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil
+                            && ideaFlow.sheet == nil && ideaFlow.viewing == nil ? notifier : nil,
                         review: { ref, workspaceID in
                             guard let route = currentReview(ref, workspaceID) else { return }
                             // Reveal the original chat and composer without asking for another watch.
@@ -1467,6 +1468,10 @@ struct PhoneLiveRoot: View {
                     else { return false }
                     openRow(card.row, chatID: card.chatID)
                     return true
+                }, active: {
+                    loaded && drawer == .needsPanel && contents.place == drawerPlace && showing == nil
+                        && atRoot && scenePhase == .active && current.current(model)
+                        && ideaFlow.sheet == nil && ideaFlow.viewing == nil
                 })
         } else if mode == .ideasPanel {
             let actions = drawerActions(for: contents)

@@ -349,7 +349,8 @@ actor FixtureWorld {
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
          machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
          phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled,
-         usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move")) {
+         usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move"),
+         railWait: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-rail-wait")) {
         self.machineLoad = machineLoad
         self.usageMove = usageMove
         self.phoneAlerts = phoneAlerts
@@ -360,7 +361,7 @@ actor FixtureWorld {
         asks = FixtureContent.asks(now: now)
         xMarks = FixtureContent.xMarks(now: now)
         do {
-            let content = try FixtureContent.make(now: now, usageMove: usageMove)
+            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait)
             usage = FixtureUsage(content)
             base = content.snapshot
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry") {
@@ -1339,7 +1340,7 @@ enum FixtureContent {
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
 
-    static func make(now: Date, usageMove: Bool = false) throws -> Made {
+    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = BNHostSnapshot()
         snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
@@ -1584,6 +1585,16 @@ enum FixtureContent {
                 if scheduled {
                     record.resetsAtMs = nowMs + 3_600_000
                     record.continuesAtMs = nowMs + 3_660_000
+                    // Put the manual wait after the two cards allowed to inspect approvals.
+                    if usageMove && railWait {
+                        for question in ["Check imports", "Check filters"] {
+                            let questionID = BastionID.make()
+                            let history = try conversation()
+                            stored[questionID] = history
+                            snapshot.chats.append(chat(id: questionID, workspace: space.workspaceID, title: question,
+                                                       state: .needsYou, activeMs: record.activeMs, events: history))
+                        }
+                    }
                 }
                 snapshot.chats.append(record)
             }
