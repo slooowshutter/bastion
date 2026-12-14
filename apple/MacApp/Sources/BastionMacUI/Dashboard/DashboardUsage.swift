@@ -264,7 +264,7 @@ final class DashboardUsage: ObservableObject {
               let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
               host.work == source.work else { return nil }
         if checkCover {
-            guard let window = owner.window, board.view.window === window, !board.view.isHiddenOrHasHiddenAncestor,
+            guard board.allowsPresentationAction, let window = board.presentationWindow, !board.view.isHiddenOrHasHiddenAncestor,
                   !app.anySheetOpen(), !owner.root.hasSheet, !owner.palette.isOpen, dashboard.activeAtWorkMenu == nil,
                   owner.dock.draggedPanel == nil, owner.dock.renaming == nil, window.attachedSheet == nil,
                   NSApp.modalWindow == nil, !PageCover.isCovered(board.view) else { return nil }
@@ -272,7 +272,7 @@ final class DashboardUsage: ObservableObject {
         let visit = DashboardUsageMove.Visit(host: host.record, welcome: host.welcomeHostID, epoch: epoch,
                                              generation: generation, stream: stream, app: ObjectIdentifier(app),
                                              registration: dashboard.appGeneration, forward: dashboard.forward,
-                                             home: board.isInHome, revision: asks, offset: host.clockOffset)
+                                             home: board.isInHome, revision: asks, offset: host.clockOffset, placement: board.placement)
         return .init(visit: visit, work: host.work, rows: rows, report: report,
                      now: app.usage.now().addingTimeInterval(host.clockOffset))
     }
@@ -284,7 +284,8 @@ final class DashboardUsage: ObservableObject {
               selected.connection === connection, app.work.currentHostID == selected.id,
               app.work.isConnected(selected.id), app.work.connection(selected.id) === selected.connection,
               let owner = dashboard.owner, owner.work === app.work, !owner.chief.isOn,
-              let controller = owner.dashboard, controller.isInHome || controller.isInFront else { return nil }
+              let controller = owner.dashboard, controller.isInHome || controller.isInFront,
+              controller.allowsPresentationAction else { return nil }
         let hosts = app.work.hosts()
         let matching = hosts.filter { $0.chip.id == selected.id }
         guard matching.count == 1, let host = matching.first,
@@ -295,6 +296,12 @@ final class DashboardUsage: ObservableObject {
     }
 
     private static let kept = NSMapTable<DashboardModel, DashboardUsage>.weakToStrongObjects()
+
+    static func presentationChanged(_ dashboard: DashboardModel) {
+        guard let usage = kept.object(forKey: dashboard) else { return }
+        usage.clearPreference()
+        usage.move.updated(in: usage)
+    }
 
     /// The usage of the page of `dashboard`, made once.
     static func of(_ dashboard: DashboardModel) -> DashboardUsage {
@@ -311,10 +318,14 @@ final class DashboardUsage: ObservableObject {
         usage = { [weak dashboard] in dashboard?.registeredApp()?.usage }
         accounts = { [weak dashboard] in UsagePageData.accounts(of: dashboard?.registeredApp()) }
         openWorkspace = { [weak self] hostID, workspaceID in
-            guard let owner = self?.hostWindow?.windowController as? DockWindowController else { return }
+            guard let self, let window = hostWindow, let owner = DashboardWindow.owner(of: window),
+                  let board = owner.dashboard, board.model === dashboard, board.presentationWindow === window,
+                  board.allowsPresentationAction else { return }
             owner.work?.show(workspaceID: workspaceID, onHost: hostID)
+            if board.isDetached { owner.window?.makeKeyAndOrderFront(nil) }
         }
         openSettings = { [weak self] in
+            guard self?.dashboard?.owner?.dashboard?.allowsPresentationAction != false else { return }
             if let usage = self?.usage() {
                 usage.open()
             } else if let style = self?.dashboard?.style {

@@ -336,8 +336,8 @@ final class DashboardIdeas: ObservableObject {
     private func quickIdeaVisible(in visit: Int) -> Bool {
         guard let dashboard, dashboard.forward == visit, ideasVisible, kind != .x, newIdea == nil else { return false }
         guard let owner = dashboard.owner else { return true }
-        guard let board = owner.dashboard, let window = owner.window,
-              board.view.window === window, !dashboard.needsYou.windowHidden,
+        guard let board = owner.dashboard, board.allowsPresentationAction,
+              let window = board.presentationWindow, !dashboard.needsYou.windowHidden,
               !owner.root.hasSheet, !owner.palette.isOpen, window.attachedSheet == nil,
               owner.dock.draggedPanel == nil, owner.dock.renaming == nil, NSApp.modalWindow == nil,
               dashboard.registeredApp()?.anySheetOpen() != true else { return false }
@@ -362,7 +362,8 @@ final class DashboardIdeas: ObservableObject {
     private var ideasVisible: Bool {
         guard let dashboard, dashboard.page == .ideas else { return false }
         guard let owner = dashboard.owner else { return true }
-        return !owner.chief.isOn && (owner.home.isOn || owner.dashboard?.isInFront == true)
+        return !owner.chief.isOn && owner.dashboard?.allowsPresentationAction == true
+            && (owner.home.isOn || owner.dashboard?.isInFront == true)
     }
 
     @discardableResult
@@ -382,6 +383,8 @@ final class DashboardIdeas: ObservableObject {
         sendIdea(draft, confirmed: confirmed)
     }
 
+    var placement: UUID? { dashboard?.owner?.dashboard?.placement }
+
     func saveQuickIdea(_ draft: DashboardNewIdea, in visit: Int, confirmed: Bool = false) {
         guard quickIdea === draft, draft.confirming == confirmed, quickIdeaVisible(in: visit) else { return }
         sendIdea(draft, confirmed: confirmed)
@@ -390,6 +393,7 @@ final class DashboardIdeas: ObservableObject {
     private func sendIdea(_ draft: DashboardNewIdea, confirmed: Bool) {
         guard let dashboard, let commands, let attempt = draft.start(hosts: newIdeaHosts, confirmed: confirmed) else { return }
         let inline = quickIdea === draft
+        let source = placement
         let visit = dashboard.forward
         let before = (selection, query, kind, x?.filter, dashboard.owner?.home.isOn)
         let request = attempt.request
@@ -403,7 +407,7 @@ final class DashboardIdeas: ObservableObject {
             } else {
                 self.newIdea = nil
             }
-            if let dashboard, self.ideasVisible, dashboard.forward == visit, !inline || self.quickIdeaVisible(in: visit),
+            if let dashboard, self.placement == source, self.ideasVisible, dashboard.forward == visit, !inline || self.quickIdeaVisible(in: visit),
                (self.selection, self.query, self.kind, self.x?.filter, dashboard.owner?.home.isOn) == before {
                 let key = DashboardRowKey(hostID: attempt.host.id, id: request.ideaID)
                 self.show(key)

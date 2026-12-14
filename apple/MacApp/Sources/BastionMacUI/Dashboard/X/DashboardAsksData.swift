@@ -447,10 +447,11 @@ final class DashboardAsks: ObservableObject {
               lists.lists[host]?.filter({ $0.askID == row.id.id }) == [row.ask] else { return nil }
         let forward = dashboard.forward
         let generation = dashboard.appGeneration
+        let placement = dashboard.owner?.dashboard?.placement
         let read = lists.read
         return { [weak self, weak dashboard] in
             guard let self, let dashboard, dashboard.page == .asks, dashboard.forward == forward,
-                  dashboard.appGeneration == generation,
+                  dashboard.appGeneration == generation, dashboard.owner?.dashboard?.placement == placement,
                   lists.read == read, lists.lists[host]?.filter({ $0.askID == row.id.id }) == [row.ask],
                   case .workspace(_, _, let current?) = became(row), dashboard.destination(for: current) == target,
                   let (_, _, live, _) = dashboard.currentAgent(current, target: target) else { return }

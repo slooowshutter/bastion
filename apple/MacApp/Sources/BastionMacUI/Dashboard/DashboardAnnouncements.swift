@@ -75,8 +75,9 @@ final class DashboardAnnouncements {
     private func view(_ model: DashboardModel) -> NSView? {
         guard mounted, model.page == .overview || model.page == .needsYou || model.page == .agents,
               !model.needsYou.windowHidden, !model.isFixture, model.activeAtWorkMenu == nil,
-              let owner = model.owner, let window = owner.window, foreground(window) || receiptWindow(window),
-              let board = owner.dashboard, board.isInHome || board.isInFront, board.view.window === window,
+              let owner = model.owner, let board = owner.dashboard, board.allowsPresentationAction,
+              let window = board.presentationWindow, foreground(window) || receiptWindow(window),
+              board.isInHome || board.isInFront,
               !board.view.isHiddenOrHasHiddenAncestor, !owner.palette.isOpen, !owner.chief.isOn,
               !owner.root.hasSheet, window.attachedSheet == nil else { return nil }
         return board.view

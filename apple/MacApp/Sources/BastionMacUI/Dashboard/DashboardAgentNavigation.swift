@@ -49,8 +49,11 @@ struct DashboardAgentTarget: Equatable {
 }
 
 extension DashboardModel {
+    /// Models used outside a dock window have no separate presentation to validate.
+    var allowsDashboardAction: Bool { owner?.dashboard?.allowsPresentationAction ?? true }
+
     func agentDestinations() -> [String: DashboardAgentTarget] {
-        guard let owner, let chat = owner.chat else { return [:] }
+        guard let owner, owner.dashboard?.allowsPresentationAction != false, let chat = owner.chat else { return [:] }
         return DashboardAgentTarget.targets(owner.work?.hosts() ?? chat.hosts(), chat: chat, fixture: isFixture)
     }
 
@@ -64,7 +67,7 @@ extension DashboardModel {
         -> (DashboardState, DashboardAgent, DashboardAgent, ChatController)?
     {
         guard !needsYou.windowHidden, !needsYou.cover.covered, let owner, let dashboard = owner.dashboard,
-              dashboard.isInFront || dashboard.isInHome, let chat = owner.chat,
+              dashboard.allowsPresentationAction, dashboard.isInFront || dashboard.isInHome, let chat = owner.chat,
               target == destination(for: agent), agentDestinations()[agent.id] == target,
               DashboardAgentTarget.targets(chat.hosts(), chat: chat, fixture: isFixture)[agent.id] == target,
               chat.movedReason(of: target.shown) == nil else { return nil }
@@ -118,9 +121,10 @@ struct DashboardOpenAgent: View {
 
     var body: some View {
         let target = model.destination(for: agent)
+        let placement = model.owner?.dashboard?.placement
         let label = "Open \(agent.name) in Agents"
         let action = {
-            if visible { model.openAgent(agent, target: target, from: machine) }
+            if visible, placement == model.owner?.dashboard?.placement { model.openAgent(agent, target: target, from: machine) }
         }
         Button(action: action) {
             Image(systemName: "arrow.up.right.square")

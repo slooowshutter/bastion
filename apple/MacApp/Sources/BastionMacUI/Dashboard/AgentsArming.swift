@@ -194,6 +194,9 @@ final class PageCover {
     /// True when a view lies over a part of `page`: at its middle or near one of its corners, the window's view
     /// under the point is not the page's.
     static func isCovered(_ page: NSView) -> Bool {
+        // A sheet in the dock window cannot be found by hit testing its detached Dashboard.
+        if page.window?.delegate is DashboardWindow,
+           DashboardWindow.owner(of: page.window)?.dashboard?.allowsPresentationAction != true { return true }
         let inner = page.bounds.insetBy(dx: min(8, page.bounds.width / 4), dy: min(8, page.bounds.height / 4))
         guard !inner.isEmpty else { return false }
         let points = [

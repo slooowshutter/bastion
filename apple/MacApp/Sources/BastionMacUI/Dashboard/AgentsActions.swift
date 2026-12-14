@@ -118,7 +118,8 @@ extension AgentsLink {
     }
 
     private func stillShowing(_ action: AgentsAction, in model: DashboardModel) -> Bool {
-        guard arming.onScreen, model.page == .agents, let agent = front(in: visible(in: model.state)) else { return false }
+        guard arming.onScreen, model.page == .agents, model.allowsDashboardAction,
+              let agent = front(in: visible(in: model.state)) else { return false }
         return self.action(for: agent) == action
     }
 

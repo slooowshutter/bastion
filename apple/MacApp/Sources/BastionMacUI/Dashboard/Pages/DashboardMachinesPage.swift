@@ -199,7 +199,7 @@ private struct DashboardMachinesBody: View {
             source.load.close(source.load.visit)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { note in
-            if let window = note.object as? NSWindow, window === model.owner?.window {
+            if let window = note.object as? NSWindow, window === model.owner?.dashboard?.presentationWindow {
                 source.load.close(source.load.visit)
             }
         }

@@ -24,6 +24,7 @@ struct DashboardPageKeys {
     private let forward: Int
     private let registration: Int
     private let ownerID: ObjectIdentifier?
+    private let placement: UUID?
     private let project: AgentsProject.ID?
     private let layout: PageLayout
 
@@ -32,7 +33,9 @@ struct DashboardPageKeys {
         selected = .selected(in: model)
         forward = model.forward
         registration = model.appGeneration
-        ownerID = model.owner.map(ObjectIdentifier.init)
+        let owner = model.owner
+        ownerID = owner.map(ObjectIdentifier.init)
+        placement = owner?.dashboard?.placement
         project = model.titleProject
         layout = model.layout()
     }
@@ -42,9 +45,10 @@ struct DashboardPageKeys {
               model.titleProject == project, model.layout() == layout,
               !model.needsYou.windowHidden else { return false }
         guard let owner = model.owner else { return !keyboard && ownerID == nil }
-        guard let dashboard = owner.dashboard, dashboard.isInHome || dashboard.isInFront,
+        guard let dashboard = owner.dashboard, dashboard.placement == placement, ObjectIdentifier(owner) == ownerID,
+              dashboard.allowsPresentationAction, dashboard.isInHome || dashboard.isInFront,
               !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
-              let window = owner.window, dashboard.view.window === window,
+              let window = dashboard.presentationWindow,
               window.attachedSheet == nil, !keyboard || !(window.firstResponder is NSTextView),
               !PageCover.isCovered(dashboard.view) else { return false }
         return true
@@ -59,7 +63,7 @@ struct DashboardPageKeys {
                 modifiers: EventModifiers, present: ((NSMenu) -> Bool)? = nil, restore: () -> Void = {}) -> Bool {
         guard target == focused, key == .return || key == .space,
               modifiers.intersection([.command, .option, .shift, .control]).isEmpty,
-              !(model.owner?.window?.firstResponder is NSTextView) else { return false }
+              !(model.owner?.dashboard?.presentationWindow?.firstResponder is NSTextView) else { return false }
         // A stale press still belongs to this button. If it bubbles up, the
         // native Space action could open the page behind the cover.
         guard active(keyboard: true), model.activeAtWorkMenu == nil else { return true }

@@ -9,10 +9,11 @@ struct AgentsRecentTarget: Equatable {
     let source: AgentsTurnsTarget
     let family: [DashboardAgentTarget]
     let through: UInt64
+    let placement: UUID
 
     @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) {
-        guard agent.status != .needsYou, let owner = model.owner, let window = owner.window,
-              owner.dashboard?.view.window === window,
+        guard agent.status != .needsYou, let board = model.owner?.dashboard,
+              board.presentationWindow != nil, board.allowsPresentationAction,
               let source = AgentsTurnsTarget(agent, in: model, link: link),
               source.access.displayedConnection(in: model, link: link) === source.mac.connection,
               let lead = AgentsData.lead(of: agent.id, in: model.state),
@@ -26,6 +27,7 @@ struct AgentsRecentTarget: Equatable {
         let members = team.members.compactMap { model.destination(for: $0) }
         guard members.count == team.members.count, team.canSelect(agent, model: model, link: link) else { return nil }
         self.source = source
+        placement = board.placement
         family = members
         through = record.lastSeq
     }

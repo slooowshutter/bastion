@@ -40,6 +40,7 @@ struct AgentsRequest: Equatable, Sendable {
     }
 
     let follow: Follow?
+    fileprivate var placement: UUID?
     let requestID: String
     /// What the chat's card shows (`ChatBlockViews.shownSummary`): the title, the input that runs, the content or the
     /// change under it, the detail line, the long runs of spaces, and whether the host cut the input.
@@ -222,7 +223,7 @@ struct AgentsDetail: Equatable, Sendable {
     let agent: DashboardAgent
     /// The app holds its chat's state: its steps, its tools and its request can be shown.
     let known: Bool
-    let request: AgentsRequest?
+    var request: AgentsRequest?
     /// Its last calls, newest last.
     let steps: [AgentsStep]
     /// Every tool its known calls used, the most used first.
@@ -408,6 +409,7 @@ final class AgentsLink: ObservableObject {
     @Published var runToReveal: ShownChat?
     /// Dropping and returning to the same selection must invalidate a pending access report.
     private(set) var accessVisit = UUID()
+    private var requestPlacement: UUID?
     /// Only the current Agents page owns the cover used by its tool detail.
     weak var accessCover: PageCover?
     // A queued action belongs to one visit, even after switching away and back.
@@ -599,6 +601,15 @@ final class AgentsLink: ObservableObject {
     /// block moved under the pointer, so its delay starts again.
     func pageMoved() { arming.restart() }
 
+    /// A window transfer also retires any control or queued send drawn in the previous window.
+    func presentationChanged() {
+        accessVisit = UUID()
+        projectVisit = UUID()
+        requestPlacement = dashboard?.owner?.dashboard?.placement
+        front = nil
+        pageMoved()
+    }
+
     /// The page came on the screen.
     func appeared() { arming.appeared() }
 
@@ -712,6 +723,7 @@ final class AgentsLink: ObservableObject {
         } else if let chat, chat.record(of: Self.shown(agent))?.pendingApprovals == 0 {
             sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) }
         }
+        detail.request?.placement = requestPlacement
         if let request = detail.request {
             let key = Self.key(request.requestID, of: agent)
             if front?.key != key || front?.request != request {
@@ -740,7 +752,8 @@ final class AgentsLink: ObservableObject {
 
     /// True once `request`, as drawn, is in front, and its block has been in view and still for `armDelay`.
     func isArmed(_ request: AgentsRequest, of agent: DashboardAgent) -> Bool {
-        guard let front, front.key == Self.key(request.requestID, of: agent), front.request == request else { return false }
+        guard let front, front.key == Self.key(request.requestID, of: agent), front.request == request,
+              request.placement == requestPlacement, dashboard?.allowsDashboardAction != false else { return false }
         return arming.isArmed
     }
 
@@ -818,8 +831,9 @@ final class AgentsLink: ObservableObject {
             return refuse(key, "Not answered: it no longer waits.")
         }
         state.approvals = [live]
-        guard AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request == drawn
-        else { return refuse(key, "Not answered: it changed. Read it again.") }
+        var current = AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request
+        current?.placement = requestPlacement
+        guard current == drawn else { return refuse(key, "Not answered: it changed. Read it again.") }
         guard let connection = chat.connection(agent.hostID) else {
             chat.fail("The answer was not sent", "no connection to this host", in: shown)
             failed(key, "no connection to this host")
@@ -835,7 +849,7 @@ final class AgentsLink: ObservableObject {
         let chatID = agent.id
         let answer = button.answer
         let call = chat.enqueue(on: connection, ofHost: agent.hostID, checking: { [weak self, projectVisit] in
-            self?.projectVisit == projectVisit
+            self?.projectVisit == projectVisit && self?.dashboard?.allowsDashboardAction != false
         }) { connection in
             switch answer {
             case .decision(let decision), .choice(.decision(let decision)):

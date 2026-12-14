@@ -66,13 +66,14 @@ struct DashboardAgentsPage: View {
     var body: some View {
         let state = link.visible(in: model.state)
         let front = link.front(in: state)
+        let visit = link.projectVisit
         GeometryReader { proxy in
             let stacked = proxy.size.width < DashboardAgentsMetrics.sideFrom
             let visible = CGRect(origin: .zero, size: proxy.size)
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                        AgentsHead(model: model, link: link, state: state) { choose($0) }
+                        AgentsHead(model: model, link: link, state: state) { choose($0, visit: visit) }
                         if state.all.isEmpty {
                             AgentsEmpty(look: model.look, link: link,
                                         project: state.emptyProjects.first(where: { $0.id == link.projectID }))
@@ -130,8 +131,9 @@ struct DashboardAgentsPage: View {
     }
 
     /// Puts an agent in front.
-    private func choose(_ agent: DashboardAgent, scroll: Bool = true) {
-        guard link.pin(agent, in: model.state) else { return }
+    private func choose(_ agent: DashboardAgent, visit: UUID, scroll: Bool = true) {
+        guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction,
+              link.pin(agent, in: model.state) else { return }
         reveal(agent, scroll: scroll)
     }
 
@@ -143,10 +145,12 @@ struct DashboardAgentsPage: View {
     }
 
     private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
-        AgentsTree(
+        let visit = link.projectVisit
+        return AgentsTree(
             model: model, state: AgentsData.forTree(state, keeping: leadOrder), front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
-            select: { choose($0) },
+            select: { choose($0, visit: visit) },
             fold: { id in
+                guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction else { return }
                 var next = folded ?? AgentsData.foldedAtFirst(model.state)
                 if next.contains(id) { next.remove(id) } else { next.insert(id) }
                 folded = next
@@ -158,13 +162,14 @@ struct DashboardAgentsPage: View {
     private func side(_ front: DashboardAgent?, in state: DashboardState, visible: CGRect) -> some View {
         if let front {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
+            let visit = link.projectVisit
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                 AgentsMonitor(model: model, link: link, detail: detail, visible: visible)
                 if !model.isFixture, let work = model.registeredApp()?.work, model.owner?.work === work {
                     AgentsRecordedTurns(model: model, link: link, agent: front, updates: work.objectWillChange)
                 }
                 // Keyboard navigation stays in the tool group, even in a stacked page.
-                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0, scroll: false) }
+                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0, visit: visit, scroll: false) }
             }
         }
     }
@@ -264,11 +269,14 @@ final class AgentsWindowView: NSView {
     }
 
     func tell() {
-        guard let controller = window?.windowController as? DockWindowController else { return }
+        guard let window, let controller = DashboardWindow.owner(of: window) else { return }
         let chat = controller.chat
+        let placement = controller.dashboard?.placement
         // After this pass of the view, while still in its window: the page draws again with it.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.window != nil else { return }
+        DispatchQueue.main.async { [weak self, weak window, weak controller] in
+            guard let self, let window, self.window === window, let controller,
+                  DashboardWindow.owner(of: window) === controller, controller.dashboard?.placement == placement,
+                  controller.chat === chat else { return }
             self.found(chat)
         }
     }

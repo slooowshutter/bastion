@@ -293,7 +293,7 @@ private struct IdeasTop: View {
                 }
             }
             if ideas.kind != .x {
-                DashboardQuickIdea(ideas: ideas, draft: ideas.quickIdea, visit: model.forward, look: look)
+                DashboardQuickIdea(ideas: ideas, draft: ideas.quickIdea, visit: model.forward, placement: ideas.placement, look: look)
             }
             if ideas.kind == .x {
                 ForEach(x.order, id: \.self) { host in

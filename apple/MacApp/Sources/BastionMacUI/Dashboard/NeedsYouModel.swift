@@ -226,7 +226,8 @@ extension DashboardModel {
     /// its answer is not on its way.
     func needsYouArmed(_ key: String, card: NeedsYouCard? = nil) -> Bool {
         // Card A959g: and only while its request box and its buttons are wholly in view.
-        guard !needsYou.windowHidden, !needsYou.cover.covered, needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
+        guard allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
+              needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
         if needsYouAnswer(key).sending || !needsYouProjectAllows(key) { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
@@ -473,7 +474,7 @@ extension DashboardModel {
         guard let pending = needsYou.pendingQuestion else { return }
         let item = pending.position
         let shown = pending.target.shown
-        guard page == .needsYou, !needsYou.windowHidden, !needsYou.cover.covered,
+        guard page == .needsYou, allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
               let answer = needsYou.answers[item.request], answer.tag == pending.tag,
               needsYouAnswer(item.request).sending,
               registeredApp()?.dashboardGeneration(shown.hostID) == pending.generation,

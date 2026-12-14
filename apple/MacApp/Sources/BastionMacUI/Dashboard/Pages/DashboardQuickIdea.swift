@@ -4,8 +4,14 @@ struct DashboardQuickIdea: View {
     @ObservedObject var ideas: DashboardIdeas
     @ObservedObject var draft: DashboardNewIdea
     let visit: Int
+    let placement: UUID?
     let look: DashboardLook
     @FocusState private var focused: Bool
+
+    func save(confirmed: Bool = false) {
+        guard ideas.placement == placement else { return }
+        ideas.saveQuickIdea(draft, in: visit, confirmed: confirmed)
+    }
 
     var body: some View {
         let hosts = ideas.newIdeaHosts
@@ -19,7 +25,7 @@ struct DashboardQuickIdea: View {
                     .textFieldStyle(.plain)
                     .foregroundStyle(look.strong)
                     .focused($focused)
-                    .onSubmit { ideas.saveQuickIdea(draft, in: visit) }
+                    .onSubmit { save() }
                     .accessibilityIdentifier("ideas.quick.text")
                 Menu {
                     ForEach(hosts) { host in
@@ -39,7 +45,7 @@ struct DashboardQuickIdea: View {
                 .accessibilityLabel("Save to")
                 .accessibilityValue(draft.host?.name ?? "Choose a Mac")
                 .accessibilityIdentifier("ideas.quick.mac")
-                Button { ideas.saveQuickIdea(draft, in: visit) } label: {
+                Button { save() } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 19))
                         .foregroundStyle(refusal == nil ? look.strong : look.muted)
@@ -65,7 +71,7 @@ struct DashboardQuickIdea: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Keep editing") { draft.confirming = false }
-                    Button("Save another idea") { ideas.saveQuickIdea(draft, in: visit, confirmed: true) }
+                    Button("Save another idea") { save(confirmed: true) }
                         .disabled(refusal != nil)
                 }
             } else {
