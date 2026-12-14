@@ -48,6 +48,7 @@ mod steps;
 // CONTRACTS-2.md 6.7: the title of a workspace from the first message of its
 // first chat, and the owner's title.
 mod titles;
+mod turn_preview;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

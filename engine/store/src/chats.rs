@@ -445,6 +445,25 @@ impl Store {
         }
     }
 
+    /// The one turn with this ID in the chat and the next turn's first
+    /// sequence, if any. The index is unique by number, not by turn ID.
+    pub fn unique_chat_turn(&self, chat_id: &str, turn_id: &str) -> Result<Option<(ChatTurnRow, Option<u64>)>> {
+        let sql = format!(
+            "SELECT {TURN_COLUMNS}, (SELECT first_seq FROM chat_turn AS n \
+                WHERE n.chat_id = t.chat_id AND n.turn_no > t.turn_no ORDER BY n.turn_no LIMIT 1) AS next_seq \
+             FROM chat_turn AS t WHERE chat_id = ?1 AND turn_id = ?2"
+        );
+        let mut stmt = self.conn().prepare(&sql)?;
+        let mut rows = stmt.query(params![chat_id, turn_id])?;
+        let Some(row) = rows.next()? else { return Ok(None) };
+        let turn = turn_of(row)?;
+        let next = row.get::<_, Option<i64>>("next_seq")?.map(|n| u64_of(n, "first_seq")).transpose()?;
+        if rows.next()?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some((turn, next)))
+    }
+
     /// Removes the turns of a chat whose `turn` note is at or after this
     /// place, and returns how many went (section 6.5, step 1).
     pub fn delete_chat_turns_from(&self, chat_id: &str, segment: u32, offset: u64) -> Result<usize> {

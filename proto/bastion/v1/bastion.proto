@@ -733,6 +733,7 @@ message Command {
     ReadReviewAlerts read_review_alerts = 361;
     ChangeReviewAlerts change_review_alerts = 362;
     ReadBranchCommits read_branch_commits = 363;
+    ReadTurnPreview read_turn_preview = 364;
   }
 }
 
@@ -916,6 +917,7 @@ message CommandResult {
     PhoneAlerts phone_alerts = 223;
     ReviewAlerts review_alerts = 224;
     BranchCommits branch_commits = 225;
+    TurnPreview turn_preview = 226;
   }
 }
 
@@ -6206,4 +6208,24 @@ message BranchCommits {
   bool remote_base = 4;
   repeated BranchCommit commits = 5;
   bool cut = 6;
+}
+
+// CONTRACTS-turn-preview.md. Explicit, read-only view of one recorded turn.
+message ReadTurnPreview {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  string turn_id = 4;
+  uint64 usage_ms = 5;
+  TurnStatus outcome = 6;
+}
+
+message TurnPreview {
+  ReadTurnPreview target = 1;
+  string prompt = 2;
+  bool prompt_cut = 3;
+  string response = 4;
+  bool response_cut = 5;
+  string failure = 6;
+  bool failure_cut = 7;
 }
