@@ -146,6 +146,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var bookmarksUnread = 0
     /// The pinned rows, by `PhoneDrawerRow.id`.
     var pinned: Set<String> = []
+    var pinTargets: [String: PhoneDrawerPin] = [:]
     var accountName = ""
     var accountDetail = ""
     /// The 5-hour window used, 0 to 1, when the phone knows it.
@@ -824,7 +825,8 @@ struct PhoneDrawer: View {
                 PhoneWorkspacePreview(row: row, machine: source?.machine ?? row.workspace.machine.name, review: review)
                     .onAppear { reply = nil }
             }
-            .workspaceSwipes(row, source: source, pinned: pinned, open: $swiped, perform: actions.workspaceAction) {
+            .workspaceSwipes(row, source: source, pinned: pinned, pin: values.pinTargets[row.id],
+                             open: $swiped, perform: actions.workspaceAction) {
                 workspaceMenu(row, pinned: pinned, source: source)
             }
             if expanded {
@@ -1209,27 +1211,6 @@ struct PhoneProjectBadge: View {
     private static func picture(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
-}
-
-// MARK: The pins
-
-/// The pinned workspaces. The host has no pin, so the phone keeps them, by record and workspace, in its defaults.
-/// A pin made here does not show on the Mac.
-@MainActor @Observable
-final class PhonePins {
-    private static let key = "phone.drawer.pins"
-    private let defaults: UserDefaults
-    private(set) var ids: Set<String>
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        ids = Set(defaults.stringArray(forKey: Self.key) ?? [])
-    }
-
-    func toggle(_ id: String) {
-        if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
-        defaults.set(ids.sorted(), forKey: Self.key)
     }
 }
 

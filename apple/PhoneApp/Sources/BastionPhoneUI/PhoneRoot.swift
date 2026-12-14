@@ -1182,6 +1182,16 @@ struct PhoneLiveRoot: View {
                     }, openAll: actions.openArchived)
                 })
         }
+        .onChange(of: contents.pinTargets.filter { pins.ids.contains($0.key) }, initial: true) { _, targets in
+            pins.reconcile(targets, model: model)
+        }
+        .alert("Couldn’t change workspace pin", isPresented: Binding(
+            get: { pins.failure != nil }, set: { if !$0 { pins.failure = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: pins.failure ?? "")
+        }
         .onChange(of: rail?.place) {
             if drawer == .rail || drawer == .needsPanel || drawer == .ideasPanel || project != nil { drawer = nil }
         }
@@ -1360,14 +1370,16 @@ struct PhoneLiveRoot: View {
     private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool) -> PhoneDrawerValues {
         let place = drawerPlace
         let account = PhoneRoot.drawerAccount(hosts: model.hosts)
-        return PhoneDrawerValues(
+        var contents = PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs.count,
             needsDetail: needs.stale ? "\(NeedsYouValues.notUpToDate) · \(needs.summary)" : needs.summary,
             chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
-            bookmarksUnread: ideas.x.unread, pinned: pins.ids, accountName: account.name, accountDetail: account.detail, usage: nil,
+            bookmarksUnread: ideas.x.unread, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },
             groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion)
+        pins.display(in: &contents, model: model)
+        return contents
     }
 
     private func selectedProject(in rail: PhoneRail?) -> PhoneRailProject? {
@@ -1542,11 +1554,17 @@ struct PhoneLiveRoot: View {
                     openRow(row, chatID: chatID)
                 }
             },
-            workspaceAction: { action, row, source in
+            workspaceAction: { [mode = drawer] action, row, source in
                 guard let host = row.currentHost(source, in: model) else { return }
                 switch action {
                 case .pin(let pin):
-                    if pins.ids.contains(row.id) != pin { pins.toggle(row.id) }
+                    guard mode != nil, drawer == mode, contents.place == drawerPlace, showing == nil,
+                          scenePhase == .active, atRoot, ideaFlow.sheet == nil, ideaFlow.viewing == nil,
+                          project.map({ $0.current(model) && $0.id.record == row.recordID && $0.id.project == row.projectID }) ?? true
+                    else { return }
+                    Task { [pins, model, target = contents.pinTargets[row.id]] in
+                        await pins.change(pin, row: row, source: source, target: target, model: model)
+                    }
                 case .read:
                     model.markRead(row, on: source)
                     if drawer == .commands { drawer = nil }

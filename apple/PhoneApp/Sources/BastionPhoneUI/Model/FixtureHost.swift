@@ -350,7 +350,8 @@ actor FixtureWorld {
          machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
          phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled,
          usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move"),
-         railWait: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-rail-wait")) {
+         railWait: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-rail-wait"),
+         workspacePins: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-workspace-pins")) {
         self.machineLoad = machineLoad
         self.usageMove = usageMove
         self.phoneAlerts = phoneAlerts
@@ -361,7 +362,7 @@ actor FixtureWorld {
         asks = FixtureContent.asks(now: now)
         xMarks = FixtureContent.xMarks(now: now)
         do {
-            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait)
+            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait, workspacePins: workspacePins)
             usage = FixtureUsage(content)
             base = content.snapshot
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry") {
@@ -984,6 +985,16 @@ actor FixtureWorld {
 
     typealias ArchiveChange = (workspace: BNWorkspace, events: [ChiefEvent])
 
+    func setWorkspacePin(_ request: BNSetWorkspacePin) -> (workspace: BNWorkspace, event: ChiefEvent)? {
+        guard base.supportsWorkspacePins,
+              var space = base.workspaces.first(where: { $0.workspaceID == request.workspaceID }),
+              space.createdMs == request.createdMs, space.state == .ready,
+              space.pin.changedMs == request.expectedChangedMs, request.expectedChangedMs < UInt64.max else { return nil }
+        space.pin.pinned = request.pinned
+        space.pin.changedMs = max(Self.ms(Date()), request.expectedChangedMs + 1)
+        return (space, told(.workspaceUpserted(space)))
+    }
+
     func archive(_ request: BNArchiveWorkspace, reviewed: FixtureArchive?, now: Date) throws(FixtureRefusal) -> ArchiveChange {
         let id = request.workspaceID
         var current = try archiveReview(id)
@@ -1340,7 +1351,7 @@ enum FixtureContent {
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
 
-    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false) throws -> Made {
+    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false, workspacePins: Bool = false) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = BNHostSnapshot()
         snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
@@ -1492,6 +1503,8 @@ enum FixtureContent {
         }
         // The workspaces of the sample are `created` 1 to 11: the time that
         // the host gives them, `created` days after a fixed day.
+        snapshot.supportsWorkspacePins = workspacePins
+        var terminalWorkspace = PhoneSample.chatWorkspace.id
         for sample in PhoneSample.workspaces {
             var space = BNWorkspace()
             space.workspaceID = sample.id == FixtureChanges.sampleID ? FixtureChanges.id : sample.id
@@ -1500,6 +1513,19 @@ enum FixtureContent {
             space.branch = sample.branch
             space.state = .ready
             space.createdMs = firstTurnMs - UInt64(max(0, 100 - sample.created)) * 86_400_000
+            if snapshot.supportsWorkspacePins {
+                space.workspaceID = BastionID.make()
+                if sample.id == PhoneSample.chatWorkspace.id {
+                    terminalWorkspace = space.workspaceID
+                    var group = BNWorkspaceGroup()
+                    group.groupID = BastionID.make()
+                    group.name = "League rules"
+                    snapshot.workspaceGroups = [group]
+                    space.groupID = group.groupID
+                    space.pin.pinned = true
+                    space.pin.changedMs = nowMs
+                }
+            }
             snapshot.workspaces.append(space)
             let tabs: [(id: String, title: String, state: PhoneAgentState)]
             if sample.id == PhoneSample.chatWorkspace.id {
@@ -1604,7 +1630,7 @@ enum FixtureContent {
             terminal.terminalID = tab.id
             terminal.title = tab.title
             terminal.folder = PhoneSample.chatWorkspace.folder
-            terminal.workspaceID = PhoneSample.chatWorkspace.id
+            terminal.workspaceID = terminalWorkspace
             terminal.state = .running
             terminal.epoch = FixtureWorld.epoch
             terminal.cols = terminalCols
@@ -2491,6 +2517,12 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.done = BNDone()
             return [.message(reply)] + hostEvents([event])
+        case .setWorkspacePin(let request):
+            guard let change = await world.setWorkspacePin(request) else {
+                return failed(command, .failedPrecondition, "The fixture workspace changed.")
+            }
+            reply.commandResult.workspace = change.workspace
+            return [.message(reply)] + hostEvents([change.event])
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
