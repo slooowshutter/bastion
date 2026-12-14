@@ -9,6 +9,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     private weak var owner: DockWindowController?
     private weak var app: AppModel?
     private weak var installedView: NSView?
+    private var active = false
     let figures = FeedFigures()
     private var windowVisible: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
     private var visit = UUID()
@@ -33,13 +34,45 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
             NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: owner.window)
         }
         owner.dock.onPlace.append { [weak self] in
-            guard let self, let dock = self.owner?.dock else { return }
-            self.visibilityChanged()
-            guard dock.model.group(holding: Self.id) == nil else { return }
-            dock.forget(Self.id)
-            self.installedView = nil
-            self.feed = nil
+            guard let self, let dock = self.owner?.dock, self.installedView != nil else { return }
+            if dock.model.group(holding: Self.id) == nil {
+                // Reset installs the standard layout directly, so Notion keeps a detached registration.
+                if AppearanceSettings.current.layout == .notion {
+                    self.clear()
+                } else {
+                    self.leave()
+                }
+            } else {
+                self.visibilityChanged()
+            }
         }
+    }
+
+    func register() {
+        guard let dock = owner?.dock, dock.panel(Self.id) == nil else { return }
+        let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures))
+        installedView = view
+        view.sizingOptions = []
+        view.identifier = NSUserInterfaceItemIdentifier(Self.id)
+        var panel = DockPanel(id: Self.id, title: "Feed", isWork: true, view: view)
+        panel.glyph = .history
+        dock.register(panel)
+    }
+
+    func leave() {
+        if let installedView, let dock = owner?.dock, dock.panel(Self.id)?.view === installedView {
+            dock.forget(Self.id)
+        }
+        installedView = nil
+        clear()
+    }
+
+    private func clear() {
+        guard active || feed != nil else { return }
+        active = false
+        if visible { visible = false }
+        if feed != nil { feed = nil }
+        figures.follow()
     }
 
     func attach(_ app: AppModel, visibility: (@MainActor (NSWindow) -> Bool)? = nil) {
@@ -56,11 +89,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     }
 
     @objc private func visibilityChanged(_ note: Notification? = nil) {
-        guard let owner else { return }
-        let window = owner.dock.panel(Self.id)?.view.window
-        let shown = window != nil && windowIsVisible && !owner.root.isHome && owner.root.chiefHost == nil
-        if visible != shown { visible = shown }
-        figures.follow()
+        refresh(placementOnly: true)
     }
 
     private func snapshot() -> WorkspaceFeed? {
@@ -74,9 +103,24 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     }
 
     func follow() {
-        guard owner?.dock.model.group(holding: Self.id) != nil else { return }
-        let next = snapshot()
-        if feed != next { feed = next }
+        refresh(placementOnly: false)
+    }
+
+    private func refresh(placementOnly: Bool) {
+        guard let owner, let installedView, let window = owner.window else { return }
+        let mounted = installedView.window === window && !installedView.isHiddenOrHasHiddenAncestor &&
+            !owner.root.isHome && owner.root.chiefHost == nil &&
+            owner.dock.panel(Self.id)?.view === installedView && owner.dock.model.group(holding: Self.id)?.active == Self.id
+        guard mounted || active else { return }
+        let shown = mounted && windowIsVisible
+        if visible != shown { visible = shown }
+        // Standalone fixtures render their mounted tabs in an offscreen window.
+        let wasActive = active
+        active = shown || (mounted && app == nil)
+        if active && (!placementOnly || !wasActive) {
+            let next = snapshot()
+            if feed != next { feed = next }
+        }
         figures.follow()
     }
 
@@ -117,12 +161,13 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         let key = ReviewController.Key(hostID: selected.hostID, workspaceID: selected.workspace.workspaceID)
         guard app.review.key == key, app.review.movedReason(key) == nil,
               owner.dock.panel(Self.id)?.view === installedView else { return nil }
-        if let location = owner.dock.model.group(holding: Self.id) {
+        let location = owner.dock.model.group(holding: Self.id)
+        if let location {
             guard let installedView, installedView.window == nil || installedView.window === window,
                   installedView.superview == nil || installedView.superview === owner.dock.groupView(location.id) else { return nil }
-        } else if installedView != nil { return nil }
+        } else if installedView?.superview != nil || installedView?.window != nil { return nil }
         return MenuTarget(host: machine, epoch: epoch, selection: selected, destination: group.group,
-                          existing: installedView.map(ObjectIdentifier.init), home: owner.root.isHome)
+                          existing: location == nil ? nil : installedView.map(ObjectIdentifier.init), home: owner.root.isHome)
     }
 
     func menuAction(in group: DockGroupView) -> (@MainActor () -> Void)? {
@@ -143,7 +188,9 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         owner.home.leave()
         owner.chief.leave()
         let dock = owner.dock
+        let wasActive = active
         if let group = dock.model.group(holding: Self.id) {
+            guard let installedView, dock.panel(Self.id)?.view === installedView else { return }
             dock.setGroup(holding: Self.id, visible: true)
             dock.change {
                 if let maximized = $0.maximized, maximized != group.id { $0.restore() }
@@ -153,27 +200,26 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
             if let requested, let maximized = dock.model.maximized, maximized != requested {
                 dock.change { $0.restore() }
             }
-            let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures))
-            installedView = view
-            view.sizingOptions = []
-            view.identifier = NSUserInterfaceItemIdentifier(Self.id)
-            let panel = DockPanel(id: Self.id, title: "Feed", isWork: true, view: view)
+            register()
+            guard let installedView, dock.panel(Self.id)?.view === installedView else { return }
             let tools = dock.model.group(holding: SearchController.panelID)?.id
             let chats = dock.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }?.id
-            dock.open(panel, in: requested ?? dock.model.maximized ?? tools ?? chats)
+            let target = requested ?? dock.model.maximized ?? tools ?? chats
+            dock.change { $0.add(Self.id, to: target) }
         }
-        follow()
+        // A tab brought forward during placement already took a fresh snapshot.
+        if wasActive || !active { follow() }
     }
 
     func show(_ agent: DashboardAgent) {
         follow()
-        guard feed?.contains(agent) == true else { return }
+        guard active, feed?.contains(agent) == true else { return }
         DashboardController.openChat(agent, in: owner)
     }
 
     func needsYou(_ event: WorkspaceFeed.Event, in key: ReviewController.Key) {
         follow()
-        guard feed?.key == key, feed?.waiting.contains(event) == true else { return }
+        guard active, feed?.key == key, feed?.waiting.contains(event) == true else { return }
         if event.filter == .checks {
             owner?.showNeedsYou(nil)
             return

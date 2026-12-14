@@ -227,7 +227,7 @@ enum DockGlyph {
     /// `circle-x` ("Fix checks") and `archive` ("Archive").
     case commit, push, merge, failed, archive
     /// Card A955. Lucide's `layout-dashboard`, before the title of the Dashboard's tab and in the "+".
-    case dashboard, database
+    case dashboard, database, history
 
     @MainActor
     func draw(in box: CGRect, size: CGFloat, color: NSColor) {
@@ -338,6 +338,14 @@ enum DockGlyph {
             path.line(to: at(20, 8))
             path.move(to: at(10, 12))
             path.line(to: at(14, 12))
+        case .history:
+            path.appendArc(withCenter: at(12, 12), radius: 9 * scale, startAngle: 160, endAngle: -168, clockwise: true)
+            path.move(to: at(3, 4))
+            path.line(to: at(3, 10))
+            path.line(to: at(9, 10))
+            path.move(to: at(12, 7))
+            path.line(to: at(12, 12))
+            path.line(to: at(16, 14))
         case .database:
             path.appendOval(in: CGRect(origin: at(3, 2), size: CGSize(width: 18 * scale, height: 6 * scale)))
             for y in [12.0, 19.0] {
