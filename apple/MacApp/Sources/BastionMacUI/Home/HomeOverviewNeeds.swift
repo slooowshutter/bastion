@@ -119,15 +119,7 @@ private struct HomeNeedRow: View {
         Group {
             switch entry {
             case .agent(let item):
-                if let key = item.frontKey, let card = item.frontCard {
-                    // Inside the identity of the request: another request in the same row is a card drawn anew.
-                    HomeDrawn(model: model, key: key, card: card) { token in
-                        HomeAgentRow(model: model, item: item, key: key, token: token)
-                    }
-                    .id(item.drawingID(key))
-                } else {
-                    HomeAgentRow(model: model, item: item, key: nil, token: nil)
-                }
+                HomeAgentCard(model: model, item: item)
             case .test(let test):
                 HomeDrawn(model: model, key: test.id, card: .test(test.card)) { token in
                     HomeTestRow(model: model, work: work, test: test, token: token)
@@ -147,6 +139,25 @@ private struct HomeNeedRow: View {
     }
 }
 
+/// Both layouts register the same whole request and buttons. A Classic disclosure can also close
+/// while a retained control is waiting to run.
+struct HomeAgentCard: View {
+    let model: DashboardModel
+    let item: NeedsYouItem
+    var reviewIsOpen: (() -> Bool)?
+
+    var body: some View {
+        if let key = item.frontKey, let card = item.frontCard {
+            HomeDrawn(model: model, key: key, card: card) { token in
+                HomeAgentRow(model: model, item: item, key: key, token: token, reviewIsOpen: reviewIsOpen)
+            }
+            .id(item.drawingID(key))
+        } else if reviewIsOpen == nil {
+            HomeAgentRow(model: model, item: item, key: nil, token: nil)
+        }
+    }
+}
+
 /// An agent stopped on the owner: a request to allow, a failure, or a wait whose chat the app does not hold.
 private struct HomeAgentRow: View {
     @ObservedObject var model: DashboardModel
@@ -154,10 +165,12 @@ private struct HomeAgentRow: View {
     /// The card's key and token: nil for a line with no button of an answer (its chat is not held).
     let key: String?
     let token: UUID?
+    var reviewIsOpen: (() -> Bool)?
 
     var body: some View {
         let failed = !item.waits
-        HomeNeedFrame(tone: failed ? .red : .orange, symbol: failed ? "exclamationmark.circle" : "hand.raised", problems: problems) {
+        HomeNeedFrame(tone: failed ? .red : .orange, symbol: failed ? "exclamationmark.circle" : "hand.raised",
+                      problems: problems, stackButtons: reviewIsOpen != nil) {
             words.background(seen(.request))
         } actions: {
             actions.background(placeWatch).background(seen(.buttons))
@@ -212,6 +225,9 @@ private struct HomeAgentRow: View {
                 if let request, !request.whole { openOnPage }
                 ForEach(HomeOverviewData.buttons(item, request: request)) { button in
                     NotionButton(button.title, kind: Self.kind(button.look), small: true) { [item] in
+                        if let reviewIsOpen {
+                            guard reviewIsOpen(), let token, model.needsYou.shown[key]?.token == token else { return }
+                        }
                         model.perform(button.action, for: item)
                     }
                     .disabled(!(button.isOn && armed))
@@ -420,6 +436,9 @@ private struct HomeNeedFrame<Words: View, Actions: View>: View {
     let problems: [HomeProblem]
     /// Card A3003. An item of Chief: Chief's mark in the place of the kind's icon.
     var chief = false
+    // Keep the inbox buttons below the question. Moving a shorter “Sending…” beside it
+    // would invalidate the card while the checked command waits for its turn.
+    var stackButtons = false
     @ViewBuilder let words: Words
     @ViewBuilder let actions: Actions
     @Environment(\.notionTokens) private var tokens
@@ -437,7 +456,7 @@ private struct HomeNeedFrame<Words: View, Actions: View>: View {
                 .frame(width: M.icon, height: M.icon)
                 .background(RoundedRectangle(cornerRadius: M.iconRadius).fill(tone.wash.color))
                 .accessibilityHidden(true)
-                HomeNeedLayout {
+                HomeNeedLayout(stackButtons: stackButtons) {
                     words
                     actions
                 }
@@ -459,11 +478,13 @@ private struct HomeNeedFrame<Words: View, Actions: View>: View {
 /// The words beside the buttons while they keep `wordsMin` (the web's `min-w-[220px] flex-1` in a wrapping row),
 /// each in the middle of the line; narrower, the buttons under the words, at the left.
 private struct HomeNeedLayout: Layout {
+    let stackButtons: Bool
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard subviews.count == 2 else { return .zero }
         let actions = subviews[1].sizeThatFits(.unspecified)
         let width = proposal.width ?? subviews[0].sizeThatFits(.unspecified).width + M.wordsGap + actions.width
-        if Self.side(width, actions) {
+        if !stackButtons && Self.side(width, actions) {
             let words = subviews[0].sizeThatFits(ProposedViewSize(width: width - actions.width - M.wordsGap, height: nil))
             return CGSize(width: width, height: max(words.height, actions.height))
         }
@@ -476,7 +497,7 @@ private struct HomeNeedLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 2 else { return }
         let actions = subviews[1].sizeThatFits(.unspecified)
-        if Self.side(bounds.width, actions) {
+        if !stackButtons && Self.side(bounds.width, actions) {
             let width = bounds.width - actions.width - M.wordsGap
             let words = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
             subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY - words.height / 2), proposal: ProposedViewSize(width: width, height: words.height))

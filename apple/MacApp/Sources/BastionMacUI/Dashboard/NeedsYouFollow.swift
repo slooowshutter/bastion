@@ -63,9 +63,11 @@ extension DashboardController {
               requestID.utf8.elementsEqual(follow.source.row.requestID.utf8) else { return done(refused) }
         let page = model.page
         let home = isInHome
+        let classicInbox = page == .overview && model.layout() == .classic
         let call = follow.source.enqueue(answer, generation: follow.generation, for: item.agent, in: chat) { [weak self, weak chat] in
             guard let self, let chat, model.owner?.chat === chat, home == isInHome, home || isInFront,
                   model.page == page, view.window != nil, view.window?.attachedSheet == nil,
+                  !classicInbox || model.inboxApproval(for: item.agent)?.follow == follow,
                   !view.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(view),
                   !model.needsYou.windowHidden, !model.needsYou.cover.covered, model.needsYou.inView.contains(key),
                   model.needsYou.shown[key] == shown, model.needsYouProjectAllows(key),
