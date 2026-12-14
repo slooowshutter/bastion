@@ -1317,6 +1317,15 @@ impl Engine {
                 .store_blocking(move |engine| engine.workspace_artifact(read))
                 .await
                 .map(Outcome::File),
+            Body::ListSavedArtifacts(_) => self.store_blocking(Engine::saved_artifacts).await.map(Outcome::SavedArtifacts),
+            Body::ReadSavedArtifact(read) => self
+                .store_blocking(move |engine| engine.saved_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::ChangeSavedArtifact(change) => self
+                .store_blocking(move |engine| engine.change_saved_artifact(change))
+                .await
+                .map(Outcome::SavedArtifacts),
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
             Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
@@ -2112,7 +2121,13 @@ impl Engine {
         // concurrent caller that happens to supply the same command ID.
         if matches!(
             body,
-            Body::ReadTurnPreview(_) | Body::ReadRecentTools(_) | Body::ReadChatPreview(_) | Body::ReadWorkspaceArtifact(_)
+            Body::ReadTurnPreview(_)
+                | Body::ReadRecentTools(_)
+                | Body::ReadChatPreview(_)
+                | Body::ReadWorkspaceArtifact(_)
+                | Body::ListSavedArtifacts(_)
+                | Body::ReadSavedArtifact(_)
+                | Body::ChangeSavedArtifact(_)
         ) {
             return answer(self.run(body, caller, &command_id).await);
         }

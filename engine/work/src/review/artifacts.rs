@@ -31,6 +31,54 @@ fn filename(path: &str) -> Result<&str, EngineError> {
 }
 
 impl Engine {
+    pub(crate) fn saved_artifacts(&self) -> Result<pb::SavedArtifacts, EngineError> {
+        let list = self.store(|s| s.saved_artifacts())?;
+        for saved in &list.entries {
+            filename(&saved.source.as_ref().ok_or_else(changed)?.path)?;
+        }
+        Ok(list)
+    }
+
+    pub(crate) fn saved_artifact(&self, read: pb::ReadSavedArtifact) -> Result<pb::FileContent, EngineError> {
+        let saved = read.saved.ok_or_else(changed)?;
+        let source = saved.source.as_ref().ok_or_else(changed)?;
+        filename(&source.path)?;
+        let data = self.store(|s| s.saved_artifact_text(&saved))?.into_bytes();
+        if files::revision(&data) != saved.revision {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "The saved page no longer matches its revision.",
+            ));
+        }
+        Ok(pb::FileContent {
+            path: source.path.clone(),
+            revision: saved.revision,
+            bytes: saved.bytes,
+            data,
+            text: true,
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn change_saved_artifact(&self, change: pb::ChangeSavedArtifact) -> Result<pb::SavedArtifacts, EngineError> {
+        use pb::change_saved_artifact::Action;
+        let action = change.action.ok_or_else(changed)?;
+        let content = match &action {
+            Action::Save(save) => {
+                let page = self.workspace_artifact(save.source.clone().ok_or_else(changed)?)?;
+                if page.revision != save.revision {
+                    return Err(changed());
+                }
+                Some(String::from_utf8(page.data).map_err(|error| unreadable(error.utf8_error()))?)
+            }
+            Action::Remove(saved) => {
+                filename(&saved.source.as_ref().ok_or_else(changed)?.path)?;
+                None
+            }
+        };
+        self.store(|s| s.change_saved_artifact(&change.expected_revision, &action, content.as_deref(), crate::engine::now_ms()))
+    }
+
     fn artifact_workspace(&self, ask: &pb::ReadWorkspaceArtifact) -> Result<Ready, EngineError> {
         let ready = self.ready(&ask.workspace_id)?;
         let row = &ready.workspace;

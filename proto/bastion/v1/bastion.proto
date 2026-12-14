@@ -744,6 +744,10 @@ message Command {
     DeleteIdea delete_idea = 368;
     // Protocol 2, app only. A complete untrusted HTML page, returned in file.
     ReadWorkspaceArtifact read_workspace_artifact = 369;
+    // Private snapshots on this Mac, including after workspace archive.
+    ListSavedArtifacts list_saved_artifacts = 370;
+    ReadSavedArtifact read_saved_artifact = 371;
+    ChangeSavedArtifact change_saved_artifact = 372;
   }
 }
 
@@ -930,6 +934,7 @@ message CommandResult {
     TurnPreview turn_preview = 226;
     RecentTools recent_tools = 227;
     ChatPreview chat_preview = 228;
+    SavedArtifacts saved_artifacts = 229;
   }
 }
 
@@ -2271,6 +2276,38 @@ message ReadWorkspaceArtifact {
   uint64 workspace_created_ms = 2;
   // Exactly one .context/artifacts/<name>.html, never a URL.
   string path = 3;
+}
+
+message ListSavedArtifacts {}
+
+message SavedArtifact {
+  string saved_id = 1;
+  ReadWorkspaceArtifact source = 2;
+  string revision = 3;
+  uint64 bytes = 4;
+  uint64 saved_ms = 5;
+}
+
+message SavedArtifacts {
+  string revision = 1;
+  repeated SavedArtifact entries = 2;
+}
+
+message ReadSavedArtifact {
+  SavedArtifact saved = 1;
+}
+
+message SaveArtifact {
+  ReadWorkspaceArtifact source = 1;
+  string revision = 2;
+}
+
+message ChangeSavedArtifact {
+  string expected_revision = 1;
+  oneof action {
+    SaveArtifact save = 2;
+    SavedArtifact remove = 3;
+  }
 }
 
 message WriteFile {
