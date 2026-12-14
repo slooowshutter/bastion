@@ -60,6 +60,13 @@ struct DataDefinition: View {
                 .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityLabel(model.page == .sql ? "SQL definition" : "View definition")
                 .accessibilityValue(Text(verbatim: table.definition))
+            if let sources = DataViewSources(model, table: table, source: source, grid: revision) {
+                if model.page == .sql, let storage = Self.storage(for: table.object.kind) {
+                    Text(storage).foregroundStyle(DataLook.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                DataViewSourceLinks(model: model, sources: sources)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Button(action: copyDefinition) {
                     Label("Copy definition", systemImage: "doc.on.doc")
