@@ -52,53 +52,31 @@ struct SavedArtifactPages: View {
     let reader: WorkspaceArtifactReader
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading) {
-                if let message = library.message {
-                    Text(verbatim: message).font(.callout).accessibilityIdentifier("artifacts.saved.notice")
-                }
-                if library.busy {
-                    ProgressView("Checking saved pages…")
-                } else {
-                    Button("Refresh") { library.open() }.accessibilityIdentifier("artifacts.saved.refresh")
-                }
-                if let list = library.list {
-                    if list.entries.isEmpty {
-                        ContentUnavailableView("No saved pages", systemImage: "bookmark",
-                                               description: Text("Open a workspace page and choose Save to keep a copy on this Mac."))
-                            .accessibilityIdentifier("artifacts.saved.empty")
+        GeometryReader { available in
+            ScrollView {
+                VStack(alignment: .leading) {
+                    if let message = library.message {
+                        Text(verbatim: message).font(.callout).accessibilityIdentifier("artifacts.saved.notice")
                     }
-                    ForEach(list.entries) { item in
-                        if let space = library.access?.lookup(item) {
-                            Button { library.choose(item, reader: reader) } label: {
-                                HStack {
-                                    Image(systemName: "bookmark.fill").foregroundStyle(.tint)
-                                    VStack(alignment: .leading) {
-                                        Text(verbatim: WorkspaceArtifactsView.filename(item.path)).font(.headline)
-                                        Text(verbatim: space.name).font(.callout)
-                                        Text("Saved \(artifactDate(item.savedMs))").font(.footnote).foregroundStyle(.secondary)
-                                        if space.state == .archived {
-                                            Text("Archived \(artifactDate(space.archivedMs))").font(.footnote)
-                                        }
-                                    }
-                                    .multilineTextAlignment(.leading)
-                                    Spacer()
-                                    Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
-                                }
-                                .padding(.vertical).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("artifacts.saved.page." + item.id)
+                    HStack {
+                        if library.busy {
+                            ProgressView("Checking saved pages…")
                         } else {
-                            Text("Source workspace unavailable").foregroundStyle(.secondary)
+                            Button("Refresh") { library.open() }.accessibilityIdentifier("artifacts.saved.refresh")
+                            if library.access?.supportsArchives == true {
+                                Button { library.showArchives() } label: { Label("Archived", systemImage: "archivebox") }
+                                    .accessibilityIdentifier("artifacts.archived")
+                            }
                         }
-                        Divider()
+                    }
+                    if let list = library.list {
+                        SavedArtifactGrid(library: library, list: list, reader: reader, width: available.size.width)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
-
 }
 
 func artifactDate(_ value: UInt64) -> String {

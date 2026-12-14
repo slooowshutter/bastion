@@ -97,7 +97,8 @@ import Foundation
     }
 
     func showArchives() {
-        guard active, !browsing, !busy, access?.supportsArchives == true else { return }
+        guard active, !showingArchives, selection == nil, !busy, access?.supportsArchives == true else { return }
+        if browsing { dismiss() }
         showingArchives = true
     }
 

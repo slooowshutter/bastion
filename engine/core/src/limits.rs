@@ -424,6 +424,8 @@ pub const FILE_READ_MAX_BYTES: u64 = 524_288;
 pub const ARTIFACT_PREVIEW_WIDTH: u32 = 1_280;
 pub const ARTIFACT_PREVIEW_HEIGHT: u32 = 800;
 pub const ARTIFACT_PREVIEW_TIMEOUT: Duration = SEARCH_TIMEOUT;
+pub const ARTIFACT_GRID_TWO: u32 = 640;
+pub const ARTIFACT_GRID_THREE: u32 = 1_040;
 
 /// The data of one `write_file` (512 KiB).
 pub const FILE_WRITE_MAX_BYTES: usize = 524_288;

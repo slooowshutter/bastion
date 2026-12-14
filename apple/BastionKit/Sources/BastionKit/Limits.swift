@@ -107,6 +107,8 @@ public enum Limits {
     public static let artifactPreviewWidth = 1_280
     public static let artifactPreviewHeight = 800
     public static let artifactPreviewTimeout = searchTimeout
+    public static let artifactGridTwo = 640
+    public static let artifactGridThree = 1_040
 
     /// The data of one `write_file`, in bytes (512 KiB,
     /// `FILE_WRITE_MAX_BYTES` of CONTRACTS-6.md section 14).
