@@ -21,7 +21,7 @@ pub(crate) use azure_models::refresh as refresh_azure_models;
 use bastion_core::EngineError;
 use bastion_core::limits::{MODEL_LIST_FRESH, VOICE_AZURE_WAIT, VOICE_BRAIN_START_WAIT, VOICE_DEFAULT_AZURE_VOICE};
 use bastion_net::azure_speech::{self, SpeechKey, SpeechSite};
-use bastion_net::mcp_http::{self, HttpWaits};
+use bastion_net::mcp_http::HttpWaits;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
@@ -226,16 +226,19 @@ pub(crate) fn stored_endpoint(endpoint: &str) -> bool {
 
 /// Only the candidate may prove its own access. Discovery runs with the ordered keys after the save.
 async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String> {
-    let endpoint = normal_endpoint(endpoint)?;
+    check_azure_at(normal_endpoint(endpoint)?, key, false).await
+}
+
+async fn check_azure_at(endpoint: String, key: &str, loopback: bool) -> Result<AzureProvider, String> {
     let headers = [("ocp-apim-subscription-key", key), ("content-length", "0")];
-    let answer = mcp_http::request(
+    let answer = requests::request(
         "POST",
         &format!("{endpoint}/sts/v1.0/issueToken"),
         &headers,
         Some(Vec::new()),
         16_384,
         http_waits(),
-        false,
+        loopback,
     )
     .await
     .map_err(|error| format!("Azure could not be reached at this endpoint ({error})."))?;
@@ -267,15 +270,19 @@ fn token_region(token: &str) -> Option<String> {
 
 /// Checks a key of OpenRouter with its own key endpoint.
 async fn check_openrouter(key: &str) -> Result<(), String> {
+    check_openrouter_at(OPENROUTER, key, false).await
+}
+
+async fn check_openrouter_at(api: &str, key: &str, loopback: bool) -> Result<(), String> {
     let auth = format!("Bearer {key}");
-    let answer = mcp_http::request(
+    let answer = requests::request(
         "GET",
-        &format!("{OPENROUTER}/key"),
+        &format!("{api}/key"),
         &[("authorization", &auth)],
         None,
         100_000,
         http_waits(),
-        false,
+        loopback,
     )
     .await
     .map_err(|error| format!("OpenRouter could not be reached ({error})."))?;
@@ -1208,6 +1215,57 @@ pub(crate) fn default_voice(now: &Providers) -> Option<String> {
         return Some(format!("{AZURE}:{VOICE_DEFAULT_AZURE_VOICE}"));
     }
     now.openrouter.as_ref().map(|_| format!("{OPENROUTER_ID}:{GEMINI_TTS}:Kore"))
+}
+
+#[cfg(test)]
+mod e3877 {
+    use super::requests::e3508::{Reply, serve};
+    use super::*;
+
+    #[tokio::test]
+    async fn e3877_each_check_uses_one_key_and_preserves_a_refusal_with_an_unfinished_body() -> Result<(), Box<dyn std::error::Error>> {
+        let key = new_id();
+        let auth = format!("Bearer {key}");
+        for status in [401, 402, 403, 429] {
+            let azure = serve("ocp-apim-subscription-key", &[(&key, Reply::Held(status))], async |base| {
+                check_azure_at(base, &key, true).await
+            })
+            .await?;
+            let router = serve("authorization", &[(&auth, Reply::Held(status))], async |base| {
+                check_openrouter_at(&base, &key, true).await
+            })
+            .await?;
+            if matches!(status, 401 | 403) {
+                assert_eq!(azure.err().as_deref(), Some("Azure refused this key for this endpoint."));
+                assert_eq!(router, Err("OpenRouter refused this key.".into()));
+            } else {
+                assert_eq!(azure.err(), Some(format!("Azure answered HTTP {status}.")));
+                assert_eq!(router, Err(format!("OpenRouter answered HTTP {status}.")));
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3877_success_still_requires_a_complete_response_and_azure_region() -> Result<(), Box<dyn std::error::Error>> {
+        let key = new_id();
+        let auth = format!("Bearer {key}");
+        let azure = serve("ocp-apim-subscription-key", &[(&key, Reply::Complete(200, "{}"))], async |base| {
+            check_azure_at(base, &key, true).await
+        })
+        .await?;
+        assert_eq!(azure.err().as_deref(), Some("Azure gave a token with no region."));
+        let partial = serve("authorization", &[(&auth, Reply::Partial)], async |base| {
+            check_openrouter_at(&base, &key, true).await
+        })
+        .await?;
+        assert!(partial.is_err());
+        serve("authorization", &[(&auth, Reply::Complete(200, "{}"))], async |base| {
+            check_openrouter_at(&base, &key, true).await
+        })
+        .await??;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
