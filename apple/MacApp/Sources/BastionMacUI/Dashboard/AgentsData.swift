@@ -375,6 +375,8 @@ final class AgentsLink: ObservableObject {
     @Published var runToReveal: ShownChat?
     /// Dropping and returning to the same selection must invalidate a pending access report.
     private(set) var accessVisit = UUID()
+    /// Only the current Agents page owns the cover used by its tool detail.
+    weak var accessCover: PageCover?
     private(set) var projectID: AgentsProject.ID?
     /// The owner put `pinned` in front: kept while its chat is gone for a moment.
     private var pinnedByOwner = false

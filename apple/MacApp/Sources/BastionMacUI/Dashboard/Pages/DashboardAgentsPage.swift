@@ -102,6 +102,7 @@ struct DashboardAgentsPage: View {
         }
         .background(
             AgentsWindowReader(
+                link: link,
                 found: { [link] chat in
                     if link.chat !== chat { link.chat = chat }
                     // In a window again (a tab put back): on the screen.
@@ -164,6 +165,7 @@ struct DashboardAgentsPage: View {
 /// group maximized, a panel added beside it), or its window stops or starts showing (hidden behind others, in the
 /// Dock, the app hidden).
 private struct AgentsWindowReader: NSViewRepresentable {
+    let link: AgentsLink
     let found: @MainActor (ChatController?) -> Void
     /// The page left its window: it is off the screen.
     let left: @MainActor () -> Void
@@ -173,6 +175,13 @@ private struct AgentsWindowReader: NSViewRepresentable {
     func makeNSView(context: Context) -> AgentsWindowView {
         let view = AgentsWindowView()
         update(view)
+        // A retained reader from an earlier visit must not publish over its replacement.
+        link.accessCover = view.cover
+        view.cover.restart = { [weak link, weak view] in
+            guard let link, let view, view.window != nil, link.accessCover === view.cover else { return }
+            view.moved()
+            if view.cover.covered { link.objectWillChange.send() }
+        }
         return view
     }
 

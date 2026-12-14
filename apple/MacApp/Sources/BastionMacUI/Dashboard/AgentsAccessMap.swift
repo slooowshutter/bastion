@@ -34,7 +34,7 @@ struct AgentsAccessMap: View {
         let agents = link.chat?.hosts().first { $0.chip.id == agent.hostID }?.work.agents ?? []
         let map = AgentToolMap(access: access, state: held?.state, agents: agents)
         let tool: AgentToolMap.Tool? = opened.flatMap { choice in
-            guard choice.source == id, target.current(in: model, link: link) != nil else { return nil }
+            guard choice.source == id, target.displayedConnection(in: model, link: link) != nil else { return nil }
             return map.rows.first { $0.id == choice.row && $0.access.available && $0.calls != nil }
         }
         VStack(alignment: .leading, spacing: 0) {

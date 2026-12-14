@@ -33,12 +33,23 @@ struct AgentsAccessTarget: Equatable {
         forward = model.forward
     }
 
-    /// Check both live stores and the currently drawn selection after every suspension.
+    /// Actions and their replies must check the window even before the watcher updates.
     @MainActor func current(in model: DashboardModel, link: AgentsLink) -> Connection? {
+        guard let dashboard = model.owner?.dashboard, !PageCover.isCovered(dashboard.view) else { return nil }
+        return matchingConnection(in: model, link: link)
+    }
+
+    /// Hit testing while SwiftUI builds the detail would lay out this same view recursively.
+    @MainActor func displayedConnection(in model: DashboardModel, link: AgentsLink) -> Connection? {
+        guard link.accessCover?.covered == false else { return nil }
+        return matchingConnection(in: model, link: link)
+    }
+
+    @MainActor private func matchingConnection(in model: DashboardModel, link: AgentsLink) -> Connection? {
         let address = identity.shown
         guard let owner = model.owner, let dashboard = owner.dashboard,
               dashboard.isInFront || dashboard.isInHome, link.arming.onScreen,
-              !model.needsYou.windowHidden, owner.window?.attachedSheet == nil, !PageCover.isCovered(dashboard.view),
+              !model.needsYou.windowHidden, owner.window?.attachedSheet == nil,
               let chat = owner.chat, chat === link.chat, chat.movedReason(of: address) == nil,
               let connection = chat.connection(address.hostID), ObjectIdentifier(connection) == identity.connection,
               model.agentDestinations()[address.chatID] == identity,
