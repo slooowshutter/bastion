@@ -312,6 +312,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
                 notice("This statement is already formatted.")
                 return
             }
+            let previous = history
             textView.breakUndoCoalescing()
             textView.insertText(edit.sql, replacementRange: edit.range)
             textView.breakUndoCoalescing()
@@ -321,6 +322,11 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
             textView.setSelectedRange(next)
             textView.scrollRangeToVisible(next)
             _ = code.takeKeyboard()
+            // Format preserves the panel. Its old buttons cannot act on the replacement text.
+            if let previous, previous.owner == ObjectIdentifier(model), previous.selection == selection,
+               history == nil || history?.id == previous.id {
+                openHistory(model, grid: previous.grid, revision: previous.revision)
+            }
         } catch {
             notice((error as? DataSQLFormatter.Failure)?.rawValue ?? "Couldn’t format this statement.")
         }
@@ -612,7 +618,7 @@ struct DataConsoleView: View {
         .onChange(of: editor.explanation?.id) { _, id in if id != nil { editor.closeHistory() } }
         .onChange(of: model.busy) { editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
         .onChange(of: model.sql) {
-            editor.closeHistory()
+            if let list = editor.history, !model.sql.utf8.elementsEqual(list.draft.utf8) { editor.closeHistory() }
             if editor.explanation?.statement.matchesDocument(model.sql) == false { editor.cancelExplanation() }
         }
         .onChange(of: model.consolePlan?.id) { _, id in
