@@ -11,6 +11,7 @@ import SwiftUI
         let welcome: Int
         let epoch: UInt32
         let visit: Int
+        let placement: UUID
         let zone: TimeZone
         var id: String { target.record.id }
         var name: String { target.record.name }
@@ -18,19 +19,20 @@ import SwiftUI
         @MainActor static func available(_ model: DashboardModel) -> [Self] {
             guard model.page == .overview, model.titleProject == nil, !model.isFixture,
                   let app = model.registeredApp(), let controller = (app.host as? DockAppHost)?.controller,
-                  let board = controller.dashboard, board.model === model, board.isInHome || board.isInFront else { return [] }
+                  let board = controller.dashboard, board.model === model, board.allowsPresentationAction,
+                  board.isInHome || board.isInFront else { return [] }
             let targets = app.order.compactMap { id -> Self? in
                 guard let target = LiveMachineTarget.resolve(id, in: app), !target.welcome.isEmpty,
                       !target.record.name.isEmpty, let version = app.dashboardGeneration(id),
                       let epoch = app.hosts[id]?.state.epoch else { return nil }
-                return Self(target: target, welcome: version, epoch: epoch, visit: model.forward, zone: model.timeZone)
+                return Self(target: target, welcome: version, epoch: epoch, visit: model.forward, placement: board.placement, zone: model.timeZone)
             }
             return targets.filter { item in targets.count(where: { $0.target.welcome == item.target.welcome }) == 1 }
         }
 
         @MainActor func current(_ model: DashboardModel) -> Bool {
-            guard let owner = model.owner, let board = owner.dashboard, let window = owner.window,
-                  board.view.window === window, !model.needsYou.windowHidden, !PageCover.isCovered(board.view),
+            guard let owner = model.owner, let board = owner.dashboard, let window = board.presentationWindow,
+                  board.allowsPresentationAction, !model.needsYou.windowHidden, !PageCover.isCovered(board.view),
                   !owner.palette.isOpen, !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,
                   owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
                   let app = model.registeredApp(), !app.anySheetOpen() else { return false }
@@ -120,7 +122,11 @@ import SwiftUI
     private func controls(_ sources: [Source], source: Source) -> some View {
         let picker = Group {
             if sources.count > 1 {
-                Picker("Mac", selection: Binding(get: { source.id }, set: { reset(); selected = $0 })) {
+                Picker("Mac", selection: Binding(get: { source.id }, set: { id in
+                    guard model.owner?.dashboard?.placement == source.placement, model.allowsDashboardAction else { return }
+                    reset()
+                    selected = id
+                })) {
                     ForEach(Array(sources.enumerated()), id: \.element.id) { index, item in
                         let same = sources.count { $0.name == item.name } > 1
                         Text(verbatim: item.name + (same ? " (\(index + 1))" : "")).tag(item.id)

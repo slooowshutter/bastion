@@ -233,6 +233,7 @@ impl Body {
             // `set_voice_key` from `cli` needs the voice file: `voice.rs`.
             // The start is a call to ElevenLabs, up to `VOICE_START_TIMEOUT`.
             Body::SaveIdea(_) => v2("save_idea").app_only(),
+            Body::DeleteIdea(_) => v2("delete_idea").app_only(),
             Body::ListIdeas(_) => v2("list_ideas").app_only(),
             Body::ListFeedback(_) => v2("list_feedback").app_only(),
             Body::UpdateFeedback(_) => v2("update_feedback").app_only(),
@@ -324,6 +325,13 @@ impl Body {
             Body::ReadTurnPreview(_) => v2("read_turn_preview").beside().app_only(),
             Body::ReadRecentTools(_) => v2("read_recent_tools").beside().app_only(),
             Body::ReadChatPreview(_) => v2("read_chat_preview").beside().app_only(),
+            Body::ReadWorkspaceArtifact(_) => v2("read_workspace_artifact").beside().app_only(),
+            Body::ListSavedArtifacts(_) => v2("list_saved_artifacts").beside().app_only(),
+            Body::ReadSavedArtifact(_) => v2("read_saved_artifact").beside().app_only(),
+            Body::ChangeSavedArtifact(_) => v2("change_saved_artifact").app_only(),
+            Body::ListArchivedArtifacts(_) => v2("list_archived_artifacts").beside().app_only(),
+            Body::ReadArchivedArtifact(_) => v2("read_archived_artifact").beside().app_only(),
+            Body::SaveArchivedArtifact(_) => v2("save_archived_artifact").app_only(),
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
@@ -336,6 +344,7 @@ impl Body {
             Body::RemoveWorkspaceGroup(_) => v2("remove_workspace_group"),
             Body::ReorderWorkspaceGroups(_) => v2("reorder_workspace_groups"),
             Body::SetWorkspaceGroup(_) => v2("set_workspace_group"),
+            Body::SetWorkspacePin(_) => v2("set_workspace_pin").stored().app_only(),
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device

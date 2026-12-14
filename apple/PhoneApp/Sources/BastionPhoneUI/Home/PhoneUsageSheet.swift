@@ -237,10 +237,23 @@ struct PhoneUsageSheet: View {
         if let data = report.breakdown, !report.workspaces.isEmpty {
             if current || (host.models == nil && report.limitSource == nil) {
                 PhoneWorkspaceBreakdown(data: data, names: report.workspaceNames(in: host.workspaces),
-                                        verified: current, reader: reader, measure: $workspaceMeasure)
+                                        verified: current, reader: reader, measure: $workspaceMeasure, turns: turns(report))
             } else {
                 message("Refresh to see workspace usage for the current period.")
             }
+        }
+    }
+
+    private func turns(_ report: PhoneUsageReport) -> PhoneWorkspaceTurns? {
+        guard !report.tokensCut, report.tokensError == nil, let changes, let source = report.turns,
+              let request = report.models, report.historyRevision == request.attempt, request.zone == zone
+        else { return nil }
+        return PhoneWorkspaceTurns(source: source, request: request, workspaces: report.workspaceSnapshot) {
+            guard changes.visible(), let row = selected, row.id == request.id.machine.recordID,
+                  period == request.period, refresh == loader.request?.refresh,
+                  let shown = loader.report, shown.historyRevision == request.attempt,
+                  shown.models?.attempt == request.attempt, shown.turns?.link == source.link else { return nil }
+            return row
         }
     }
 

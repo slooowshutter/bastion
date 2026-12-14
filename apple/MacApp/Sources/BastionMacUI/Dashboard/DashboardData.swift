@@ -42,6 +42,8 @@ struct DashboardAgent: Equatable, Identifiable, Sendable {
     let id: String
     let hostID: String
     let workspaceID: String
+    /// Chief chats stay in the dashboard totals. Only Agents draws them under a separate root.
+    var isChief = false
     /// The project of this workspace on this machine, when known.
     var project: AgentsProject?
     /// A lead carries its workspace's name, as the web's agent of a workspace does; a sub-agent its chat's title.
@@ -134,6 +136,7 @@ struct DashboardState: Equatable, Sendable {
             var agent = DashboardAgent(
                 id: chat.chatID, hostID: host.chip.id, workspaceID: chat.workspaceID, name: name, model: model(of: chat, agents: host.work.agents, lists: lists, hostID: host.chip.id),
                 task: title, status: DashboardAgent.Status(dot.dot), changedMs: chat.activeMs >= knownFrom ? chat.activeMs : nil)
+            agent.isChief = host.work.isChiefWorkspace(chat.workspaceID)
             if let workspace {
                 agent.project = projects[.init(hostID: host.chip.id, projectID: workspace.projectID)]
             }

@@ -1554,7 +1554,8 @@ extension PhoneModel {
     /// `done`.
     @discardableResult
     private func sendAnswer(
-        _ answer: PhoneApprovalAnswer, chatID: String, requestID: String, recordID: String, connection: Connection
+        _ answer: PhoneApprovalAnswer, chatID: String, requestID: String, recordID: String, connection: Connection,
+        verifiedGeneration: (@MainActor @Sendable () -> Int?)? = nil
     ) -> Task<String?, Never>? {
         let key = PhoneApprovalKey(chatID: chatID, requestID: requestID)
         guard answersOnTheirWay[key] == nil else { return nil }
@@ -1572,14 +1573,24 @@ extension PhoneModel {
         return Task {
             var failure: String?
             do {
-                let result = try await connection.run(.answerApproval(command))
-                switch result.result {
-                case .done?: break
-                case .error(let error)?: failure = error.message
-                default: failure = "the host answered with a result of another kind"
+                if let verifiedGeneration {
+                    guard !Task.isCancelled, self.answerNumbers[key] == number,
+                          self.links[recordID]?.connection === connection, let generation = verifiedGeneration() else {
+                        if self.answerNumbers[key] == number { self.endAnswer(key) }
+                        return "The selected command changed."
+                    }
+                    try await connection.answerApproval(requestID, in: chatID, decision: answer.decision,
+                                                        choiceID: answer.choiceID, generation: generation)
+                } else {
+                    let result = try await connection.run(.answerApproval(command))
+                    switch result.result {
+                    case .done?: break
+                    case .error(let error)?: failure = error.message
+                    default: failure = "the host answered with a result of another kind"
+                    }
                 }
             } catch {
-                failure = String(describing: error)
+                failure = verifiedGeneration == nil ? String(describing: error) : "The Mac did not confirm the command review."
             }
             self.answerEnded(key, number: number, failure: failure)
             return failure
@@ -1594,14 +1605,22 @@ extension PhoneModel {
     /// answered, or at once when nothing is sent. When it ends, an answer of
     /// a chat that is not on screen leaves `answersOnTheirWay` and
     /// `failedAnswers`: the notification tells the owner, no card does.
-    func answer(_ answer: PhoneApprovalAnswer, chatID: String, requestID: String, onRecord recordID: String) async -> PhoneNotifyAnswerEnd {
+    func answer(_ answer: PhoneApprovalAnswer, chatID: String, requestID: String, onRecord recordID: String,
+                verifiedGeneration: (@MainActor @Sendable () -> Int?)? = nil) async -> PhoneNotifyAnswerEnd {
         guard heldRecordID != recordID, let connection = links[recordID]?.connection else { return .noConnection }
-        guard let sent = sendAnswer(answer, chatID: chatID, requestID: requestID, recordID: recordID, connection: connection) else {
+        guard let sent = sendAnswer(answer, chatID: chatID, requestID: requestID, recordID: recordID, connection: connection,
+                                    verifiedGeneration: verifiedGeneration) else {
             return .onItsWay
         }
-        let failure = await sent.value
-        if chatRecordID != recordID || chat?.chatID != chatID {
-            let key = PhoneApprovalKey(chatID: chatID, requestID: requestID)
+        let key = PhoneApprovalKey(chatID: chatID, requestID: requestID)
+        let number = answerNumbers[key]
+        let failure = await withTaskCancellationHandler {
+            await sent.value
+        } onCancel: {
+            if verifiedGeneration != nil { sent.cancel() }
+        }
+        if (chatRecordID != recordID || chat?.chatID != chatID),
+           verifiedGeneration == nil || answerNumbers[key] == nil || answerNumbers[key] == number {
             endAnswer(key)
             failedAnswers.remove(key)
         }

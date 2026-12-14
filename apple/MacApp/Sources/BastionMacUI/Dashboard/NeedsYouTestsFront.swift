@@ -136,6 +136,13 @@ private struct NeedsYouTestCardView: View {
                 look: look, symbol: test.item.url.isEmpty ? "checklist" : "cursorarrow.click.2", title: test.title,
                 kind: "To test, from the agent of \(test.workspace)"
             )
+            .overlay(alignment: .topLeading) {
+                if model.page == .needsYou, !noting, !sending, work.canAnswer(test) {
+                    NeedsYouTestKeys(model: model, work: work, test: test, token: token)
+                        .frame(width: NeedsYouOwnMetrics.icon, height: NeedsYouOwnMetrics.icon)
+                        .padding(NeedsYouOwnMetrics.cardInset)
+                }
+            }
             .background(NeedsYouOwnSeen(model: model, key: key, token: token, part: .request, registered: registered))
             VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.sectionGap) {
                 if test.link != .none || work.linkError[key] != nil {
@@ -175,7 +182,7 @@ private struct NeedsYouTestCardView: View {
                             NeedsYouOwnButton(
                                 title: "Send the note", look: look, style: .solid, isOn: armed && hasNote, id: NeedsYouID.button("test.send")
                             ) { _ = work.answer(test, .doesNotWork, note: work.notes[key] ?? "") }
-                            .keyboardShortcut(.return, modifiers: .command)
+                            .keyboardShortcut(noteFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         } else {
                             NeedsYouOwnButton(title: "Later", look: look, style: .plain, isOn: armed, id: NeedsYouID.button("test.later")) {
                                 _ = work.answer(test, .later)
@@ -213,7 +220,7 @@ private struct NeedsYouTestCardView: View {
                     .tint(look.accent)
                     .scrollContentBackground(.hidden)
                     .focused($noteFocused)
-                    .onKeyPress(.escape) {
+                    .onKeyPress(keys: [.escape], phases: .down) { _ in
                         work.cancelNote(key)
                         return .handled
                     }

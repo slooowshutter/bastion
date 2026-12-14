@@ -180,7 +180,7 @@ final class FeedFigures: ObservableObject {
     }
 
     private func open(_ event: WorkspaceFeed.Event, destination: DashboardAgentTarget, ticket: UUID, current: @MainActor () -> Bool) {
-        guard current(), visit == ticket, layout == .log || layout == .cards || layout == .byChat,
+        guard current(), visit == ticket, layout == .log || layout == .cards || layout == .byChat || layout == .lanes,
               let owner, let panel = owner.root.feed,
               let target, live() == target, uncovered, let agent = event.agent else { return }
         panel.follow()
@@ -206,7 +206,7 @@ final class FeedFigures: ObservableObject {
 
         func checkedChat() -> BNChat? {
             guard !Task.isCancelled, current(), self.display?.revision == id.report, panel.turnVisit == id.feed,
-                  layout == panel.layout, panel.layout == .log || panel.layout == .cards || panel.layout == .byChat,
+                  layout == panel.layout, id.allows(event, in: panel.layout),
                   live() == target, uncovered, display.chatAction(for: event) != nil else { return nil }
             return currentChat(for: event, destination: destination, in: target)
         }

@@ -27,6 +27,10 @@ struct DashboardUsageWait: View {
                             choices: source?.choices(target) ?? [])
                 }
                 .id(order)
+                if let explanation = UsageWait.restartExplanation(rows.map(\.policy)) {
+                    Text(verbatim: explanation)
+                        .accessibilityIdentifier("usage.wait.explanation")
+                }
             } else {
                 Text(verbatim: waiting.summary)
             }

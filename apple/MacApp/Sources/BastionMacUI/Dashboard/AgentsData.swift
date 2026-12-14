@@ -33,13 +33,23 @@ struct AgentsRequestButton: Equatable, Sendable, Identifiable {
 /// The request an agent waits on, as the chat's card shows it: whole, never a part of it. The owner allows what he
 /// reads here, so the page draws all the card draws, or nothing that allows.
 struct AgentsRequest: Equatable, Sendable {
-    /// A page visit and its already-followed approval, never a pane or a sample.
+    /// A page visit and the live approval as it was read, never a sample.
     struct Follow: Equatable, Sendable {
         let source: AgentsFollow
         let target: AgentsAccessTarget
     }
 
-    let follow: Follow?
+    struct Direct: Equatable, Sendable {
+        let visit: UUID
+        let source: AgentsFollow
+        let generation: Int
+    }
+
+    let live: Follow?
+    fileprivate var direct: Direct?
+    /// Only background watches replace the pane's steps with the machine label.
+    var follow: Follow? { live?.source.inPane == false ? live : nil }
+    fileprivate var placement: UUID?
     let requestID: String
     /// What the chat's card shows (`ChatBlockViews.shownSummary`): the title, the input that runs, the content or the
     /// change under it, the detail line, the long runs of spaces, and whether the host cut the input.
@@ -70,7 +80,7 @@ struct AgentsRequest: Equatable, Sendable {
     /// The request of `row`, `moved` naming why its workspace's requests are not answered.
     @MainActor
     init(row: ApprovalRow, moved: String?, atMs: UInt64?, follow: Follow? = nil) {
-        self.follow = follow
+        live = follow
         let summary = ChatBlockViews.shownSummary(row.summary)
         let size = summary.box.count + (summary.body?.count ?? 0) + (summary.detail?.count ?? 0)
         requestID = row.requestID
@@ -222,7 +232,7 @@ struct AgentsDetail: Equatable, Sendable {
     let agent: DashboardAgent
     /// The app holds its chat's state: its steps, its tools and its request can be shown.
     let known: Bool
-    let request: AgentsRequest?
+    var request: AgentsRequest?
     /// Its last calls, newest last.
     let steps: [AgentsStep]
     /// Every tool its known calls used, the most used first.
@@ -236,6 +246,33 @@ enum AgentsData {
         let childCount: Int
         /// At each depth, does the line continue to a later sibling?
         let branches: [Bool]
+    }
+
+    static func leadKey(_ lead: DashboardAgent) -> DashboardRowKey {
+        DashboardRowKey(hostID: lead.hostID, id: lead.id)
+    }
+
+    static func urgency(_ status: DashboardAgent.Status) -> Int {
+        switch status {
+        case .needsYou: 0
+        case .failed: 1
+        case .running: 2
+        case .done: 3
+        case .idle: 4
+        }
+    }
+
+    /// Cards already on screen keep their places while answers arrive. New arrivals
+    /// start at the end in urgency order, retaining the rail order within a tier.
+    static func forTree(_ state: DashboardState, keeping order: [DashboardRowKey]) -> DashboardState {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        func position(_ agent: DashboardAgent) -> (Int, Int) {
+            if let slot = rank[leadKey(agent)] { return (slot, 0) }
+            return (order.count, urgency(agent.status))
+        }
+        var result = state
+        result.leads.sort { position($0) < position($1) }
+        return result
     }
 
     static func tree(_ state: DashboardState, folded: Set<String>) -> [TreeRow] {
@@ -355,9 +392,20 @@ enum AgentsData {
 @MainActor
 final class AgentsLink: ObservableObject {
     private weak var dashboard: DashboardModel?
+    // Only the link created by the chat itself has this owner. Losing a Dashboard
+    // must never turn a Dashboard review into a direct approval.
+    private weak var directChat: ChatController?
+    private var reading: AgentsFollow?
+    private var reviewed: AgentsRequest.Direct?
     /// Found or given: the page draws again with it.
     weak var chat: ChatController? {
-        willSet { objectWillChange.send() }
+        willSet {
+            if chat !== newValue, directChat != nil {
+                accessVisit = UUID()
+                front = nil
+            }
+            objectWillChange.send()
+        }
     }
     /// When the block of the request in front takes a click.
     let arming = ArmedWhileStill()
@@ -379,11 +427,18 @@ final class AgentsLink: ObservableObject {
     }
     /// The agent in front: pinned when first drawn, or by a click.
     private(set) var pinned: String?
+    private(set) var showsChief = false
     private var pinnedChat: ShownChat?
     /// Also used by At work when the Agents page is already visible.
     @Published var runToReveal: ShownChat?
     /// Dropping and returning to the same selection must invalidate a pending access report.
-    private(set) var accessVisit = UUID()
+    private(set) var accessVisit = UUID() {
+        didSet {
+            reading = nil
+            reviewed = nil
+        }
+    }
+    private var requestPlacement: UUID?
     /// Only the current Agents page owns the cover used by its tool detail.
     weak var accessCover: PageCover?
     // A queued action belongs to one visit, even after switching away and back.
@@ -416,6 +471,7 @@ final class AgentsLink: ObservableObject {
     private var kept: (agent: String, stamp: Stamp, detail: AgentsDetail)?
 
     init(chat: ChatController? = nil) {
+        directChat = chat
         self.chat = chat
         arming.changed = { [weak self] in
             guard let self else { return }
@@ -497,7 +553,8 @@ final class AgentsLink: ObservableObject {
     /// The agent in front in `state`: the one pinned, else the web's first choice, pinned from now on. One the owner
     /// pinned stays pinned while its chat is gone for a moment (a reconnect): it comes back in front with it.
     func front(in state: DashboardState) -> DashboardAgent? {
-        let current = selection(in: state)
+        guard !showsChief else { return nil }
+        let current = selection(in: AgentsChief.ordinary(state))
         if let front, current.map({ Self.key(front.request.requestID, of: $0) }) != front.key {
             self.front = nil
             arming.restart()
@@ -531,7 +588,7 @@ final class AgentsLink: ObservableObject {
 
     /// A menu may have been open while the list changed or a chat moved to another host.
     func pin(_ agent: DashboardAgent, in state: DashboardState) -> Bool {
-        guard let live = AgentsData.agent(agent.id, in: visible(in: state)),
+        guard !agent.isChief, let live = AgentsData.agent(agent.id, in: visible(in: state)), !live.isChief,
               Self.shown(live) == Self.shown(agent), live.project?.id == agent.project?.id else { return false }
         pin(agent.id)
         pinnedChat = Self.shown(agent)
@@ -545,11 +602,25 @@ final class AgentsLink: ObservableObject {
     /// Puts an agent in front, the one in front too: its request waits its delay again (a double click that put it
     /// there, and scrolled to it, answers nothing).
     func pin(_ id: String) {
+        showsChief = false
         accessVisit = UUID()
         pinned = id
         pinnedChat = nil
         pinnedByOwner = true
         ownerGoneSince = nil
+        arming.restart()
+        objectWillChange.send()
+    }
+
+    func selectChief() {
+        showsChief = true
+        pinned = nil
+        pinnedChat = nil
+        pinnedByOwner = false
+        ownerGoneSince = nil
+        accessVisit = UUID()
+        projectVisit = UUID()
+        front = nil
         arming.restart()
         objectWillChange.send()
     }
@@ -574,6 +645,15 @@ final class AgentsLink: ObservableObject {
     /// The page moved on the screen (its window moved or changed its size, its group was laid out again): the
     /// block moved under the pointer, so its delay starts again.
     func pageMoved() { arming.restart() }
+
+    /// A window transfer also retires any control or queued send drawn in the previous window.
+    func presentationChanged() {
+        accessVisit = UUID()
+        projectVisit = UUID()
+        requestPlacement = dashboard?.owner?.dashboard?.placement
+        front = nil
+        pageMoved()
+    }
 
     /// The page came on the screen.
     func appeared() { arming.appeared() }
@@ -659,6 +739,38 @@ final class AgentsLink: ObservableObject {
         let locale: Locale
     }
 
+    private func selectedRequest(_ agent: DashboardAgent, in chat: ChatController, atMs: UInt64?) -> AgentsRequest? {
+        guard directChat === chat, dashboard == nil, arming.onScreen,
+              let source = AgentsFollow(selected: agent, in: chat),
+              let connection = chat.connection(agent.hostID) else { return nil }
+        guard let reviewed, reviewed.source == source else {
+            if reading != source {
+                reading = source
+                Task { [weak self, weak chat, accessVisit] in
+                    let generation = await connection.chatActionGeneration
+                    guard let self, self.accessVisit == accessVisit, reading == source else { return }
+                    reading = nil
+                    guard let chat, self.chat === chat, directChat === chat, let generation, arming.onScreen,
+                          AgentsFollow(selected: agent, in: chat) == source else { return }
+                    self.reviewed = .init(visit: accessVisit, source: source, generation: generation)
+                    objectWillChange.send()
+                }
+            }
+            return nil
+        }
+        var request = AgentsRequest(row: source.row, moved: nil, atMs: atMs)
+        request.direct = reviewed
+        return request
+    }
+
+    private func liveRequest(_ agent: DashboardAgent, in chat: ChatController, pane: Bool, atMs: UInt64?) -> AgentsRequest? {
+        if pane, directChat === chat { return selectedRequest(agent, in: chat, atMs: atMs) }
+        guard let dashboard, let source = AgentsFollow(agent, in: chat, pane: pane),
+              let target = AgentsAccessTarget(agent, in: dashboard, link: self),
+              target.displayedConnection(in: dashboard, link: self) != nil else { return nil }
+        return AgentsRequest(row: source.row, moved: nil, atMs: atMs, follow: .init(source: source, target: target))
+    }
+
     /// What the app knows of `agent` now: the block in front. Its request is drawn from here: its buttons answer
     /// `armDelay` later, while it stays in front with these words.
     func detail(of agent: DashboardAgent, timeZone: TimeZone, locale: Locale) -> AgentsDetail {
@@ -674,20 +786,21 @@ final class AgentsLink: ObservableObject {
                 detail = AgentsData.detail(of: agent, state: state, moved: moved, timeZone: timeZone, locale: locale)
                 kept = (Self.key("", of: agent), stamp, detail)
             }
+            // The transcript cache outlives a review, even across a reset with the same words.
+            if let request = detail.request, !request.buttons.isEmpty, chat.sampleState(agent.id) == nil {
+                detail.request = liveRequest(agent, in: chat, pane: true, atMs: request.atMs)
+            }
             // An answered request that its host resolved: forgotten, so the same id may come again.
             let waiting = Set(state.approvals.map { Self.key($0.id, of: agent) })
             sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) || waiting.contains($0) }
-        } else if let chat, let dashboard, agent.status == .needsYou,
-                  let source = AgentsFollow(agent, in: chat),
-                  let target = AgentsAccessTarget(agent, in: dashboard, link: self),
-                  target.displayedConnection(in: dashboard, link: self) != nil {
-            let request = AgentsRequest(row: source.row, moved: nil, atMs: nil, follow: .init(source: source, target: target))
+        } else if let chat, let request = liveRequest(agent, in: chat, pane: false, atMs: nil) {
             detail = AgentsDetail(agent: agent, known: false, request: request, steps: [], tools: [])
             let pending = Self.key(request.requestID, of: agent)
             sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) || $0 == pending }
         } else if let chat, chat.record(of: Self.shown(agent))?.pendingApprovals == 0 {
             sending = sending.filter { !$0.hasPrefix(Self.key("", of: agent)) }
         }
+        detail.request?.placement = requestPlacement
         if let request = detail.request {
             let key = Self.key(request.requestID, of: agent)
             if front?.key != key || front?.request != request {
@@ -716,7 +829,8 @@ final class AgentsLink: ObservableObject {
 
     /// True once `request`, as drawn, is in front, and its block has been in view and still for `armDelay`.
     func isArmed(_ request: AgentsRequest, of agent: DashboardAgent) -> Bool {
-        guard let front, front.key == Self.key(request.requestID, of: agent), front.request == request else { return false }
+        guard let front, front.key == Self.key(request.requestID, of: agent), front.request == request,
+              request.placement == requestPlacement, dashboard?.allowsDashboardAction != false else { return false }
         return arming.isArmed
     }
 
@@ -754,19 +868,34 @@ final class AgentsLink: ObservableObject {
         guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
         let shown = Self.shown(agent)
         if let moved = chat.movedReason(of: shown) { return refuse(key, "Not answered: \(moved).") }
-        if let follow = drawn.follow {
-            guard let generation, let dashboard else { return false }
+        if let source = drawn.live?.source ?? drawn.direct?.source {
+            let bound: Int
+            if let direct = drawn.direct {
+                guard directChat === chat, dashboard == nil, reviewed == direct,
+                      generation == nil || generation == direct.generation else { return false }
+                bound = direct.generation
+            } else {
+                guard let generation, dashboard != nil else { return false }
+                bound = generation
+            }
             let answer: ApprovalAnswer
             switch button.answer {
             case .decision(let option): answer = .decision(option)
             case .choice(let value): answer = value
             }
-            let call = follow.source.enqueue(answer, generation: generation, for: agent, in: chat) { [weak self, weak dashboard] in
-                guard let self, let dashboard else { return false }
-                return follow.target.current(in: dashboard, link: self) != nil && self.isArmed(drawn, of: agent)
+            let visit = projectVisit
+            let call = source.enqueue(answer, generation: bound, for: agent, in: chat) { [weak self, weak chat] in
+                guard let self, let chat, self.chat === chat, self.projectVisit == visit,
+                      self.isArmed(drawn, of: agent) else { return false }
+                if let direct = drawn.direct {
+                    return self.directChat === chat && self.dashboard == nil
+                        && self.accessVisit == direct.visit && self.reviewed == direct
+                }
+                guard let dashboard = self.dashboard, let follow = drawn.live else { return false }
+                return follow.target.current(in: dashboard, link: self) != nil
             }
             guard let call else { return refuse(key, "Not answered: the chat changed. Read it again.") }
-            let ticket = dashboard.announcements.begin(agent, in: dashboard)
+            let ticket = dashboard.flatMap { $0.announcements.begin(agent, in: $0) }
             sending.insert(key)
             failure = nil
             refusal = nil
@@ -790,12 +919,13 @@ final class AgentsLink: ObservableObject {
         }
         // The request as it waits now, read as the block reads it: all of it must be what was drawn, its whole
         // input, what is under it, its detail, its notes and its buttons.
-        guard var state = held(agent, in: chat), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
+        guard var state = chat.sampleState(agent.id), let live = state.approvals.first(where: { $0.id == drawn.requestID }) else {
             return refuse(key, "Not answered: it no longer waits.")
         }
         state.approvals = [live]
-        guard AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request == drawn
-        else { return refuse(key, "Not answered: it changed. Read it again.") }
+        var current = AgentsData.detail(of: agent, state: state, moved: nil, timeZone: .gmt, locale: Locale(identifier: "en_US")).request
+        current?.placement = requestPlacement
+        guard current == drawn else { return refuse(key, "Not answered: it changed. Read it again.") }
         guard let connection = chat.connection(agent.hostID) else {
             chat.fail("The answer was not sent", "no connection to this host", in: shown)
             failed(key, "no connection to this host")
@@ -811,7 +941,7 @@ final class AgentsLink: ObservableObject {
         let chatID = agent.id
         let answer = button.answer
         let call = chat.enqueue(on: connection, ofHost: agent.hostID, checking: { [weak self, projectVisit] in
-            self?.projectVisit == projectVisit
+            self?.projectVisit == projectVisit && self?.dashboard?.allowsDashboardAction != false
         }) { connection in
             switch answer {
             case .decision(let decision), .choice(.decision(let decision)):

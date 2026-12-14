@@ -249,6 +249,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     commands.item(.home),
                     // Card A955. The dock's other tab with an item here: the Dashboard.
                     DashboardMenu.makeItem(),
+                    DashboardMenu.makeWindowItem(),
                     .separator(),
                     commands.item(.newChat),
                     commands.item(.newTerminal),

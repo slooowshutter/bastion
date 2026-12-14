@@ -162,7 +162,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
         if let choices = advice.choices {
             completion = DataSQLCompletion(source: source, link: link, generation: generation,
                                            choices: choices, index: choices.items.startIndex)
-        } else if let edit = advice.correction, source.error == nil || source.error == edit.range {
+        } else if let edit = advice.correction, source.error == nil || (!edit.isColumn && source.error == edit.range) {
             suggestion = DataSQLSuggestion(source: source, edit: edit, link: link, generation: generation)
         }
     }
@@ -214,8 +214,10 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
             suggestion = nil
             let source = proposed.source
             guard generation == proposed.generation, live(source) === proposed.link, let model,
-                  let change = advice(source, model: model)?.correction, change == proposed.edit, let textView else { return }
-            insert(change.name, replacing: change.range, selection: source.selection, in: textView, action: "Correct Table Name")
+                  let change = advice(source, model: model)?.correction, change == proposed.edit, let textView,
+                  textView.string.utf8.count - change.range.length + change.name.utf8.count <= Limits.dataSqlMaxBytes else { return }
+            insert(change.name, replacing: change.range, selection: source.selection, in: textView,
+                   action: change.isColumn ? "Correct Column Name" : "Correct Table Name")
         }
     }
 
@@ -631,13 +633,16 @@ struct DataConsoleView: View {
     private func correction(_ suggestion: DataSQLSuggestion) -> some View {
         let edit = suggestion.edit
         return HStack {
-            Text(verbatim: "\(edit.old) isn’t in the loaded schema. Did you mean \(edit.namespace).\(edit.name)?")
+            Text(verbatim: edit.isColumn
+                 ? "Did you mean \(edit.name) instead of \(edit.old) in \(edit.namespace)?"
+                 : "\(edit.old) isn’t in the loaded schema. Did you mean \(edit.namespace).\(edit.name)?")
                 .foregroundStyle(DataLook.soft)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("Use \(edit.name)") { editor.use(suggestion) }
                 .buttonStyle(.bordered)
-                .help("Replace only this table name. Escape dismisses the suggestion.")
+                .help(edit.isColumn ? "Replace only this column name. Escape dismisses the suggestion."
+                                   : "Replace only this table name. Escape dismisses the suggestion.")
                 .accessibilityIdentifier("data.console.correct")
         }
     }

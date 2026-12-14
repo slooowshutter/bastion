@@ -132,6 +132,8 @@ struct PhoneHomeNeedsChats: View {
     var report: @MainActor (String) -> Void = { _ in }
     /// The narrow rail shows every wait, but only Home's preview can load inline actions.
     var railActions: Set<PhoneChatRef>?
+    var railChoice: (@MainActor (PhoneHomeNeedsChat) -> PhoneUsageWaitChoice?)?
+    var presentChoice: (@MainActor (PhoneUsageWaitChoice) -> Void)?
     let open: @MainActor (PhoneHomeNeedsChat) -> Bool
 
     @State private var unavailable = false
@@ -158,6 +160,19 @@ struct PhoneHomeNeedsChats: View {
                             .phoneFont(H.detailSize)
                             .foregroundStyle(C.soft)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let railChoice, let presentChoice, let pick = railChoice(card) {
+                            Button("Choose another account") {
+                                guard let current = railChoice(card), current.link == pick.link,
+                                      current.target == pick.target, current.selected == pick.selected else { return }
+                                presentChoice(current)
+                            }
+                            .phoneFont(H.rowSize, .semibold)
+                            .foregroundStyle(C.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                            .accessibilityLabel(Text(verbatim: "Choose another account for " + pick.context))
+                            .accessibilityIdentifier("rail.wait.choose")
+                        }
                     }
                 }
                 .padding(H.gap)

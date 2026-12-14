@@ -15,9 +15,10 @@ struct PhoneDrawerSwipeTarget: Hashable {
     let name: String
     let branch: String
     let pinned: Bool
+    let pin: PhoneDrawerPin?
     let archive: PhoneArchiveTarget?
 
-    init?(_ row: PhoneDrawerRow, on source: PhoneDrawerGroups?, pinned: Bool) {
+    init?(_ row: PhoneDrawerRow, on source: PhoneDrawerGroups?, pinned: Bool, pin: PhoneDrawerPin? = nil) {
         guard let source, source.recordID == row.recordID, let connection = source.connectionID,
             row.menu?.ready == true, !row.recordID.isEmpty, !row.workspace.id.isEmpty, !row.projectID.isEmpty
         else { return nil }
@@ -30,6 +31,7 @@ struct PhoneDrawerSwipeTarget: Hashable {
         name = row.workspace.name
         branch = row.workspace.branch
         self.pinned = pinned
+        self.pin = pin
         archive = row.archive
     }
 }
@@ -93,11 +95,11 @@ extension EnvironmentValues {
 extension View {
     @MainActor @ViewBuilder
     func workspaceSwipes<Items: View>(
-        _ row: PhoneDrawerRow, source: PhoneDrawerGroups?, pinned: Bool, open: Binding<PhoneDrawerSwipeTarget?>,
+        _ row: PhoneDrawerRow, source: PhoneDrawerGroups?, pinned: Bool, pin: PhoneDrawerPin?, open: Binding<PhoneDrawerSwipeTarget?>,
         perform: @escaping @MainActor (PhoneWorkspaceMenu.Action, PhoneDrawerRow, PhoneDrawerGroups) -> Void,
         @ViewBuilder items: () -> Items
     ) -> some View {
-        if let source, let target = PhoneDrawerSwipeTarget(row, on: source, pinned: pinned) {
+        if let source, let target = PhoneDrawerSwipeTarget(row, on: source, pinned: pinned, pin: pin) {
             modifier(PhoneDrawerSwipeRow(target: target, open: open, perform: { perform($0, row, source) }, items: items))
                 .id(target)
         } else {

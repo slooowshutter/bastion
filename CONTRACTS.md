@@ -146,6 +146,11 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `MAX_TERMINAL_FRAME` | 65,536 bytes | A terminal frame, header included | A 5.1 |
 | `MAX_TERMINAL_PAYLOAD` | 65,520 bytes | The payload of a terminal frame | A 5.1 |
 | `MAX_MESSAGE_FRAME` | 1,048,576 bytes | A message frame, and a record | A 5.1 |
+| `ARTIFACT_PREVIEW_WIDTH` | 1,280 CSS pixels | Width of an isolated page thumbnail | testing-ui ArtifactThumb |
+| `ARTIFACT_PREVIEW_HEIGHT` | 800 CSS pixels | Height of an isolated page thumbnail | testing-ui ArtifactThumb |
+| `ARTIFACT_PREVIEW_TIMEOUT` | Same as `SEARCH_TIMEOUT` | Maximum wait for a local page thumbnail from a workspace | A3939, as for a local search |
+| `ARTIFACT_GRID_TWO` | 640 points | Minimum content width for two saved artifact columns | testing-ui dashboard Artifacts |
+| `ARTIFACT_GRID_THREE` | 1,040 points | Minimum content width for three saved artifact columns | testing-ui dashboard Artifacts |
 | `RESUME_WINDOW_BYTES` | 33,554,432 bytes (32 MiB) | A viewer this far behind or less gets exact bytes | A 6 |
 | `SNAPSHOT_LINES` | 5,000 lines | Scrollback in a snapshot, above the screen | A 6 |
 | `OUTPUT_WINDOW` | 5 ms | Output is grouped in windows of this length | A 6 |

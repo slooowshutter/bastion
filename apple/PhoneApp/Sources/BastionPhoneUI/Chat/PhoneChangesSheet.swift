@@ -21,7 +21,7 @@ struct PhoneChangesSheet: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("changes.title")
                 Spacer(minLength: 0)
-                if let history = source?.history?(), source?.key == entry?.id {
+                if entry?.step == nil, let history = source?.history?(), source?.key == entry?.id {
                     Button {
                         guard checking == nil, history.current(in: entry) else { return }
                         checking = history
@@ -55,7 +55,20 @@ struct PhoneChangesSheet: View {
             }
             .foregroundStyle(C.accent)
             .padding(.top, M.side)
-            if let source, source.key == entry?.id {
+            if let source, source.key == entry?.id, let step = entry?.step {
+                PhoneChangesRead(machine: source.machine, read: step.read) { result in
+                    Text(verbatim: step.file.path)
+                        .phoneFont(S.chipSize, .semibold, mono: true)
+                        .foregroundStyle(C.text)
+                        .accessibilityIdentifier("changes.step.path")
+                    PhoneChangeCounts(added: UInt64(step.file.added), removed: UInt64(step.file.removed))
+                    GeometryReader { proxy in
+                        PhoneDiffLines(changes: result, path: step.file.path, width: proxy.size.width)
+                    }
+                }
+                .id(step.id)
+                .id(refresh)
+            } else if let source, source.key == entry?.id {
                 PhoneChangesRead(machine: source.machine, read: source.list) { diff in
                     PhoneChangedFiles(source: source, diff: diff)
                 }

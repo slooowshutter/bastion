@@ -44,6 +44,30 @@ import BastionKit
                       projectCreated: project.createdMs, connection: ObjectIdentifier(connection))
     }
 
+    /// A pasted destination must already have an unambiguous live project when the row appears.
+    var linkTarget: Target? {
+        guard let owner, owner.projectTab === self, !owner.home.isOn, !owner.chief.isOn,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
+              let target, DockProjectSettings.available(work: owner.work, chat: owner.chat) else { return nil }
+        return target
+    }
+
+    func follow(_ section: DockProjectSection, for expected: Target) {
+        guard let owner, linkTarget == expected, !owner.palette.isOpen, !owner.root.hasSheet,
+              owner.window?.attachedSheet == nil else { return }
+        let dock = owner.dock
+        let panels = [Self.id] + DockReviewHost.kinds.map(DockReviewHost.panelID) + [DockAppHost.searchID]
+        let destinations = panels.compactMap { dock.model.group(holding: $0) } + dock.model.groups
+        if dock.model.group(holding: Self.id) != nil { dock.setGroup(holding: Self.id, visible: true) }
+        guard let group = destinations.lazy.compactMap({ dock.groupView($0.id) }).first(where: {
+            $0.window != nil && !$0.isHiddenOrHasHiddenAncestor
+        }) else { return }
+        show(expected, in: group)
+        guard linkTarget == expected, dock.model.group(holding: Self.id)?.active == Self.id,
+              content.view.window === owner.window else { return }
+        content.choose(section)
+    }
+
     private var panel: DockPanel {
         DockPanel(id: Self.id, title: "Project settings", view: content.view)
     }

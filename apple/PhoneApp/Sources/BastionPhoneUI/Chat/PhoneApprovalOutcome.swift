@@ -11,28 +11,7 @@ struct PhoneApprovalOutcome: View {
     let command: String
 
     static func label(_ outcome: BNApprovalOutcome, by: BNApprovalBy) -> String {
-        if outcome == .expired {
-            switch by {
-            case .processEnd: return "Request expired when the process ended"
-            case .timeLimit: return "Request timed out"
-            default: return "Request expired"
-            }
-        }
-        let action: String
-        switch outcome {
-        case .allowOnce: action = "allowed once"
-        case .allowSession: action = "allowed for this chat"
-        case .allowAlways: action = "allowed always"
-        case .deny: action = "denied"
-        case .denyAndStop: action = "chose Deny and stop"
-        case .cancelled: action = "cancelled the request"
-        default: return "Approval outcome unknown"
-        }
-        switch by {
-        case .user: return "You " + action
-        case .agent: return "Agent " + action
-        default: return "Unknown source · " + action
-        }
+        ChatCommandApproval.label(outcome, by: by)
     }
 
     private var symbol: (name: String, color: Color) {

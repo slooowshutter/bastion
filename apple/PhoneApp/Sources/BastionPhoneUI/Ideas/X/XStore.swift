@@ -75,6 +75,12 @@ final class XStore {
     private(set) var olderHost = false
     /// Every ask of the host, newest first.
     private(set) var asks: [BNAsk] = []
+    private var startingIdeas: [UUID: String] = [:]
+
+    func startingBuild(of ideaID: String) -> Bool {
+        startingIdeas.values.contains(ideaID) ||
+            asks.contains { $0.door == "idea" && $0.sourceID == ideaID && $0.state == "starting" }
+    }
     private(set) var asksList: IdeasListState = .notLoaded
     private(set) var retries: [String: AskRetryState] = [:]
     /// Grows each time a link asks for the Asks page.
@@ -175,6 +181,7 @@ final class XStore {
         syncFailure = nil
         markFlights = [:]
         asks = []
+        startingIdeas = [:]
         retries = [:]
         asksList = .notLoaded
         listingAsks = false
@@ -631,6 +638,9 @@ final class XStore {
     private func submit(_ start: BNStartBuild, retrying: Bool = false) async throws -> BNAsk {
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
         let owner = hostVersion
+        let ticket = UUID()
+        if !start.ideaID.isEmpty { startingIdeas[ticket] = start.ideaID }
+        defer { if owner == hostVersion && !start.ideaID.isEmpty { startingIdeas[ticket] = nil } }
         let result = try await host.run(.startBuild(start))
         guard owner == hostVersion else { throw Self.hostChanged }
         switch result.result {

@@ -171,12 +171,30 @@ final class DockReviewHost: ReviewHost {
         review?.activateEditor(file.view)
     }
 
+    /// A retained control from a hidden split must not navigate the current file.
+    func presents(_ view: EditorView, path: String) -> Bool {
+        let id = Self.filePanelID(path)
+        guard !syncing, !restoring, let dock, let window = dock.window, view.window === window,
+              !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty, root?.hasSheet == false,
+              window.attachedSheet == nil, let group = dock.model.group(holding: id),
+              dock.placement.rect(of: group.id) != nil, group.active.utf8.elementsEqual(id.utf8),
+              let panel = dock.panel(id), panel.filePath?.utf8.elementsEqual(path.utf8) == true else { return false }
+        return panel.view === view || (panel.view as? EnvTab)?.editor === view
+    }
+
     /// After each placing of the groups. A file whose tab the person closed
     /// closes its editor, and a drawer whose tab came in front is drawn.
     private func placed() {
         guard !syncing, !restoring, let dock, let review else { return }
         for cover in covers where dock.model.group(holding: Self.filePanelID(cover.path)) == nil {
             close(cover)
+        }
+        // Closing the source chat does not necessarily redraw the editor.
+        for session in review.editorTabs {
+            if let origin = session.chatOrigin, origin.title(in: review) == nil {
+                session.chatOrigin = nil
+                session.view.setChatReturn(nil)
+            }
         }
         if let active = covers.first(where: { cover in
             let id = Self.filePanelID(cover.path)

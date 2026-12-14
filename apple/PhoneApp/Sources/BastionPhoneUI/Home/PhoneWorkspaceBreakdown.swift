@@ -11,7 +11,9 @@ struct PhoneWorkspaceBreakdown: View {
     let verified: Bool
     let reader: ScrollViewProxy
     @Binding var measure: WorkspaceBreakdown.Measure?
-    @State private var selected: String?
+    var turns: PhoneWorkspaceTurns?
+    @State private var selected: (id: String, visit: UUID)?
+    @Environment(\.scenePhase) private var phase
     @State private var jump: String?
     @AccessibilityFocusState private var focused: String?
 
@@ -57,6 +59,9 @@ struct PhoneWorkspaceBreakdown: View {
         }
         .padding(.horizontal, M.cardInside)
         .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
+        .onChange(of: turns?.request.attempt) { selected = nil }
+        .onChange(of: phase) { if phase != .active { selected = nil } }
+        .onDisappear { selected = nil }
     }
 
     private func totals(_ rows: [WorkspaceBreakdown.Row]) -> some View {
@@ -88,7 +93,7 @@ struct PhoneWorkspaceBreakdown: View {
                names.values.count(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) == 1,
                let top = rows.first(where: { $0.id == id }) {
                 Button {
-                    selected = id
+                    selected = (id, UUID())
                     jump = id
                     reader.scrollTo(id, anchor: .center)
                 } label: {
@@ -111,10 +116,10 @@ struct PhoneWorkspaceBreakdown: View {
     }
 
     private func workspace(_ row: WorkspaceBreakdown.Row, index: Int) -> some View {
-        let open = selected == row.id
+        let open = selected?.id == row.id
         let value = measure == .cost ? cost(row.cost) : UsageBoard.tokensText(row.tokens)
         return VStack(alignment: .leading, spacing: H.gap) {
-            Button { selected = open ? nil : row.id } label: {
+            Button { selected = open ? nil : (row.id, UUID()) } label: {
                 VStack(alignment: .leading, spacing: H.gap) {
                     amount(row, value: value)
                     bar(row)
@@ -140,6 +145,11 @@ struct PhoneWorkspaceBreakdown: View {
                             jump = nil
                         }
                     }
+                if phase == .active, let visit = selected?.visit, let turns, names[row.id] != nil {
+                    turns.view(row.id, visit: visit) {
+                        expanded && selected?.id == row.id && selected?.visit == visit
+                    }
+                }
             }
         }
         .padding(.vertical, H.gap)
@@ -153,7 +163,7 @@ struct PhoneWorkspaceBreakdown: View {
             Text(verbatim: value)
                 .monospacedDigit().foregroundStyle(C.soft).multilineTextAlignment(.trailing)
             if expanded {
-                Image(systemName: selected == row.id ? "chevron.up" : "chevron.down").foregroundStyle(C.accent)
+                Image(systemName: selected?.id == row.id ? "chevron.up" : "chevron.down").foregroundStyle(C.accent)
             }
         }
         .phoneFont(H.rowSize)

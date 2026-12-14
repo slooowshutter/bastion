@@ -580,12 +580,15 @@ struct NeedsYouChatActions: View {
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
     var recent: NeedsYouApproval.Recent?
+    var agentVisit: PhoneAgentApproval.Visit?
 
     var body: some View {
-        if let chat = ask.stoppedAtLimit {
+        if let chat = ask.stoppedAtLimit, agentVisit == nil {
             NeedsYouLimitCard(ask: ask, chat: chat, model: source?.model, open: open, report: report)
-        } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model) {
-            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review, inspector: inspector, recent: recent)
+        } else if let source, let target = NeedsYouCommandTarget.current(ask, model: source.model),
+                  agentVisit == nil || (agentVisit?.review.id.command == target && agentVisit?.review.route.notifier === source) {
+            NeedsYouCommandCard(source: source, ask: ask, target: target, report: report, review: review, inspector: inspector,
+                                recent: recent, agentVisit: agentVisit)
                 .id(target)
         }
     }

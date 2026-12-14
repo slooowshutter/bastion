@@ -78,6 +78,7 @@ public final class GetStartedController {
     weak var app: AppModel?
     var sleepRow: DashboardMachineSleep?
     var tailnet: GetStartedTailnet?
+    private(set) var firstWorkspace: GetStartedFirstWorkspace?
     public private(set) var model = GetStartedModel()
     public var source = GetStartedSource() {
         didSet { refresh() }
@@ -217,7 +218,11 @@ public final class GetStartedController {
             decided = true
             if opensAtFirstStart, defaults?.bool(forKey: Self.doneKey) != true, facts.workspaceCount == 0 { dock?.openGetStarted(panel, alone: true) }
         }
-        if view.model != model { view.show(model) }
+        let target = GetStartedFirstWorkspace(self)
+        if view.model != model || target != firstWorkspace {
+            firstWorkspace = target
+            view.show(model)
+        }
         refreshSleep()
         refreshTailnet()
     }

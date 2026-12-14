@@ -6,6 +6,11 @@ struct FeedLanes: View {
         let date: Date?
     }
 
+    private struct StripID: Hashable {
+        let day: Date?
+        let report: UUID?
+    }
+
     let days: [WorkspaceFeed.Day]
     @Binding var filter: WorkspaceFeed.Filter
     let look: DashboardLook
@@ -16,23 +21,37 @@ struct FeedLanes: View {
     let calendar: Calendar
     let report: WorkspaceTurnReport?
     var commits: FeedCommits.Display?
+    var inspection: FeedTurnInspection.Source?
+    var revision: UUID?
     @State private var picked: Choice?
+    @State private var dayVisit = UUID()
+
+    private func select(_ choice: Choice) {
+        guard choice != picked else { return }
+        dayVisit = UUID()
+        picked = choice
+    }
+
+    private func source(on day: WorkspaceFeed.Day) -> FeedTurnInspection.Source? {
+        guard let inspection, let date = day.id else { return nil }
+        var id = inspection.id
+        id.laneDay = date
+        return .init(id: id, figures: inspection.figures, display: inspection.display,
+                     current: { [visit = dayVisit, current = $dayVisit] in
+                         current.wrappedValue == visit && inspection.current()
+                     })
+    }
 
     var body: some View {
+        // Keep a stable child in the outer lazy stack. Otherwise it can
+        // retain the old strip when the usage summary appears above it.
+        VStack(alignment: .leading, spacing: 12) { content }
+    }
+
+    @ViewBuilder private var content: some View {
         if let day = days.first(where: { Choice(date: $0.id) == picked }) ?? days.first {
-            HStack {
-                Picker("Day", selection: Binding(get: { Choice(date: day.id) }, set: { picked = $0 })) {
-                    ForEach(days) { item in
-                        Text(item.label).tag(Choice(date: item.id))
-                    }
-                }
-                .pickerStyle(.menu).controlSize(.small).labelsHidden().fixedSize()
-                .accessibilityLabel("Day").accessibilityIdentifier("feed.day")
-                Spacer(minLength: 0)
-                Text(WorkspaceFeed.summary(day.events)).font(look.ui(11)).foregroundStyle(look.soft)
-                    .monospacedDigit().fixedSize(horizontal: false, vertical: true)
-            }
-            .onChange(of: day.id) { _, date in picked = Choice(date: date) }
+            dayHeader(day)
+                .onChange(of: day.id) { _, date in select(Choice(date: date)) }
             FeedCommitDay(day: day, display: commits, look: look)
             if let date = day.id, let report, let interval = calendar.dateInterval(of: .day, for: date),
                interval.start < Date(timeIntervalSince1970: Double(report.toMs) / 1_000),
@@ -41,16 +60,65 @@ struct FeedLanes: View {
                 FeedFigureLine(totals: totals, look: look)
                     .accessibilityIdentifier("feed.usage.day")
             }
+            if filter == .all || filter == .agents,
+               let wait = FeedLaneDay.waiting(on: day.id, in: days, now: now, calendar: calendar) {
+                Text("\(ChatRows.duration(wait)) with current approvals pending")
+                    .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("Only current approvals with a verified time are included. Overlaps count once.")
+                    .accessibilityIdentifier("feed.wait.day")
+            }
             FeedStrip(day: day, lanes: day.lanes, visible: day.events.filter(filter.includes),
-                      filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending, commits: commits)
-                .id(day.id)
+                      filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending, commits: commits,
+                      calendar: calendar, inspection: source(on: day))
+                .id(StripID(day: day.id, report: revision))
         }
     }
-}
 
-private extension WorkspaceFeed.Event {
-    var clock: String { date?.formatted(date: .omitted, time: .shortened) ?? "Time unknown" }
-    var help: String { [title, detail, clock].filter { !$0.isEmpty }.joined(separator: " · ") }
+    private func dayHeader(_ day: WorkspaceFeed.Day) -> some View {
+        let choices = FeedLaneDay.choices(days, now: now, calendar: calendar)
+        let style = Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: calendar.timeZone)
+        let menu = Picker("Day", selection: Binding(get: { Choice(date: day.id) }, set: { select($0) })) {
+            ForEach(days) { item in
+                Text(item.id?.formatted(style) ?? item.label).tag(Choice(date: item.id))
+            }
+        }
+        .pickerStyle(.menu).controlSize(.small).labelsHidden().fixedSize()
+        .accessibilityLabel("Day").accessibilityIdentifier("feed.day")
+        let summary = Text(WorkspaceFeed.summary(day.events)).font(look.ui(11)).foregroundStyle(look.soft)
+            .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        return ViewThatFits(in: .horizontal) {
+            if !choices.isEmpty {
+                HStack {
+                    HStack(spacing: 0) {
+                        ForEach(choices, id: \.date) { choice in
+                            let selected = day.id == choice.date
+                            Button {
+                                if !selected { select(Choice(date: choice.date)) }
+                            } label: {
+                                Text(choice.title).font(look.ui(12, .medium))
+                                    .foregroundStyle(selected ? look.strong : look.soft)
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(selected ? look.accentWash : Color.clear, in: RoundedRectangle(cornerRadius: look.innerRadius))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help(choice.date.formatted(style))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("feed.day." + choice.title.lowercased())
+                        }
+                    }
+                    if choices.count < days.count { menu }
+                    Spacer(minLength: 0)
+                    summary
+                }
+            }
+            HStack {
+                menu
+                Spacer(minLength: 0)
+                summary
+            }
+        }
+    }
 }
 
 private extension View {
@@ -73,17 +141,23 @@ private struct FeedStrip: View {
     let show: (DashboardAgent) -> Void
     let openPending: (Event) -> Void
     let commits: FeedCommits.Display?
-    @State private var hovered: String?
+    let calendar: Calendar
+    let inspection: FeedTurnInspection.Source?
+    @State private var hovered: (id: String, mark: Bool)?
     @State private var selected: Event?
     @State private var reveal: Event?
     @FocusState private var focusedMark: String?
     @FocusState private var focusedRow: String?
 
-    private var lit: String? { hovered ?? focusedMark ?? focusedRow ?? selected?.id }
+    private var lit: String? { hovered?.id ?? focusedMark ?? focusedRow ?? selected?.id }
+    private var tip: String? {
+        if let hovered { return hovered.mark ? hovered.id : nil }
+        return focusedMark
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            plot
+            plot.zIndex(1)
             LazyVStack(alignment: .leading, spacing: 2) {
                 if visible.isEmpty {
                     Text("Nothing of this kind on this day.").foregroundStyle(look.soft)
@@ -112,11 +186,11 @@ private struct FeedStrip: View {
                 HStack(spacing: 0) {
                     Text("Local time").lineLimit(1).laneHeading()
                     if first.date == nil || first.ms == last.ms {
-                        Text(first.clock).frame(maxWidth: .infinity)
+                        Text(first.laneClock(calendar)).frame(maxWidth: .infinity)
                     } else {
-                        Text(first.clock)
+                        Text(first.laneClock(calendar))
                         Spacer(minLength: 0)
-                        Text(last.clock)
+                        Text(last.laneClock(calendar))
                     }
                 }
                 .font(look.ui(11)).monospacedDigit().foregroundStyle(look.soft)
@@ -146,10 +220,17 @@ private struct FeedStrip: View {
                                                   y: area.size.height / 2)
                                 }
                             }
+                            if let hot = tip,
+                               let item = marks.first(where: { $0.events.count == 1 && $0.events.first?.id == hot }),
+                               let event = item.events.first, event.turn != nil {
+                                FeedLaneTurnTip(words: event.laneHelp(calendar), look: look)
+                                    .offset(y: area.size.height)
+                            }
                         }
                     }
                     .frame(height: 42)
                     .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 1) }
+                    .zIndex(lane.events.contains { $0.id == lit } ? 1 : 0)
                 }
             }
         }
@@ -164,14 +245,14 @@ private struct FeedStrip: View {
         reveal = event
     }
 
-    private func highlight(_ id: String, on: Bool) {
-        if on { hovered = id }
-        else if hovered == id { hovered = nil }
+    private func highlight(_ id: String, mark: Bool, on: Bool) {
+        if on { hovered = (id, mark) }
+        else if hovered?.id == id && hovered?.mark == mark { hovered = nil }
     }
 
     private func button(_ event: Event, group: [Event]) -> some View {
         let active = group.contains { $0.id == lit }
-        let title = group.count == 1 ? event.help : "\(group.count) nearby events, choose one to reveal"
+        let title = group.count == 1 ? event.laneHelp(calendar) : "\(group.count) nearby events, choose one to reveal"
         let tone = event.pending ? look.amber : event.filter == .agents ? look.accent : look.body
         return Group {
             if group.count == 1 {
@@ -182,7 +263,7 @@ private struct FeedStrip: View {
             } else {
                 Menu {
                     ForEach(group) { item in
-                        Button { pick(item) } label: { Text(verbatim: item.help) }
+                        Button { pick(item) } label: { Text(verbatim: item.laneHelp(calendar)) }
                     }
                 } label: {
                     Text("\(group.count)").monospacedDigit().minimumScaleFactor(0.6)
@@ -197,19 +278,49 @@ private struct FeedStrip: View {
         .overlay(Circle().strokeBorder(active ? look.strong : look.hairline))
         .opacity(active || group.contains(where: filter.includes) ? 1 : 0.45)
         .focused($focusedMark, equals: event.id)
-        .onHover { highlight(event.id, on: $0) }
-        .help(title).accessibilityLabel(title).accessibilityHint("Reveal in activity list")
+        .onHover { highlight(event.id, mark: true, on: $0) }
+        .help(event.turn != nil && group.count == 1 ? "" : title)
+        .accessibilityLabel(title).accessibilityHint("Reveal in activity list")
         .accessibilityIdentifier("feed.mark." + event.id)
     }
 
     private func row(_ event: Event) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            entry(event)
+            if event.turn != nil, let inspection {
+                FeedTurnInspection.row(event, in: inspection, look: look)
+            }
+        }
+        .padding(6)
+        .background(lit == event.id ? look.accentWash : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+        .contentShape(Rectangle())
+        .onHover { highlight(event.id, mark: false, on: $0) }
+        .focusable().focused($focusedRow, equals: event.id)
+    }
+
+    private func chatAction(_ event: Event) -> (@MainActor () -> Void)? {
+        if event.turn != nil {
+            guard let inspection, inspection.id.allows(event, in: .lanes) else { return nil }
+            return inspection.display.chatAction(for: event, current: inspection.current)
+        }
+        guard let agent = event.agent else { return nil }
+        return { show(agent) }
+    }
+
+    private func entry(_ event: Event) -> some View {
         HStack(spacing: 8) {
-            Text(event.clock).font(look.mono(11)).foregroundStyle(look.soft).fixedSize()
+            Text(event.laneClock(calendar)).font(look.mono(11)).foregroundStyle(look.soft).fixedSize()
             Image(systemName: event.symbol).foregroundStyle(event.pending ? look.amber : look.soft)
                 .frame(width: 16).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(event.title).lineLimit(2)
-                if !event.detail.isEmpty { Text(event.detail).font(look.ui(11)).foregroundStyle(look.soft) }
+                if let turn = event.turn {
+                    Text(verbatim: event.laneDetail(calendar)).font(look.ui(11)).foregroundStyle(look.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("feed.turn.lane.\(turn.id)")
+                } else if !event.detail.isEmpty {
+                    Text(event.detail).font(look.ui(11)).foregroundStyle(look.soft)
+                }
                 if let ask = event.request {
                     Text(ask.age(now: now)).font(look.ui(11)).foregroundStyle(look.amber)
                         .fixedSize(horizontal: false, vertical: true)
@@ -220,8 +331,8 @@ private struct FeedStrip: View {
                 FeedAnswer(event: event, open: openPending)
             } else if event.commit, let open = commits?.changes {
                 FeedCommitLink(event: event, open: open)
-            } else if let agent = event.agent {
-                Button { show(agent) } label: { Image(systemName: "arrow.up.right") }
+            } else if let open = chatAction(event) {
+                Button(action: open) { Image(systemName: "arrow.up.right") }
                     .help("Open chat").accessibilityLabel("Open chat")
                     .accessibilityIdentifier("feed.open." + event.id)
             } else if event.pending && event.filter == .checks {
@@ -229,11 +340,6 @@ private struct FeedStrip: View {
             }
         }
         .buttonStyle(.link)
-        .padding(6)
-        .background(lit == event.id ? look.accentWash : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-        .contentShape(Rectangle())
-        .onHover { highlight(event.id, on: $0) }
-        .focusable().focused($focusedRow, equals: event.id)
-        .help(event.help)
+        .help(event.laneHelp(calendar))
     }
 }

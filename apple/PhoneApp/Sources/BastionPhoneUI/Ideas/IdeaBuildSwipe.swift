@@ -42,10 +42,10 @@ struct IdeaBuildDrag {
     private(set) var start: CGFloat?
     private var invalidated = false
 
-    mutating func move(_ distance: CGFloat) {
+    mutating func move(_ distance: CGFloat, build: Bool = true, delete: Bool = false) {
         guard !invalidated else { return }
         if start == nil { start = offset }
-        offset = min(X.swipeButton, max(0, (start ?? 0) + distance))
+        offset = min(build ? X.swipeButton : 0, max(delete ? -X.swipeButton : 0, (start ?? 0) + distance))
     }
 
     /// Keep the original finger down until lift, even if a different idea now occupies this row.
@@ -55,18 +55,21 @@ struct IdeaBuildDrag {
     }
 
     func reveals(speed: CGFloat) -> Bool {
-        !invalidated && start != nil && offset > 0 && offset + speed * X.swipeFlick > X.swipeButton / 2
+        let projected = offset + speed * X.swipeFlick
+        return !invalidated && start != nil && offset != 0
+            && (offset < 0 ? -projected : projected) > X.swipeButton / 2
     }
 
     mutating func settle(_ open: Bool) {
         start = nil
-        offset = open && !invalidated ? X.swipeButton : 0
+        offset = open && !invalidated ? (offset < 0 ? -X.swipeButton : X.swipeButton) : 0
         invalidated = false
     }
 }
 
 struct IdeaBuildSwipe<Face: View>: View {
-    let target: IdeaBuildTarget
+    let target: IdeaBuildTarget?
+    let removal: PhoneIdeaDelete.Action?
     let first: Bool
     let last: Bool
     let inset: CGFloat
@@ -75,7 +78,13 @@ struct IdeaBuildSwipe<Face: View>: View {
     @ViewBuilder var face: Face
 
     @State private var drag = IdeaBuildDrag()
-    @State private var owner: IdeaBuildTarget?
+    private struct Selection: Equatable {
+        let build: IdeaBuildTarget?
+        let remove: PhoneIdeaDelete.Target?
+        var id: String { "idea." + (build?.idea.id ?? remove?.saved.id ?? "") }
+    }
+    private var selection: Selection { Selection(build: target, remove: removal?.target) }
+    @State private var owner: Selection?
     @Environment(\.phoneDrawerHold) private var holdDrawer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -88,22 +97,28 @@ struct IdeaBuildSwipe<Face: View>: View {
 
     var body: some View {
         face
-            .accessibilityAction(named: "Build it") { build() }
+            .accessibilityActions {
+                if target != nil { Button("Build it", action: build) }
+                if let removal { Button("Delete…", role: .destructive, action: removal.ask) }
+            }
             .offset(x: drag.offset)
             .overlay {
-                if drag.offset > 0 {
+                if drag.offset != 0 {
                     Color.clear.contentShape(Rectangle()).offset(x: drag.offset).onTapGesture { settle(false) }
                 }
             }
             .background(alignment: .leading) {
-                if drag.offset > 0 { button }
+                if drag.offset > 0 { button(deleting: false) }
+            }
+            .background(alignment: .trailing) {
+                if drag.offset < 0 { button(deleting: true) }
             }
             .clipShape(shape)
             .modifier(XSwipeGesture(changed: dragged, ended: lifted, cancelled: { settle(false) }))
             .onChange(of: open) { _, now in
-                if owner != nil, now != owner?.source.id { invalidate() }
+                if owner != nil, now != owner?.id { invalidate() }
             }
-            .onChange(of: target) { _, _ in invalidate() }
+            .onChange(of: selection) { _, _ in invalidate() }
             .onDisappear { settle(false) }
             .overlay(alignment: .top) {
                 if !first { PhoneHairline().padding(.leading, PhoneTheme.Metric.cardInside + inset) }
@@ -111,36 +126,37 @@ struct IdeaBuildSwipe<Face: View>: View {
             .padding(.horizontal, PhoneTheme.Metric.side)
     }
 
-    private var button: some View {
+    private func button(deleting: Bool) -> some View {
         Button {
-            guard owner == target, open == target.source.id, drag.start == nil else { return }
+            guard owner == selection, open == selection.id, drag.start == nil, deleting == (drag.offset < 0) else { return }
             settle(false)
-            build()
+            if deleting { removal?.ask() } else { build() }
         } label: {
             VStack(spacing: X.swipeLabelGap) {
-                Image(systemName: "hammer").phoneFont(X.swipeIcon, .semibold)
-                Text("Build it").phoneFont(X.swipeSize, .semibold).lineLimit(1)
+                Image(systemName: deleting ? "trash" : "hammer").phoneFont(X.swipeIcon, .semibold)
+                Text(deleting ? "Delete…" : "Build it").phoneFont(X.swipeSize, .semibold).lineLimit(1)
             }
             .foregroundStyle(C.bg)
             .frame(width: X.swipeButton)
             .frame(maxHeight: .infinity)
-            .background(C.accent)
+            .background(deleting ? C.del : C.accent)
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityIdentifier("idea.build.\(target.idea.id)")
+        .accessibilityLabel(deleting ? "Delete idea…" : "Build it")
+        .accessibilityIdentifier((deleting ? "idea.delete." : "idea.build.") + (target?.idea.id ?? removal?.target.saved.id ?? ""))
     }
 
     private func dragged(_ distance: CGFloat) {
         if drag.start == nil {
             holdDrawer?(true)
-            owner = target
-            open = target.source.id
+            owner = selection
+            open = selection.id
         }
-        drag.move(distance)
+        drag.move(distance, build: target != nil, delete: removal != nil)
     }
 
     private func lifted(_ distance: CGFloat, _ speed: CGFloat) {
-        settle(owner == target && open == target.source.id && drag.reveals(speed: speed))
+        settle(owner == selection && open == selection.id && drag.reveals(speed: speed))
     }
 
     private func invalidate() {
@@ -155,7 +171,7 @@ struct IdeaBuildSwipe<Face: View>: View {
         }
         withAnimation(reduceMotion ? nil : .spring) { drag.settle(reveal) }
         if !reveal {
-            if open == owner.source.id { open = nil }
+            if open == owner.id { open = nil }
             self.owner = nil
         }
     }

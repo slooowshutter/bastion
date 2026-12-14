@@ -280,6 +280,8 @@ actor FixtureWorld {
     static let epoch: UInt32 = 1
 
     private var base: BNHostSnapshot
+    private(set) var savedArtifacts = BNSavedArtifacts()
+    private var artifactArchive: BNWorkspace?
     private var chats: [BNChat]
     private var terminals: [BNTerminalInfo]
     private var stored: [String: [BNAgentEvent]]
@@ -349,7 +351,9 @@ actor FixtureWorld {
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
          machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
          phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled,
-         usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move")) {
+         usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move"),
+         railWait: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-rail-wait"),
+         workspacePins: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-workspace-pins")) {
         self.machineLoad = machineLoad
         self.usageMove = usageMove
         self.phoneAlerts = phoneAlerts
@@ -360,9 +364,35 @@ actor FixtureWorld {
         asks = FixtureContent.asks(now: now)
         xMarks = FixtureContent.xMarks(now: now)
         do {
-            let content = try FixtureContent.make(now: now, usageMove: usageMove)
+            let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait, workspacePins: workspacePins)
             usage = FixtureUsage(content)
             base = content.snapshot
+            if FixtureTransport.artifactFixture, let project = content.snapshot.projects.first,
+               let page = FixtureTransport.artifactPages.last {
+                var archive = BNWorkspace()
+                archive.workspaceID = BastionID.make()
+                archive.projectID = project.projectID
+                archive.name = "Trail notes"
+                archive.createdMs = FixtureContent.firstTurnMs
+                archive.state = .archived
+                archive.archivedMs = Self.ms(now)
+                base.workspaces.append(archive)
+                artifactArchive = archive
+                savedArtifacts.revision = BastionID.make()
+                savedArtifacts.entries = [Self.saved(page, from: archive, at: FixtureContent.secondTurnMs)]
+            }
+            if ProcessInfo.processInfo.arguments.contains("--fixture"),
+               ProcessInfo.processInfo.arguments.contains("--fixture-idea-delete") {
+                base.supportsIdeaDeletion = true
+            }
+            if ProcessInfo.processInfo.arguments.contains("--fixture-ask-chat"),
+               let chat = content.snapshot.chats.first(where: { $0.chatID == "tab-badge" }),
+               let space = content.snapshot.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
+               let index = asks.firstIndex(where: { $0.workspaceID == space.workspaceID }) {
+                asks[index].projectID = space.projectID
+                asks[index].agent = chat.agent
+                asks[index].chatID = chat.chatID
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry") {
                 var server = BNMcpServer()
                 server.serverID = BastionID.make()
@@ -429,6 +459,50 @@ actor FixtureWorld {
         // Card A3000: the four fields of part 30. The level of a workspace is in its own record (`told`).
         chief?.fill(&snapshot)
         return (snapshot, hostSeq)
+    }
+
+    private static func saved(_ page: BNFileContent, from space: BNWorkspace, at time: UInt64) -> BNSavedArtifact {
+        var saved = BNSavedArtifact()
+        saved.savedID = BastionID.make()
+        saved.source.workspaceID = space.workspaceID
+        saved.source.workspaceCreatedMs = space.createdMs
+        saved.source.path = page.path
+        saved.savedMs = time
+        saved.revision = page.revision
+        saved.bytes = page.bytes
+        return saved
+    }
+
+    func archivedSource(_ id: String, created: UInt64, archived: UInt64) -> BNWorkspace? {
+        guard let space = artifactArchive, space.workspaceID == id, space.createdMs == created,
+              space.archivedMs == archived, base.workspaces.contains(space) else { return nil }
+        return space
+    }
+
+    func changeSavedArtifact(_ request: BNChangeSavedArtifact, archivedMs: UInt64? = nil) -> BNSavedArtifacts? {
+        guard request.expectedRevision == savedArtifacts.revision else { return nil }
+        switch request.action {
+        case .save(let add):
+            let space: BNWorkspace?
+            if let archivedMs {
+                space = archivedSource(add.source.workspaceID, created: add.source.workspaceCreatedMs, archived: archivedMs)
+            } else {
+                space = base.workspaces.first {
+                    $0.workspaceID == add.source.workspaceID && $0.createdMs == add.source.workspaceCreatedMs && $0.state == .ready
+                }
+            }
+            let pages = archivedMs == nil ? FixtureTransport.artifactPages : FixtureTransport.archivePages
+            guard let space, let page = pages.first(where: { $0.path.utf8.elementsEqual(add.source.path.utf8) }),
+                  page.revision == add.revision, !savedArtifacts.entries.contains(where: { $0.source == add.source }) else { return nil }
+            savedArtifacts.entries.append(Self.saved(page, from: space, at: Self.ms(.now)))
+            savedArtifacts.entries.sort { $0.savedMs == $1.savedMs ? $0.savedID < $1.savedID : $0.savedMs > $1.savedMs }
+        case .remove(let item):
+            guard let index = savedArtifacts.entries.firstIndex(of: item) else { return nil }
+            savedArtifacts.entries.remove(at: index)
+        case nil: return nil
+        }
+        savedArtifacts.revision = BastionID.make()
+        return savedArtifacts
     }
 
     // MARK: Chief (card A3000)
@@ -825,6 +899,18 @@ actor FixtureWorld {
         return read
     }
 
+    func deleteIdea(_ request: BNDeleteIdea) throws(FixtureRefusal) {
+        guard base.supportsIdeaDeletion, let idea = ideas[request.ideaID] else {
+            throw FixtureRefusal(code: .notFound, message: "No saved idea in this fixture.")
+        }
+        guard idea.createdMs == request.createdMs, idea.editedMs == request.editedMs,
+              !asks.contains(where: { $0.door == "idea" && $0.sourceID == request.ideaID && $0.state == "starting" }) else {
+            throw FixtureRefusal(code: .failedPrecondition, message: "The idea changed or is building.")
+        }
+        ideas[request.ideaID] = nil
+        photos = photos.filter { $0.value.ideaID != request.ideaID }
+    }
+
     /// `list_ideas`: newest first, each without its transcript.
     func listIdeas() -> [BNIdea] {
         ideas.values.sorted { $0.createdMs != $1.createdMs ? $0.createdMs > $1.createdMs : $0.ideaID > $1.ideaID }.map { idea in
@@ -982,6 +1068,16 @@ actor FixtureWorld {
     }
 
     typealias ArchiveChange = (workspace: BNWorkspace, events: [ChiefEvent])
+
+    func setWorkspacePin(_ request: BNSetWorkspacePin) -> (workspace: BNWorkspace, event: ChiefEvent)? {
+        guard base.supportsWorkspacePins,
+              var space = base.workspaces.first(where: { $0.workspaceID == request.workspaceID }),
+              space.createdMs == request.createdMs, space.state == .ready,
+              space.pin.changedMs == request.expectedChangedMs, request.expectedChangedMs < UInt64.max else { return nil }
+        space.pin.pinned = request.pinned
+        space.pin.changedMs = max(Self.ms(Date()), request.expectedChangedMs + 1)
+        return (space, told(.workspaceUpserted(space)))
+    }
 
     func archive(_ request: BNArchiveWorkspace, reviewed: FixtureArchive?, now: Date) throws(FixtureRefusal) -> ArchiveChange {
         let id = request.workspaceID
@@ -1339,7 +1435,7 @@ enum FixtureContent {
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
 
-    static func make(now: Date, usageMove: Bool = false) throws -> Made {
+    static func make(now: Date, usageMove: Bool = false, railWait: Bool = false, workspacePins: Bool = false) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = BNHostSnapshot()
         snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
@@ -1491,6 +1587,8 @@ enum FixtureContent {
         }
         // The workspaces of the sample are `created` 1 to 11: the time that
         // the host gives them, `created` days after a fixed day.
+        snapshot.supportsWorkspacePins = workspacePins
+        var terminalWorkspace = PhoneSample.chatWorkspace.id
         for sample in PhoneSample.workspaces {
             var space = BNWorkspace()
             space.workspaceID = sample.id == FixtureChanges.sampleID ? FixtureChanges.id : sample.id
@@ -1499,6 +1597,19 @@ enum FixtureContent {
             space.branch = sample.branch
             space.state = .ready
             space.createdMs = firstTurnMs - UInt64(max(0, 100 - sample.created)) * 86_400_000
+            if snapshot.supportsWorkspacePins {
+                space.workspaceID = BastionID.make()
+                if sample.id == PhoneSample.chatWorkspace.id {
+                    terminalWorkspace = space.workspaceID
+                    var group = BNWorkspaceGroup()
+                    group.groupID = BastionID.make()
+                    group.name = "League rules"
+                    snapshot.workspaceGroups = [group]
+                    space.groupID = group.groupID
+                    space.pin.pinned = true
+                    space.pin.changedMs = nowMs
+                }
+            }
             snapshot.workspaces.append(space)
             let tabs: [(id: String, title: String, state: PhoneAgentState)]
             if sample.id == PhoneSample.chatWorkspace.id {
@@ -1508,7 +1619,25 @@ enum FixtureContent {
             }
             for (index, tab) in tabs.enumerated() {
                 let age = UInt64(max(0, sample.ageSeconds)) * 1000 + UInt64(index)
-                let events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
+                var events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
+                if sample.id == FixtureChanges.sampleID, FixtureChanges.historyEnabled,
+                   ProcessInfo.processInfo.arguments.contains("--fixture"),
+                   ProcessInfo.processInfo.arguments.contains("--fixture-step-file"),
+                   let first = events.first, let path = FixtureChanges.summary.files.first?.path {
+                    var read = BNAgentEvent()
+                    read.seq = first.seq + 1
+                    read.tsMs = first.tsMs
+                    read.turnID = first.turnID
+                    read.itemID = "fixture-overview"
+                    read.itemCompleted.item.itemID = read.itemID
+                    read.itemCompleted.item.kind = .toolCall
+                    read.itemCompleted.item.name = "Read"
+                    read.itemCompleted.item.title = path
+                    read.itemCompleted.item.toolKind = .read
+                    read.itemCompleted.item.status = .completed
+                    read.itemCompleted.item.output = "Overview series"
+                    events.append(read)
+                }
                 stored[tab.id] = events
                 var record = chat(
                     id: tab.id, workspace: space.workspaceID, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
@@ -1584,6 +1713,16 @@ enum FixtureContent {
                 if scheduled {
                     record.resetsAtMs = nowMs + 3_600_000
                     record.continuesAtMs = nowMs + 3_660_000
+                    // Put the manual wait after the two cards allowed to inspect approvals.
+                    if usageMove && railWait {
+                        for question in ["Check imports", "Check filters"] {
+                            let questionID = BastionID.make()
+                            let history = try conversation()
+                            stored[questionID] = history
+                            snapshot.chats.append(chat(id: questionID, workspace: space.workspaceID, title: question,
+                                                       state: .needsYou, activeMs: record.activeMs, events: history))
+                        }
+                    }
                 }
                 snapshot.chats.append(record)
             }
@@ -1593,7 +1732,7 @@ enum FixtureContent {
             terminal.terminalID = tab.id
             terminal.title = tab.title
             terminal.folder = PhoneSample.chatWorkspace.folder
-            terminal.workspaceID = PhoneSample.chatWorkspace.id
+            terminal.workspaceID = terminalWorkspace
             terminal.state = .running
             terminal.epoch = FixtureWorld.epoch
             terminal.cols = terminalCols
@@ -1859,6 +1998,31 @@ actor FixtureTransport: Transport {
     private var archiveReviews: [String: FixtureArchive] = [:]
     private var recordedTurn: BNReadTurnPreview?
     private var modelPeriod: Range<UInt64>?
+    private var listedArtifacts = false
+    fileprivate static let artifactFixture = ["--fixture", "--fixture-agent-turns", "--fixture-workspace-artifacts"]
+        .allSatisfy(ProcessInfo.processInfo.arguments.contains)
+    fileprivate static let artifactPages = [page("current", "Current walk"), page("prior", "Previous walk")]
+    // The saved prior.html snapshot differs from the later contents in the archive.
+    fileprivate static let archivePages = [page("overlook", "Archived overlook"), page("prior", "Revised walk")]
+
+    private static func page(_ name: String, _ label: String) -> BNFileContent {
+        let html = """
+            <title>Walk report</title>
+            <style>
+            body{font:36px system-ui;margin:8%;color:CanvasText;background:Canvas}
+            article{border-top:12px solid #ca6742;padding-top:1em}
+            h1{font-size:2em;margin:.4em 0}
+            </style>
+            <article>TRAIL JOURNAL<h1>\(label)</h1><p>Lake overlook · Meadow loop · Ridge trail</p></article>
+            """
+        var file = BNFileContent()
+        file.path = ".context/artifacts/\(name).html"
+        file.data = Data(html.utf8)
+        file.bytes = UInt64(file.data.count)
+        file.revision = KeyProofs.fingerprint(file.data)
+        file.text = true
+        return file
+    }
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
@@ -2225,6 +2389,69 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
+        case .listFiles(let request) where Self.artifactFixture:
+            guard request.after.isEmpty, await world.hostState().snapshot.workspaces.contains(where: {
+                $0.workspaceID == request.workspaceID && $0.state == .ready
+            }) else { return failed(command, .failedPrecondition, "The fixture workspace changed.") }
+            reply.commandResult.files.entries = Self.artifactPages.map { page in
+                var entry = BNFileEntry()
+                entry.path = page.path
+                entry.kind = .file
+                entry.git = .ignored
+                entry.bytes = UInt64(page.data.count)
+                return entry
+            }
+            if !listedArtifacts { reply.commandResult.files.skippedNames = 1 }
+            listedArtifacts = true
+            return [.message(reply)]
+        case .readWorkspaceArtifact(let request) where Self.artifactFixture:
+            guard let page = Self.artifactPages.first(where: { $0.path.utf8.elementsEqual(request.path.utf8) }),
+                  await world.hostState().snapshot.workspaces.contains(where: {
+                      $0.workspaceID == request.workspaceID && $0.createdMs == request.workspaceCreatedMs && $0.state == .ready
+                  }) else { return failed(command, .failedPrecondition, "The fixture page changed.") }
+            reply.commandResult.file = page
+            return [.message(reply)]
+        case .listSavedArtifacts where Self.artifactFixture:
+            reply.commandResult.savedArtifacts = await world.savedArtifacts
+            return [.message(reply)]
+        case .listArchivedArtifacts(let request) where Self.artifactFixture:
+            guard await world.archivedSource(request.workspaceID, created: request.workspaceCreatedMs, archived: request.archivedMs) != nil
+            else { return failed(command, .failedPrecondition, "The fixture archive changed.") }
+            reply.commandResult.archivedArtifacts.archive = request
+            reply.commandResult.archivedArtifacts.paths = Self.archivePages.map(\.path)
+            return [.message(reply)]
+        case .readArchivedArtifact(let request) where Self.artifactFixture:
+            let source = request.source
+            guard await world.archivedSource(source.workspaceID, created: source.workspaceCreatedMs, archived: request.archivedMs) != nil,
+                  let page = Self.archivePages.first(where: { $0.path.utf8.elementsEqual(source.path.utf8) }) else {
+                return failed(command, .failedPrecondition, "The fixture archive changed.")
+            }
+            reply.commandResult.file = page
+            return [.message(reply)]
+        case .saveArchivedArtifact(let request) where Self.artifactFixture:
+            var change = BNChangeSavedArtifact()
+            change.expectedRevision = request.expectedRevision
+            change.save = request.page
+            guard let list = await world.changeSavedArtifact(change, archivedMs: request.archivedMs) else {
+                return failed(command, .failedPrecondition, "The archived pages changed.")
+            }
+            reply.commandResult.savedArtifacts = list
+            return [.message(reply)]
+        case .readSavedArtifact(let request) where Self.artifactFixture:
+            guard await world.savedArtifacts.entries.contains(request.saved),
+                  let page = (Self.artifactPages + Self.archivePages).first(where: {
+                      $0.path.utf8.elementsEqual(request.saved.source.path.utf8) && $0.revision == request.saved.revision
+                  }) else {
+                return failed(command, .failedPrecondition, "The fixture copy changed.")
+            }
+            reply.commandResult.file = page
+            return [.message(reply)]
+        case .changeSavedArtifact(let request) where Self.artifactFixture:
+            guard let list = await world.changeSavedArtifact(request) else {
+                return failed(command, .failedPrecondition, "The saved pages changed.")
+            }
+            reply.commandResult.savedArtifacts = list
+            return [.message(reply)]
         case .readChatPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-chat-previews"):
             guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,
                   chat.createdMs == request.chatCreatedMs, chat.lastSeq == request.throughSeq,
@@ -2391,6 +2618,13 @@ actor FixtureTransport: Transport {
                 row("ws-admin", cost: 4.25, input: 600, output: 250, time: 23_000),
                 row(PhoneSample.chatWorkspace.id, cost: 1.25, input: 1_840, output: 912, time: 48_000),
             ]
+            if ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"),
+               let task = await world.hostState().snapshot.chats.first(where: {
+                   $0.parentChatID.isEmpty && BastionID.isValid($0.workspaceID) && BastionID.isValid($0.chatID)
+               }) {
+                reply.commandResult.usageReport.rows.append(
+                    row(task.workspaceID, cost: 6.50, input: 3_000, output: 1_000, time: 52_000))
+            }
             return [.message(reply)]
         case .usageQuery(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
@@ -2420,6 +2654,14 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.done = BNDone()
             return [.message(reply)] + told(change)
+        case .deleteIdea(let request):
+            do {
+                try await world.deleteIdea(request)
+                reply.commandResult.done = BNDone()
+                return [.message(reply)]
+            } catch {
+                return failed(command, error.code, error.message)
+            }
         case .saveIdea(let save):
             switch await world.save(save, now: Date()) {
             case .success(let idea): reply.commandResult.idea = idea
@@ -2480,6 +2722,12 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.done = BNDone()
             return [.message(reply)] + hostEvents([event])
+        case .setWorkspacePin(let request):
+            guard let change = await world.setWorkspacePin(request) else {
+                return failed(command, .failedPrecondition, "The fixture workspace changed.")
+            }
+            reply.commandResult.workspace = change.workspace
+            return [.message(reply)] + hostEvents([change.event])
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")

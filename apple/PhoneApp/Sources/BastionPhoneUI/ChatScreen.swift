@@ -58,6 +58,8 @@ struct ChatScreen: View {
     var counts: PhoneShipTrack.Changes? = nil
     var preview: PhoneChangesPreview? = nil
     var agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
+    var artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil
+    var accountWait: PhoneChatLimit?
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
 
@@ -124,6 +126,10 @@ struct ChatScreen: View {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
+            if dock == nil, !thread, !railCovered, enabled, scenePhase == .active,
+               !showingChats, !showingLevel, step == nil, !making, pendingArchive == nil {
+                accountWait
+            }
             if let dock {
                 // Keep the chat mounted without offering the covered
                 // approval to VoiceOver while inspecting the agent.
@@ -250,7 +256,7 @@ struct ChatScreen: View {
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
             failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes,
-            projectID: live?.values.projectID, counts: counts, agentCalls: agentCalls)
+            projectID: live?.values.projectID, counts: counts, agentCalls: agentCalls, artifacts: artifacts)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -358,7 +364,8 @@ extension ChatScreen {
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
         editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
         counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil,
-        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
+        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil,
+        artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil, accountWait: PhoneChatLimit? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -369,6 +376,8 @@ extension ChatScreen {
         self.counts = counts
         self.preview = preview
         self.agentCalls = agentCalls
+        self.artifacts = artifacts
+        self.accountWait = accountWait
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -789,11 +798,36 @@ private struct ChatList: View {
     var preview: PhoneChangesPreview?
     @State private var changes: (id: PhoneChangesPreview.ID, summary: PhoneChangesSummary)?
     @State private var sheet: PhoneChangesEntry?
+    @Environment(\.scenePhase) private var phase
+
+    private var fileLinks: PhoneStepFileLinks? {
+        guard phase == .active, let preview, let steps = preview.steps, let changes,
+              preview.id == changes.id, steps.owner == changes.summary.stepOwner, !changes.summary.stepFiles.isEmpty
+        else { return nil }
+        return PhoneStepFileLinks(files: changes.summary.stepFiles) { [sheet = $sheet, reader] link in
+            let id = UUID()
+            guard sheet.wrappedValue == nil,
+                  let entry = steps.entry(for: link, preview: preview.entry, visit: id, visible: { reader.visit == id })
+            else { return }
+            reader.visit = id
+            sheet.wrappedValue = entry
+        }
+    }
+
+    private func closeStep() {
+        reader.visit = nil
+        if sheet?.step != nil { sheet = nil }
+    }
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
     // Row appearances happen during lazy layout. Recording them must not ask the
     // same stack to lay itself out again while the user is dragging.
-    private final class Reader { var scroll = ChatScroll() }
+    @MainActor private final class Reader {
+        var scroll = ChatScroll()
+        // A binding captured before presentation can still return its pre-tap
+        // value during the sheet's first layout. Check the live visit instead.
+        var visit: UUID?
+    }
     @State private var reader = Reader()
     @State private var atTop = false
 
@@ -829,6 +863,7 @@ private struct ChatList: View {
                         .padding(.bottom, K.listBottom)
                 }
             }
+            .environment(\.phoneStepFiles, fileLinks)
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(ChatPullGesture(transcriptAtTop: atTop))
@@ -852,7 +887,13 @@ private struct ChatList: View {
                 guard let preview, let summary = await preview.read(), !Task.isCancelled else { return }
                 changes = (preview.id, summary)
             }
-            .sheet(item: $sheet) { PhoneChangesSheet(entry: $0) }
+            .sheet(item: $sheet, onDismiss: { reader.visit = nil }) {
+                PhoneChangesSheet(entry: $0, title: $0.step == nil ? "Changes" : "File changes")
+            }
+            .onChange(of: preview?.steps?.owner) { closeStep() }
+            .onChange(of: preview?.id) { closeStep() }
+            .onChange(of: phase) { if phase != .active { closeStep() } }
+            .onDisappear { closeStep() }
             .onChange(of: changes?.id) { _, shown in
                 guard shown != nil, let last = blocks.last?.id, reader.scroll.atBottom(newest: last) else { return }
                 proxy.scrollTo(last, anchor: .bottom)
@@ -1308,6 +1349,8 @@ private struct Composer: View {
     let changes: PhoneChangesEntry?
     @State private var attachments = PhoneAttachments()
     @FocusState private var focused: Bool
+    @Environment(\.phoneDrawerVisible) private var drawerVisible
+    @Environment(\.phoneDrawerHold) private var holdDrawer
     let creating: Bool
     let openChats: () -> Void
     @Environment(\.phoneShipRoute) private var shipRoute
@@ -1646,7 +1689,6 @@ private struct Composer: View {
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
         .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
-        .onChange(of: focusRequests) { focused = true }
         .onChange(of: draftTarget, initial: true) { _, next in enterEditor(next) }
         // The host's efforts are those of the model the chat has now: asked again when it changes.
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
@@ -1829,6 +1871,8 @@ private struct Composer: View {
     }
 
     private func field(_ menu: PhoneSlashMenu?) -> some View {
+        // The visibility key defaults to true outside the shell, which supplies the hold action.
+        let covered = holdDrawer != nil && drawerVisible
         let spacing = PhoneTheme.lineSpacing(Z.textLine, size: Z.textSize, factor: factor)
         let offersCommands = live?.values.recordID != nil && live?.values.thread == false && editing == nil
             && attachments.chips(for: target).isEmpty
@@ -1843,27 +1887,39 @@ private struct Composer: View {
                     .foregroundStyle(C.placeholder)
                     .accessibilityHidden(true)
             }
-            TextField("", text: typed, axis: .vertical)
-                .textFieldStyle(.plain)
-                .phoneFont(Z.textSize, mono: menu != nil)
-                .foregroundStyle(C.text)
-                .tint(C.text)
-                .lineLimit(1...Z.maxLines)
-                .focused($focused)
-                .submitLabel(menu?.first == nil ? .return : .go)
-                .onSubmit {
-                    if let menu, let first = menu.first { choose(first, in: menu) }
+            Group {
+                // Remove the responder as search appears. Otherwise iOS can restore
+                // it under a sheet opened from the drawer.
+                if covered {
+                    Text(verbatim: text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityHidden(true)
+                } else {
+                    TextField("", text: typed, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .focused($focused)
+                        .submitLabel(menu?.first == nil ? .return : .go)
+                        .onSubmit {
+                            if let menu, let first = menu.first { choose(first, in: menu) }
+                        }
+                        .onKeyPress(keys: [.return, .escape], phases: .down) { key in
+                            guard let menu else { return .ignored }
+                            return menu.handle(key.key, modifiers: key.modifiers, keepText: { slashDismissed = true }) {
+                                choose($0, in: menu)
+                            }
+                        }
+                        .accessibilityLabel("Ask for a change")
+                        .accessibilityHint(offersCommands ? "Type slash for commands" : "")
+                        .accessibilityIdentifier("composer.text")
                 }
-                .onKeyPress(keys: [.return, .escape], phases: .down) { key in
-                    guard let menu else { return .ignored }
-                    return menu.handle(key.key, modifiers: key.modifiers, keepText: { slashDismissed = true }) {
-                        choose($0, in: menu)
-                    }
-                }
-                .accessibilityLabel("Ask for a change")
-                .accessibilityHint(offersCommands ? "Type slash for commands" : "")
-                .accessibilityIdentifier("composer.text")
+            }
+            .phoneFont(Z.textSize, mono: menu != nil)
+            .foregroundStyle(C.text)
+            .tint(C.text)
+            .lineLimit(1...Z.maxLines)
         }
+        .onChange(of: covered) { if covered && focused { focused = false } }
+        .onChange(of: focusRequests) { if !covered { focused = true } }
         .lineSpacing(spacing)
         // Half of the extra space above and under, so a line is as high as
         // `textLine` and the first one sits as in the design.

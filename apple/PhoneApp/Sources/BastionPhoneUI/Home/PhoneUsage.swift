@@ -48,6 +48,7 @@ struct PhoneUsageSource: Sendable {
     var tools: PhoneToolActivity.Source?
     var models: PhoneModelSpendSource?
     var daily: PhoneUsageDailySource?
+    var turns: PhoneWorkspaceTurnsSource?
     var homeLimits: (id: PhoneModelSpendSource.ID, current: @MainActor @Sendable () -> Bool)?
     var split: PhoneUsageSplitSource?
     var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
@@ -77,6 +78,7 @@ struct PhoneUsageSource: Sendable {
             if let verified = source.models {
                 if verified.id.epoch != nil {
                     source.daily = PhoneUsageDailySource.live(model, recordID: recordID)
+                    source.turns = PhoneWorkspaceTurnsSource.live(model, recordID: recordID)
                     let owners = host.work.organizations
                     source.split = PhoneUsageSplitSource(
                         id: verified.id,
@@ -177,6 +179,7 @@ struct PhoneUsageReport: Sendable {
     var tokensError: String?
     var models: PhoneModelSpendSource.Request?
     var daily: PhoneUsageDailySource.Target?
+    var turns: PhoneWorkspaceTurnsSource?
     var limitOwners: [BNOrganization]?
     var limitSource: PhoneModelSpendSource.ID?
     var historyRevision: UUID?
@@ -303,6 +306,7 @@ final class PhoneUsageLoader {
                                                         range: range, zone: timeZone)
             result.models = request
             result.daily = source.daily?.target(request, timeZone: timeZone)
+            result.turns = source.turns
         }
         do {
             let history = try await source.limits(range)

@@ -91,6 +91,60 @@ final class PhoneAgentControls {
 
     init(_ model: PhoneModel) { self.model = model }
 
+    var chiefRoots: [PhoneChiefAgents] {
+        let hosts = model.hosts
+        return PhoneChiefAgents.roots(hosts, facts: model.chatFacts, now: Date()) { host in
+            guard let connection = model.connection(ofRecord: host.id) else { return nil }
+            return PhoneMachineLink(host.id, hosts: hosts, connection: connection,
+                                    generation: model.modelListsConnection[host.id, default: 0])?.id
+        }
+    }
+
+    func chiefCurrent(_ target: PhoneChiefAgents.Target) -> Bool {
+        chiefRoots.contains { $0.contains(target) }
+    }
+
+    func chiefActivity(_ target: PhoneChiefAgents.Activity, now: Date, calendar: Calendar,
+                       visible: @MainActor () -> Bool) async -> Result<ChiefActivity, PhoneCreateError>? {
+        func current() -> Bool {
+            guard !Task.isCancelled, visible(), calendar.isDate(now, inSameDayAs: Date()),
+                  let latest = chiefRoots.first(where: { $0.id == target.recordID })?.activity else { return false }
+            return latest == target && latest.projectID.utf8.elementsEqual(target.projectID.utf8)
+                && latest.workspaceID.utf8.elementsEqual(target.workspaceID.utf8)
+        }
+        guard current(), let connection = model.connection(ofRecord: target.recordID),
+              ObjectIdentifier(connection) == target.link.source.connection else { return nil }
+        let link = target.link
+        let result: Result<ChiefActivity, PhoneCreateError>
+        do {
+            let report = try await ChiefActivity.read(on: connection, workspaceID: target.workspaceID, createdMs: target.createdMs,
+                                                      generation: link.commandGeneration, expectedHostID: link.source.hostID,
+                                                      now: now, calendar: calendar)
+            guard report.isCurrent(now: Date(), calendar: calendar) else { return nil }
+            result = .success(report)
+        } catch {
+            result = .failure(.init(message: "This Mac couldn’t provide a verified activity report."))
+        }
+        guard current(), model.connection(ofRecord: target.recordID) === connection else { return nil }
+        return result
+    }
+
+    func chiefCalls(_ target: PhoneChiefAgents.Target, visible: @MainActor () -> Bool) async -> Result<RecentToolHistory, PhoneCreateError>? {
+        func valid() -> Bool { !Task.isCancelled && visible() && chiefCurrent(target) }
+        guard target.canRead, valid(), let connection = model.connection(ofRecord: target.recordID),
+              ObjectIdentifier(connection) == target.link.source.connection else { return nil }
+        let answer: Result<RecentToolHistory, PhoneCreateError>
+        do {
+            answer = .success(try await connection.recentToolHistory(target.chat, generation: target.link.commandGeneration,
+                                                                     expectedHostID: target.link.source.hostID))
+        } catch {
+            let message = (error as? CommandError)?.code == .invalidArgument
+                ? "Update this Mac to check recent tool calls." : "This Mac couldn’t provide the recorded calls."
+            answer = .failure(.init(message: message))
+        }
+        return valid() ? answer : nil
+    }
+
     func currentDashboardRow(_ row: PhoneDrawerRow, in home: PhoneHomeValues) -> Bool {
         let hosts = model.hosts
         guard home.organizations.current(row, in: hosts), PhoneRoot.canOpenAgent(row, chatID: nil, in: hosts),
@@ -189,16 +243,12 @@ final class PhoneAgentControls {
     func target(_ item: PhoneAgentsTreeRow) -> PhoneAgentTurn? {
         let row = item.workspace
         guard item.parent == nil, item.chat.parentID.isEmpty,
-              let connection = model.connection(ofRecord: row.recordID) else { return nil }
-        let hosts = model.hosts.filter { $0.id == row.recordID }
-        guard hosts.count == 1, let host = hosts.first else { return nil }
-        let source = PhoneDrawerGroups(host, machine: PhoneRoot.machine(of: host.record).name, connection: connection)
+              let (host, source, generation) = model.agentSource(on: row.recordID) else { return nil }
         let ref = PhoneChatRef(recordID: host.id, chatID: item.chat.id)
         let retry = model.chatRecordID == host.id && model.chat?.chatID == item.chat.id
             ? model.watchedRetry() : model.previousStarts[ref]
         guard item.chat.state == .working || retry != nil else { return nil }
-        return PhoneAgentTurn(row, chat: item.chat, host: host, source: source,
-                              generation: model.modelListsConnection[host.id, default: 0], retry: retry)
+        return PhoneAgentTurn(row, chat: item.chat, host: host, source: source, generation: generation, retry: retry)
     }
 
     func status(_ turn: PhoneAgentTurn) -> String? {

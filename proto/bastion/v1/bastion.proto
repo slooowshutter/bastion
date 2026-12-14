@@ -324,6 +324,10 @@ message HostSnapshot {
   // the order of `position`. Empty on a connection of protocol 1. 22 to 29
   // are held by parts of other workspaces.
   repeated WorkspaceGroup workspace_groups = 30;
+  // CONTRACTS-workspace-pins.md. False on legacy connections.
+  bool supports_workspace_pins = 31;
+  // CONTRACTS-idea-deletion.md. The host checks a saved revision before deleting it.
+  bool supports_idea_deletion = 32;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -736,6 +740,17 @@ message Command {
     ReadTurnPreview read_turn_preview = 364;
     ReadRecentTools read_recent_tools = 365;
     ReadChatPreview read_chat_preview = 366;
+    SetWorkspacePin set_workspace_pin = 367;
+    DeleteIdea delete_idea = 368;
+    // Protocol 2, app only. A complete untrusted HTML page, returned in file.
+    ReadWorkspaceArtifact read_workspace_artifact = 369;
+    // Private snapshots on this Mac, including after workspace archive.
+    ListSavedArtifacts list_saved_artifacts = 370;
+    ReadSavedArtifact read_saved_artifact = 371;
+    ChangeSavedArtifact change_saved_artifact = 372;
+    ListArchivedArtifacts list_archived_artifacts = 373;
+    ReadArchivedArtifact read_archived_artifact = 374;
+    SaveArchivedArtifact save_archived_artifact = 375;
   }
 }
 
@@ -922,6 +937,8 @@ message CommandResult {
     TurnPreview turn_preview = 226;
     RecentTools recent_tools = 227;
     ChatPreview chat_preview = 228;
+    SavedArtifacts saved_artifacts = 229;
+    ArchivedArtifacts archived_artifacts = 230;
   }
 }
 
@@ -1446,6 +1463,14 @@ message Workspace {
   // whose group it does not know as in no group. Not sent on a connection
   // of protocol 1.
   string group_id = 20;
+  // Absent until the first decision on this host. Omitted on protocol 1.
+  WorkspacePin pin = 21;
+}
+
+message WorkspacePin {
+  bool pinned = 1;
+  // Positive even after an explicit unpin.
+  uint64 changed_ms = 2;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -1591,6 +1616,9 @@ message Chat {
   // (CONTRACTS-3.md 5.11). Unset when it retries nothing. Number 18 is part
   // 14, 19 and 20 are to-do 23.
   ApiRetry retry = 21;
+  // Protocol 2, display only. The current running turn's TurnStarted time,
+  // including intervening waits when showing elapsed time. Absent if unknown.
+  optional uint64 turn_started_ms = 22;
 }
 
 // The place of a record in the journal of its chat.
@@ -2250,6 +2278,69 @@ message FileContent {
   bool written = 8;
 }
 
+message ReadWorkspaceArtifact {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  // Exactly one .context/artifacts/<name>.html, never a URL.
+  string path = 3;
+}
+
+message ListSavedArtifacts {}
+
+// Archive requests never restore a workspace or look in its live worktree.
+message ListArchivedArtifacts {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  uint64 archived_ms = 3;
+}
+
+message ArchivedArtifacts {
+  ListArchivedArtifacts archive = 1;
+  repeated string paths = 2;
+  bool incomplete = 3;
+}
+
+message ReadArchivedArtifact {
+  ReadWorkspaceArtifact source = 1;
+  uint64 archived_ms = 2;
+}
+
+message SaveArchivedArtifact {
+  SaveArtifact page = 1;
+  uint64 archived_ms = 2;
+  string expected_revision = 3;
+}
+
+message SavedArtifact {
+  string saved_id = 1;
+  ReadWorkspaceArtifact source = 2;
+  string revision = 3;
+  uint64 bytes = 4;
+  uint64 saved_ms = 5;
+}
+
+message SavedArtifacts {
+  string revision = 1;
+  repeated SavedArtifact entries = 2;
+}
+
+message ReadSavedArtifact {
+  SavedArtifact saved = 1;
+}
+
+message SaveArtifact {
+  ReadWorkspaceArtifact source = 1;
+  string revision = 2;
+}
+
+message ChangeSavedArtifact {
+  string expected_revision = 1;
+  oneof action {
+    SaveArtifact save = 2;
+    SavedArtifact remove = 3;
+  }
+}
+
 message WriteFile {
   string workspace_id = 1;
   string path = 2;
@@ -2547,6 +2638,14 @@ message SetWorkspaceGroup {
   string workspace_id = 1;
   // Empty: no group.
   string group_id = 2;
+}
+
+message SetWorkspacePin {
+  string workspace_id = 1;
+  uint64 created_ms = 2;
+  // Zero requires that no decision has ever been recorded.
+  uint64 expected_changed_ms = 3;
+  bool pinned = 4;
 }
 
 message DeleteWorkspace {
@@ -3841,6 +3940,13 @@ message SaveIdea {
 // The ideas, newest first, each with an empty `transcript` (CONTRACTS-10.md
 // 2.2).
 message ListIdeas {}
+
+// Protocol 2, app only. Delete exactly this revision. The answer is done.
+message DeleteIdea {
+  string idea_id = 1;
+  int64 created_ms = 2;
+  int64 edited_ms = 3;
+}
 
 // One idea with its transcript. The answer is `idea`.
 message ReadIdea {

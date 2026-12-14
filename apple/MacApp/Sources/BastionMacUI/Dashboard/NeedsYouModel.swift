@@ -89,9 +89,11 @@ final class NeedsYouModel {
     var uptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     /// The item in front: the one the owner picked, or the one drawn in front first.
-    var picked: String?
+    var picked: String? {
+        didSet { if oldValue != picked { pendingWork = nil } }
+    }
     var projectID: AgentsProject.ID? {
-        didSet { if oldValue != projectID { pendingQuestion = nil } }
+        didSet { if oldValue != projectID { cancelAdvance() } }
     }
 
     /// Only the page knows the order after grouping and both filters.
@@ -114,6 +116,23 @@ final class NeedsYouModel {
     var position: Position?
     var pendingQuestion: PendingQuestion?
     var advancedTag: Int?
+    /// The page alone knows the neighbor after grouping and both filters.
+    struct WorkPosition: Equatable {
+        let id: String
+        let next: NeedsYouEntry
+        let kind: HomeNeedKind?
+        let project: AgentsProject.ID?
+    }
+
+    var workPosition: WorkPosition?
+    var pendingWork: (position: WorkPosition, tag: Int, placement: UUID, host: String, generation: Int?)?
+    var advancedWork: String?
+
+    func cancelAdvance() {
+        pendingQuestion = nil
+        pendingWork = nil
+    }
+
     var sidebarProjectID: AgentsProject.ID?
     var sidebar: @MainActor () -> SidebarView? = { nil }
     /// The items set aside for now, the last one last: each goes to the end of the list.
@@ -226,7 +245,8 @@ extension DashboardModel {
     /// its answer is not on its way.
     func needsYouArmed(_ key: String, card: NeedsYouCard? = nil) -> Bool {
         // Card A959g: and only while its request box and its buttons are wholly in view.
-        guard !needsYou.windowHidden, !needsYou.cover.covered, needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
+        guard allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
+              needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
         if needsYouAnswer(key).sending || !needsYouProjectAllows(key) { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
@@ -235,7 +255,7 @@ extension DashboardModel {
 
     func pickNeedsYou(_ id: String) {
         objectWillChange.send()
-        needsYou.pendingQuestion = nil
+        needsYou.cancelAdvance()
         needsYou.picked = id
         needsYou.refusal = nil
     }
@@ -352,7 +372,7 @@ extension DashboardModel {
         let hidden = !visible
         if needsYou.windowHidden != hidden {
             needsYou.windowHidden = hidden
-            if hidden { needsYou.pendingQuestion = nil }
+            if hidden { needsYou.cancelAdvance() }
             announcements.restart(self)
             objectWillChange.send()
         }
@@ -376,7 +396,7 @@ extension DashboardModel {
         let next = nextNeedsYou(after: item.id)
         guard needsYou.projectID == nil || next != nil else { return }
         objectWillChange.send()
-        needsYou.pendingQuestion = nil
+        needsYou.cancelAdvance()
         needsYou.later.removeAll { $0 == item.id }
         needsYou.later.append(item.id)
         needsYou.picked = next
@@ -473,7 +493,7 @@ extension DashboardModel {
         guard let pending = needsYou.pendingQuestion else { return }
         let item = pending.position
         let shown = pending.target.shown
-        guard page == .needsYou, !needsYou.windowHidden, !needsYou.cover.covered,
+        guard page == .needsYou, allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
               let answer = needsYou.answers[item.request], answer.tag == pending.tag,
               needsYouAnswer(item.request).sending,
               registeredApp()?.dashboardGeneration(shown.hostID) == pending.generation,

@@ -57,7 +57,7 @@ final class DashboardModel: ObservableObject {
     @Published var page: DashboardPageID {
         didSet {
             if oldValue != page {
-                needsYou.pendingQuestion = nil
+                needsYou.cancelAdvance()
                 announcements.restart(self)
             }
             activeAtWorkMenu = nil
@@ -70,6 +70,7 @@ final class DashboardModel: ObservableObject {
     }
     @Published private(set) var state = DashboardState()
     @Published private(set) var agentTargets: [String: DashboardAgentTarget] = [:]
+    @Published private(set) var chief = AgentsChief()
     weak var activeAtWorkMenu: NSMenu?
     @Published private(set) var now = Date()
     @Published var filter = DashboardFilter.all
@@ -114,6 +115,7 @@ final class DashboardModel: ObservableObject {
     }
 
     @objc private func layoutChanged(_ note: Notification) {
+        needsYou.pendingWork = nil
         announcements.restart(self)
         objectWillChange.send()
     }
@@ -125,6 +127,7 @@ final class DashboardModel: ObservableObject {
     /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
     func appRegistered() {
         activeAtWorkMenu = nil
+        needsYou.pendingWork = nil
         appGeneration += 1
         announcements.restart(self)
     }
@@ -132,7 +135,7 @@ final class DashboardModel: ObservableObject {
     /// Card A1002. The tab came forward.
     func cameForward() {
         activeAtWorkMenu = nil
-        needsYou.pendingQuestion = nil
+        needsYou.cancelAdvance()
         forward += 1
         announcements.restart(self)
     }
@@ -164,6 +167,8 @@ final class DashboardModel: ObservableObject {
         let next = read()
         let targets = next.leads.isEmpty ? [:] : agentDestinations()
         if targets != agentTargets { agentTargets = targets }
+        let threads = AgentsChief.read(next, in: self)
+        if threads != chief { chief = threads }
         if next != state { state = next }
         announcements.refresh(self)
         // An empty project can disappear without changing any entry in the queue.

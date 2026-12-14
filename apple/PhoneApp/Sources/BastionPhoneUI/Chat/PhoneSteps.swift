@@ -124,6 +124,8 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
     var outputCut = false
     var status = ToolLineStatus.done
     var editCount: EditCount?
+    var recordedResult: String?
+    private(set) var hubCall: HubCallName?
     var duration: String?
     var observed = false
     var redacted = false
@@ -156,10 +158,14 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
             input: line.command.isEmpty ? Self.printed(line.inputJSON) : line.command, output: line.output,
             outputCut: line.outputCut, status: line.status)
         editCount = line.editCount
+        recordedResult = line.recordedResult
+        hubCall = line.hubCall
     }
 
     var spokenLabel: String {
-        [label, redacted ? "" : preview, status.label, editCount?.accessibilityLabel ?? "", duration.map { "Duration \($0)" } ?? ""]
+        let name = hubCall.map { "Server \($0.server), tool \($0.tool)" } ?? preview
+        return [label, redacted ? "" : name, status.label, editCount?.accessibilityLabel ?? "",
+                redacted ? "" : recordedResult ?? "", duration.map { "Duration \($0)" } ?? ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -277,6 +283,7 @@ struct PhoneStepsView: View {
     @State private var open: Bool
     @State private var shown: Set<String>
     @Environment(\.phoneOpenStep) private var push
+    @Environment(\.phoneStepFiles) private var files
     @Environment(\.dynamicTypeSize) private var setting
 
     /// `open` and `shown`: how the pictures draw it.
@@ -387,6 +394,19 @@ struct PhoneStepsView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(steps) { step in
                 row(step)
+                if let files, let link = files.files[step.id], link.matches(step) {
+                    Button { files.open(link) } label: {
+                        Label("View changes", systemImage: "doc.text.magnifyingglass")
+                            .phoneFont(S.titleSize, .medium)
+                            .foregroundStyle(C.accent)
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .padding(.leading, S.iconWidth + S.gap)
+                    .accessibilityLabel(Text(verbatim: "View changes to " + link.file.path))
+                    .accessibilityIdentifier("chat.step.changes." + step.id)
+                }
                 if shown.contains(step.id) {
                     detail(step).transition(.opacity)
                 }
@@ -404,42 +424,29 @@ struct PhoneStepsView: View {
                 if shown.contains(step.id) { shown.remove(step.id) } else { shown.insert(step.id) }
             }
         } label: {
-            HStack(spacing: S.gap) {
-                Image(systemName: step.kind.symbol)
-                    .phoneFont(S.icon)
-                    .foregroundStyle(C.soft)
-                    .frame(width: S.iconWidth)
-                Text(step.label)
-                    .phoneFont(S.labelSize)
-                    .foregroundStyle(C.text)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                if !step.preview.isEmpty, !step.redacted {
-                    Text(verbatim: step.preview)
-                        .phoneFont(S.previewSize, mono: step.kind != .thought)
-                        .foregroundStyle(C.soft)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, S.previewSide)
-                        .padding(.vertical, S.previewVertical)
-                        .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
-                }
-                Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: S.listTop) {
-                    if let count = step.editCount {
-                        HStack(spacing: S.gap) {
-                            Text(verbatim: count.addedText).foregroundStyle(C.add)
-                            Text(verbatim: count.removedText).foregroundStyle(C.del)
+            Group {
+                if let call = step.hubCall, !step.redacted {
+                    ViewThatFits(in: .horizontal) {
+                        rowLine(step)
+                        VStack(alignment: .leading, spacing: S.listTop) {
+                            rowLine(step, below: true)
+                            service(call).padding(.leading, S.iconWidth + S.gap)
                         }
-                        .phoneFont(S.markSize, mono: true)
-                        .fixedSize()
+                        .padding(.vertical, S.previewVertical)
                     }
-                    mark(step.status)
-                    if let duration = step.duration {
-                        Text(verbatim: duration)
-                            .phoneFont(S.markSize, mono: true).foregroundStyle(C.soft)
-                            .fixedSize()
+                } else if let result = step.recordedResult, !step.redacted {
+                    ViewThatFits(in: .horizontal) {
+                        rowLine(step)
+                        VStack(alignment: .leading, spacing: S.listTop) {
+                            rowLine(step, below: true)
+                            resultLabel(result)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, S.iconWidth + S.gap)
+                        }
+                        .padding(.vertical, S.previewVertical)
                     }
+                } else {
+                    rowLine(step)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: S.rowHeight, alignment: .leading)
@@ -449,6 +456,71 @@ struct PhoneStepsView: View {
         .accessibilityLabel(Text(verbatim: step.spokenLabel))
         .accessibilityValue(shown.contains(step.id) ? "Shown" : "")
         .accessibilityIdentifier("chat.step.\(step.id)")
+    }
+
+    private func rowLine(_ step: PhoneStep, below: Bool = false) -> some View {
+        HStack(spacing: S.gap) {
+            Image(systemName: step.kind.symbol)
+                .phoneFont(S.icon)
+                .foregroundStyle(C.soft)
+                .frame(width: S.iconWidth)
+            Text(step.label)
+                .phoneFont(S.labelSize)
+                .foregroundStyle(C.text)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if let call = step.hubCall, !step.redacted {
+                if !below { service(call) }
+            } else if !step.preview.isEmpty, !step.redacted {
+                Text(verbatim: step.preview)
+                    .phoneFont(S.previewSize, mono: step.kind != .thought)
+                    .foregroundStyle(C.soft)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, S.previewSide)
+                    .padding(.vertical, S.previewVertical)
+                    .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: S.listTop) {
+                if let count = step.editCount {
+                    HStack(spacing: S.gap) {
+                        Text(verbatim: count.addedText).foregroundStyle(C.add)
+                        Text(verbatim: count.removedText).foregroundStyle(C.del)
+                    }
+                    .phoneFont(S.markSize, mono: true)
+                    .fixedSize()
+                }
+                if !below, !step.redacted, let result = step.recordedResult {
+                    resultLabel(result).fixedSize()
+                }
+                mark(step.status)
+                if let duration = step.duration {
+                    Text(verbatim: duration)
+                        .phoneFont(S.markSize, mono: true).foregroundStyle(C.soft)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+
+    private func resultLabel(_ result: String) -> some View {
+        Text(verbatim: result)
+            .phoneFont(S.markSize, mono: true).foregroundStyle(C.soft)
+    }
+
+    private func service(_ call: HubCallName) -> some View {
+        var name = AttributedString(call.server)
+        name.foregroundColor = C.accent
+        name.append(AttributedString(" · " + call.tool))
+        return Text(name)
+            .phoneFont(S.previewSize, mono: true)
+            .foregroundStyle(C.soft)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, S.previewSide)
+            .padding(.vertical, S.previewVertical)
+            .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
     }
 
     @ViewBuilder private func mark(_ status: ToolLineStatus) -> some View {

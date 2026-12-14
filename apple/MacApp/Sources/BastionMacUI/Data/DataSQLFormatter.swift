@@ -391,17 +391,9 @@ struct DataSQLFormatter {
                     guard name == words.count - 1 else { return nil }
                     continue
                 }
-                guard Self.bareTableName(key(name)), let relation = index.relation(key(name), in: space) else { return nil }
-                var alias = key(name)
-                var next = name + 1
-                if key(next) == "AS" || Self.bareTableName(key(next)) {
-                    if key(next) == "AS" { next += 1 }
-                    guard Self.bareTableName(key(next)) else { return nil }
-                    alias = key(next)
-                    next += 1
-                }
-                guard aliases[alias] == nil, next == words.count || boundaries.contains(key(next)) else { return nil }
-                aliases[alias] = relation
+                guard let scope = resolveRelation(at: name, in: space, key: key, index: index),
+                      aliases[scope.alias] == nil, scope.next == words.count || boundaries.contains(key(scope.next)) else { return nil }
+                aliases[scope.alias] = scope.id
             default: break
             }
         }
@@ -413,15 +405,36 @@ struct DataSQLFormatter {
                              prefix: prefix, range: NSRange(location: location - length, length: length))
     }
 
+    private func resolveRelation(
+        at name: Int, in space: String?, key: (Int) -> String, index: DataSQLCompletion.Index
+    ) -> (alias: String, id: String, next: Int)? {
+        guard Self.bareTableName(key(name)), let relation = index.relation(key(name), in: space) else { return nil }
+        var alias = key(name)
+        var next = name + 1
+        if key(next) == "AS" || Self.bareTableName(key(next)) {
+            if key(next) == "AS" { next += 1 }
+            guard Self.bareTableName(key(next)) else { return nil }
+            alias = key(next)
+            next += 1
+        }
+        return (alias, relation, next)
+    }
+
     private func correction(
         _ tokens: [Token], document: String, catalog: DataSQLSuggestion.Catalog
     ) -> DataSQLSuggestion.Edit? {
         let scalars = document.unicodeScalars
         func key(_ i: Int) -> String { tokens.indices.contains(i) ? tokens[i].key : "" }
+        func range(_ token: Token) -> NSRange {
+            let lower = scalars.index(scalars.startIndex, offsetBy: token.range.lowerBound)
+            let upper = scalars.index(lower, offsetBy: token.range.count)
+            return NSRange(lower..<upper, in: document)
+        }
         guard key(0) == "SELECT",
               !["WHERE", "JOIN", "ON", "GROUP", "ORDER", "HAVING", "AND", "OR", "AS", "LIMIT", "=", ",", "."]
                 .contains(key(tokens.count - 1)) else { return nil }
         var unknown: (name: String, space: String?, token: Token)?
+        var source: (from: Int, name: Int, space: String?)?
         var stack: [String] = []
         var from = false
         var ended = false
@@ -452,6 +465,7 @@ struct DataSQLFormatter {
                                                    "ON", "USING", "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT"].contains(next)
                     else { return nil }
                 }
+                if key(i) == "FROM" { source = (i, nameIndex, space) }
                 let name = string(tokens[nameIndex].range)
                 guard !catalog.contains(name, in: space) else { continue }
                 guard unknown == nil else { return nil }
@@ -459,11 +473,35 @@ struct DataSQLFormatter {
             default: break
             }
         }
-        guard stack.isEmpty, let unknown else { return nil }
-        let lower = scalars.index(scalars.startIndex, offsetBy: unknown.token.range.lowerBound)
-        let upper = scalars.index(lower, offsetBy: unknown.token.range.count)
-        let edit = NSRange(lower..<upper, in: document)
-        return catalog.replacement(for: unknown.name, in: unknown.space, range: edit)
+        guard stack.isEmpty else { return nil }
+        if let unknown {
+            return catalog.replacement(for: unknown.name, in: unknown.space, range: range(unknown.token))
+        }
+
+        // Only a flat projection from a single relation. Extra clauses, joins
+        // and expressions can introduce names outside the loaded column list.
+        guard let source, catalog.kind == (sqlite ? .sqlite : .postgres),
+              let scope = resolveRelation(at: source.name, in: source.space, key: key, index: catalog.completions),
+              scope.next == tokens.count, let fields = catalog.completions.columnNames[scope.id] else { return nil }
+        var candidate: Token?
+        var i = key(1) == "DISTINCT" ? 2 : 1
+        while i < source.from {
+            if key(i + 3) == "." {
+                guard scope.next == source.name + 1, source.space == key(i), key(i + 1) == "." else { return nil }
+                i += 2
+            }
+            guard key(i) == scope.alias, key(i + 1) == ".", Self.bareTableName(key(i + 2)) else { return nil }
+            if !fields.contains(key(i + 2).lowercased()) {
+                guard candidate == nil else { return nil }
+                candidate = tokens[i + 2]
+            }
+            i += 3
+            if i == source.from { break }
+            guard key(i) == ",", i + 1 < source.from else { return nil }
+            i += 1
+        }
+        guard let candidate else { return nil }
+        return catalog.completions.columnEdit(string(candidate.range), range: range(candidate), relation: scope.id, sqlite: sqlite)
     }
 
     private mutating func layout(_ bounds: Range<Int>) throws -> String {

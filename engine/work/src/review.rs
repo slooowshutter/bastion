@@ -17,6 +17,7 @@ use bastion_store::ProjectRow;
 use crate::engine::{Engine, check_folder_access, failed, workspace_env, workspace_folder};
 use crate::{diff, files, git, pulls, search, shared};
 
+mod artifacts;
 mod commits;
 
 /// The cause of a git failure that the app is told (CONTRACTS-17.md 2.2

@@ -106,6 +106,8 @@ final class DashboardUsage: ObservableObject {
     private var asks = 0
     private var ledgerAsks = 0
     private var reportAsks = 0
+    private var turnOrigin: DashboardWorkspaceTurns.Origin?
+    let turnsChanged = ObservableObjectPublisher()
     private weak var connection: Connection?
     private weak var switchingApp: AppModel?
     @Published private(set) var switching: [AccountSwitchAction.Target] = []
@@ -183,6 +185,7 @@ final class DashboardUsage: ObservableObject {
         if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
         move.updated(in: self)
         syncDaily()
+        turnsChanged.send()
     }
 
     private struct Source {
@@ -263,18 +266,23 @@ final class DashboardUsage: ObservableObject {
               let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
               let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
               host.work == source.work else { return nil }
-        if checkCover {
-            guard let window = owner.window, board.view.window === window, !board.view.isHiddenOrHasHiddenAncestor,
-                  !app.anySheetOpen(), !owner.root.hasSheet, !owner.palette.isOpen, dashboard.activeAtWorkMenu == nil,
-                  owner.dock.draggedPanel == nil, owner.dock.renaming == nil, window.attachedSheet == nil,
-                  NSApp.modalWindow == nil, !PageCover.isCovered(board.view) else { return nil }
-        }
+        if checkCover, !uncovered(in: app) { return nil }
         let visit = DashboardUsageMove.Visit(host: host.record, welcome: host.welcomeHostID, epoch: epoch,
                                              generation: generation, stream: stream, app: ObjectIdentifier(app),
                                              registration: dashboard.appGeneration, forward: dashboard.forward,
-                                             home: board.isInHome, revision: asks, offset: host.clockOffset)
+                                             home: board.isInHome, revision: asks, offset: host.clockOffset, placement: board.placement)
         return .init(visit: visit, work: host.work, rows: rows, report: report,
                      now: app.usage.now().addingTimeInterval(host.clockOffset))
+    }
+
+    /// Hit testing while drawing a row would lay out that row again.
+    private func uncovered(in app: AppModel) -> Bool {
+        guard let dashboard, let owner = dashboard.owner, let board = owner.dashboard,
+              board.allowsPresentationAction, let window = board.presentationWindow, !board.view.isHiddenOrHasHiddenAncestor,
+              !app.anySheetOpen(), !owner.root.hasSheet, !owner.palette.isOpen, dashboard.activeAtWorkMenu == nil,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, window.attachedSheet == nil,
+              NSApp.modalWindow == nil, !PageCover.isCovered(board.view) else { return false }
+        return true
     }
 
     private func verifiedHost() -> Source? {
@@ -284,7 +292,8 @@ final class DashboardUsage: ObservableObject {
               selected.connection === connection, app.work.currentHostID == selected.id,
               app.work.isConnected(selected.id), app.work.connection(selected.id) === selected.connection,
               let owner = dashboard.owner, owner.work === app.work, !owner.chief.isOn,
-              let controller = owner.dashboard, controller.isInHome || controller.isInFront else { return nil }
+              let controller = owner.dashboard, controller.isInHome || controller.isInFront,
+              controller.allowsPresentationAction else { return nil }
         let hosts = app.work.hosts()
         let matching = hosts.filter { $0.chip.id == selected.id }
         guard matching.count == 1, let host = matching.first,
@@ -296,12 +305,42 @@ final class DashboardUsage: ObservableObject {
 
     private static let kept = NSMapTable<DashboardModel, DashboardUsage>.weakToStrongObjects()
 
+    static func presentationChanged(_ dashboard: DashboardModel) {
+        guard let usage = kept.object(forKey: dashboard) else { return }
+        usage.clearPreference()
+        usage.move.updated(in: usage)
+    }
+
     /// The usage of the page of `dashboard`, made once.
     static func of(_ dashboard: DashboardModel) -> DashboardUsage {
         if let usage = kept.object(forKey: dashboard) { return usage }
         let usage = DashboardUsage(dashboard: dashboard)
         kept.setObject(usage, forKey: dashboard)
         return usage
+    }
+
+    // The Usage picker and Classic Overview share a period. Notion's Limits block always reports today.
+    private var homeDay: DashboardUsage?
+
+    static func forHome(_ dashboard: DashboardModel) -> DashboardUsage {
+        let page = of(dashboard)
+        if page.data.period == .today { return page }
+        if let day = page.homeDay { return day }
+        let day = DashboardUsage(dashboard: dashboard)
+        day.usage = { [weak page] in page?.usage() }
+        day.accounts = { [weak page] in page?.accounts() ?? [] }
+        page.homeDay = day
+        return day
+    }
+
+    var homeLimits: DashboardUsageData {
+        let disconnected = DashboardUsageData(notConnected: true)
+        guard data.period == .today, !hostChanged else { return disconnected }
+        if let app = dashboard?.registeredApp(), usage() === app.usage {
+            guard !data.hostID.isEmpty, app.work.isConnected(data.hostID),
+                  app.work.connection(data.hostID) === connection else { return disconnected }
+        }
+        return data
     }
 
     private init(dashboard: DashboardModel) {
@@ -311,10 +350,14 @@ final class DashboardUsage: ObservableObject {
         usage = { [weak dashboard] in dashboard?.registeredApp()?.usage }
         accounts = { [weak dashboard] in UsagePageData.accounts(of: dashboard?.registeredApp()) }
         openWorkspace = { [weak self] hostID, workspaceID in
-            guard let owner = self?.hostWindow?.windowController as? DockWindowController else { return }
+            guard let self, let window = hostWindow, let owner = DashboardWindow.owner(of: window),
+                  let board = owner.dashboard, board.model === dashboard, board.presentationWindow === window,
+                  board.allowsPresentationAction else { return }
             owner.work?.show(workspaceID: workspaceID, onHost: hostID)
+            if board.isDetached { owner.window?.makeKeyAndOrderFront(nil) }
         }
         openSettings = { [weak self] in
+            guard self?.dashboard?.owner?.dashboard?.allowsPresentationAction != false else { return }
             if let usage = self?.usage() {
                 usage.open()
             } else if let style = self?.dashboard?.style {
@@ -415,6 +458,7 @@ final class DashboardUsage: ObservableObject {
     /// Both groupings use one time span and one connection. Publish both together or neither.
     private func loadRows(on connection: Connection, now: Date, timeZone: TimeZone) {
         clearDaily()
+        turnOrigin = nil
         reportAsks += 1
         let mine = reportAsks
         var loading = data
@@ -431,10 +475,12 @@ final class DashboardUsage: ObservableObject {
         Task {
             let reports: (BNUsageReport, BNUsageReport)
             let loadedGeneration: Int
+            let origin: DashboardWorkspaceTurns.Origin?
             do {
                 guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
                 guard mine == self.reportAsks else { return }
                 guard !self.hostChanged else { self.show(); return }
+                origin = self.turnSource(generation: generation)?.origin
                 let workspaces = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
                 guard await connection.chatActionGeneration == generation else { throw ConnectionError.stopped }
                 guard mine == self.reportAsks else { return }
@@ -461,6 +507,7 @@ final class DashboardUsage: ObservableObject {
                                                   partial: result.workspaces.partial)
             result.chats = DashboardUsageBreakdown(reports.1)
             result.loadingRows = false
+            self.turnOrigin = origin
             self.data = result
             self.dailyGeneration = loadedGeneration
             self.syncDaily()
@@ -678,6 +725,37 @@ final class DashboardUsage: ObservableObject {
         guard let request = spendRequest, data.breakdown != nil else { return nil }
         if dashboard?.registeredApp() != nil, verifiedHost() == nil { return nil }
         return request
+    }
+
+    // Keep the report's original addresses. A workspace or chat created under
+    // a reused ID must never inherit an older report, even before the first tap.
+    private func turnSource(generation: Int) -> DashboardWorkspaceTurns.Source? {
+        guard let source = verifiedHost(), let dashboard, let app = switchingApp, !app.stopping,
+              let board = dashboard.owner?.dashboard, board.model === dashboard,
+              let stream = app.dashboardGeneration(source.id) else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first,
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              host.work == source.work, let epoch = host.state.epoch, !host.welcomeHostID.isEmpty else { return nil }
+        let visit = DashboardUsageMove.Visit(host: host.record, welcome: host.welcomeHostID, epoch: epoch,
+                                            generation: generation, stream: stream, app: ObjectIdentifier(app),
+                                            registration: dashboard.appGeneration, forward: dashboard.forward,
+                                            home: board.isInHome, revision: reportAsks, offset: host.clockOffset,
+                                            placement: board.placement)
+        let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
+        return .init(origin: .init(visit: visit, targets: targets), connection: host.connection, work: host.work)
+    }
+
+    func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
+        guard row.opens, period == workspaceRequest, row.hostID == period.host, allWorkspaceRows.contains(row),
+              let app = switchingApp, app.usage.timeZone == period.timeZone,
+              Self.startOfDay(data.now, timeZone: period.timeZone) == Self.startOfDay(app.usage.now(), timeZone: period.timeZone),
+              let turnOrigin, let generation = dailyGeneration, let source = turnSource(generation: generation),
+              source.origin.visit == turnOrigin.visit, source.origin.visit.welcome.utf8.elementsEqual(turnOrigin.visit.welcome.utf8),
+              source.allows(row.id, from: turnOrigin, through: period.interval.upperBound, chat: app.chat),
+              !checkCover || uncovered(in: app)
+        else { return nil }
+        return source
     }
 
     // MARK: Daily prices

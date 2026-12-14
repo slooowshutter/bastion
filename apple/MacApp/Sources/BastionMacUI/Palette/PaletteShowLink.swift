@@ -41,6 +41,37 @@ extension PaletteController {
             })
             return ([item], nil)
         }
+        if target.hasPrefix("data:") {
+            let name = String(target.dropFirst("data:".count))
+            guard ["home", "settings", "sql-rows", "sql-structure", "sql-console"].contains(name)
+            else { return unsupported }
+            guard let data = owner.data, let destination = data.localDestination(name) else {
+                let note = switch name {
+                case "sql-rows", "sql-structure": "Open the table in Data first. This link can only show a page already loaded."
+                case "settings", "sql-console": "Select an available connection in Data first."
+                default: "Select a connected workspace and finish any running query first."
+                }
+                return ([], note)
+            }
+            return row(destination.title) { [weak data] bar, window in
+                guard let data, window.data === data else { return }
+                bar.close()
+                destination.run()
+            }
+        }
+        if target.hasPrefix("project:") {
+            let name = target.dropFirst("project:".count)
+            guard let section = DockProjectSection.allCases.first(where: { $0.rawValue.lowercased() == name })
+            else { return unsupported }
+            guard let tab = owner.projectTab, let project = tab.linkTarget else {
+                return ([], "Select a connected project workspace to open project settings.")
+            }
+            return row("Open Project settings · " + section.rawValue) { [weak tab] bar, window in
+                guard let tab, window.projectTab === tab, tab.linkTarget == project else { return }
+                bar.close()
+                tab.follow(section, for: project)
+            }
+        }
         if target.hasPrefix("settings:") {
             let name = String(target.dropFirst("settings:".count))
             let section = settingsGroups.joined().filter { $0.isBuilt && $0.id.rawValue == name }
@@ -53,7 +84,7 @@ extension PaletteController {
             return row("Open Settings · " + match.page.label + " · " + match.row.label) { bar, _ in
                 guard let model = bar.pageModel,
                       model.pageRows.filter({ $0.row.id == name }).map(\.page.id) == [match.page.id] else { return }
-                bar.openInSettings(match.page.id, row: name)
+                bar.openInSettings(match.page.id, row: name, linked: true)
             }
         }
         if target.hasPrefix("dashboard:"), let dashboard = owner.dashboard {
@@ -74,8 +105,9 @@ extension PaletteController {
             }
         }
         if target == "feed:" || target == "feed:feed-header" {
+            let header = target == "feed:feed-header"
             guard let selection, let open = owner.dock.model.groups.lazy.compactMap({ group in
-                owner.dock.groupView(group.id).flatMap { owner.feed.menuAction(in: $0) }
+                owner.dock.groupView(group.id).flatMap { owner.feed.menuAction(in: $0, highlightHeader: header) }
             }).first else { return ([], "Select a connected workspace to open its activity feed.") }
             return row("Show activity feed · " + selection.workspace.label) { bar, _ in
                 bar.close()

@@ -129,7 +129,7 @@ struct MachinesSheet: View {
                             openTerminal: { [ticket = terminalOwner.ticket] mac, target in
                                 guard let terminalModel, let health = actions.machineHealth else { return }
                                 terminalOwner.open(mac, in: terminalModel, health: health, target: target, ticket: ticket)
-                            })
+                            }, visible: { present && terminalOwner.session == nil })
                     }
                     .contentMargins(.bottom, W.listBottom, for: .scrollContent)
                 }
@@ -193,15 +193,91 @@ struct MachinesSheetList: View {
     var openPhoneBridge: @MainActor () -> Void = {}
     var terminalModel: PhoneModel?
     var openTerminal: @MainActor (PhoneMachineRow, PhoneMachineHealth.LoadTarget) -> Void = { _, _ in }
+    var visible: @MainActor () -> Bool = { false }
+
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.phoneMachineAgents) private var agents
+    @State private var selected: PhoneMachineDetails.Selection?
+    @State private var inspecting: Inspection?
+
+    private struct Inspection: Identifiable {
+        let id = UUID()
+        let selection: PhoneMachineDetails.Selection
+        let activity: PhoneMachineDetails.Activity
+    }
+
+    private func choice(_ mac: PhoneMachineRow) -> PhoneMachineDetails.Selection? {
+        guard phase == .active, machines.count(where: { $0.id == mac.id }) == 1,
+              let store = actions.machineHealth else { return nil }
+        return PhoneMachineDetails.Selection(mac, store: store)
+    }
+
+    private var current: PhoneMachineDetails.Selection? {
+        guard let selected, let mac = machines.first(where: { $0.id == selected.link.source.recordID }),
+              choice(mac) == selected else { return nil }
+        return selected
+    }
+
+    private func details(for selection: PhoneMachineDetails.Selection) -> PhoneMachineDetails? {
+        guard selection == current, let store = actions.machineHealth,
+              let mac = machines.first(where: { $0.id == selection.link.source.recordID }) else { return nil }
+        let controls = visible() && agents?.approval.visible() == true ? agents?.controls : nil
+        var details = PhoneMachineDetails(mac, selection: selection, store: store, controls: controls)
+        details?.inspect = { item in
+            guard inspecting == nil, item.target != nil, self.details(for: selection)?.activity.contains(item) == true else { return }
+            inspecting = Inspection(selection: selection, activity: item)
+        }
+        return details
+    }
+
+    // A replacement session can reuse both the workspace and the chat ID.
+    private func currentVisit(_ visit: Inspection) -> PhoneMachineDetails? {
+        guard inspecting?.id == visit.id, let live = details(for: visit.selection),
+              live.activity.contains(visit.activity) else { return nil }
+        return live
+    }
+
+    @ViewBuilder private func browser(_ visit: Inspection) -> some View {
+        if let agents, let target = visit.activity.target, let live = currentVisit(visit) {
+            NeedsYouStepsBrowser(target: target, home: live.home) { row, chatID in
+                guard let chatID, chatID.utf8.elementsEqual(target.id.chatID.utf8),
+                      row.recordID.utf8.elementsEqual(target.id.recordID.utf8),
+                      row.workspace.id.utf8.elementsEqual(target.id.workspaceID.utf8),
+                      currentVisit(visit) != nil else { return false }
+                return agents.open(row, chatID)
+            }
+            .environment(agents.controls)
+            .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: agents.approval.notifier) {
+                currentVisit(visit) != nil
+            })
+        } else {
+            ContentUnavailableView {
+                Label("Agent unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+            } description: {
+                Text("Check the current activity on this Mac.")
+            } actions: {
+                Button("Done") { inspecting = nil }
+            }
+        }
+    }
 
     var body: some View {
+        let current = self.current
         VStack(alignment: .leading, spacing: 0) {
             WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
             ForEach(machines) { mac in
                 // Card A1903: a Mac gone while it restarts says so, not "Not connected".
                 let track = actions.machineHealth?.entry(mac.recordID).track
                 let restarting = track?.leftAt != nil && track?.backHealth == nil
-                MachineHostRow(mac: mac, restarting: restarting, health: actions.machineHealth)
+                let target = choice(mac)
+                MachineHostRow(mac: mac, restarting: restarting, health: actions.machineHealth,
+                               expanded: target.map { $0 == current }) {
+                    guard let target, choice(mac) == target else { return }
+                    selected = selected == target ? nil : target
+                }
+                if let target, target == current, let details = details(for: target) {
+                    details
+                }
                 // Card A1702: a Mac that needs an update can be tried again, in the place of the row of its problem.
                 // Card A1903: a Mac that went away while it restarts shows its restart, not "Can't reach".
                 if mac.needsUpdate {
@@ -213,7 +289,9 @@ struct MachinesSheetList: View {
                 if let health = actions.machineHealth {
                     PhoneMachineMeters(mac: mac, store: health)
                         .padding(.horizontal, PhoneTheme.Metric.side)
-                    MachineHealthPanel(store: health, mac: mac)
+                    if health.showsHealth(mac) {
+                        MachineHealthPanel(store: health, mac: mac)
+                    }
                     if let terminalModel, mac.link == .connected {
                         PhoneMachineTerminalButton(mac: mac, model: terminalModel, health: health, open: openTerminal)
                     }
@@ -258,6 +336,12 @@ struct MachinesSheetList: View {
                 .accessibilityIdentifier("machines.thisPhone")
             }
         }
+        .accessibilityHidden(inspecting != nil)
+        .sheet(item: $inspecting) { browser($0) }
+        .onChange(of: current) { _, visible in
+            if visible == nil { inspecting = nil; selected = nil }
+        }
+        .onDisappear { if inspecting == nil { selected = nil } }
     }
 }
 
@@ -265,6 +349,8 @@ private struct MachineHostRow: View {
     let mac: PhoneMachineRow
     let restarting: Bool
     let health: PhoneMachineHealth?
+    let expanded: Bool?
+    let toggle: @MainActor () -> Void
     @State private var measured: PhoneMachineLatency?
 
     private var current: PhoneMachineLatency? { restarting ? nil : health?.latency?(mac) }
@@ -273,12 +359,32 @@ private struct MachineHostRow: View {
         // The connection owns freshness. Never display a value merely because the view remembers it.
         let fresh = current
         let reading = fresh == measured ? fresh : nil
-        MachineRowView(
+        let row = MachineRowView(
             glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
             stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
-            workLine: mac.workLine, note: mac.updateLine ?? reading?.title
+            workLine: mac.workLine, note: mac.updateLine ?? reading?.title, expanded: expanded
         )
-        .accessibilityElement(children: .ignore)
+        Group {
+            if let expanded {
+                Button(action: toggle) {
+                    row.contentShape(Rectangle())
+                        .background {
+                            if expanded {
+                                let shape = RoundedRectangle(cornerRadius: M.glyphRadius, style: .continuous)
+                                shape.fill(C.accent.opacity(M.glyphWash))
+                                    .overlay(shape.strokeBorder(C.accent, lineWidth: PhoneTheme.Metric.hairline))
+                                    .padding(.horizontal, M.glyphGap)
+                            }
+                        }
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityAddTraits(expanded ? .isSelected : [])
+                .accessibilityHint(expanded ? "Hides activity and storage" : "Shows activity and available storage details")
+            } else {
+                row.accessibilityElement(children: .ignore)
+            }
+        }
         .accessibilityLabel(Text(verbatim: [mac.spoken, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityIdentifier("machines.row.\(mac.recordID)")
         .onAppear { measured = current }
@@ -305,6 +411,7 @@ private struct MachineRowView: View {
     var address: String
     var workLine: String?
     var note: String? = nil
+    var expanded: Bool? = nil
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -358,6 +465,11 @@ private struct MachineRowView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let expanded {
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .phoneFont(W.detailSize, .medium)
+                    .foregroundStyle(expanded ? C.accent : C.soft)
+            }
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, W.rowVertical)

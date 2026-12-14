@@ -16,12 +16,17 @@ final class SettingsModel: NSObject, ObservableObject {
     let groups: [[SettingsPage]]
     /// The page asked for. One not built yet shows the Theme page.
     @Published var page = SettingsModel.firstPage {
-        didSet { revealedThemeRow = nil }
+        didSet {
+            revealedThemeRow = nil
+            endLink()
+        }
     }
     /// Keep a conditional row available for this visit, even after its highlight fades.
     private var revealedThemeRow: String?
     /// The words of the search. Empty: the page in front.
-    @Published var query = ""
+    @Published var query = "" {
+        didSet { if !query.isEmpty { endLink() } }
+    }
     /// True while the window asks before "Restore the defaults".
     @Published var confirmingRestore = false
     /// Card A960. The row that the page brings into view and washes, by its id (the web's `flash`), for
@@ -30,7 +35,8 @@ final class SettingsModel: NSObject, ObservableObject {
     /// How long a row stays washed: the web's 1.4 s. A test gives a shorter one.
     var flashTime: Duration = .milliseconds(1400)
     /// Grows with each flash: the end of an older one changes nothing.
-    private var flashes = 0
+    private(set) var flashes = 0
+    private(set) var linkRing: ShowLinkRing?
     /// The lead: the app whose projects, agents, machines, account and usage the pages show (`app.work`,
     /// `app.chat`, `app.usage`); nil in a picture. A test gives its own.
     weak var app: AppModel?
@@ -67,6 +73,10 @@ final class SettingsModel: NSObject, ObservableObject {
     /// Card A960. Shows `page` with no search, and brings `row` into view and washes it (nil: the page alone). A new
     /// call replaces the flash before.
     func show(page: SettingsPageID, row: String?) {
+        show(page: page, row: row, ring: nil)
+    }
+
+    func show(page: SettingsPageID, row: String?, ring: ShowLinkRing?) {
         query = ""
         self.page = page
         if page == .theme, let row, let split = ThemeRow.theme.first(where: { $0.id == row })?.onlyWhen,
@@ -74,15 +84,24 @@ final class SettingsModel: NSObject, ObservableObject {
             revealedThemeRow = row
         }
         flashes += 1
+        linkRing = row == nil ? nil : ring
         flash = row
         guard row != nil else { return }
         let mine = flashes
-        let time = flashTime
+        let time = linkRing?.duration ?? flashTime
         Task { [weak self] in
-            try? await Task.sleep(for: time)
+            do { try await Task.sleep(for: time) } catch { return }
             guard let self, self.flashes == mine else { return }
+            self.linkRing = nil
             self.flash = nil
         }
+    }
+
+    func endLink() {
+        guard linkRing != nil else { return }
+        flashes += 1
+        linkRing = nil
+        flash = nil
     }
 
     /// The built pages, in their groups and order, with no empty group: what the sidebar lists.

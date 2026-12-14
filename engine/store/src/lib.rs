@@ -46,6 +46,7 @@ pub mod projects;
 // Part 32 (CONTRACTS-32.md section 11): the icon of a project.
 pub mod project_icons;
 pub mod push;
+mod saved_artifacts;
 // To-do 13 (CONTRACTS-2.md 2.1): the record of the migrations, card E1902.
 mod schema_migrations;
 // Part 12 (CONTRACTS-12.md 9.4): the table `agent_server_choice`, card E1202.

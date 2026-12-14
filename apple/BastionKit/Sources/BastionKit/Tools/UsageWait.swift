@@ -79,6 +79,20 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         return waiting + (armed == 1 ? " 1 automatic restart is scheduled." : " \(armed) automatic restarts are scheduled.")
     }
 
+    public static func restartExplanation(_ rows: [Self]) -> String? {
+        var times = Set<UInt64>()
+        var shared = false
+        for row in rows where row.canChange && row.automatic {
+            let time = row.chat.continuesAtMs
+            guard time > 0, Date(timeIntervalSince1970: Double(time) / 1000) < .distantFuture else { continue }
+            if !times.insert(time).inserted { shared = true }
+        }
+        guard !times.isEmpty else { return nil }
+        let message = "At a scheduled restart, the Mac checks for an available account. "
+            + "If the turn produced nothing, it resends the original prompt. Otherwise it sends “Continue.”"
+        return shared ? message + " Chats scheduled together restart one at a time." : message
+    }
+
     public func confirmsChange(from previous: Self) -> Bool {
         guard previous.canChange, canChange, automatic != previous.automatic,
               chat.continueAtReset == (automatic ? "on" : "off"),

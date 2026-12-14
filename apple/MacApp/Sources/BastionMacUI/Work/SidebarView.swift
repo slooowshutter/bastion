@@ -64,6 +64,8 @@ final class SidebarView: FlippedView {
             projectID = nil
             groupUndo.clear()
             foldedGroups.removeAll()
+            pinsFolded = false
+            pinnedProjects = [:]
             createdWorkspaceID = nil
             revealingCreation = nil
             createdGroupID = nil
@@ -249,6 +251,10 @@ final class SidebarView: FlippedView {
     var progress: [String: BNWorkspaceProgress] = [:] {
         didSet { if progress != oldValue { invalidate() } }
     }
+    var pinnedProjects: [String: String] = [:] {
+        didSet { if pinnedProjects != oldValue { invalidate() } }
+    }
+    private var pinsFolded = false
     /// The state of the agents of each workspace, the old list's marks.
     var agentDots: [String: AgentDot] = [:] {
         didSet { if agentDots != oldValue { invalidate() } }
@@ -684,8 +690,26 @@ final class SidebarView: FlippedView {
            let link = emptyProjectLink(project) {
             add(link, key: "emptyProject", height: M.headingHeight * 2, gap: 0)
         }
+        let entries = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
+        func pinned(_ item: SidebarRow) -> Bool { pinnedProjects[item.row.id] == item.projectID }
+        let pins = pinnedProjects.isEmpty ? [] : entries.filter { pinned($0) }
+        if !pins.isEmpty {
+            let heading = SidebarHeading(key: "pinned", title: "Pinned", count: pins.count, open: !pinsFolded)
+            heading.onClick = { [weak self] in
+                self?.pinsFolded.toggle()
+                self?.invalidate()
+            }
+            add(heading, key: "g:pinned", height: M.headingHeight, gap: 0)
+            if !pinsFolded {
+                for item in pins {
+                    let groupID = owner.members[item.row.id]?.groupID
+                    let name = owner.groups.first { $0.groupID == groupID }?.name ?? "No group"
+                    addRow(item, group: byOwner ? name : nil)
+                }
+            }
+        }
+        let rows = pins.isEmpty ? entries : entries.filter { !pinned($0) }
         if byOwner {
-            let rows = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
             let buckets = Dictionary(grouping: rows) { owner.members[$0.row.id]?.groupID ?? "" }
             func addGroup(_ group: BNWorkspaceGroup?) {
                 let id = group?.groupID ?? ""
@@ -708,7 +732,7 @@ final class SidebarView: FlippedView {
             add(create, key: "newGroup", height: M.rowHeight, gap: blocks.isEmpty ? 0 : M.rowGap)
             if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
         }
-        let groups = byOwner ? [:] : SidebarGroup.rows(sections, progress: progress, projectID: projectID)
+        let groups = byOwner ? [:] : Dictionary(grouping: rows) { SidebarGroup.of($0.progress?.stage) }
         let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
         let folds = SidebarFolds.current
         for group in SidebarGroup.allCases {

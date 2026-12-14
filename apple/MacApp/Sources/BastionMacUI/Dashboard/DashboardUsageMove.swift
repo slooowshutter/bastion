@@ -18,6 +18,7 @@ final class DashboardUsageMove {
         let home: Bool
         let revision: Int
         let offset: TimeInterval
+        var placement: UUID?
     }
 
     struct Target: Equatable {

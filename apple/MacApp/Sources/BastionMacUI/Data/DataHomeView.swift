@@ -5,6 +5,7 @@ struct DataHomeView: View {
     @ObservedObject var model: DataModel
     @ObservedObject var appearance = AppearanceSettings.current
     var windowButton: DataWindowButton?
+    var settingsLink: DataConnectionLink?
     @State private var hovered: String?
     @State private var sort: Int?
     @State private var descending = false
@@ -250,6 +251,17 @@ struct DataHomeView: View {
                 }
                 .disabled(model.busy || !unique).keyboardShortcut(.return, modifiers: [])
                 .accessibilityIdentifier("data.open")
+                if let settingsLink {
+                    Button("Connection settings") { [revision = model.pickerID] in
+                        let rows = connections
+                        guard (rows.first { $0.connectionID == model.selectedID } ?? rows.first) == c else { return }
+                        inspecting = false
+                        settingsLink.open(c, revision)
+                    }
+                    .disabled(model.busy || !unique || !model.currentDiscovery)
+                    .accessibilityHint("Inspect connection details without opening the database")
+                    .accessibilityIdentifier("data.connection.settings")
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     fact("Holds", holds(c))
                     fact("Server", unique ? model.schemas[c.connectionID]?.server ?? "" : "")

@@ -449,6 +449,12 @@ extension NeedsYouItem {
         }
         let approvals = rows.compactMap { row -> ApprovalRow? in if case .approval(let approval) = row { approval } else { nil } }
         if !approvals.isEmpty, let first = rows.firstIndex(where: { if case .approval = $0 { true } else { false } }) {
+            if let chat, chat.sampleState(agent.id) == nil, offReason == nil {
+                guard let watch = reader.watches.question(agent, in: chat, pane: true) else { return make(.waits) }
+                var item = make(.asks([watch.source.row]), said: said(before: first, in: rows))
+                item.follow = watch
+                return item
+            }
             return make(.asks(approvals), said: said(before: first, in: rows))
         }
         if record?.state == .limitWait { return make(.limit) }

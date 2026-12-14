@@ -123,6 +123,8 @@ public final class ReviewController {
         let path: String
         var kept = false
         weak var host: Connection?
+        var fileOwner: ReviewFileHistory.Owner?
+        var chatOrigin: ReviewChatReturn?
         var model = EditorModel()
         var fileSource: EditorFileSource?
         var binaryBytes: UInt64?
@@ -194,7 +196,9 @@ public final class ReviewController {
     private(set) var expanded: Set<String> = []
     private var sawFiles = false
     private var drawerPlaces: [Key: (expanded: Set<String>, sawFiles: Bool, selected: String?)] = [:]
-    private var history: [Key: [String]] = [:]
+    private var history: [Key: ReviewFileHistory] = [:]
+    private var fileVisit = UUID()
+    private var countsOwner: ReviewFileHistory.Owner?
     private var filter = ""
     private var filesLoading = false
 
@@ -213,6 +217,8 @@ public final class ReviewController {
     private var filesPass: UUID?
     private var fileDiffRequest: UUID?
     private var editorVisit = UUID()
+    /// Also changes on a round trip to a different workspace or after reconnecting.
+    var artifactVisit: UUID { editorVisit }
     private var diffSource: EditorFileSource?
     private var removedLinesPass: UUID?
 
@@ -270,6 +276,7 @@ public final class ReviewController {
     /// that showed, and watches the one that shows now. The owner calls it
     /// before it builds the model of the shell.
     public func follow() {
+        history = history.filter { ReviewFileHistory.Owner($0.key, review: self) == $0.value.owner }
         let next = ready.map { Key(hostID: $0.hostID, workspaceID: $0.workspace.workspaceID) }
         if next != key {
             if let old = key, let connection = connection(old.hostID) {
@@ -347,6 +354,7 @@ public final class ReviewController {
         expanded = sample.expanded
         sawFiles = true
         diff = sample.diff
+        countsOwner = key.flatMap { ReviewFileHistory.Owner($0, review: self) }
         selectedChange = sample.selectedChange ?? sample.diff.files.first?.path
         sampleOpenFile = sample.openFile
         if let path = selectedChange, let text = sample.fileDiffs[path] {
@@ -383,6 +391,7 @@ public final class ReviewController {
     /// and what the window shows is read once, the open file too (no poll
     /// went out while the host was away).
     public func reconnected(_ hostID: String) {
+        history = history.filter { $0.key.hostID != hostID }
         guard key?.hostID == hostID else { return }
         editorVisit = UUID()
         if let shownEditor, shownEditor.fileSource != nil { show(shownEditor) }
@@ -963,6 +972,13 @@ public final class ReviewController {
         openFile(file.path, line: file.line)
     }
 
+    func openChatFile(_ file: ChatFileReference, from slot: ChatPaneSlot, origin: ReviewChatReturn?) {
+        guard let origin, origin.presented(slot, in: self) else { return openChatFile(file) }
+        guard let files = chatFiles(for: file.workspace),
+              files.reference(file.path)?.path.utf8.elementsEqual(file.path.utf8) == true else { return }
+        openFile(file.path, line: file.line, goingBack: false, origin: origin)
+    }
+
     /// Card A920, in place of design 15's peek. Opens a file in the editor,
     /// at a line when one is given: a file of Files, a line of a diff, a
     /// changed file, a link of the chat. The editor comes forward, also
@@ -973,18 +989,40 @@ public final class ReviewController {
         openFile(path, line: line, goingBack: false)
     }
 
-    var canGoBack: Bool {
-        guard let key, let ready, key.hostID == ready.hostID, key.workspaceID == ready.workspace.workspaceID,
-              movedReason(key) == nil, shownEditor?.model.isSaving != true else { return false }
-        return history[key]?.last != nil
+    private var previousPath: String? {
+        guard let key, let ready, let stack = history[key], let path = stack.paths.last,
+              stack.owner.matches(ready), movedReason(key) == nil, shownEditor?.model.isSaving != true,
+              ReviewFileHistory.Owner(key, review: self) == stack.owner else { return nil }
+        if let current = shownEditor {
+            guard current.fileOwner == stack.owner, ownerIsCurrent(current),
+                  !current.path.utf8.elementsEqual(path.utf8) else { return nil }
+        }
+        if let kept = editorTabs.first(where: { $0.kept && $0.path == path }) {
+            guard kept.path.utf8.elementsEqual(path.utf8), kept.fileOwner == stack.owner, ownerIsCurrent(kept) else { return nil }
+        }
+        return path
     }
 
+    var canGoBack: Bool { previousPath != nil }
+
     func goBack() {
-        guard canGoBack, let key, let previous = history[key]?.last else { return }
+        guard let previous = previousPath else { return }
         openFile(previous, line: nil, goingBack: true)
     }
 
-    private func openFile(_ path: String, line: Int?, goingBack: Bool) {
+    private func visitFile(_ path: String, from previous: EditorSession?, remember: Bool) {
+        fileVisit = UUID()
+        guard let key, let ready, let owner = ReviewFileHistory.Owner(key, review: self), owner.matches(ready) else { return }
+        if history[key]?.owner != owner { history[key] = ReviewFileHistory(owner: owner) }
+        if remember, let previous, previous.fileOwner == owner, !previous.model.deleted,
+           previous.model.document?.path.utf8.elementsEqual(previous.path.utf8) == true
+               || chatFiles(for: key)?.reference(previous.path)?.path.utf8.elementsEqual(previous.path.utf8) == true {
+            history[key]?.paths.append(previous.path)
+        }
+        if history[key]?.paths.last?.utf8.elementsEqual(path.utf8) == true { history[key]?.paths.removeLast() }
+    }
+
+    private func openFile(_ path: String, line: Int?, goingBack: Bool, origin: ReviewChatReturn? = nil) {
         // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
         guard let key else { return }
         let sampleText = sample?.files.first(where: { $0.key.utf8.elementsEqual(path.utf8) })?.value
@@ -999,6 +1037,10 @@ public final class ReviewController {
         }
         openEditor(path, content: content, goingBack: goingBack)
         guard self.key == key, let session = shownEditor, session.path.utf8.elementsEqual(path.utf8) else { return }
+        if !goingBack, session.chatOrigin !== origin {
+            session.chatOrigin = !EnvFile.isEnvFile(path) && origin?.owner == session.fileOwner ? origin : nil
+            configureNavigation(session)
+        }
         shell.showCover()
         guard session.path.utf8.elementsEqual(path.utf8), self.key == key, shownEditor === session else { return }
         if let tab = session.view.superview as? EnvTab, tab.mode == .organized {
@@ -1062,8 +1104,7 @@ public final class ReviewController {
     func activateEditor(_ view: NSView, remember: Bool = true) {
         guard let session = editorTabs.first(where: { $0.view === view }), session !== shownEditor else { return }
         let key = session.key
-        if remember, let previous = shownEditor { history[key, default: []].append(previous.path) }
-        if history[key]?.last?.utf8.elementsEqual(session.path.utf8) == true { history[key]?.removeLast() }
+        visitFile(session.path, from: shownEditor, remember: remember)
         editors[key]?.removeAll { $0 === session }
         editors[key]?.insert(session, at: 0)
         changed()
@@ -1162,18 +1203,17 @@ public final class ReviewController {
         }
         let previous = shownEditor
         if let preview = editorTabs.first(where: { !$0.kept }) {
+            let visit = fileVisit
             guard canDiscard(preview, replacing: true) else { return }
+            if goingBack {
+                guard visit == fileVisit, previousPath?.utf8.elementsEqual(path.utf8) == true else { return }
+            }
             editors[key]?.removeAll { $0 === preview }
         }
-        if !goingBack, let previous { history[key, default: []].append(previous.path) }
-        if history[key]?.last?.utf8.elementsEqual(path.utf8) == true { history[key]?.removeLast() }
+        visitFile(path, from: previous, remember: !goingBack)
         let session = EditorSession(key: key, path: path)
         session.host = connection(key.hostID)
-        session.view.onBack = { [weak self, weak session] in
-            guard let self, let session, self.key == key, self.shownEditor === session else { return }
-            self.goBack()
-        }
-        session.view.backEnabled = canGoBack
+        session.fileOwner = ReviewFileHistory.Owner(key, review: self)
         session.view.bindImports(files: { [weak self, weak session] in
             guard let self, let session, self.shownEditor === session, self.key == key,
                   self.movedReason(key) == nil, !session.model.isSaving, session.model.conflict == nil,
@@ -1264,6 +1304,56 @@ public final class ReviewController {
         }
         hold(session, reason: reason)
         configurePin(session)
+        configureNavigation(session)
+    }
+
+    // The full app delegates its ReviewHost methods to the dock's review host.
+    private var dockReviewHost: DockReviewHost? {
+        (shell as? DockAppHost)?.reviewHost ?? (shell as? DockReviewHost)
+    }
+
+    private func configureNavigation(_ session: EditorSession) {
+        let target = session === shownEditor ? previousPath : nil
+        let visit = fileVisit
+        let source = editorVisit
+        let step = session.step
+        session.view.backEnabled = target != nil
+        session.view.onBack = { [weak self, weak session] in
+            guard let self, let session, let target, self.fileVisit == visit, self.editorVisit == source,
+                  self.shownEditor === session, session.step == step, self.ownerIsCurrent(session),
+                  self.previousPath?.utf8.elementsEqual(target.utf8) == true,
+                  session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) != false,
+                  self.dockReviewHost?.presents(session.view, path: session.path) == true else { return }
+            self.goBack()
+        }
+        session.view.changeCounts = changeCounts(session)
+        guard session === shownEditor, let origin = session.chatOrigin, session.fileOwner == origin.owner,
+              ownerIsCurrent(session), !session.model.deleted, session.model.conflict == nil,
+              session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+              let title = origin.title(in: self) else {
+            session.view.setChatReturn(nil)
+            return
+        }
+        session.view.setChatReturn(title) { [weak self, weak session] in
+            guard let self, let session, self.fileVisit == visit, self.editorVisit == source, session.step == step,
+                  AppearanceSettings.current.layout == .notion, session.chatOrigin === origin,
+                  self.shownEditor === session, self.ownerIsCurrent(session), !session.model.deleted,
+                  session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+                  origin.title(in: self)?.utf8.elementsEqual(title.utf8) == true,
+                  self.dockReviewHost?.presents(session.view, path: session.path) == true else { return }
+            origin.activate(in: self, from: session.view)
+        }
+    }
+
+    private func changeCounts(_ session: EditorSession) -> EditorNavigationCounts? {
+        guard let owner = session.fileOwner, owner == countsOwner, let ready, owner.matches(ready),
+              ownerIsCurrent(session), ReviewFileHistory.Owner(session.key, review: self) == owner,
+              !session.model.deleted, let document = session.model.document, document.readOnly != .binary,
+              document.path.utf8.elementsEqual(session.path.utf8), gitEnded.isEmpty, !diffLoading, diffError.isEmpty,
+              sample != nil || (diffSource != nil && diffSource == fileSource(session.key)
+                  && git?.branch.utf8.elementsEqual(ready.workspace.branch.utf8) != false),
+              let diff else { return nil }
+        return EditorNavigationCounts(path: session.path, diff: diff)
     }
 
     /// Card A945c. The editor of a workspace that moves or moved: Save, Save as new, Reload, Keep mine and
@@ -1524,8 +1614,9 @@ public final class ReviewController {
         case .close:
             guard canDiscard(session) else { return }
             editors[key]?.removeAll { $0 === session }
-            if let current = editors[key]?.first, history[key]?.last?.utf8.elementsEqual(current.path.utf8) == true {
-                history[key]?.removeLast()
+            fileVisit = UUID()
+            if let current = editors[key]?.first, history[key]?.paths.last?.utf8.elementsEqual(current.path.utf8) == true {
+                history[key]?.paths.removeLast()
             }
             changed()
         }
@@ -1534,7 +1625,6 @@ public final class ReviewController {
     private func renderEditor() {
         // Card A945c: the hold of a move comes and goes with the state of the workspace.
         for session in editorTabs {
-            session.view.backEnabled = session === shownEditor && canGoBack
             show(session)
         }
         shell.setCover(shownEditor?.view, path: shownEditor?.path)
@@ -1702,6 +1792,7 @@ public final class ReviewController {
             return
         }
         let source = fileSource(key)
+        let owner = ReviewFileHistory.Owner(key, review: self)
         diffLoading = true
         diffPass = UUID()
         updateMissingFile()
@@ -1715,6 +1806,7 @@ public final class ReviewController {
             switch result {
             case .success(let diff):
                 self.diffSource = source
+                self.countsOwner = owner
                 let previous = self.diff?.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 let selected = diff.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 self.diff = diff

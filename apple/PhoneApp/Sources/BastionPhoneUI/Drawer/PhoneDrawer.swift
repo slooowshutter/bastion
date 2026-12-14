@@ -146,6 +146,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var bookmarksUnread = 0
     /// The pinned rows, by `PhoneDrawerRow.id`.
     var pinned: Set<String> = []
+    var pinTargets: [String: PhoneDrawerPin] = [:]
     var accountName = ""
     var accountDetail = ""
     /// The 5-hour window used, 0 to 1, when the phone knows it.
@@ -201,6 +202,7 @@ struct PhoneDrawer: View {
     @State private var closed: Set<String> = []
     @State private var grouping = PhoneDrawerGrouping.status
     @State private var mergedExpanded = false
+    @State private var expandedDone = Set<String>()
     @State private var searchMergedExpanded = true
     @State private var expandedSearch: Set<PhoneDrawerSearchGroup> = []
     @State private var mover = PhoneDrawerGroupMover()
@@ -353,6 +355,7 @@ struct PhoneDrawer: View {
             if !visible {
                 swiped = nil
                 expandedSearch.removeAll()
+                expandedDone.removeAll()
                 if keepIdeaSearch {
                     selection = nil
                     searching = false
@@ -439,8 +442,16 @@ struct PhoneDrawer: View {
             ForEach(results.pinned) { row($0, marked: mark == .workspace($0.id)) }
         }
         ForEach(results.groups) { group in
-            section(group.title)
-            ForEach(group.rows) { row($0, marked: mark == .workspace($0.id)) }
+            let expanded = group.showsRows(expandedDone: expandedDone, searching: !term.isEmpty)
+            switch group.id {
+            case .group(let record, let id):
+                section(group.title, look: PhoneDrawerGroupLook(recordID: record, groupID: id, in: values.groupHosts))
+            case .done(let record) where term.isEmpty:
+                doneHeading(group.title, record: record, expanded: expanded)
+            case .done:
+                section(group.title)
+            }
+            if expanded { ForEach(group.rows) { row($0, marked: mark == .workspace($0.id)) } }
         }
         ForEach(results.statuses, id: \.group) { status in
             section(status.group.title)
@@ -705,8 +716,36 @@ struct PhoneDrawer: View {
         .accessibilityIdentifier("drawer.\(id)")
     }
 
-    private func section(_ title: String) -> some View {
-        Text(title)
+    private func doneHeading(_ title: String, record: String, expanded: Bool) -> some View {
+        Button {
+            swiped = nil
+            reply = nil
+            if expanded { expandedDone.remove(record) }
+            else { expandedDone.insert(record) }
+        } label: {
+            section(title, expanded: expanded)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("drawer.done.\(record)")
+    }
+
+    private func section(_ title: String, look: PhoneDrawerGroupLook? = nil, expanded: Bool? = nil) -> some View {
+        Group {
+            if let look { look.heading(title) }
+            else if let expanded {
+                HStack(spacing: D.rowInset) {
+                    Text(verbatim: title)
+                    Spacer(minLength: 0)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                }
+            }
+            else { Text(title) }
+        }
             .phoneFont(D.sectionSize, .medium)
             .foregroundStyle(C.soft)
             .padding(.horizontal, D.sectionSide)
@@ -824,7 +863,8 @@ struct PhoneDrawer: View {
                 PhoneWorkspacePreview(row: row, machine: source?.machine ?? row.workspace.machine.name, review: review)
                     .onAppear { reply = nil }
             }
-            .workspaceSwipes(row, source: source, pinned: pinned, open: $swiped, perform: actions.workspaceAction) {
+            .workspaceSwipes(row, source: source, pinned: pinned, pin: values.pinTargets[row.id],
+                             open: $swiped, perform: actions.workspaceAction) {
                 workspaceMenu(row, pinned: pinned, source: source)
             }
             if expanded {
@@ -854,9 +894,14 @@ struct PhoneDrawer: View {
                 })
                 Picker("Group", selection: selection) {
                     ForEach(source.groups, id: \.groupID) { group in
-                        Text(verbatim: group.name).tag(group.groupID)
+                        PhoneDrawerGroupLook(recordID: row.recordID, groupID: group.groupID, in: values.groupHosts)
+                            .menuLabel(group.name)
+                            .tag(group.groupID)
+                            .disabled(source.duplicateGroups.contains(group.groupID))
                     }
-                    Text("No group").tag("")
+                    PhoneDrawerGroupLook(recordID: row.recordID, groupID: "", in: values.groupHosts)
+                        .menuLabel("No group")
+                        .tag("")
                 }
                 .pickerStyle(.inline)
             }
@@ -1212,27 +1257,6 @@ struct PhoneProjectBadge: View {
     }
 }
 
-// MARK: The pins
-
-/// The pinned workspaces. The host has no pin, so the phone keeps them, by record and workspace, in its defaults.
-/// A pin made here does not show on the Mac.
-@MainActor @Observable
-final class PhonePins {
-    private static let key = "phone.drawer.pins"
-    private let defaults: UserDefaults
-    private(set) var ids: Set<String>
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        ids = Set(defaults.stringArray(forKey: Self.key) ?? [])
-    }
-
-    func toggle(_ id: String) {
-        if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
-        defaults.set(ids.sorted(), forKey: Self.key)
-    }
-}
-
 // MARK: The shell
 
 /// Opens the drawer from a screen: the ☰ of a head. Set only on the first screen of a place, so a pushed screen
@@ -1292,6 +1316,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     var dragOpens = true
     var commands: PhoneCommandOverlay?
     var rail: PhoneRail?
+    var presentingSheet = false
     @ViewBuilder var screen: Screen
     @ViewBuilder var drawer: Drawer
 
@@ -1321,6 +1346,8 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     }
 
     var body: some View {
+        // A swipe may still be cancelled. Hand off input only at a committed stop.
+        let covered = open || peek || commands != nil
         let progress = shift / width
         let reveal = min(1, shift / R.width)
         let panel = rail == nil ? 1 : min(1, max(0, (shift - R.width) / R.fade))
@@ -1348,7 +1375,8 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
                 .environment(\.phoneDrawerMenu, { open = true })
                 .environment(\.phoneDrawerHold, { held = $0 })
-                .allowsHitTesting(!open && !peek && commands == nil)
+                .environment(\.phoneDrawerVisible, covered || presentingSheet)
+                .allowsHitTesting(!covered)
                 .overlay {
                     Color.black
                         .opacity(amount)

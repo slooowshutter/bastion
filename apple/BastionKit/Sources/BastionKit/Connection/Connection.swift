@@ -1164,6 +1164,242 @@ public actor Connection {
         }
     }
 
+    /// Only an explicit selection on this connection can authorize the viewer's read.
+    public func workspaceArtifact(
+        _ workspace: BNWorkspace, path: String, generation: Int, expectedHostID: String
+    ) async throws -> WorkspaceArtifact {
+        try checkArtifactWorkspace(workspace)
+        guard WorkspaceArtifact.accepts(path: path) else {
+            throw CommandError(code: .failedPrecondition, message: "Choose a page in a ready workspace.")
+        }
+        var request = BNReadWorkspaceArtifact()
+        request.workspaceID = workspace.workspaceID
+        request.workspaceCreatedMs = workspace.createdMs
+        request.path = path
+        let reply = try await reviewRead(
+            .readWorkspaceArtifact(request), generation: generation, hostID: expectedHostID,
+            failure: "The Mac could not read this page."
+        )
+        guard case .file(let file) = reply else { throw Self.otherKind }
+        let artifact = try WorkspaceArtifact(file, expectedPath: path)
+        try Task.checkCancellation()
+        return artifact
+    }
+
+    /// Names only. A selection still needs a fresh verified read of this workspace.
+    public func workspaceArtifacts(
+        _ workspace: BNWorkspace, generation: Int, expectedHostID: String
+    ) async throws -> WorkspaceArtifact.Listing {
+        try checkArtifactWorkspace(workspace)
+        var scan = WorkspaceArtifact.Scan()
+        var request = BNListFiles()
+        request.workspaceID = workspace.workspaceID
+        while true {
+            request.after = scan.after
+            let reply = try await reviewRead(
+                .listFiles(request), generation: generation, hostID: expectedHostID,
+                failure: "The Mac could not list the workspace pages."
+            )
+            guard case .files(let files) = reply else { throw Self.otherKind }
+            if let list = try scan.append(files) {
+                try Task.checkCancellation()
+                return list
+            }
+        }
+    }
+
+    public func archivedArtifacts(
+        _ workspace: BNWorkspace, generation: Int, expectedHostID: String
+    ) async throws -> ArchivedArtifactList {
+        try Task.checkCancellation()
+        guard let target = ArchivedArtifactList.target(workspace) else { throw ArchivedArtifactList.changed }
+        let reply = try await reviewRead(
+            .listArchivedArtifacts(target), generation: generation, hostID: expectedHostID,
+            failure: "The Mac could not list pages in this archive."
+        )
+        guard case .archivedArtifacts(let list) = reply else { throw Self.otherKind }
+        let verified = try ArchivedArtifactList(list, workspace: workspace, connection: self, generation: generation, host: expectedHostID)
+        try Task.checkCancellation()
+        return verified
+    }
+
+    public func archivedArtifact(
+        _ path: String, workspace: BNWorkspace, in list: ArchivedArtifactList
+    ) async throws -> WorkspaceArtifact {
+        try Task.checkCancellation()
+        guard list.connection === self else { throw ConnectionError.stopped }
+        try list.check(path, in: workspace)
+        var read = BNReadArchivedArtifact()
+        read.source.workspaceID = workspace.workspaceID
+        read.source.workspaceCreatedMs = workspace.createdMs
+        read.source.path = path
+        read.archivedMs = workspace.archivedMs
+        let reply = try await reviewRead(
+            .readArchivedArtifact(read), generation: list.generation, hostID: list.host,
+            failure: "The Mac could not read this archived page."
+        )
+        guard case .file(let file) = reply else { throw Self.otherKind }
+        let page = try WorkspaceArtifact(file, expectedPath: path, origin: .archived(list.visit))
+        try Task.checkCancellation()
+        return page
+    }
+
+    public func savedArtifacts(generation: Int, expectedHostID: String) async throws -> SavedArtifactList {
+        let reply = try await reviewRead(
+            .listSavedArtifacts(BNListSavedArtifacts()), generation: generation, hostID: expectedHostID,
+            failure: "The Mac could not list saved pages."
+        )
+        guard case .savedArtifacts(let list) = reply else { throw Self.otherKind }
+        return try SavedArtifactList(list, connection: self, generation: generation, host: expectedHostID)
+    }
+
+    public func savedArtifact(
+        _ entry: SavedArtifactList.Entry, workspace: BNWorkspace, in list: SavedArtifactList
+    ) async throws -> WorkspaceArtifact {
+        guard list.connection === self else { throw ConnectionError.stopped }
+        try list.check(entry, in: workspace)
+        var read = BNReadSavedArtifact()
+        read.saved = entry.wire
+        let reply = try await reviewRead(
+            .readSavedArtifact(read), generation: list.generation, hostID: list.host,
+            failure: "The Mac could not open this saved page. Refresh and choose again."
+        )
+        guard case .file(let file) = reply else { throw Self.otherKind }
+        guard file.revision == entry.revision, file.bytes == entry.wire.bytes else { throw SavedArtifactList.changed }
+        let page = try WorkspaceArtifact(file, expectedPath: entry.path, origin: .saved)
+        try Task.checkCancellation()
+        return page
+    }
+
+    public func saveArtifact(
+        _ page: WorkspaceArtifact, workspace: BNWorkspace, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        try checkArtifactWorkspace(workspace)
+        guard page.origin == .workspace else { throw SavedArtifactList.changed }
+        return try await savePage(page, workspace: workspace, in: list)
+    }
+
+    public func saveArchivedArtifact(
+        _ page: WorkspaceArtifact, workspace: BNWorkspace, archive: ArchivedArtifactList, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        try Task.checkCancellation()
+        guard archive.connection === self, list.connection === self, list.generation == archive.generation,
+              list.host.utf8.elementsEqual(archive.host.utf8) else { throw ConnectionError.stopped }
+        try archive.check(page.path, in: workspace)
+        guard page.origin == .archived(archive.visit) else { throw ArchivedArtifactList.changed }
+        return try await savePage(page, workspace: workspace, in: list, archivedMs: workspace.archivedMs)
+    }
+
+    private func savePage(
+        _ page: WorkspaceArtifact, workspace: BNWorkspace, in list: SavedArtifactList, archivedMs: UInt64? = nil
+    ) async throws -> SavedArtifactList {
+        guard list.entry(for: workspace, path: page.path) == nil else { throw SavedArtifactList.changed }
+        var save = BNSaveArtifact()
+        save.source.workspaceID = workspace.workspaceID
+        save.source.workspaceCreatedMs = workspace.createdMs
+        save.source.path = page.path
+        save.revision = page.revision
+        let command: BNCommand.OneOf_Body
+        if let archivedMs {
+            var change = BNSaveArchivedArtifact()
+            change.page = save
+            change.archivedMs = archivedMs
+            change.expectedRevision = list.revision
+            command = .saveArchivedArtifact(change)
+        } else {
+            var change = BNChangeSavedArtifact()
+            change.save = save
+            change.expectedRevision = list.revision
+            command = .changeSavedArtifact(change)
+        }
+        let updated = try await changeSavedArtifacts(command, in: list)
+        guard let entry = updated.entry(for: workspace, path: page.path),
+              entry.revision == page.revision, entry.wire.bytes == UInt64(page.html.utf8.count) else {
+            throw SavedArtifactList.changed
+        }
+        try updated.checkChange(from: list, adding: entry)
+        try Task.checkCancellation()
+        return updated
+    }
+
+    public func removeSavedArtifact(
+        _ entry: SavedArtifactList.Entry, workspace: BNWorkspace, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        try list.check(entry, in: workspace)
+        var change = BNChangeSavedArtifact()
+        change.expectedRevision = list.revision
+        change.remove = entry.wire
+        let updated = try await changeSavedArtifacts(.changeSavedArtifact(change), in: list)
+        try updated.checkChange(from: list, removing: entry)
+        return updated
+    }
+
+    private func changeSavedArtifacts(
+        _ command: BNCommand.OneOf_Body, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        guard list.connection === self else { throw ConnectionError.stopped }
+        let reply = try await reviewRead(
+            command, generation: list.generation, hostID: list.host,
+            failure: "The Mac did not confirm this change. Check saved pages again."
+        )
+        guard case .savedArtifacts(let updated) = reply else { throw Self.otherKind }
+        return try SavedArtifactList(updated, connection: self, generation: list.generation, host: list.host)
+    }
+
+    private func checkArtifactWorkspace(_ workspace: BNWorkspace) throws {
+        try Task.checkCancellation()
+        guard workspace.state == .ready, BastionID.isValid(workspace.workspaceID), workspace.createdMs != 0,
+              workspace.archivedMs == 0, workspace.movedMs == 0, workspace.moveID.isEmpty,
+              workspace.movedToHostID.isEmpty else {
+            throw CommandError(code: .failedPrecondition, message: "Choose a ready workspace.")
+        }
+    }
+
+    /// A step in a chat addresses one visible Mac. Generic review reads can be
+    /// retried, but the selected step cannot authorize a different connection.
+    public func diffWorkspace(workspaceID: String, generation: Int, expectedHostID: String) async throws -> BNWorkspaceDiff {
+        guard BastionID.isValid(workspaceID) else { throw Self.otherKind }
+        var request = BNDiffWorkspace()
+        request.workspaceID = workspaceID
+        let result = try await reviewRead(.diffWorkspace(request), generation: generation, hostID: expectedHostID)
+        guard case .diff(let diff) = result else { throw Self.otherKind }
+        try diff.checkForStep()
+        return diff
+    }
+
+    /// The caller checks the selected entry against the current list, including any old path.
+    public func diffFile(
+        workspaceID: String, path: String, oldPath: String = "", generation: Int, expectedHostID: String
+    ) async throws -> BNFileDiff {
+        guard BastionID.isValid(workspaceID), BNWorkspaceDiff.validStepPath(path),
+              oldPath.isEmpty || (BNWorkspaceDiff.validStepPath(oldPath) && path != oldPath)
+        else { throw Self.otherKind }
+        var request = BNDiffFile()
+        request.workspaceID = workspaceID
+        request.path = path
+        request.oldPath = oldPath
+        let result = try await reviewRead(.diffFile(request), generation: generation, hostID: expectedHostID)
+        guard case .fileDiff(let diff) = result, diff.path.utf8.elementsEqual(path.utf8),
+              diff.text.utf8.count <= Limits.diffFileMaxBytes else { throw Self.otherKind }
+        return diff
+    }
+
+    private func reviewRead(
+        _ command: BNCommand.OneOf_Body, generation: Int, hostID: String,
+        failure: String = "The Mac could not read these changes."
+    ) async throws -> BNCommandResult.OneOf_Result {
+        try Task.checkCancellation()
+        try checkTarget(generation, hostID)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, hostID)
+        guard let result = reply.result else { throw Self.otherKind }
+        if case .error(let error) = result {
+            throw CommandError(code: error.code, message: failure)
+        }
+        return result
+    }
+
     /// An existing process can still be stopping. Its reply may precede the
     /// account change, so the caller must also see the matching host event.
     public func updateChat(_ expected: BNChat, account: String, generation: Int, expectedHostID: String) async throws -> BNChat {
@@ -1215,6 +1451,57 @@ public actor Connection {
             throw CommandError(code: error.code, message: "The Mac declined the change. Check the waiting chat.")
         }
         return reply
+    }
+
+    /// The user confirmed one revision on one Mac. Losing the connection
+    /// means we must check the list again before offering another attempt.
+    public func deleteIdea(_ request: BNDeleteIdea, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let revision = BNDeleteIdea(savedID: request.ideaID, createdMs: request.createdMs, editedMs: request.editedMs),
+              revision == request else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest saved idea on this Mac.")
+        }
+        let reply = try await enqueue(.deleteIdea(revision), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let reason = switch error.code {
+            case .notFound: "This idea is no longer available on this Mac."
+            case .failedPrecondition: "The idea changed or a build is starting. Refresh and check again."
+            default: "The Mac could not confirm deletion. Refresh to check the saved idea."
+            }
+            throw CommandError(code: error.code, message: reason)
+        }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
+    /// Pin decisions apply to the observed revision on this connection only.
+    public func setWorkspacePin(
+        _ expected: BNWorkspace, pinned: Bool, generation: Int, expectedHostID: String
+    ) async throws -> BNWorkspace {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard expected.acceptsPinChange else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest workspace on this Mac.")
+        }
+        var request = BNSetWorkspacePin()
+        request.workspaceID = expected.workspaceID
+        request.createdMs = expected.createdMs
+        request.expectedChangedMs = expected.pin.changedMs
+        request.pinned = pinned
+        let reply = try await enqueue(.setWorkspacePin(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not confirm the pin change. Check the workspace.")
+        }
+        guard case .workspace(let workspace) = reply.result,
+              workspace.acceptsPinChange, workspace.samePinTarget(as: expected),
+              workspace.hasPin, workspace.pin.pinned == pinned,
+              workspace.pin.changedMs > request.expectedChangedMs || workspace.pin == expected.pin
+        else { throw Self.otherKind }
+        return workspace
     }
 
     /// Restore the drawer selection only on the connection that showed it. The caller
@@ -1535,7 +1822,16 @@ public actor Connection {
     /// `command_id`: a caller that follows the command's live steps (part 17,
     /// `HostState.commandSteps`) makes it first.
     public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
-        try await enqueue(command, id: id, boundTo: nil)
+        if case .deleteIdea = command {
+            throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
+        }
+        switch command {
+        case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
+             .listArchivedArtifacts, .readArchivedArtifact, .saveArchivedArtifact:
+            throw CommandError(code: .failedPrecondition, message: "Opening a page requires its current connection.")
+        default: break
+        }
+        return try await enqueue(command, id: id, boundTo: nil)
     }
 
     private func enqueue(_ command: BNCommand.OneOf_Body, id: String, boundTo expected: Int?) async throws -> BNCommandResult {

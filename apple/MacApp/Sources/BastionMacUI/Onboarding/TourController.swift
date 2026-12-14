@@ -673,6 +673,7 @@ public final class TourController {
             }
         }
         dim.show(card.isHidden ? nil : focus(), animated: animated)
+        alignChatWhenPlaced()
     }
 
     /// Where the card goes now, in the window (with the room of its shadow).
@@ -688,7 +689,7 @@ public final class TourController {
         let width = TourCardView.width + 2 * room
         let height = layer.card.height(forCardWidth: TourCardView.width)
         if at.rawValue <= TourStepID.terminal.rawValue, let composer {
-            return CGRect(x: chatGroup.maxX - 24 - TourCardView.width - room, y: composer.minY - 16 - (height - room), width: width, height: height)
+            return CGRect(x: chatGroup.maxX - 24 - TourCardView.width - room, y: composer.minY - Self.cardGap - (height - room), width: width, height: height)
         }
         let column = groupRect(holding: Self.tests) ?? groupRect(holding: Self.changes) ?? chatGroup
         return CGRect(x: column.maxX - 16 - TourCardView.width - room, y: column.maxY - 16 - (height - room), width: width, height: height)
@@ -729,8 +730,46 @@ public final class TourController {
         return CGRect(x: (frame.midX - width / 2).rounded(), y: frame.minY, width: width, height: bottom - frame.minY)
     }
 
+    private var tourRoom: CGFloat?
+    private var alignmentPending = false
+
+    // AppKit finishes resizing table rows after placement of the dock.
+    private func alignChatWhenPlaced() {
+        guard tourRoom != nil, !alignmentPending else { return }
+        alignmentPending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.alignmentPending = false
+            self?.alignChat()
+        }
+    }
+
+    private func alignChat() {
+        guard isActive, !layer.card.isHidden, let room = tourRoom, let base = insetBase,
+              let list = window.chat?.slots[TourSample.chatID]?.pane.list,
+              let scroll = descendant(NSScrollView.self, of: list),
+              let table = scroll.documentView as? NSTableView, table.isFlipped else { return }
+        let clip = scroll.contentView
+        let height = clip.bounds.height
+        let top = table.frame.height + scroll.contentInsets.bottom - height
+        // Hand scrolling owns the position until the tour returns to the bottom.
+        guard height > 0, top > 0, top.rounded() == clip.bounds.minY.rounded() else { return }
+        let blocks = TourChatEdge.blocks(in: table)
+        let natural = table.frame.height + base + room - height
+        let delta = TourChatEdge.adjustment(top: natural, blocks: blocks, spare: min(room, Self.cardGap))
+        guard delta != 0 || natural <= 0 || blocks.contains(where: { $0.minY < top && $0.maxY > top }) else { return }
+        let bottom = base + room + delta
+        guard bottom < height, bottom != scroll.contentInsets.bottom else { return }
+        var insets = scroll.contentInsets
+        insets.bottom = bottom
+        scroll.contentInsets = insets
+        list.scrollToBottom()
+    }
+
+    private static let cardGap: CGFloat = 16
+
     /// The chat makes room under its last turn: `room` more than its own bottom space, or none.
     private func setRoom(_ room: CGFloat?) {
+        tourRoom = room
         guard let list = window.chat?.slots[TourSample.chatID]?.pane.list,
             let scroll = list.subviews.lazy.compactMap({ $0 as? NSScrollView }).first
         else { return }

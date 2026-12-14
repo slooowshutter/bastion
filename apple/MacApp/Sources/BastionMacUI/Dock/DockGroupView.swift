@@ -462,6 +462,10 @@ final class DockGroupView: NSView {
         case .close(let panel) where spot(at: point) == .close(group.tabs.firstIndex(of: panel) ?? -1):
             close(panel)
         case .tab(let panel, _, _):
+            if panel == DashboardController.panelID, let dashboard = homeOwner?.dashboard, dashboard.isDetached {
+                dashboard.returnToDock()
+                guard !dashboard.isDetached else { return }
+            }
             dock.change(using: panel) { $0.activate(panel) }
             // Card A979. A click on the tab already in front, cut by an end of the strip, brings it into view too.
             reveal(panel, animated: true)
@@ -570,7 +574,7 @@ final class DockGroupView: NSView {
     /// Home borrows the Dashboard's view. It must still belong to this window when the menu item runs.
     private var homeOwner: DockWindowController? {
         guard let window, let owner = window.windowController as? DockWindowController, owner.dock === dock,
-              let dashboard = owner.dashboard, dashboard.view.window == nil || dashboard.view.window === window
+              let dashboard = owner.dashboard, dashboard.view.window == nil || DashboardWindow.owner(of: dashboard.view.window) === owner
         else { return nil }
         return owner
     }

@@ -33,6 +33,7 @@ struct IdeasHost: Sendable {
     /// Card A1803: the projects, agents and workspaces of the host, for
     /// Build it and Asks; empty with no record.
     var work: @MainActor @Sendable () -> WorkState = { WorkState() }
+    var deletionMachine: @MainActor @Sendable () -> PhoneMachineLink.ID? = { nil }
     var newChatModel: @MainActor @Sendable () -> NewChatModel? = { nil }
 }
 
@@ -67,6 +68,7 @@ extension IdeasHost {
                 return await connection.talk(talkID)
             },
             work: { model.hosts.first?.work ?? WorkState() },
+            deletionMachine: { PhoneIdeaDelete.machine(model)?.id },
             newChatModel: { model.defaultNewChatModel })
     }
 }
@@ -134,6 +136,9 @@ final class IdeasStore {
     @ObservationIgnored private let file: PendingIdeasFile
     /// Card A1501: `idea-photos/`, next to the pending file.
     @ObservationIgnored let photos: IdeaPhotoFiles
+    @ObservationIgnored lazy var pictures = IdeaPhotoCache(store: self)
+    /// A refresh can learn about a deletion while a local edit or photo is open.
+    @ObservationIgnored weak var presenting: IdeaFlow?
     /// What the share extension left (4.7); nil where there is no App Group.
     @ObservationIgnored private let inbox: SharedInbox?
     /// Card A1803: the posts of X and the asks of the same host.
@@ -147,7 +152,10 @@ final class IdeasStore {
     @ObservationIgnored private var reads: [String: Task<Data, any Error>] = [:]
     /// The saves on their way: one at a time for each idea.
     @ObservationIgnored private var sending: Set<String> = []
-    @ObservationIgnored private var listing = false
+    @ObservationIgnored private var listing: UUID?
+    private(set) var listMachine: PhoneMachineLink.ID?
+    private var removed: Set<String> = []
+    @ObservationIgnored private var removedPhotos: Set<String> = []
     @ObservationIgnored private var listingTalks = false
     /// The ideas that the host answered in this run: a list that was asked
     /// before an answer may lack it.
@@ -188,12 +196,19 @@ final class IdeasStore {
 
     /// The first paired Mac owns the searchable list. Pending ideas stay on the phone.
     private func prepareList() {
-        guard owner != x.hostVersion else { return }
+        if owner == x.hostVersion {
+            guard let before = listMachine, let current = host.deletionMachine(),
+                  before.source.recordID != current.source.recordID || before.source.hostID != current.source.hostID ||
+                  before.device != current.device else { return }
+        }
         owner = x.hostVersion
         listedIdeas = []
         transcripts = [:]
         answered = [:]
-        listing = false
+        listing = nil
+        listMachine = nil
+        removed = []
+        removedPhotos = []
         listState = .notLoaded
         listedTalks = []
         listingTalks = false
@@ -265,6 +280,7 @@ final class IdeasStore {
     /// The connection of the host became ready: the file goes out, and the
     /// lists are asked again (card A1803: X's too, even of a host that was older).
     func connected() {
+        listing = nil
         x.connected()
         send()
         Task { await refreshAll() }
@@ -350,25 +366,43 @@ final class IdeasStore {
     func refresh() async {
         prepareList()
         let requested = owner
-        guard !listing else { return }
+        guard listing == nil else { return }
         guard host.isReady() else {
             if list == .loading { listState = .notLoaded }
             return
         }
-        listing = true
-        defer { if requested == owner { listing = false } }
+        let visit = UUID()
+        let machine = host.deletionMachine()
+        let previous = answered
+        listing = visit
+        defer { if listing == visit { listing = nil } }
         if list != .loaded { listState = .loading }
         do {
             let result = try await host.run(.listIdeas(BNListIdeas()))
-            guard requested == x.hostVersion else { return }
+            guard requested == x.hostVersion, listing == visit else { return }
+            guard machine == host.deletionMachine() else {
+                if list == .loading { listState = .notLoaded }
+                return
+            }
             switch result.result {
             case .ideas(let ideas)?:
-                var fresh = ideas.ideas.map(PhoneIdea.init)
+                var fresh = ideas.ideas.filter { !removed.contains($0.ideaID) }.map(PhoneIdea.init)
                 let listed = Set(fresh.map(\.ideaID))
+                for item in fresh where answered[item.id] != nil && previous[item.id] == answered[item.id] {
+                    answered[item.id] = item
+                }
                 fresh += answered.values.filter { !listed.contains($0.ideaID) }
                 listedIdeas = fresh.sorted(by: Self.newestFirst)
                 transcripts = transcripts.filter { listed.contains($0.key) || answered[$0.key] != nil }
+                listMachine = machine
                 listState = .loaded
+                if let machine {
+                    for idea in previous.values where !listed.contains(idea.id) && answered[idea.id] == idea {
+                        guard listing == visit, requested == x.hostVersion, machine == host.deletionMachine(),
+                              !Task.isCancelled else { return }
+                        await reconcile(idea, on: machine, visit: visit)
+                    }
+                }
             case .error(let error)?:
                 ideasLog.error("list_ideas failed: \(error.message, privacy: .public)")
                 listState = .failed(error.message)
@@ -377,7 +411,7 @@ final class IdeasStore {
                 listState = .failed(IdeasError.unexpected.description)
             }
         } catch {
-            guard requested == x.hostVersion else { return }
+            guard requested == x.hostVersion, listing == visit else { return }
             // The view that asked went: the command was dropped, as when the host is not ready.
             if Task.isCancelled {
                 if list == .loading { listState = .notLoaded }
@@ -393,18 +427,28 @@ final class IdeasStore {
     /// ready, so that a screen does not wait for a connection.
     func read(_ ideaID: String) async throws -> PhoneIdea {
         if let waiting = pending.first(where: { $0.ideaID == ideaID }) { return waiting }
+        guard !wasDeleted(ideaID) else { throw IdeasError.refused(PhoneRoot.ideaGone) }
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
         var read = BNReadIdea()
         read.ideaID = ideaID
         let requested = x.hostVersion
+        let machine = host.deletionMachine()
         let result = try await host.run(.readIdea(read))
-        guard requested == x.hostVersion else { throw XStore.hostChanged }
+        guard requested == x.hostVersion, machine == host.deletionMachine(), !wasDeleted(ideaID) else { throw XStore.hostChanged }
         switch result.result {
         case .idea(let idea)?:
             guard idea.ideaID.utf8.elementsEqual(ideaID.utf8) else { throw IdeasError.unexpected }
             prepareList()
-            transcripts[idea.ideaID] = idea.transcript.isEmpty ? nil : idea.transcript
-            return PhoneIdea(idea)
+            let full = PhoneIdea(idea)
+            if let machine, machine == listMachine, !isPending(ideaID),
+               let listed = saved.first(where: { $0.id == ideaID }) {
+                guard listed.createdMs == full.createdMs, listed.editedMs <= full.editedMs else { throw IdeasError.unexpected }
+                // Recheck the open detail if this answer disappears from a later, possibly capped list.
+                list(full)
+            } else {
+                transcripts[idea.ideaID] = idea.transcript.isEmpty ? nil : idea.transcript
+            }
+            return full
         case .error(let error)?: throw IdeasError.refused(error.message)
         default: throw IdeasError.unexpected
         }
@@ -545,6 +589,7 @@ final class IdeasStore {
     /// Into the list as the host keeps it, newest first.
     private func list(_ idea: PhoneIdea) {
         prepareList()
+        guard !removed.contains(idea.id) else { return }
         // The list does not hold transcripts: `read_idea` gives it.
         var listed = idea
         if !idea.transcript.isEmpty { transcripts[idea.ideaID] = idea.transcript }
@@ -555,6 +600,67 @@ final class IdeasStore {
         listedIdeas.sort(by: Self.newestFirst)
     }
 
+    func wasDeleted(_ id: String) -> Bool { owner == x.hostVersion && removed.contains(id) }
+
+    func deletable(_ idea: PhoneIdea, on machine: PhoneMachineLink.ID) -> Bool {
+        guard presenting?.sheet == nil, presenting?.viewing == nil,
+              list == .loaded, listMachine == machine, machine == host.deletionMachine(),
+              !wasDeleted(idea.id), pendingWriteIssue == nil, !isPending(idea.id),
+              refused[idea.id] == nil, !sending.contains(idea.id), !x.startingBuild(of: idea.id),
+              saved.count(where: { $0.id == idea.id }) == 1,
+              var exact = saved.first(where: { $0.id == idea.id }) else { return false }
+        exact.transcript = idea.transcript
+        guard exact == idea, exact.title.utf8.elementsEqual(idea.title.utf8) else { return false }
+        let ids = Set(idea.photos.map(\.photoID))
+        guard ids.count == idea.photos.count, ids.allSatisfy(BastionID.isValid) else { return false }
+        if ids.isEmpty { return true }
+        return !(pending + saved).contains { other in
+            other.id != idea.id && other.photos.contains { ids.contains($0.photoID) }
+        } && !dropped.values.contains { !$0.isDisjoint(with: ids) }
+    }
+
+    /// Called only after a bound done or a confirmed NOT_FOUND for a missing
+    /// answer. Do not write the pending file or touch another idea's photos.
+    func forgetDeleted(_ idea: PhoneIdea, on machine: PhoneMachineLink.ID, refreshing: Bool = false) -> Bool {
+        guard deletable(idea, on: machine) else { return false }
+        if !refreshing { listing = nil }
+        removed.insert(idea.id)
+        listedIdeas.removeAll { $0.id == idea.id }
+        answered[idea.id] = nil
+        transcripts[idea.id] = nil
+        for id in idea.photos.map(\.photoID) {
+            removedPhotos.insert(id)
+            reads[id]?.cancel()
+            pictures.forget(id)
+            sentPhotos.remove(id)
+            photos.remove(id)
+        }
+        return true
+    }
+
+    /// list_ideas has a byte cap and no truncation flag. An omitted answer
+    /// remains visible until this same Mac says the idea is absent.
+    private func reconcile(_ idea: PhoneIdea, on machine: PhoneMachineLink.ID, visit: UUID) async {
+        guard deletable(idea, on: machine) else { return }
+        var read = BNReadIdea()
+        read.ideaID = idea.id
+        do {
+            let result = try await host.run(.readIdea(read))
+            guard !Task.isCancelled, listing == visit, answered[idea.id] == idea,
+                  deletable(idea, on: machine) else { return }
+            switch result.result {
+            case .error(let error)? where error.code == .notFound:
+                _ = forgetDeleted(idea, on: machine, refreshing: true)
+            case .idea(let latest)? where latest.ideaID == idea.id && latest.createdMs == idea.createdMs && latest.editedMs >= idea.editedMs:
+                list(PhoneIdea(latest))
+            default:
+                ideasLog.error("The Mac did not verify an idea missing from its list.")
+            }
+        } catch {
+            ideasLog.error("Cannot verify a missing idea: \(String(describing: error), privacy: .private)")
+        }
+    }
+
     // MARK: Photos (CONTRACTS-15.md 4.2)
 
     /// The bytes of one photo: from `idea-photos/` when the phone has it,
@@ -562,13 +668,16 @@ final class IdeasStore {
     /// that it is never read again. Throws `notConnected` at once when the
     /// host is not ready.
     func photoData(_ photoID: String) async throws -> Data {
+        if owner == x.hostVersion, removedPhotos.contains(photoID) { throw IdeasError.photoGone }
         if let data = try photos.read(photoID) { return data }
         if let reading = reads[photoID] { return try await reading.value }
-        let reading = Task { [host, photos] () async throws -> Data in
+        let reading = Task { [host, photos, x, requested = x.hostVersion] () async throws -> Data in
             guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
             var read = BNReadIdeaPhoto()
             read.photoID = photoID
             let result = try await host.run(.readIdeaPhoto(read))
+            try Task.checkCancellation()
+            guard requested == x.hostVersion else { throw XStore.hostChanged }
             switch result.result {
             case .ideaPhotoData(let photo)?:
                 do {

@@ -87,9 +87,12 @@ The table `chat` (section 9) and the message `Chat` of the schema.
 | `pending_approvals` | How many approvals wait |
 | `queued` | How many accepted prompts wait in the queue |
 | `created_ms`, `active_ms` | `active_ms` is the time of the newest record |
+| `turn_started_ms` | Protocol 2 only. The positive `ts_ms` of the stored `turn_started` for the current turn. Absent unless the turn is running in a live process, uninterrupted and with no approval pending. |
 | `retry` | To-do 24: the newest `api_retry` of the model request that the agent retries now, unset when it retries nothing (5.11) |
 
-The chats are a part of the `host` stream: `HostSnapshot.chats`, and the events `chat_upserted` and `chat_removed`. `chat_upserted` is sent when `state`, `title`, `model`, `effort`, `account`, `native_session_id`, `pending_approvals`, `queued` or `retry` changes, and not for each event of the chat (`last_seq` and `active_ms` in it are those of that moment).
+The `host` stream carries chats in `HostSnapshot.chats` and the events `chat_upserted` and `chat_removed`. The host sends `chat_upserted` when `state`, `title`, `model`, `effort`, `account`, `native_session_id`, `pending_approvals`, `queued`, `retry` or `turn_started_ms` changes. It includes the current `last_seq` and `active_ms` without publishing changes to those two fields alone.
+
+The host keeps the turn start in memory for display only. Elapsed time since that start includes intervening waits and cannot measure CPU time or billed time. Hide the start while the turn waits and clear it when the turn ends, fails, is interrupted or loses its process. A resumed turn keeps its original start. A replacement turn has its own start. Older clients may omit the field from a checked action. A supplied value must match. Every existing identity and sequence check still applies.
 
 ### 3.2 The account of a chat
 

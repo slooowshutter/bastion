@@ -66,7 +66,7 @@ struct AsksScreen: View {
         } else {
             Button { open(row.id) } label: { AskRowView(row: row) }
                 .disabled(!row.opens)
-                .accessibilityHint(row.opens ? "Opens its workspace" : "")
+                .accessibilityHint(row.opens ? "Opens the chat for this build" : "")
         }
     }
 

@@ -329,7 +329,7 @@ struct HomeLimits: View {
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
-        let data = usage.data
+        let data = usage.homeLimits
         let sections = data.sections
         VStack(alignment: .leading, spacing: 0) {
             NotionHeading("Limits")
@@ -338,10 +338,9 @@ struct HomeLimits: View {
                 .foregroundStyle(Color(tokens.soft))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, M.subTop)
-            if !usage.hostChanged, !data.loadingRows, data.dayError.isEmpty, let amount = data.spend.total {
-                let period = data.period == .today ? "today" : "in the last 7 days"
+            if !data.notConnected, !data.loadingRows, data.dayError.isEmpty, let amount = data.spend.total {
                 let note = data.spend.partial ? " · Partial report" : ""
-                Text(verbatim: "\(WorkspaceSpend.dollars(amount)) reported \(period)\(note)")
+                Text(verbatim: "\(WorkspaceSpend.dollars(amount)) reported today\(note)")
                     .font(tokens.ui(M.accountFont, .medium))
                     .foregroundStyle(Color(tokens.text))
                     .padding(.top, M.subTop)

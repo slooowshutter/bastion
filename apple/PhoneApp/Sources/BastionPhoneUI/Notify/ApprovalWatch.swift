@@ -144,7 +144,13 @@ public final class ApprovalWatch {
     /// another look still uses it. A connection of the record that is not
     /// ready ends the look at once with nil (the keep ended, or it dropped).
     func approvals(of ref: PhoneChatRef, wait: TimeInterval) async -> [BNApprovalRequested]? {
-        if let known = follow(of: ref) { return known.approvals }
+        await checkedFollow(of: ref, wait: wait)?.approvals
+    }
+
+    /// Keep the sequence and requests from the same observation, even after
+    /// the last short watch releases its subscription.
+    func checkedFollow(of ref: PhoneChatRef, wait: TimeInterval) async -> PhoneChatFollow? {
+        if let known = follow(of: ref) { return known }
         let first = watching[ref] == nil
         watching[ref, default: 0] += 1
         if first {
@@ -154,10 +160,10 @@ public final class ApprovalWatch {
             model.watchForNotification(ref.chatID, on: ref.recordID)
         }
         let deadline = Date().addingTimeInterval(wait)
-        var answer: [BNApprovalRequested]?
+        var answer: PhoneChatFollow?
         while true {
             if let known = follow(of: ref) {
-                answer = known.approvals
+                answer = known
                 break
             }
             if Date() >= deadline || Task.isCancelled { break }

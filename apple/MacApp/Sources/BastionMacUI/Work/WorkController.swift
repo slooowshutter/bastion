@@ -442,7 +442,9 @@ public final class WorkController: ObservableObject {
         // moves or moved is read-only, one that moves has the turning arc.
         let state = work(of: currentHostID) ?? WorkState()
         // The switcher belongs to this Mac. A project ID can also be present on another Mac.
-        let records = chips.count(where: { $0.id == view.sidebar.hostID }) == 1 ? state.projects : []
+        let uniqueHost = chips.count(where: { $0.id == view.sidebar.hostID }) == 1
+        view.showPins(uniqueHost && state.supportsWorkspacePins ? state : nil)
+        let records = uniqueHost ? state.projects : []
         view.sidebar.projectFaces = Dictionary(grouping: records, by: \.projectID).compactMapValues {
             $0.count == 1 ? ProjectFace.of($0.first) : nil
         }
@@ -968,6 +970,7 @@ public final class WorkController: ObservableObject {
             workspace.state != .moved, workspace.state != .moving
         {
             WorkspaceRenamePick.add(to: menu) { [weak self] in self?.panel?.beginRename(workspaceID, title: workspace.label) }
+            panel?.addPin(to: menu, for: workspace, onHost: hostID, in: self)
         }
         return menu.items.isEmpty ? nil : menu
     }
@@ -2075,6 +2078,7 @@ public final class WorkController: ObservableObject {
 final class WorkPanelView: FlippedView {
     let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
     let sidebar = SidebarView()
+    var pinSource: WorkState?
     /// The layout the panel draws now.
     private(set) var layoutShown = AppearanceSettings.current.layout
     var onSelectHost: (@MainActor (String) -> Void)?

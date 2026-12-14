@@ -974,6 +974,8 @@ impl Engine {
             snapshot.projects = projects;
             snapshot.workspaces = workspaces;
             snapshot.workspace_groups = workspace_groups;
+            snapshot.supports_workspace_pins = true;
+            snapshot.supports_idea_deletion = true;
             None
         });
         Ok(())
@@ -1058,16 +1060,16 @@ impl Engine {
     }
 
     /// Part 30 (CONTRACTS-30.md section 3): a workspace as it is published,
-    /// with the level and the thread of Chief that the store holds now.
-    /// Only `set_workspace_level` and `set_chief_thread` change them, so a
-    /// step that read the workspace before the owner changed its level
-    /// never publishes the old one. A workspace with no row is as given.
+    /// with the level, thread of Chief and pin that the store holds now.
+    /// A step that read the workspace before an owner decision must not
+    /// publish the previous value. A workspace with no row is as given.
     fn with_stored_level(&self, workspace: &pb::Workspace) -> pb::Workspace {
         let mut published = workspace.clone();
         match self.store(|s| s.workspace(&workspace.workspace_id)) {
             Ok(Some(stored)) => {
                 published.level = stored.level;
                 published.chief_thread_id = stored.chief_thread_id;
+                published.pin = stored.pin;
             }
             Ok(None) => {}
             Err(error) => tracing::error!(%error, workspace = %workspace.workspace_id, "the level of a workspace could not be read"),
@@ -1243,6 +1245,7 @@ impl Engine {
             Body::RemoveWorkspaceGroup(remove) => self.remove_workspace_group(remove).map(done),
             Body::ReorderWorkspaceGroups(reorder) => self.reorder_workspace_groups(reorder).map(done),
             Body::SetWorkspaceGroup(set) => self.set_workspace_group(set).map(Outcome::Workspace),
+            Body::SetWorkspacePin(set) => self.set_workspace_pin(set).map(Outcome::Workspace),
             Body::DiscardWorkspace(discard) => self
                 .discard_workspace(&discard.workspace_id)
                 .await
@@ -1310,6 +1313,31 @@ impl Engine {
             // of the cards E42, E43 and E44; card E47 is in the store.
             Body::ListFiles(list) => self.list_files(list).await.map(Outcome::Files),
             Body::ReadFile(read) => self.read_file(read).await.map(Outcome::File),
+            Body::ReadWorkspaceArtifact(read) => self
+                .store_blocking(move |engine| engine.workspace_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::ListSavedArtifacts(_) => self.store_blocking(Engine::saved_artifacts).await.map(Outcome::SavedArtifacts),
+            Body::ReadSavedArtifact(read) => self
+                .store_blocking(move |engine| engine.saved_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::ListArchivedArtifacts(archive) => self
+                .store_blocking(move |engine| engine.archived_artifacts(archive))
+                .await
+                .map(Outcome::ArchivedArtifacts),
+            Body::ReadArchivedArtifact(read) => self
+                .store_blocking(move |engine| engine.archived_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::SaveArchivedArtifact(save) => self
+                .store_blocking(move |engine| engine.save_archived_artifact(save))
+                .await
+                .map(Outcome::SavedArtifacts),
+            Body::ChangeSavedArtifact(change) => self
+                .store_blocking(move |engine| engine.change_saved_artifact(change))
+                .await
+                .map(Outcome::SavedArtifacts),
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
             Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
@@ -1384,6 +1412,10 @@ impl Engine {
             Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
+            Body::DeleteIdea(target) => self
+                .store_blocking(move |engine| engine.store(|s| s.delete_idea(&target)))
+                .await
+                .map(done),
             Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
             Body::ReadPhoneAlerts(_) => {
                 let phone = caller.clone();
@@ -2097,9 +2129,21 @@ impl Engine {
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
-        // A journal read for one selection belongs to this request alone. Never share it with a
+        // A private read for one selection belongs to this request alone. Never share it with a
         // concurrent caller that happens to supply the same command ID.
-        if matches!(body, Body::ReadTurnPreview(_) | Body::ReadRecentTools(_) | Body::ReadChatPreview(_)) {
+        if matches!(
+            body,
+            Body::ReadTurnPreview(_)
+                | Body::ReadRecentTools(_)
+                | Body::ReadChatPreview(_)
+                | Body::ReadWorkspaceArtifact(_)
+                | Body::ListSavedArtifacts(_)
+                | Body::ReadSavedArtifact(_)
+                | Body::ChangeSavedArtifact(_)
+                | Body::ListArchivedArtifacts(_)
+                | Body::ReadArchivedArtifact(_)
+                | Body::SaveArchivedArtifact(_)
+        ) {
             return answer(self.run(body, caller, &command_id).await);
         }
         let stored = Engine::is_stored(&body);

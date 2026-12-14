@@ -46,6 +46,8 @@ struct DashboardCommands {
     var modelLists: @MainActor () -> ModelLists = { ModelLists() }
     /// An editor can stay open while a paired Mac is removed or replaced.
     var connectionID: @MainActor (String) -> ObjectIdentifier? = { _ in nil }
+    /// Only the app's own list and detail replies can identify a saved revision for deletion.
+    private(set) var liveWork: ObjectIdentifier? = nil
 
     /// The app's: its work's hosts and connections, ready as the chat counts them.
     static func controllers(work: WorkController, chat: ChatController) -> DashboardCommands {
@@ -59,7 +61,8 @@ struct DashboardCommands {
                 }, done: done)
             },
             modelLists: { [weak chat] in chat?.part5.agentLists ?? ModelLists() },
-            connectionID: { [weak work] id in work?.connection(id).map { ObjectIdentifier($0) } })
+            connectionID: { [weak work] id in work?.connection(id).map { ObjectIdentifier($0) } },
+            liveWork: ObjectIdentifier(work))
     }
 
     /// One command on a connection: the host's result, or its error's words.
@@ -191,6 +194,10 @@ struct DashboardHostLists<Item: Equatable>: Equatable {
     mutating func replace(onHost hostID: String, matching matches: (Item) -> Bool, with item: Item) {
         guard let index = lists[hostID]?.firstIndex(where: matches) else { return }
         lists[hostID]?[index] = item
+    }
+
+    mutating func remove(onHost hostID: String, matching matches: (Item) -> Bool) {
+        lists[hostID]?.removeAll(where: matches)
     }
 
     /// Each host's list with its host, in the hosts' order.

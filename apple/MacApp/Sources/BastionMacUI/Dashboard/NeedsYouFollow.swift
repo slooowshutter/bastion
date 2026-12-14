@@ -1,7 +1,7 @@
 import AppKit
 import BastionKit
 
-/// An approval read from an existing background subscription. It has no chat transcript.
+/// An approval read from an existing chat subscription, bound to this live connection.
 struct NeedsYouFollow: Equatable, Sendable {
     let source: AgentsFollow
     let generation: Int
@@ -22,8 +22,8 @@ final class NeedsYouWatches {
     private var entries: [String: Entry] = [:]
     private var seen = Set<String>()
 
-    func question(_ agent: DashboardAgent, in chat: ChatController) -> NeedsYouFollow? {
-        guard changed != nil, let source = AgentsFollow(agent, in: chat),
+    func question(_ agent: DashboardAgent, in chat: ChatController, pane: Bool = false) -> NeedsYouFollow? {
+        guard changed != nil, let source = AgentsFollow(agent, in: chat, pane: pane),
               let connection = chat.connection(agent.hostID) else { return nil }
         let key = NeedsYouKey.item(agent.hostID, agent.id)
         seen.insert(key)
@@ -37,7 +37,7 @@ final class NeedsYouWatches {
             let generation = await connection.chatActionGeneration
             guard let self, entries[key]?.visit == entry.visit else { return }
             guard let generation, let chat, chat.connection(agent.hostID) === connection,
-                  AgentsFollow(agent, in: chat) == source else {
+                  AgentsFollow(agent, in: chat, pane: pane) == source else {
                 entries[key] = nil
                 return
             }
@@ -60,13 +60,24 @@ extension DashboardController {
         let refused = "The request changed. Check the chat before answering."
         guard let chat, let follow = item.follow, case .approval(let requestID, let answer) = action,
               let key = item.frontKey, let shown = model.needsYou.shown[key], shown.card == item.frontCard,
+              let pending = model.needsYou.answers[key], case .sending = pending.state,
               requestID.utf8.elementsEqual(follow.source.row.requestID.utf8) else { return done(refused) }
         let page = model.page
         let home = isInHome
+        let placement = self.placement
+        let project = model.needsYou.projectID
+        let forward = model.forward
+        let app = model.appGeneration
         let classicInbox = page == .overview && model.layout() == .classic
         let call = follow.source.enqueue(answer, generation: follow.generation, for: item.agent, in: chat) { [weak self, weak chat] in
-            guard let self, let chat, model.owner?.chat === chat, home == isInHome, home || isInFront,
+            guard let self, self.placement == placement, allowsPresentationAction, let chat,
+                  model.owner?.chat === chat, home == isInHome, home || isInFront,
                   model.page == page, view.window != nil, view.window?.attachedSheet == nil,
+                  model.forward == forward, model.appGeneration == app, model.needsYou.projectID == project,
+                  page != .needsYou || model.needsYou.picked == item.id,
+                  model.needsYou.answers[key] == pending, model.needsYouAnswer(key).sending,
+                  model.destination(for: item.agent) == follow.source.route,
+                  model.agentDestinations()[item.agent.id] == follow.source.route,
                   !classicInbox || model.inboxApproval(for: item.agent)?.follow == follow,
                   !view.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(view),
                   !model.needsYou.windowHidden, !model.needsYou.cover.covered, model.needsYou.inView.contains(key),

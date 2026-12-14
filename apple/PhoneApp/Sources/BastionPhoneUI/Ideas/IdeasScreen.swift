@@ -318,6 +318,7 @@ struct IdeasScreen: View {
     @State private var swiped: String?
     /// The post that "New category…" asks a name for.
     @State private var naming: String?
+    @Environment(\.phoneDeleteIdea) private var deletion
     @Environment(\.openURL) private var openURL
 
     init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
@@ -462,6 +463,7 @@ struct IdeasScreen: View {
 
     private func clearSwipe() {
         swiped = nil
+        if let deletion, deletion.source.owner.path.isEmpty { deletion.session.invalidate() }
         if building?.target != nil { building = nil }
     }
 
@@ -528,18 +530,25 @@ struct IdeasScreen: View {
     @ViewBuilder private func row(_ item: IdeasItem, first: Bool, last: Bool) -> some View {
         switch item {
         case .idea(let row):
+            let removal = page == .ideas && filter != .x && !values.postFilter.isOn && !row.pending
+                && building == nil && retrying == nil && naming == nil && deletion?.source.owner.path.isEmpty == true
+                ? row.buildIdea.flatMap { deletion?.action($0) } : nil
             let face = Button { actions.open(row.id) } label: { IdeaRowView(row: row, load: actions.loadPhoto) }
                 .contextMenu {
                     buildButton(.idea(id: row.id, title: row.title))
                     if !row.share.isEmpty {
                         ShareLink(item: row.share) { Label("Share", systemImage: "square.and.arrow.up") }
                     }
+                    if let removal {
+                        Button("Delete…", systemImage: "trash", role: .destructive, action: removal.ask)
+                    }
                 }
                 .accessibilityLabel(Self.spoken(row))
                 .accessibilityIdentifier("idea.\(row.id)")
-            if let target = IdeaBuildTarget(row, values: values, filter: filter, query: search) {
-                IdeaBuildSwipe(target: target, first: first, last: last, inset: Self.badgeInset, open: $swiped, build: {
-                    guard page == .ideas, target.matches(filter, query: search, request: values.filterRequest),
+            let target = IdeaBuildTarget(row, values: values, filter: filter, query: search)
+            if target != nil || removal != nil {
+                IdeaBuildSwipe(target: target, removal: removal, first: first, last: last, inset: Self.badgeInset, open: $swiped, build: {
+                    guard let target, page == .ideas, target.matches(filter, query: search, request: values.filterRequest),
                         actions.canBuildIdea(target, nil) else { return }
                     swiped = nil
                     building = IdeaBuildPresentation(source: target.source, target: target)

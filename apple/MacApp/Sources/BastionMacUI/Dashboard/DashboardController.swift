@@ -31,6 +31,9 @@ final class DashboardController {
     let view: NSHostingView<DashboardView>
     private(set) var panel: DockPanel
     private weak var owner: DockWindowController?
+    private var detached: DashboardWindow?
+    private var ownerClosed = false
+    private(set) var placement = UUID()
     /// Card A959b. The rows of the chats that wait, made again only when a chat changed.
     private let reader = NeedsYouReader()
     /// The clock of the open tab: it reads the app again each half minute.
@@ -59,7 +62,15 @@ final class DashboardController {
         self.owner = owner
         watchWindow(owner.window)
         model.read = { [weak owner, reader] in Self.read(work: owner?.work, chat: owner?.chat, reader: reader) }
-        model.openChat = { [weak owner] agent in Self.openChat(agent, in: owner) }
+        model.openChat = { [weak self, weak owner] agent in
+            guard let self, self.allowsPresentationAction else { return }
+            if self.isDetached {
+                guard let target = self.model.destination(for: agent),
+                      self.model.currentAgent(agent, target: target) != nil else { return }
+                owner?.window?.makeKeyAndOrderFront(nil)
+            }
+            Self.openChat(agent, in: owner)
+        }
         reader.watches.changed = { [weak self] in self?.refresh() }
         model.needsYou.send = { [weak self, weak owner] item, action, done in
             if item.follow != nil {
@@ -72,7 +83,7 @@ final class DashboardController {
         owner.dock.openDashboard = { [weak self] group in self?.open(in: group) }
         owner.dock.onPlace.append { [weak self] in self?.placed() }
         owner.dock.onUse.append { [weak self] panel in
-            guard panel == Self.panelID else { return }
+            guard panel == Self.panelID, self?.isDetached == false else { return }
             self?.refresh()
             // Card A1002: a page that asks the hosts asks again each time it comes forward.
             self?.model.cameForward()
@@ -83,9 +94,26 @@ final class DashboardController {
     /// not visible, gives each card of "Needs you" its delay anew.
     private var windowWatches: [NSObjectProtocol] = []
 
+    isolated deinit {
+        ticker?.cancel()
+        for token in windowWatches { NotificationCenter.default.removeObserver(token) }
+        detached?.window.close()
+    }
+
     private func watchWindow(_ window: NSWindow?) {
-        guard let window else { return }
         let center = NotificationCenter.default
+        for token in windowWatches { center.removeObserver(token) }
+        windowWatches.removeAll()
+        guard let window, let parent = owner?.window else { return }
+        windowWatches.append(center.addObserver(forName: NSWindow.willCloseNotification, object: parent, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.ownerClosed = true
+                self.stopTicking()
+                self.watchWindow(nil)
+                self.detached?.window.close()
+            }
+        })
         let moves: [Notification.Name] = [NSWindow.didMoveNotification, NSWindow.didResizeNotification]
         for name in moves {
             windowWatches.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
@@ -105,6 +133,100 @@ final class DashboardController {
                 MainActor.assumeIsolated { self?.model.noteNeedsYouWindow(visible: visible) }
             })
         }
+    }
+
+    var presentationWindow: NSWindow? {
+        guard !ownerClosed, let owner, owner.dashboard === self, let parent = owner.window,
+              parent.windowController === owner else { return nil }
+        if let detached { return detached.hosts(view, for: owner) ? detached.window : nil }
+        return view.window === parent ? parent : nil
+    }
+
+    var isDetached: Bool { detached != nil }
+
+    var canOpenWindow: Bool {
+        guard !ownerClosed, let owner, owner.dashboard === self, let parent = owner.window,
+              parent.windowController === owner, parent.contentView === owner.root, !parent.isMiniaturized,
+              !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
+              !owner.root.subviews.contains(where: {
+                  $0 is any DockRootOverlay && !$0.isHidden && $0.alphaValue > 0 && $0 !== owner.home.stage
+              }),
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
+              parent.attachedSheet == nil, NSApp.modalWindow == nil, TourPresenter.current == nil,
+              model.registeredApp()?.anySheetOpen() != true else { return false }
+        if let detached { return presentationWindow === detached.window && detached.window.attachedSheet == nil }
+        return view.window == nil || view.window === parent
+    }
+
+    var allowsPresentationAction: Bool {
+        guard !ownerClosed else { return false }
+        guard isDetached else { return true }
+        guard canOpenWindow, let owner, owner.window?.isVisible == true, !owner.home.isOn,
+              let window = presentationWindow, window.isVisible, !window.isMiniaturized,
+              !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { return false }
+        return true
+    }
+
+    func openWindow() {
+        guard canOpenWindow, let owner, let parent = owner.window else { return }
+        if let detached {
+            detached.bringForward()
+            return
+        }
+        if let focus = parent.firstResponder as? NSView, focus.isDescendant(of: view),
+           !parent.makeFirstResponder(nil) { return }
+        let alreadyShowing = isInHome || isInFront
+        guard canOpenWindow else { return }
+        let next = DashboardWindow(source: owner, parent: parent) { [weak self] closed in
+            self?.restorePanel(after: closed)
+        }
+        detached = next
+        panel = next.waitingPanel()
+        if isOpen { owner.dock.register(panel) }
+        // Leaving Home lays out the dock. Its tab must already have the placeholder.
+        owner.home.leave()
+        view.removeFromSuperview()
+        next.window.contentView = view
+        moved(to: next.window, in: owner)
+        next.bringForward()
+        if !alreadyShowing { model.refresh() }
+        startTicking()
+    }
+
+    func returnToDock() {
+        guard canOpenWindow else { return }
+        detached?.window.close()
+    }
+
+    private func restorePanel(after closed: DashboardWindow) {
+        guard detached === closed else { return }
+        detached = nil
+        panel = DockPanel(id: Self.panelID, title: "Dashboard", isWork: true, view: view)
+        panel.glyph = .dashboard
+        guard let owner, owner.dashboard === self, let parent = owner.window else { return }
+        if isOpen { owner.dock.register(panel) }
+        guard !ownerClosed else { return }
+        moved(to: parent, in: owner)
+        if !isOpen { stopTicking() }
+    }
+
+    private func moved(to window: NSWindow, in owner: DockWindowController) {
+        placement = UUID()
+        watchWindow(window)
+        owner.dock.needsLayout = true
+        owner.root.layoutSubtreeIfNeeded()
+        // A move invalidates pending clicks, but cameForward would ask the host to reload this page.
+        model.activeAtWorkMenu = nil
+        model.needsYou.pendingQuestion = nil
+        model.announcements.restart(model)
+        AgentsLink.of(model).presentationChanged()
+        DashboardIdeas.existing(model)?.retireDelete()
+        DashboardUsage.presentationChanged(model)
+        if window.isVisible || window.isMiniaturized {
+            model.noteNeedsYouWindow(visible: window.occlusionState.contains(.visible))
+        }
+        model.restartNeedsYouDelays()
+        model.objectWillChange.send()
     }
 
     /// What the tab shows of the app now: every chat of `chat`'s hosts with its rail dot.
@@ -140,6 +262,7 @@ final class DashboardController {
         switch action {
         case .approval(let requestID, let answer):
             if let moved = chat.movedReason(of: shown) { return done(moved) }
+            guard chat.sampleState(item.agent.id) != nil else { return done("The request changed. Check the chat before answering.") }
             guard let connection = chat.connection(shown.hostID) else {
                 chat.fail("The answer was not sent", "no connection to this host", in: shown)
                 return done("no connection to this host")
@@ -187,6 +310,10 @@ final class DashboardController {
     /// Opens the tab on `page` (the page kept when `nil`): the tab that is open comes forward; else it opens in
     /// `group`, else in the chats' group, as the web's.
     func open(page: DashboardPageID? = nil, in group: String? = nil) {
+        if isDetached {
+            returnToDock()
+            guard !isDetached else { return }
+        }
         // Card A2206: the owner asked for the tab, which Home covers. It takes its view back first.
         owner?.home.leave()
         if let page { model.page = page }
@@ -208,17 +335,18 @@ final class DashboardController {
     /// Reads the app again while the tab is in front (card A955c: not while another tab of its group hides it):
     /// after each change of the app, and each half minute (its clock). It comes in front read again (`onUse`).
     func refresh() {
-        guard isInFront || isInHome else { return }
+        guard !ownerClosed, isInFront || isInHome else { return }
         model.refresh()
     }
 
     /// Card A2206. Home shows the view (`on`), or no longer does: on, it comes forward.
     func showInHome(_ on: Bool) {
+        if isInHome != on { DashboardIdeas.existing(model)?.retireDelete() }
         isInHome = on
         guard on else {
             // The tab takes the view back, lower in the window: each card of "Needs you" waits its delay anew.
             model.restartNeedsYouDelays()
-            if !isOpen { stopTicking() }
+            if !isOpen && !isDetached { stopTicking() }
             return
         }
         homeCameForward()
@@ -233,8 +361,9 @@ final class DashboardController {
         model.restartNeedsYouDelays()
     }
 
-    /// Card A955c. True while the tab is the one in front of its group, and that group shows.
+    /// The detached Dashboard stays in front independently of the selected dock tab.
     var isInFront: Bool {
+        if isDetached { return allowsPresentationAction }
         guard let layout = owner?.dock.model, let group = layout.group(holding: Self.panelID), group.active == Self.panelID else { return false }
         return layout.maximized == nil || layout.maximized == group.id
     }
@@ -333,7 +462,7 @@ final class DashboardController {
         defaults.set(true, forKey: Self.closedKey)
         dock.forget(Self.panelID)
         // Card A2206: Home still reads the app.
-        if !isInHome { stopTicking() }
+        if !isInHome && !isDetached { stopTicking() }
     }
 
     private func stopTicking() {
@@ -367,16 +496,33 @@ public enum DashboardMenu {
     }
 
     @MainActor
+    public static func makeWindowItem() -> NSMenuItem {
+        let opener = Opener()
+        let item = NSMenuItem(title: "Open Dashboard in Separate Window", action: #selector(Opener.openWindow(_:)), keyEquivalent: "")
+        item.target = opener
+        item.representedObject = opener
+        return item
+    }
+
+    @MainActor
     private final class Opener: NSObject, NSMenuItemValidation {
         /// The dock window in front, else the first one open; the tour's while one plays (card A962c).
-        private var dockWindow: DockWindowController? { DockWindowController.inFront }
+        private var dockWindow: DockWindowController? {
+            if TourPresenter.current != nil { return DockWindowController.inFront }
+            return DashboardWindow.owner(of: NSApp.keyWindow) ?? DockWindowController.inFront
+        }
 
         @objc func openDashboard(_ sender: Any?) {
             dockWindow?.openDashboard()
         }
 
+        @objc func openWindow(_ sender: Any?) {
+            dockWindow?.dashboard?.openWindow()
+        }
+
         func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-            dockWindow?.dashboard != nil
+            if menuItem.action == #selector(openWindow(_:)) { return dockWindow?.dashboard?.canOpenWindow == true }
+            return dockWindow?.dashboard != nil
         }
     }
 }

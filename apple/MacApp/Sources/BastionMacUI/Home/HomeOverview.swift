@@ -176,7 +176,7 @@ struct HomeOverview: View {
     var body: some View {
         // The page "Needs you"'s own store of tests and to-dos, and the Usage page's asks (none before the window is
         // the app's, as on those pages).
-        HomeOverviewPage(model: model, work: NeedsYouWork.of(model) ?? NeedsYouWork.empty, usage: DashboardUsage.of(model))
+        HomeOverviewPage(model: model, work: NeedsYouWork.of(model) ?? NeedsYouWork.empty, usage: DashboardUsage.forHome(model))
     }
 }
 

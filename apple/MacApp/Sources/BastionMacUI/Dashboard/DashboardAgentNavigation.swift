@@ -49,8 +49,11 @@ struct DashboardAgentTarget: Equatable {
 }
 
 extension DashboardModel {
+    /// Models used outside a dock window have no separate presentation to validate.
+    var allowsDashboardAction: Bool { owner?.dashboard?.allowsPresentationAction ?? true }
+
     func agentDestinations() -> [String: DashboardAgentTarget] {
-        guard let owner, let chat = owner.chat else { return [:] }
+        guard let owner, owner.dashboard?.allowsPresentationAction != false, let chat = owner.chat else { return [:] }
         return DashboardAgentTarget.targets(owner.work?.hosts() ?? chat.hosts(), chat: chat, fixture: isFixture)
     }
 
@@ -60,24 +63,31 @@ extension DashboardModel {
         return target
     }
 
+    func currentAgent(_ agent: DashboardAgent, target: DashboardAgentTarget)
+        -> (DashboardState, DashboardAgent, DashboardAgent, ChatController)?
+    {
+        guard !needsYou.windowHidden, !needsYou.cover.covered, let owner, let dashboard = owner.dashboard,
+              dashboard.allowsPresentationAction, dashboard.isInFront || dashboard.isInHome, let chat = owner.chat,
+              target == destination(for: agent), agentDestinations()[agent.id] == target,
+              DashboardAgentTarget.targets(chat.hosts(), chat: chat, fixture: isFixture)[agent.id] == target,
+              chat.movedReason(of: target.shown) == nil else { return nil }
+        if let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID), !target.matches(held.chat) { return nil }
+
+        let current = read()
+        guard let live = AgentsData.agent(agent.id, in: current), destination(for: live) == target,
+              AgentsData.lead(of: agent.id, in: current)?.project?.id == target.project,
+              let drawn = AgentsData.agent(agent.id, in: state), destination(for: drawn) == target,
+              state.all.count(where: { $0.id == agent.id }) == 1, current.all.count(where: { $0.id == agent.id }) == 1 else { return nil }
+        return (current, drawn, live, chat)
+    }
+
     func openAgent(_ agent: DashboardAgent, target: DashboardAgentTarget?, from machine: DashboardMachinesSource? = nil,
                    atWork: NSMenu? = nil, inChat: Bool = false) {
         if let atWork {
             guard activeAtWorkMenu === atWork else { return }
             activeAtWorkMenu = nil
         }
-        guard !needsYou.windowHidden, !needsYou.cover.covered, let owner, let dashboard = owner.dashboard,
-              dashboard.isInFront || dashboard.isInHome, let chat = owner.chat,
-              let target, target == destination(for: agent), agentDestinations()[agent.id] == target,
-              DashboardAgentTarget.targets(chat.hosts(), chat: chat, fixture: isFixture)[agent.id] == target,
-              chat.movedReason(of: target.shown) == nil else { return }
-        if let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID), !target.matches(held.chat) { return }
-
-        let current = read()
-        guard let live = AgentsData.agent(agent.id, in: current), destination(for: live) == target,
-              AgentsData.lead(of: agent.id, in: current)?.project?.id == target.project,
-              let drawn = AgentsData.agent(agent.id, in: state), destination(for: drawn) == target,
-              state.all.count(where: { $0.id == agent.id }) == 1, current.all.count(where: { $0.id == agent.id }) == 1 else { return }
+        guard let target, let (current, drawn, live, chat) = currentAgent(agent, target: target) else { return }
         if atWork != nil {
             guard agent.status == .needsYou || agent.status == .running,
                   [drawn, live].allSatisfy({ $0.status == agent.status && $0.name == agent.name && $0.task == agent.task }) else { return }
@@ -111,9 +121,10 @@ struct DashboardOpenAgent: View {
 
     var body: some View {
         let target = model.destination(for: agent)
+        let placement = model.owner?.dashboard?.placement
         let label = "Open \(agent.name) in Agents"
         let action = {
-            if visible { model.openAgent(agent, target: target, from: machine) }
+            if visible, placement == model.owner?.dashboard?.placement { model.openAgent(agent, target: target, from: machine) }
         }
         Button(action: action) {
             Image(systemName: "arrow.up.right.square")

@@ -263,6 +263,7 @@ extension ChatController {
             guard let model = slot.model, let connection = connection(key.hostID), waiting.contains(key), follows.order.count < Self.followMax else { continue }
             follows.chats[key] = FollowedChat(chat: slot.chat, model: model, connection: connection)
             follows.order.append(key)
+            slot.approvalVisit = UUID()
             slot.model = nil
         }
     }
@@ -284,6 +285,7 @@ extension ChatController {
         guard let followed = follows.chats[key], followed.connection === connection(key.hostID) else { return false }
         follows.chats[key] = nil
         follows.order.removeAll { $0 == key }
+        slot.approvalVisit = UUID()
         slot.model = followed.model
         slot.rowsAreStale = true
         return true
@@ -306,6 +308,7 @@ extension ChatController {
         let key = ChatKey(hostID: hostID, chatID: chatID)
         let changedNow = behind ? follows.behind.insert(key).inserted : follows.behind.remove(key) != nil
         guard changedNow else { return }
+        if behind, let slot = slots[chatID], slot.chat.hostID == hostID { slot.approvalVisit = UUID() }
         if let followed = follows.chats[key] {
             if behind { followed.approvalVisit = UUID() }
             changed()

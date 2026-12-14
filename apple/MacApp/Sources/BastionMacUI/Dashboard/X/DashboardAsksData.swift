@@ -132,6 +132,8 @@ final class DashboardAsks: ObservableObject {
     @Published private(set) var lists = DashboardHostLists<BNAsk>()
     /// The last Build it of each item, while the page lives.
     @Published private(set) var builds: [DashboardIdeasItem.ID: DashboardBuildState] = [:]
+    private var receipts: [DashboardIdeasItem.ID: DashboardBuildReceipt] = [:]
+    @Published private var opening: (receipt: DashboardBuildReceipt, visit: UUID, id: UUID, checking: Bool, message: String?)?
     /// Where the project and the agent used last on each host are kept.
     var defaults: UserDefaults = SettingsDefaults.app()
     /// The model and effort a new chat of an agent gets on a host: the Chat settings of this Mac.
@@ -259,6 +261,7 @@ final class DashboardAsks: ObservableObject {
     /// Start: `start_build` to the source's host with the sheet's ask ID; the project and agent are kept as the ones
     /// used last on that host. The item says how it went. Nothing is sent while a Build it of the item is on its way.
     func start(_ draft: DashboardBuildDraft) {
+        guard !deleting(draft.source.item) else { return }
         if let row = draft.retryOf {
             guard retries[row.id] == nil || retries[row.id] == .stale else { return }
             guard draft.source.item == row.item, valid(row, project: draft.projectID, agent: draft.agentID) else {
@@ -310,18 +313,35 @@ final class DashboardAsks: ObservableObject {
         }
     }
 
+    private func deleting(_ item: DashboardIdeasItem.ID) -> Bool {
+        guard case .idea(let key) = item, let dashboard else { return false }
+        return DashboardIdeas.existing(dashboard)?.deleting == key
+    }
+
     private func send(_ start: BNStartBuild, source: DashboardBuildSource, project: String, retry: DashboardAskRow?, commands: DashboardCommands) {
         let item = source.item
+        guard !deleting(item) else { return }
         let hostID = source.hostID
         let askID = start.askID
         if case .starting? = builds[item] { return }
         if let retry { retries[retry.id] = .sending }
+        receipts[item] = nil
+        if opening?.receipt.source == item { opening = nil }
+        let connection = commands.connectionID(hostID)
+        let generation = dashboard?.registeredApp()?.dashboardGeneration(hostID)
+        let projectCreated = work(on: hostID)?.projects.first { $0.projectID == start.projectID }?.createdMs
         builds[item] = .starting(project: project)
         commands.send(hostID, .startBuild(start)) { [weak self] answer in
             guard let self else { return }
             switch answer {
             case .success(.ask(let ask)) where ask.askID == askID && (retry == nil || Self.confirms(start, ask)):
                 if let retry { self.retries[retry.id] = .sent }
+                if let projectCreated, Self.confirms(start, ask), ask.createdMs > 0,
+                   ask.state == "starting" || ask.state == "started" {
+                    self.receipts[item] = .init(source: item, askID: askID, created: ask.createdMs, project: start.projectID,
+                                                projectCreated: projectCreated, agent: start.agent, workspace: ask.workspaceID,
+                                                chat: ask.chatID, connection: connection, generation: generation)
+                }
                 self.builds[item] = ask.state == "failed" ? .failed(PairSheetModel.shown(ask.problem)) : .started(project: project)
                 if self.lists.asked { self.refresh(again: true) }
             case .success:
@@ -333,6 +353,72 @@ final class DashboardAsks: ObservableObject {
                 self.builds[item] = .failed(reason)
             }
         }
+    }
+
+    func receipt(for item: DashboardIdeasItem.ID) -> DashboardBuildReceipt.Action? {
+        let host = item.key.hostID
+        guard let dashboard, case .started? = builds[item], let receipt = receipts[item],
+              let ideas = DashboardIdeas.existing(dashboard), let commands,
+              let original = ideas.frontItem, original.id == item else { return nil }
+        let placement = ideas.placement
+        let visit = ideas.buildVisit
+        let front = dashboard.forward
+        let app = dashboard.appGeneration
+        let selected = opening?.receipt == receipt && opening?.visit == visit
+        @MainActor func current() -> Bool {
+            guard let active = self.commands, dashboard.appGeneration == app, dashboard.forward == front,
+                  ideas.buildVisit == visit, ideas.placement == placement, ideas.canOpenBuild,
+                  self.receipts[item] == receipt, ideas.frontItem == original, !self.deleting(item),
+                  active.connectionID(host) == receipt.connection,
+                  dashboard.registeredApp()?.dashboardGeneration(host) == receipt.generation,
+                  active.isReady(host), let work = self.work(on: host) else { return false }
+            let projects = work.projects.filter { $0.projectID == receipt.project }
+            return projects.count == 1 && projects.first?.createdMs == receipt.projectCreated
+                && projects.first?.chief == false
+        }
+        let check = selected && opening?.checking == true
+        let message = selected ? opening?.message : nil
+        return .init(checking: check, message: message, open: { [weak self] in
+            guard let self, receipts[item] == receipt, ideas.buildVisit == visit,
+                  opening?.receipt != receipt || opening?.visit != visit || opening?.checking != true else { return }
+            let id = UUID()
+            opening = (receipt, visit, id, true, nil)
+            guard current() else {
+                opening = (receipt, visit, id, false, "The Mac or project changed. Check Asks.")
+                return
+            }
+            commands.send(host, .listAsks(BNListAsks())) { [weak self] result in
+                guard let self, opening?.id == id else { return }
+                guard current() else { opening = nil; return }
+                let problem: String?
+                switch result {
+                case .success(.asks(let list)):
+                    problem = openBuild(receipt, in: list, dashboard: dashboard)
+                case .success: problem = "Unexpected answer. Check Asks."
+                case .failure(let error): problem = PairSheetModel.shown(error.text)
+                }
+                if opening?.id == id { opening = (receipt, visit, id, false, problem) }
+            }
+        }, leave: { [weak self] in
+            if self?.opening?.receipt == receipt, self?.opening?.visit == visit { self?.opening = nil }
+        })
+    }
+
+    private func openBuild(_ receipt: DashboardBuildReceipt, in list: BNAsks, dashboard: DashboardModel) -> String? {
+        let host = receipt.source.key.hostID
+        let records = list.asks.filter { $0.askID == receipt.askID }
+        let unavailable = "The chat isn’t available. Check Asks."
+        guard records.count == 1, let ask = records.first, receipt.matches(ask) else { return unavailable }
+        if ask.state == "starting" { return "Still starting. Check Asks in a moment." }
+        let row = DashboardAskRow(id: .init(hostID: host, id: ask.askID), ask: ask)
+        guard case .workspace(_, _, let chat?) = became(row), let target = dashboard.destination(for: chat),
+              target.parent.isEmpty, target.project.projectID == receipt.project,
+              target.projectCreated == receipt.projectCreated, target.kind.utf8.elementsEqual(receipt.agent.utf8),
+              target.shown.chatID.utf8.elementsEqual(ask.chatID.utf8),
+              target.shown.workspaceID.utf8.elementsEqual(ask.workspaceID.utf8),
+              let (_, _, live, _) = dashboard.currentAgent(chat, target: target) else { return unavailable }
+        openChat(live)
+        return nil
     }
 
     /// The Asks page, from "Started in …".
@@ -379,9 +465,21 @@ final class DashboardAsks: ObservableObject {
         case "failed": return .failed(PairSheetModel.shown(row.ask.problem).isEmpty ? "the host gave no cause" : PairSheetModel.shown(row.ask.problem))
         default: break
         }
-        let work = commands?.hosts().first { $0.chip.id == row.id.hostID }?.work
-        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == row.ask.workspaceID }) else { return .gone }
-        let chat = dashboard?.state.all.first { $0.id == row.ask.chatID && $0.hostID == row.id.hostID }
+        let hostID = row.id.hostID
+        guard let work = work(on: hostID), !row.ask.workspaceID.isEmpty, !row.ask.projectID.isEmpty else { return .gone }
+        let spaces = work.workspaces.filter { $0.workspaceID == row.ask.workspaceID }
+        guard spaces.count == 1, let workspace = spaces.first, workspace.projectID == row.ask.projectID else { return .gone }
+        let matches = dashboard?.state.all.filter { $0.id == row.ask.chatID && $0.hostID == hostID } ?? []
+        let chat: DashboardAgent?
+        if row.ask.state == "started", !row.ask.chatID.isEmpty, workspace.state == .ready, workspace.archivedMs == 0,
+            workspace.moveID.isEmpty, workspace.movedToHostID.isEmpty, matches.count == 1,
+            let match = matches.first, match.workspaceID == workspace.workspaceID,
+            commands?.isReady(hostID) == true, !lists.waiting.contains(hostID), lists.errors[hostID] == nil
+        {
+            chat = match
+        } else {
+            chat = nil
+        }
         return .workspace(name: PairSheetModel.shown(workspace.label), stage: Self.stage(workspace, chat: chat), chat: chat)
     }
 
@@ -424,6 +522,27 @@ final class DashboardAsks: ObservableObject {
         case .post(let key): ideas.showPost(key)
         }
         dashboard.page = .ideas
+    }
+
+    /// A refresh or a new connection can replace the record behind an open row.
+    func openAction(for row: DashboardAskRow, chat: DashboardAgent?) -> (@MainActor () -> Void)? {
+        let host = row.id.hostID
+        guard let dashboard, let chat, let target = dashboard.destination(for: chat),
+              target.project.projectID == row.ask.projectID, target.parent.isEmpty,
+              !row.id.id.isEmpty, row.ask.askID == row.id.id,
+              lists.lists[host]?.filter({ $0.askID == row.id.id }) == [row.ask] else { return nil }
+        let forward = dashboard.forward
+        let generation = dashboard.appGeneration
+        let placement = dashboard.owner?.dashboard?.placement
+        let read = lists.read
+        return { [weak self, weak dashboard] in
+            guard let self, let dashboard, dashboard.page == .asks, dashboard.forward == forward,
+                  dashboard.appGeneration == generation, dashboard.owner?.dashboard?.placement == placement,
+                  lists.read == read, lists.lists[host]?.filter({ $0.askID == row.id.id }) == [row.ask],
+                  case .workspace(_, _, let current?) = became(row), dashboard.destination(for: current) == target,
+                  let (_, _, live, _) = dashboard.currentAgent(current, target: target) else { return }
+            openChat(live)
+        }
     }
 
     /// Opens the chat of an ask in its workspace.

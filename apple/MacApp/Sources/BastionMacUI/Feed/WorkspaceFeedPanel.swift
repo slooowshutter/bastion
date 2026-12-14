@@ -14,6 +14,8 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     let commits = FeedCommits()
     private var windowVisible: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
     private var visit = UUID()
+    @Published private(set) var headerRing: ShowLinkRing?
+    private var headerTarget: MenuTarget?
     private let defaults: UserDefaults
     private(set) var turnVisit = UUID()
     @Published private(set) var feed: WorkspaceFeed? {
@@ -26,6 +28,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         didSet {
             defaults.set(layout.preferenceID, forKey: Self.layoutKey)
             if oldValue != layout {
+                endHeaderLink()
                 reviewVisit = UUID()
                 refreshReview()
             }
@@ -178,6 +181,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 
     private func refreshReview() {
         let target = currentTarget()
+        if let headerTarget, target != headerTarget { endHeaderLink() }
         commits.follow(self, target: target.flatMap { commitSource($0) })
         let next = target.flatMap { app?.review.feedReview(for: $0.selection, visit: reviewVisit) }
         guard review != next else { return }
@@ -242,12 +246,40 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     }
 
     func menuAction(in group: DockGroupView) -> (@MainActor () -> Void)? {
+        menuAction(in: group, highlightHeader: false)
+    }
+
+    func menuAction(in group: DockGroupView, highlightHeader: Bool) -> (@MainActor () -> Void)? {
         guard let window = group.window, let target = menuTarget(in: group) else { return nil }
+        let preview = visit
         return { [weak self, weak group, weak window] in
             guard let self, let group, let window, group.window === window, self.menuTarget(in: group) == target,
+                  !highlightHeader || self.visit == preview,
                   let owner = self.owner, !owner.palette.isOpen, !owner.chief.isOn else { return }
             self.open(in: target.destination.id)
+            // Opening can select a different group when the tab already exists.
+            guard highlightHeader, let shown = self.currentTarget(), shown.host == target.host,
+                  shown.epoch == target.epoch, shown.selection == target.selection else { return }
+            self.lightHeader(in: shown)
         }
+    }
+
+    private func lightHeader(in target: MenuTarget) {
+        let ring = ShowLinkRing(moves: Motion.moves)
+        headerTarget = target
+        headerRing = ring
+        Task { [weak self] in
+            do { try await Task.sleep(until: ring.start + ring.duration, clock: .continuous) }
+            catch { return }
+            guard self?.headerRing?.start == ring.start else { return }
+            self?.endHeaderLink()
+        }
+    }
+
+    private func endHeaderLink() {
+        guard headerRing != nil else { return }
+        headerTarget = nil
+        headerRing = nil
     }
 
     func open() {
@@ -256,6 +288,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 
     private func open(in requested: String?) {
         guard let owner, !owner.root.hasSheet else { return }
+        endHeaderLink()
         owner.home.leave()
         owner.chief.leave()
         let dock = owner.dock
@@ -341,6 +374,7 @@ struct WorkspaceTimeline: View {
     @State private var filterVisit = UUID()
     @State private var localLayout: WorkspaceFeed.Layout
     private let panel: WorkspaceFeedPanel?
+    private let headerRing: ShowLinkRing?
     private let selection: Binding<WorkspaceFeed.Layout>?
     private let figures: FeedFigures.Display?
     private let commits: FeedCommits.Display?
@@ -352,6 +386,7 @@ struct WorkspaceTimeline: View {
          selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil, review: FeedReviewLinks? = nil,
          commits: FeedCommits.Display? = nil, panel: WorkspaceFeedPanel? = nil) {
         self.panel = panel
+        headerRing = panel?.headerRing
         self.feed = feed
         self.show = show
         self.openPending = openTest
@@ -379,6 +414,10 @@ struct WorkspaceTimeline: View {
                     content(now: .now, reader: reader)
                 }
             }
+            .onChange(of: headerRing?.start, initial: true) { _, visit in
+                guard let visit, panel?.headerRing?.start == visit else { return }
+                reader.scrollTo("feed.top", anchor: .top)
+            }
         }
         .font(look.ui(13))
         .foregroundStyle(look.strong)
@@ -390,15 +429,21 @@ struct WorkspaceTimeline: View {
         let daily = figures?.daily(in: feed, layout: layout, filter: filter)
         let inspection = turnSource(calendar: calendar, now: now)
         let code = filter == .all || filter == .code ? commits : nil
-        return LazyVStack(alignment: .leading, spacing: 12) {
+        return LazyVStack(alignment: .leading, spacing: 12, pinnedViews: layout == .log ? .sectionHeaders : []) {
             header(now: now)
+                .background {
+                    if let headerRing {
+                        headerRing.background(accent: look.tokens.accent, around: true)
+                    }
+                }
             ViewThatFits(in: .horizontal) {
                 filters.pickerStyle(.segmented).fixedSize()
                 filters.pickerStyle(.menu)
             }
             if layout == .lanes, feed.count(.all) > 0 {
-                FeedLanes(days: feed.laneDays(calendar: calendar), filter: $filter, look: look, now: now, reader: reader,
-                          show: show, openPending: openPending, calendar: calendar, report: daily?.report, commits: code)
+                FeedLanes(days: feed.laneDays(calendar: calendar), filter: activityFilter, look: look, now: now, reader: reader,
+                          show: show, openPending: openPending, calendar: calendar, report: daily?.report, commits: code,
+                          inspection: inspection, revision: figures?.revision)
             } else if feed.count(filter) == 0 {
                 Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
             } else if layout == .byChat {
@@ -411,9 +456,14 @@ struct WorkspaceTimeline: View {
                 if !waits.isEmpty {
                     FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending)
                 }
-                ForEach(feed.days(filter, calendar: calendar)) { day in
-                    FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily,
-                            commits: code, inspection: inspection)
+                ForEach(feed.readingDays(filter, layout: layout, calendar: calendar)) { day in
+                    Section {
+                        FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily,
+                                commits: code, inspection: inspection)
+                    } header: {
+                        FeedDayHeading(day: day, now: now, calendar: calendar, look: look)
+                            .background(Color(Theme.style.sheet))
+                    }
                 }
             }
             Text(figures?.report == nil
@@ -426,11 +476,13 @@ struct WorkspaceTimeline: View {
         // different presentation revalidates the report for the same days.
         .id(layout)
         .padding(16)
+        .id("feed.top")
     }
 
     private func turnSource(calendar: Calendar, now: Date) -> FeedTurnInspection.Source? {
         guard live, let panel, let figures, figures.report != nil,
-              layout == .log || layout == .cards || layout == .byChat, filter == .all || filter == .agents
+              layout == .log || layout == .cards || layout == .byChat || layout == .lanes,
+              filter == .all || filter == .agents
         else { return nil }
         let id = FeedTurnInspection.Source.ID(report: figures.revision, feed: panel.turnVisit, filter: filterVisit,
                                               day: calendar.startOfDay(for: now), zone: calendar.timeZone)
@@ -440,10 +492,14 @@ struct WorkspaceTimeline: View {
         })
     }
 
-    private var filters: some View {
-        Picker("Activity", selection: Binding(get: { filter }, set: {
+    private var activityFilter: Binding<WorkspaceFeed.Filter> {
+        Binding(get: { filter }, set: {
             if filter != $0 { filterVisit = UUID(); filter = $0 }
-        })) {
+        })
+    }
+
+    private var filters: some View {
+        Picker("Activity", selection: activityFilter) {
             ForEach(WorkspaceFeed.Filter.allCases, id: \.self) { kind in
                 Text("\(kind.rawValue)  \(feed.count(kind))").tag(kind)
             }

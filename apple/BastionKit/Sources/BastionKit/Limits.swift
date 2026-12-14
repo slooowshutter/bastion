@@ -4,6 +4,12 @@ import Foundation
 /// writes one of these numbers a second time. The Rust copy is
 /// `engine/core/src/limits.rs`.
 public enum Limits {
+    /// Review payloads, CONTRACTS-6 §14 and the checkpoint skip list.
+    public static let diffFilesMax = 2_000
+    public static let diffListBytes = 786_432
+    public static let diffFileMaxBytes = 524_288
+    public static let checkpointSkippedMax = 200
+
     /// Rows per usage report, CONTRACTS-6 §14.
     public static let usageRowsMax = 5_000
     /// Encoded report budget shared with local commit history, CONTRACTS-6 §14.
@@ -89,9 +95,21 @@ public enum Limits {
     /// A964's AgentsRequest.mostShown, in characters. SwiftUI lays out the
     /// entire request or tool detail at once, even inside a scroll view.
     public static let toolCallMostShown = 20_000
+    /// Entries, encoded entry bytes per page, and the roots walk (CONTRACTS-6 §14).
+    public static let fileListPage = 5_000
+    public static let fileListPageBytes = 786_432
+    public static let fileListMax = 200_000
     /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
     /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
     public static let fileReadMaxBytes = 524_288
+
+    /// Viewport and deadline for a static preview of a workspace artifact.
+    public static let artifactPreviewWidth = 1_280
+    public static let artifactPreviewHeight = 800
+    public static let artifactPreviewTimeout = searchTimeout
+    public static let artifactGridTwo = 640
+    public static let artifactGridThree = 1_040
+
     /// The data of one `write_file`, in bytes (512 KiB,
     /// `FILE_WRITE_MAX_BYTES` of CONTRACTS-6.md section 14).
     public static let fileWriteMaxBytes = 524_288
@@ -190,6 +208,8 @@ public enum Limits {
 
     // Part 4: CONTRACTS-4.md section 16, the names of section 22.2.
 
+    /// The hub name before an agent adds its prefix (HUB_NAME_MAX).
+    public static let hubNameMax = 50
     /// A server name, in characters (`MCP_SERVER_NAME_MAX`).
     public static let mcpServerNameMax = 24
     /// Texts of the command of a stdio server (`MCP_COMMAND_ARGS_MAX`).
