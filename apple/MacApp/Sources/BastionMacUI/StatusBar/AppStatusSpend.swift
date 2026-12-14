@@ -28,19 +28,19 @@ struct StatusWorkspaceWeek: Equatable {
     }
 
     static func price(of id: String, rows: [UsageRowValue]) -> Double? {
-        // Check the whole report, then use the exact row. Overview groups
-        // smaller workspaces together, and zero can mean no price was sent.
-        guard let row = rows.first(where: { $0.keys.first?.utf8.elementsEqual(id.utf8) == true }), row.costUsd > 0,
+        // The overview groups smaller workspaces. Only this row's coverage can verify its zero.
+        guard let row = rows.first(where: { $0.keys.first?.utf8.elementsEqual(id.utf8) == true }),
+              let amount = row.reportedCost,
               !rows.contains(where: { $0.keys.first?.isEmpty == true }),
               WorkspaceSpend(rows: rows, cut: false).total != nil else { return nil }
-        return row.costUsd
+        return amount
     }
 }
 
 extension AppStatusWords {
     static func cost(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
         guard let week = state.week else { return nil }
-        let price = WorkspaceSpend.dollars(week.amount)
+        let price = WorkspaceSpend.reportedDollars(week.amount)
         let stamp = week.through.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: week.timeZone))
         let help = "This workspace reported \(price) over the last 7 days as of \(stamp). Includes reported costs only. Open Usage."
         return StatusBarItem(.cost, text: price, detail: "reported · 7 days", tooltip: help, click: { _ in actions.openUsage() })
