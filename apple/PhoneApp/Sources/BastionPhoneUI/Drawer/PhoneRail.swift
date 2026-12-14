@@ -141,7 +141,7 @@ extension EnvironmentValues {
 
 struct PhoneRail: View {
     enum Pick {
-        case reveal, all, home, needs, ideas, machines, settings
+        case reveal, all, home, dashboard, needs, ideas, machines, settings
         case project(PhoneRailProject), start(PhoneWorkspaceProject)
     }
 
@@ -155,10 +155,12 @@ struct PhoneRail: View {
     var target: PhoneWorkspaceProject?
     var owner = PhoneDrawerValues()
     var usage: PhoneDrawerUsage?
+    var meter: Binding<PhoneUsageLoader?>?
+    var home: PhoneRailHome?
     var attention: PhoneRailNeeds?
     var ideas: PhoneRailIdeas?
     var archive: PhoneRailArchive?
-    var hasPanel: Bool { panel != nil || attention != nil || ideas != nil }
+    var hasPanel: Bool { panel != nil || home != nil || attention != nil || ideas != nil }
 
     var body: some View {
         VStack(spacing: R.spacing) {
@@ -168,7 +170,7 @@ struct PhoneRail: View {
             .scrollIndicators(.hidden)
             if shown || hasPanel {
                 machines
-                PhoneDrawerAccount(values: owner, usage: usage, open: { pick(.settings) }, rail: true)
+                PhoneDrawerAccount(values: owner, usage: usage, open: { pick(.settings) }, rail: true, meter: meter)
                     .id(usage?.id)
             }
         }
@@ -187,14 +189,14 @@ struct PhoneRail: View {
 
     private var places: some View {
         VStack(spacing: 0) {
-            place("Home", "house", "home", .home)
+            place("Home", "house", "home", .home, active: home != nil)
             place("Needs you", "hand.raised", "needs", .needs, count: needs, active: attention != nil)
             place("Ideas", "lightbulb", "ideas", .ideas, active: ideas != nil)
             Capsule().fill(C.lineStrong)
                 .frame(width: R.divider, height: PhoneTheme.Metric.hairline * 2)
                 .padding(.vertical, R.news)
             ForEach(projects) { project in
-                let active = attention == nil && ideas == nil && (panel.map { $0 == project.id } ?? project.selected)
+                let active = home == nil && attention == nil && ideas == nil && (panel.map { $0 == project.id } ?? project.selected)
                 let fresh = project.state == .needsYou || project.state == .failed || project.state == .unread
                 Button { pick(.project(project)) } label: {
                     PhoneProjectBadge(face: project.face, size: PhoneTheme.Metric.tap, state: project.state ?? .idle)

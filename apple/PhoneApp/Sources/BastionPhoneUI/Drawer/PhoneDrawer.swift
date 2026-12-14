@@ -208,6 +208,7 @@ struct PhoneDrawer: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     private var panelIdentifier: String {
+        if visible, rail?.home != nil { return "rail.home.panel" }
         if visible, rail?.attention != nil { return "rail.needs.panel" }
         if visible, rail?.ideas != nil { return "rail.ideas.panel" }
         return cancelCommand == nil ? "drawer" : "commands"
@@ -320,7 +321,9 @@ struct PhoneDrawer: View {
         }
         // Keep grouping and search state alive while the rail covers the drawer.
         VStack(spacing: 0) {
-            if visible, let attention = rail?.attention {
+            if visible, let home = rail?.home {
+                home.transition(.identity)
+            } else if visible, let attention = rail?.attention {
                 attention.transition(.identity)
             } else if visible, let ideas = rail?.ideas {
                 ideas.transition(.identity)
@@ -942,6 +945,7 @@ struct PhoneDrawerAccount: View {
     let usage: PhoneDrawerUsage?
     let open: @MainActor () -> Void
     var rail = false
+    var meter: Binding<PhoneUsageLoader?>?
     @State private var loader = PhoneUsageLoader()
 
     var body: some View {
@@ -954,7 +958,12 @@ struct PhoneDrawerAccount: View {
         }
         .task {
             guard let usage else { return }
+            // Home borrows this account's existing read only while the rail is visible.
+            meter?.wrappedValue = loader
             await loader.load(usage.request, source: usage.source)
+        }
+        .onDisappear {
+            if meter?.wrappedValue === loader { meter?.wrappedValue = nil }
         }
     }
 

@@ -679,7 +679,9 @@ struct PhoneLiveRoot: View {
     /// The answers of the test items sent from this phone.
     @State private var answers = NeedsYouAnswers()
     /// The drawer of the Drawer design, and the sheets it opens.
-    private enum DrawerMode: Equatable { case menu, commands, rail, project(PhoneRailProject.ID), needsPanel, ideasPanel }
+    private enum DrawerMode: Equatable {
+        case menu, commands, rail, project(PhoneRailProject.ID), homePanel(PhoneRailHome.Visit), needsPanel, ideasPanel
+    }
     @State private var drawer: DrawerMode?
     private var drawerOpen: Bool {
         get { drawer != nil }
@@ -691,6 +693,8 @@ struct PhoneLiveRoot: View {
     @State private var archiveUndo = PhoneArchiveUndo()
     @State private var railRestoring: PhoneArchiveTarget?
     @State private var railDraft = PhoneRailIdeaDraft()
+    @State private var railMeter: PhoneUsageLoader?
+    @State private var railSpend: [String: PhoneToday.Spend] = [:]
     @State private var usageMachineID: String?
     @State private var agentControls: PhoneAgentControls
     @State private var chatDrafts: PhoneChatDrafts
@@ -1015,7 +1019,7 @@ struct PhoneLiveRoot: View {
         let usage = PhoneDrawerUsage(
             shown: drawerOpen && drawer != .commands && scenePhase == .active && showing == nil,
             hosts: model.hosts, source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) })
-        let rail = rail(for: contents, usage: usage, needs: needs)
+        let rail = rail(for: contents, usage: usage, needs: needs, home: homeValues)
         let project = selectedProject(in: rail)
         let railOpen = drawer == .rail || rail?.hasPanel == true
         let inspecting: Bool = if case .needsAgent = showing { true } else { false }
@@ -1058,6 +1062,11 @@ struct PhoneLiveRoot: View {
                                         showing = sheet
                                     },
                                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
+                                    measured: { report in
+                                        guard onDashboard, scenePhase == .active, showing == nil,
+                                              ideaFlow.sheet == nil, ideaFlow.viewing == nil else { return }
+                                        railSpend = report
+                                    },
                                     openSettings: { showing = .settings(recordID: usageMachineID) }, interacted: { opening.cancel() }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
@@ -1173,7 +1182,11 @@ struct PhoneLiveRoot: View {
         .onChange(of: project?.id) {
             if case .project = drawer, project == nil { drawer = nil }
         }
+        .onChange(of: rail?.home == nil) {
+            if case .homePanel = drawer, rail?.home == nil { drawer = nil }
+        }
         .onChange(of: scenePhase) {
+            if scenePhase != .active { railSpend = [:] }
             if scenePhase != .active && drawer == .commands { drawer = nil }
         }
         .onChange(of: onDashboard) {
@@ -1356,7 +1369,8 @@ struct PhoneLiveRoot: View {
         return rail?.projects.first { $0.id == id }
     }
 
-    private func rail(for contents: PhoneDrawerValues, usage: PhoneDrawerUsage?, needs: NeedsYouValues) -> PhoneRail? {
+    private func rail(for contents: PhoneDrawerValues, usage: PhoneDrawerUsage?, needs: NeedsYouValues,
+                      home: () -> PhoneHomeValues) -> PhoneRail? {
         guard atRoot, showing == nil, scenePhase == .active, drawer != .commands else { return nil }
         let projects = PhoneRailProject.list(contents, hosts: model.hosts)
         guard let current = projects.first(where: \.selected) else { return nil }
@@ -1365,29 +1379,38 @@ struct PhoneLiveRoot: View {
         if case .project(let id) = mode { panel = projects.first { $0.id == id } } else { panel = nil }
         let selected = panel ?? current
         let projectVisible = mode == .rail || panel != nil
-        let visible = projectVisible || mode == .needsPanel || mode == .ideasPanel
+        let homeVisible: Bool
+        if case .homePanel(let visit) = mode {
+            guard visit.current(current, place: contents.place, model: model) else { return nil }
+            homeVisible = true
+        } else { homeVisible = false }
+        let visible = projectVisible || homeVisible || mode == .needsPanel || mode == .ideasPanel
         let target = projectVisible ? selected.startTarget(in: model, busy: homeStart.busy || searchStart != nil) : nil
         let organization = model.hosts.first?.work.organizations.first?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let owner = PhoneDrawerValues(accountName: organization, accountDetail: contents.accountDetail, machines: contents.machines)
         let pick: @MainActor (PhoneRail.Pick) -> Void = { destination in
             guard atRoot, showing == nil, scenePhase == .active, drawer == mode,
                   contents.place == drawerPlace, current.current(model), selected.current(model) else { return }
+            if case .homePanel(let visit) = mode, !visit.current(current, place: drawerPlace, model: model) { return }
             let actions = drawerActions(for: contents)
             switch destination {
             case .reveal: drawer = .rail
             case .all:
                 if panel != nil { drawer = .menu }
             case _ where !visible: return
-            case .home: actions.openDashboard()
+            case .home:
+                drawer = .homePanel(.init(current, place: contents.place, model: model))
+            case .dashboard:
+                if homeVisible { actions.openDashboard() }
             case .needs:
-                if panel != nil || mode == .ideasPanel {
+                if panel != nil || homeVisible || mode == .ideasPanel {
                     drawer = .needsPanel
                     return
                 }
                 needsPath = []
                 actions.openNeedsYou()
             case .ideas:
-                if panel != nil || mode == .needsPanel {
+                if panel != nil || homeVisible || mode == .needsPanel {
                     drawer = .ideasPanel
                     return
                 }
@@ -1408,12 +1431,16 @@ struct PhoneLiveRoot: View {
         var rail = PhoneRail(
             shown: mode == .rail, place: contents.place, projects: projects, needs: contents.needsYou,
             pick: pick, close: { if drawer == mode && visible { drawer = nil } },
-            panel: panel?.id, target: target, owner: owner, usage: visible ? usage : nil)
+            panel: panel?.id, target: target, owner: owner, usage: visible ? usage : nil, meter: $railMeter)
         if let panel, let target, let epoch = panel.id.epoch {
             rail.archive = PhoneRailArchive(project: target, epoch: epoch, model: model, undo: archiveUndo, restoring: $railRestoring) {
                 drawer == mode && contents.place == drawerPlace && showing == nil && scenePhase == .active &&
                     atRoot && current.current(model) && panel.current(model)
             }
+        } else if homeVisible {
+            let values = home()
+            rail.home = PhoneRailHome(values: values, details: agentControls.details(in: values),
+                                      usage: usage, meter: railMeter, spending: railSpend, pick: pick)
         } else if mode == .needsPanel {
             let cards = PhoneHomeNeedsChat.live(contents.rows, model: model, allWaiting: true)
             rail.attention = PhoneRailNeeds(
