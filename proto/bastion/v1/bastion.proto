@@ -324,6 +324,8 @@ message HostSnapshot {
   // the order of `position`. Empty on a connection of protocol 1. 22 to 29
   // are held by parts of other workspaces.
   repeated WorkspaceGroup workspace_groups = 30;
+  // CONTRACTS-workspace-pins.md. False on legacy connections.
+  bool supports_workspace_pins = 31;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -736,6 +738,7 @@ message Command {
     ReadTurnPreview read_turn_preview = 364;
     ReadRecentTools read_recent_tools = 365;
     ReadChatPreview read_chat_preview = 366;
+    SetWorkspacePin set_workspace_pin = 367;
   }
 }
 
@@ -1446,6 +1449,14 @@ message Workspace {
   // whose group it does not know as in no group. Not sent on a connection
   // of protocol 1.
   string group_id = 20;
+  // Absent until the first decision on this host. Omitted on protocol 1.
+  WorkspacePin pin = 21;
+}
+
+message WorkspacePin {
+  bool pinned = 1;
+  // Positive even after an explicit unpin.
+  uint64 changed_ms = 2;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -2547,6 +2558,14 @@ message SetWorkspaceGroup {
   string workspace_id = 1;
   // Empty: no group.
   string group_id = 2;
+}
+
+message SetWorkspacePin {
+  string workspace_id = 1;
+  uint64 created_ms = 2;
+  // Zero requires that no decision has ever been recorded.
+  uint64 expected_changed_ms = 3;
+  bool pinned = 4;
 }
 
 message DeleteWorkspace {

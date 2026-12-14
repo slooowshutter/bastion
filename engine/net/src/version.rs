@@ -145,6 +145,7 @@ impl HostNumbers {
             snapshot.phones.clear();
             // CONTRACTS-2.md 6.8: the groups are of protocol 2.
             snapshot.workspace_groups.clear();
+            snapshot.supports_workspace_pins = false;
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
             // Part 30 (CONTRACTS-30.md 2.3): version 1 knows no Chief.
@@ -307,6 +308,7 @@ fn old_workspace(workspace: &mut pb::Workspace) {
     workspace.title.clear();
     // CONTRACTS-2.md 6.8: so is the group.
     workspace.group_id.clear();
+    workspace.pin = None;
     // Part 30 (CONTRACTS-30.md 2.1): version 1 knows no level.
     workspace.level = 0;
     workspace.chief_thread_id.clear();

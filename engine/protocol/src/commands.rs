@@ -336,6 +336,7 @@ impl Body {
             Body::RemoveWorkspaceGroup(_) => v2("remove_workspace_group"),
             Body::ReorderWorkspaceGroups(_) => v2("reorder_workspace_groups"),
             Body::SetWorkspaceGroup(_) => v2("set_workspace_group"),
+            Body::SetWorkspacePin(_) => v2("set_workspace_pin").stored().app_only(),
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device
