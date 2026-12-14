@@ -134,8 +134,12 @@ final class WorkspaceArtifactsSheet {
     }
 
     private func resolve(_ id: String) -> BNWorkspace? {
-        guard current, let work = app?.hosts[target.machine.record.id]?.work,
-              BastionID.isValid(id) else { return nil }
+        guard current, let work = app?.hosts[target.machine.record.id]?.work else { return nil }
+        return Self.resolve(id, in: work)
+    }
+
+    static func resolve(_ id: String, in work: WorkState) -> BNWorkspace? {
+        guard BastionID.isValid(id), id != work.chief.home?.workspaceID else { return nil }
         let matches = work.workspaces.filter { $0.workspaceID == id }
         guard matches.count == 1, let space = matches.first, space.createdMs > 0,
               BastionID.isValid(space.projectID) else { return nil }

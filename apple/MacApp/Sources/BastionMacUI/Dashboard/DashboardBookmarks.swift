@@ -2,10 +2,15 @@
 /// same saved page, selection, and host subscriptions.
 extension DashboardPageFocus {
     static let words: [Self] = DashboardPage.shown.flatMap { page in
-        page.id == .ideas ? [Self.page(page.id), .bookmarks] : [Self.page(page.id)]
+        switch page.id {
+        case .ideas: [Self.page(page.id), .bookmarks]
+        case .machines: [Self.page(page.id), .artifacts]
+        default: [Self.page(page.id)]
+        }
     }
 
     @MainActor static func selected(in model: DashboardModel) -> Self {
+        if model.artifacts != nil { return .artifacts }
         if model.page == .ideas, DashboardIdeas.existing(model)?.kind == .x { return .bookmarks }
         return .page(model.page)
     }
@@ -31,5 +36,10 @@ extension DashboardPageFocus {
             ideas.show(kind: self == .bookmarks ? .x : .all)
         }
         show(pageID)
+        if self == .artifacts, model.page == .machines {
+            let page = DashboardArtifacts(model)
+            model.artifacts = page
+            page.refresh()
+        }
     }
 }

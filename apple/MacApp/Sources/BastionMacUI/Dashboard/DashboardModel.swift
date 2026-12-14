@@ -61,8 +61,13 @@ final class DashboardModel: ObservableObject {
     @Published var titleProject: AgentsProject.ID? {
         didSet { if oldValue != titleProject { overviewVisit = UUID() } }
     }
+    @Published var artifacts: DashboardArtifacts?
     @Published var page: DashboardPageID {
         didSet {
+            if let artifacts {
+                artifacts.close()
+                self.artifacts = nil
+            }
             if oldValue != page {
                 retireOverviewTalk(preservingRequest: oldValue == .overview && page == .talks)
                 if oldValue == .habits { habits.close() }
@@ -139,6 +144,11 @@ final class DashboardModel: ObservableObject {
 
     /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
     func appRegistered() {
+        if artifacts != nil {
+            artifacts?.close()
+            artifacts = DashboardArtifacts(self)
+            artifacts?.refresh()
+        }
         retireOverviewTalk()
         activeAtWorkMenu = nil
         needsYou.pendingWork = nil
@@ -148,6 +158,7 @@ final class DashboardModel: ObservableObject {
 
     /// Card A1002. The tab came forward.
     func cameForward() {
+        artifacts?.close()
         retireOverviewTalk()
         activeAtWorkMenu = nil
         needsYou.cancelAdvance()
@@ -179,6 +190,7 @@ final class DashboardModel: ObservableObject {
 
     /// Reads the app and the clock again; the views draw only what changed.
     func refresh() {
+        artifacts?.refresh()
         if page == .overview {
             let current = talkDestination
             if lastOverviewMac != current {

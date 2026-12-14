@@ -95,7 +95,7 @@ extension DashboardModel {
             let facts = machine.facts()
             let matches = facts.filter { $0.id == agent.hostID }
             let hosts = machine.hosts()
-            guard page == .machines, DashboardMachinesSource.of(self) === machine,
+            guard page == .machines, artifacts == nil, DashboardMachinesSource.of(self) === machine,
                   DashboardAgentTarget.targets(hosts, chat: chat, fixture: isFixture)[agent.id] == target,
                   matches.count == 1, matches.first?.workspaces != nil else { return }
             if let activity {

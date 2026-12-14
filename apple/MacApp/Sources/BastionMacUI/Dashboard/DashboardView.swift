@@ -29,8 +29,15 @@ struct DashboardView: View {
             VStack(spacing: 0) {
                 DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion,
                                 focus: $headerFocus)
-                DashboardPage.of(model.page).view(model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Group {
+                    if let page = model.artifacts {
+                        DashboardArtifactsPage(model: model, page: page)
+                            .id(ObjectIdentifier(page))
+                    } else {
+                        DashboardPage.of(model.page).view(model)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
@@ -92,14 +99,14 @@ struct DashboardHeader: View {
                 HStack(spacing: 2) {
                     ForEach(DashboardPageFocus.words, id: \.self) { word in
                         if let id = word.pageID {
-                            PageWord(title: word == .bookmarks ? "Bookmarks" : DashboardPage.of(id).title,
+                            PageWord(title: word.title ?? DashboardPage.of(id).title,
                                      count: id == .needsYou ? model.needsYouPageCount : 0,
                                      isOn: word == selected, look: look, radius: radius, moves: moves) {
                                 keys.press(word)
                             }
                             .modifier(DashboardPageButton(keys: keys, target: word, focus: focus,
                                                           tint: look.accent, radius: radius))
-                            .accessibilityIdentifier("dash-nav-" + (word == .bookmarks ? "bookmarks" : id.rawValue))
+                            .accessibilityIdentifier("dash-nav-" + (word.title?.lowercased() ?? id.rawValue))
                             .anchorPreference(key: SelectedPageBounds.self, value: .bounds) { word == selected ? $0 : nil }
                             .id(word)
                         }

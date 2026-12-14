@@ -4,12 +4,22 @@ import SwiftUI
 enum DashboardPageFocus: Hashable {
     case page(DashboardPageID)
     case bookmarks
+    case artifacts
     case atWork
+
+    var title: String? {
+        switch self {
+        case .bookmarks: "Bookmarks"
+        case .artifacts: "Artifacts"
+        case .page, .atWork: nil
+        }
+    }
 
     var pageID: DashboardPageID? {
         switch self {
         case .page(let id): id
         case .bookmarks: .ideas
+        case .artifacts: .machines
         case .atWork: nil
         }
     }
@@ -68,7 +78,7 @@ struct DashboardPageKeys {
         // native Space action could open the page behind the cover.
         guard active(keyboard: true), model.activeAtWorkMenu == nil else { return true }
         switch target {
-        case .page, .bookmarks: target.open(in: model) { model.page = $0 }
+        case .page, .bookmarks, .artifacts: target.open(in: model) { model.page = $0 }
         case .atWork:
             guard let present else { return false }
             if presentMenu(present), active(keyboard: true) { restore() }

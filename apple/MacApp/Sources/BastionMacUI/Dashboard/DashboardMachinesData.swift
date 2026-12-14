@@ -282,7 +282,7 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
 
     /// An action belongs to this page, this app and exactly one current host.
     func verifiedHost(_ id: String) -> AppModel.Host? {
-        guard let owner, owner.page == .machines, !owner.isFixture, let app, !app.stopping,
+        guard let owner, owner.page == .machines, owner.artifacts == nil, !owner.isFixture, let app, !app.stopping,
               Self.kept[ObjectIdentifier(owner)]?.source === self,
               owner.registeredApp() === app else { return nil }
         if let window = owner.owner {
