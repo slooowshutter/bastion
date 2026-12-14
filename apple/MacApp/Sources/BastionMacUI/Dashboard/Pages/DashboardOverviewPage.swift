@@ -31,7 +31,7 @@ struct DashboardOverviewPage: View {
     /// Explanation for hosts without per-turn reports.
     static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
     /// What the lanes say of the time they know.
-    static let lanesNote = "Bastion knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
+    static let lanesNote = "Bars show elapsed time in the current turn, including waits. Other marks show current status or the last reported change."
 
     var body: some View {
         // Part 22, card A2207: Home's Overview while the layout is Notion (CONTRACTS-22.md 7); in Classic, this page.
@@ -835,6 +835,7 @@ private struct Timeline: View {
     var body: some View {
         let look = model.look
         let leads = model.shownLeads
+        let turns = DashboardRunningTurn.readings(leads, in: model)
         // Card A955c. The agents this view shows, as the Agents block counts them.
         let shown = leads + leads.flatMap { model.subAgents(of: $0) }
         let running = shown.filter { $0.status == .running }.count
@@ -906,7 +907,7 @@ private struct Timeline: View {
 
             VStack(spacing: 0) {
                 ForEach(leads) { agent in
-                    LaneRow(model: model, agent: agent, names: names, lane: lane)
+                    LaneRow(model: model, agent: agent, names: names, lane: lane, turn: turns[agent.id])
                 }
             }
             .padding(.horizontal, 16)
@@ -934,6 +935,7 @@ private struct LaneRow: View {
     let agent: DashboardAgent
     let names: CGFloat
     let lane: CGFloat
+    let turn: DashboardRunningTurn?
 
     var body: some View {
         let look = model.look
@@ -996,6 +998,18 @@ private struct LaneRow: View {
                 }
             }
             .frame(width: lane, height: DashboardMetrics.laneRow, alignment: .leading)
+            .overlay(alignment: .bottomTrailing) {
+                if let turn {
+                    let start = Date(timeIntervalSince1970: Double(model.spanStartMs) / 1000)
+                    Capsule()
+                        .fill(look.tone(.running).text)
+                        .frame(width: lane * turn.fraction(from: start, to: model.now), height: 3)
+                        .padding(.bottom, 3)
+                        .accessibilityLabel(Text(verbatim: turn.label))
+                        .accessibilityIdentifier("overview.turn." + agent.id)
+                        .help(turn.label)
+                }
+            }
             .clipped()
         }
         .frame(height: DashboardMetrics.laneRow)
@@ -1006,7 +1020,7 @@ private struct LaneRow: View {
     private func mark() -> (x: CGFloat, label: String, atEnd: Bool)? {
         let start = Double(model.spanStartMs)
         let now = Double(model.nowMs)
-        if agent.status == .running { return (lane, "Working now", true) }
+        if agent.status == .running { return (lane, turn?.elapsed ?? "Working now", true) }
         guard let changed = agent.changedMs else { return nil }
         let at = Double(changed)
         guard at >= start, at <= now + 60_000 else { return nil }

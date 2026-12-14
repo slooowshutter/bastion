@@ -289,6 +289,13 @@ struct AgentsMonitor: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 DashboardBadge(status: agent.status, look: look)
             }
+            if detail.request == nil, let turn = DashboardRunningTurn.readings([agent], in: model)[agent.id] {
+                Text(verbatim: turn.label)
+                    .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
+                    .foregroundStyle(look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("agents.turn.elapsed")
+            }
             if let request = detail.request {
                 let machine = callout ? request.verifiedMachine(for: agent, in: model, link: link) : nil
                 AgentsRequestBox(model: model, request: request, machine: machine)

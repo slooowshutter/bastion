@@ -743,7 +743,9 @@ final class DashboardUsage: ObservableObject {
                                             home: board.isInHome, revision: reportAsks, offset: host.clockOffset,
                                             placement: board.placement)
         let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
-        return .init(origin: .init(visit: visit, targets: targets), connection: host.connection, work: host.work)
+        return .init(
+            origin: .init(visit: visit, targets: targets), connection: host.connection,
+            work: host.work, verifiedOffset: host.verifiedClockOffset)
     }
 
     func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
