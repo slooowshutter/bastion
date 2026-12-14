@@ -7217,6 +7217,15 @@ public nonisolated struct BNCommand: Sendable {
     set {body = .deleteIdea(newValue)}
   }
 
+  /// Protocol 2, app only. A complete untrusted HTML page, returned in file.
+  public var readWorkspaceArtifact: BNReadWorkspaceArtifact {
+    get {
+      if case .readWorkspaceArtifact(let v)? = body {return v}
+      return BNReadWorkspaceArtifact()
+    }
+    set {body = .readWorkspaceArtifact(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -7489,6 +7498,8 @@ public nonisolated struct BNCommand: Sendable {
     case readChatPreview(BNReadChatPreview)
     case setWorkspacePin(BNSetWorkspacePin)
     case deleteIdea(BNDeleteIdea)
+    /// Protocol 2, app only. A complete untrusted HTML page, returned in file.
+    case readWorkspaceArtifact(BNReadWorkspaceArtifact)
 
   }
 
@@ -11531,6 +11542,23 @@ public nonisolated struct BNFileContent: Sendable {
   /// For write_file: false when the file had another revision than
   /// `base_revision`. Nothing was written; `revision` is the one now.
   public var written: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct BNReadWorkspaceArtifact: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var workspaceCreatedMs: UInt64 = 0
+
+  /// Exactly one .context/artifacts/<name>.html, never a URL.
+  public var path: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -22783,7 +22811,7 @@ nonisolated extension BNExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{3}upsert_workspace_group\0\u{3}remove_workspace_group\0\u{3}reorder_workspace_groups\0\u{3}set_workspace_group\0\u{3}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}\u{5}register_phone\0\u{3}unregister_phone\0\u{3}answer_phone_query\0\u{4}\u{1c}mark_x_post\0\u{3}steer_prompt\0\u{4}\u{9}merge_pull_request\0\u{3}read_pull_request\0\u{3}refresh_pull_request\0\u{4}\u{12}open_chief\0\u{3}set_workspace_level\0\u{3}decide_chief_action\0\u{3}answer_chief_item\0\u{3}read_plan\0\u{3}list_plans\0\u{3}change_plan\0\u{3}start_plan\0\u{3}stop_plan\0\u{4} list_project_icons\0\u{3}read_project_icon_file\0\u{3}set_project_icon\0\u{4}\u{8}change_vault_pool\0\u{3}checked_chat_action\0\u{3}prefer_claude_account\0\u{3}set_account_change\0\u{3}list_owner_memories\0\u{3}change_owner_memory\0\u{3}read_machine_load\0\u{3}read_machine_facts\0\u{3}read_phone_alerts\0\u{3}change_phone_alerts\0\u{3}answer_current_test\0\u{3}read_review_alerts\0\u{3}change_review_alerts\0\u{3}read_branch_commits\0\u{3}read_turn_preview\0\u{3}read_recent_tools\0\u{3}read_chat_preview\0\u{3}set_workspace_pin\0\u{3}delete_idea\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{3}upsert_agent\0\u{3}remove_agent\0\u{3}check_agent\0\u{3}open_agent_login\0\u{3}list_models\0\u{3}allow_project_config\0\u{3}remove_nested_repo\0\u{3}read_project_config\0\u{3}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0\u{4}\u{b}answer_pair\0\u{3}register_push\0\u{3}remove_push\0\u{3}set_presence\0\u{3}set_push_key\0\u{3}begin_pairing\0\u{3}end_pairing\0\u{4}\u{4}preview_move\0\u{3}move_out_prepare\0\u{3}move_read\0\u{3}move_out_finish\0\u{3}move_cancel\0\u{3}move_in_begin\0\u{3}move_write\0\u{3}move_in_finish\0\u{3}search_files\0\u{3}save_idea\0\u{3}list_ideas\0\u{3}list_feedback\0\u{3}update_feedback\0\u{3}set_voice_key\0\u{3}start_voice\0\u{3}read_idea\0\u{3}list_talks\0\u{3}read_talk\0\u{3}read_voice_settings\0\u{3}set_voice_settings\0\u{3}list_voices\0\u{3}list_chat_starts\0\u{3}list_agent_inventory\0\u{3}agent_inventory_action\0\u{3}finish_agent_sign_in\0\u{3}list_approval_modes\0\u{3}set_approval_mode\0\u{3}list_log_files\0\u{3}log_file_action\0\u{3}set_log_settings\0\u{3}read_log_file\0\u{3}list_data_connections\0\u{3}read_data_schema\0\u{3}read_data_structure\0\u{3}read_data_rows\0\u{3}run_data_query\0\u{3}read_data_cell\0\u{3}stop_data_run\0\u{3}put_idea_photo\0\u{3}read_idea_photo\0\u{4}\u{1f}answer_test_item\0\u{4}\u{a}list_vault\0\u{3}set_vault_key\0\u{3}remove_vault_key\0\u{3}begin_x_login\0\u{3}finish_x_login\0\u{3}sign_out_x\0\u{3}read_x_account\0\u{3}sync_x\0\u{3}list_x_posts\0\u{3}read_x_media\0\u{3}start_build\0\u{3}list_asks\0\u{4}\u{9}read_machine_health\0\u{3}set_keep_awake\0\u{3}restart_machine\0\u{3}cancel_restart\0\u{4}\u{2}rename_workspace\0\u{3}upsert_workspace_group\0\u{3}remove_workspace_group\0\u{3}reorder_workspace_groups\0\u{3}set_workspace_group\0\u{3}read_tailnet\0\u{3}test_link\0\u{4}\u{9}read_access\0\u{4}\u{14}read_voice_agent\0\u{3}set_voice_agent\0\u{3}list_voice_providers\0\u{3}set_voice_provider\0\u{3}remove_voice_provider\0\u{3}preview_voice\0\u{4}\u{5}register_phone\0\u{3}unregister_phone\0\u{3}answer_phone_query\0\u{4}\u{1c}mark_x_post\0\u{3}steer_prompt\0\u{4}\u{9}merge_pull_request\0\u{3}read_pull_request\0\u{3}refresh_pull_request\0\u{4}\u{12}open_chief\0\u{3}set_workspace_level\0\u{3}decide_chief_action\0\u{3}answer_chief_item\0\u{3}read_plan\0\u{3}list_plans\0\u{3}change_plan\0\u{3}start_plan\0\u{3}stop_plan\0\u{4} list_project_icons\0\u{3}read_project_icon_file\0\u{3}set_project_icon\0\u{4}\u{8}change_vault_pool\0\u{3}checked_chat_action\0\u{3}prefer_claude_account\0\u{3}set_account_change\0\u{3}list_owner_memories\0\u{3}change_owner_memory\0\u{3}read_machine_load\0\u{3}read_machine_facts\0\u{3}read_phone_alerts\0\u{3}change_phone_alerts\0\u{3}answer_current_test\0\u{3}read_review_alerts\0\u{3}change_review_alerts\0\u{3}read_branch_commits\0\u{3}read_turn_preview\0\u{3}read_recent_tools\0\u{3}read_chat_preview\0\u{3}set_workspace_pin\0\u{3}delete_idea\0\u{3}read_workspace_artifact\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -25197,6 +25225,19 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .deleteIdea(v)
         }
       }()
+      case 369: try {
+        var v: BNReadWorkspaceArtifact?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .readWorkspaceArtifact(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .readWorkspaceArtifact(v)
+        }
+      }()
       default: break
       }
     }
@@ -25950,6 +25991,10 @@ nonisolated extension BNCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     case .deleteIdea?: try {
       guard case .deleteIdea(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 368)
+    }()
+    case .readWorkspaceArtifact?: try {
+      guard case .readWorkspaceArtifact(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 369)
     }()
     case nil: break
     }
@@ -33115,6 +33160,46 @@ nonisolated extension BNFileContent: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.mode != rhs.mode {return false}
     if lhs.text != rhs.text {return false}
     if lhs.written != rhs.written {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNReadWorkspaceArtifact: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReadWorkspaceArtifact"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}workspace_created_ms\0\u{1}path\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.workspaceCreatedMs) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if self.workspaceCreatedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.workspaceCreatedMs, fieldNumber: 2)
+    }
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNReadWorkspaceArtifact, rhs: BNReadWorkspaceArtifact) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.workspaceCreatedMs != rhs.workspaceCreatedMs {return false}
+    if lhs.path != rhs.path {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

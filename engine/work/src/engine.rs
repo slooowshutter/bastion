@@ -1313,6 +1313,10 @@ impl Engine {
             // of the cards E42, E43 and E44; card E47 is in the store.
             Body::ListFiles(list) => self.list_files(list).await.map(Outcome::Files),
             Body::ReadFile(read) => self.read_file(read).await.map(Outcome::File),
+            Body::ReadWorkspaceArtifact(read) => self
+                .store_blocking(move |engine| engine.workspace_artifact(read))
+                .await
+                .map(Outcome::File),
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
             Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
@@ -2104,9 +2108,12 @@ impl Engine {
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
-        // A journal read for one selection belongs to this request alone. Never share it with a
+        // A private read for one selection belongs to this request alone. Never share it with a
         // concurrent caller that happens to supply the same command ID.
-        if matches!(body, Body::ReadTurnPreview(_) | Body::ReadRecentTools(_) | Body::ReadChatPreview(_)) {
+        if matches!(
+            body,
+            Body::ReadTurnPreview(_) | Body::ReadRecentTools(_) | Body::ReadChatPreview(_) | Body::ReadWorkspaceArtifact(_)
+        ) {
             return answer(self.run(body, caller, &command_id).await);
         }
         let stored = Engine::is_stored(&body);

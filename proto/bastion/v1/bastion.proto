@@ -742,6 +742,8 @@ message Command {
     ReadChatPreview read_chat_preview = 366;
     SetWorkspacePin set_workspace_pin = 367;
     DeleteIdea delete_idea = 368;
+    // Protocol 2, app only. A complete untrusted HTML page, returned in file.
+    ReadWorkspaceArtifact read_workspace_artifact = 369;
   }
 }
 
@@ -2262,6 +2264,13 @@ message FileContent {
   // For write_file: false when the file had another revision than
   // `base_revision`. Nothing was written; `revision` is the one now.
   bool written = 8;
+}
+
+message ReadWorkspaceArtifact {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  // Exactly one .context/artifacts/<name>.html, never a URL.
+  string path = 3;
 }
 
 message WriteFile {
