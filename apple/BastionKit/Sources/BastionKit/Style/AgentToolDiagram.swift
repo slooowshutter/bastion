@@ -9,14 +9,29 @@ public struct AgentToolDiagram: View {
     private let accent: Color
     private let rowPrefix: String
     private let open: (AgentToolMap.Tool) -> Void
+    private let restore: Int?
+    private let acceptRestore: @MainActor (Int) async -> Bool
+    @FocusState private var focus: Int?
+    @AccessibilityFocusState private var spoken: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.layoutDirection) private var direction
     @ScaledMetric(relativeTo: .body) private var nodeWidth: CGFloat = 120
-    @State private var wide = false
+    @State private var wide: Bool?
 
     public init(map: AgentToolMap, agentName: String, detail: String, accent: Color, rowPrefix: String,
                 open: @escaping (AgentToolMap.Tool) -> Void) {
+        self.init(map: map, agentName: agentName, detail: detail, accent: accent, rowPrefix: rowPrefix,
+                  restore: nil, acceptRestore: { _ in false }, open: open)
+    }
+
+    /// The caller scrolls to the row identifier, then confirms and consumes
+    /// the pending return once the corresponding button has mounted.
+    public init(map: AgentToolMap, agentName: String, detail: String, accent: Color, rowPrefix: String,
+                restore: Int?, acceptRestore: @escaping @MainActor (Int) async -> Bool,
+                open: @escaping (AgentToolMap.Tool) -> Void) {
+        self.restore = restore
+        self.acceptRestore = acceptRestore
         self.map = map
         self.agentName = ToolCallText.safe(agentName)
         self.detail = ToolCallText.safe(detail)
@@ -60,6 +75,13 @@ public struct AgentToolDiagram: View {
         open(tool)
     }
 
+    func acceptsReturn(to id: Int) async -> Bool {
+        guard id == restore, let tool = map.rows.first(where: { $0.id == id }), Self.canOpen(tool) else { return false }
+        await Task.yield()
+        guard !Task.isCancelled, await acceptRestore(id) else { return false }
+        return !Task.isCancelled
+    }
+
     private var loadedActivity: some View {
         Text(verbatim: totals)
             .font(.subheadline.weight(.medium)).monospacedDigit()
@@ -69,7 +91,7 @@ public struct AgentToolDiagram: View {
     }
 
     public var body: some View {
-        let twoSides = wide && !typeSize.isAccessibilitySize && map.rows.count > 1
+        let twoSides = wide == true && !typeSize.isAccessibilitySize && map.rows.count > 1
         let needed = nodeWidth * 4
         VStack(alignment: .leading, spacing: 10) {
             if let count = map.running, count > 0, let total = map.total {
@@ -148,6 +170,9 @@ public struct AgentToolDiagram: View {
             ForEach(rows) { tool in
                 let row = tool.access
                 let value = Self.value(tool)
+                let identifier = "\(rowPrefix).\(row.id)"
+                // Measuring a wide diagram replaces the initial stack of buttons.
+                let returning = restore == row.id && wide != nil
                 Button { activate(tool.id) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
@@ -172,10 +197,21 @@ public struct AgentToolDiagram: View {
                 #if os(macOS)
                 .focusable(Self.canOpen(tool))
                 #endif
+                .focused($focus, equals: row.id)
+                #if os(macOS)
+                .onKeyPress(.return) { activate(row.id); return .handled }
+                #endif
                 .accessibilityLabel(Text(verbatim: Self.label(row)))
                 .accessibilityValue(Text(verbatim: value))
-                .accessibilityIdentifier("\(rowPrefix).\(row.id)")
+                .accessibilityFocused($spoken, equals: row.id)
+                .accessibilityIdentifier(identifier)
                 .anchorPreference(key: Endpoints.self, value: .bounds) { [.row(row.id): $0] }
+                .task(id: returning) {
+                    guard returning, await acceptsReturn(to: row.id) else { return }
+                    focus = row.id
+                    spoken = row.id
+                }
+                .id(identifier)
             }
         }
         .frame(maxWidth: .infinity)
