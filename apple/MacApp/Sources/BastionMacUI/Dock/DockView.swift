@@ -59,7 +59,7 @@ public final class DockView: NSView {
     static let expectedTabWait: TimeInterval = 5
     /// The clock of that wait, for tests.
     var now: () -> Date = Date.init
-    private var expected: (group: String, at: Date)?
+    private var expected: (group: String, at: Date, prefix: String?)?
     private let style: StyleModel
     private var groupViews: [String: DockGroupView] = [:]
     /// Card A979b. The scroll of each group's strip, kept while this dock lives.
@@ -201,6 +201,7 @@ public final class DockView: NSView {
             }
             if next.groups.count <= hiddenGroups.count { clearVisibility() }
         }
+        if let target = expected, next.group(target.group) == nil { expected = nil }
         model = next
         place()
         onChange?(model)
@@ -214,7 +215,23 @@ public final class DockView: NSView {
     /// elsewhere in those seconds lands in a group that the person just
     /// pointed at, which is no harm.
     func expectTab(in group: String) {
-        expected = (group, now())
+        expected = (group, now(), nil)
+    }
+
+    func expectTab(in group: String, matching prefix: String) {
+        expected = (group, now(), prefix)
+    }
+
+    /// The host can report other tabs in the same update. Only one tab
+    /// of the requested kind gets the destination of the last plus click.
+    func takeExpectedTab(in added: [DockPanel]) -> (panel: String, group: String)? {
+        guard let expected else { return nil }
+        let match = added.first { panel in
+            if let prefix = expected.prefix { return panel.id.hasPrefix(prefix) }
+            return panel.id.hasPrefix(DockChatHost.panelID("")) || panel.id.hasPrefix(DockAppHost.terminalPanelID(""))
+        }
+        guard let match, let group = takeExpectedGroup() else { return nil }
+        return (match.id, group)
     }
 
     /// Card A913. The group that `expectTab` kept, if it is still fresh and
@@ -309,6 +326,8 @@ public final class DockView: NSView {
     /// saved layout read at the start. Its tabs of unknown panels are closed,
     /// and a layout with no tab left changes nothing.
     public func use(_ layout: DockLayout) {
+        // Standard group IDs repeat across workspaces.
+        expected = nil
         let known = DockView.known(layout, in: byID)
         guard !known.groups.isEmpty else { return }
         clearVisibility()
@@ -318,6 +337,7 @@ public final class DockView: NSView {
 
     /// Goes back to the layout given at the start.
     public func reset() {
+        expected = nil
         cancelDrag()
         clearVisibility()
         if model == standard { return place() }

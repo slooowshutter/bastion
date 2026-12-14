@@ -627,11 +627,11 @@ final class DockGroupView: NSView {
             },
             agents: source?.agents(), machines: source?.machines(),
             newChat: { [weak dock] agent in
-                dock?.expectTab(in: id)
+                dock?.expectTab(in: id, matching: DockChatHost.panelID(""))
                 source?.newChat(agent)
             },
             newTerminal: { [weak dock, weak self] machine in
-                dock?.expectTab(in: id)
+                dock?.expectTab(in: id, matching: DockAppHost.terminalPanelID(""))
                 if let sized = source?.newTerminalSized, let room = self?.terminalRoom {
                     sized(machine, room)
                 } else {
