@@ -728,6 +728,8 @@ message Command {
     // Protocol 2, app only. Scoped to this keyed caller, never a target ID.
     ReadPhoneAlerts read_phone_alerts = 358;
     ChangePhoneAlerts change_phone_alerts = 359;
+    // Protocol 2, app only. Reject a replacement test even when the ID is reused.
+    AnswerCurrentTest answer_current_test = 360;
   }
 }
 
@@ -4982,6 +4984,16 @@ message WorkspaceProgress {
   // every workspace, not only the one it shows. Unset as they are there.
   optional uint32 lines_added = 9;
   optional uint32 lines_removed = 10;
+}
+
+// Exact open item and placement required by CONTRACTS-checked-tests.md.
+message AnswerCurrentTest {
+  AnswerTestItem answer = 1;
+  TestItem expected_item = 2;
+  string project_id = 3;
+  string branch = 4;
+  uint64 workspace_created_ms = 5;
+  uint64 progress_updated_ms = 6;
 }
 
 // The owner's answer to a test item (CONTRACTS-17.md 7.4).

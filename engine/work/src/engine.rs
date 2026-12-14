@@ -1432,6 +1432,7 @@ impl Engine {
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
+            Body::AnswerCurrentTest(answer) => self.answer_current_test(answer).await.map(done),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
             Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::ConfigureElevenlabs(_))) => {
                 self.configure_elevenlabs(change, caller).await.map(Outcome::Vault)

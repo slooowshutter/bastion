@@ -283,6 +283,7 @@ impl Body {
             Body::ReadLogFile(_) => v2("read_log_file").app_only(),
             // Part 17 (CONTRACTS-17.md 7.4): the owner's tests are his own.
             Body::AnswerTestItem(_) => v2("answer_test_item").app_only(),
+            Body::AnswerCurrentTest(_) => v2("answer_current_test").app_only(),
             // Part 18 (CONTRACTS-18.md, "Protocol rules" and "The approver
             // rule"): the keys of the Vault and the sign-in to X are the Mac
             // app's; the rest is the owner's, by the rule of part 10. A sync
