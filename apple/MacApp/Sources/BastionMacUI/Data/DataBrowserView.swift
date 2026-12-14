@@ -257,10 +257,10 @@ private struct DataSidebar: View {
         let selected = model.namespace == namespace && object.name == model.object?.name
         let id = [namespace, object.name]
         let revision = model.structureID
+        let grid = model.gridID
         return HStack(spacing: 0) {
             Button {
-                close()
-                model.showTable(namespace: namespace, name: object.name)
+                if model.showTable(namespace: namespace, name: object.name, grid: grid, revision: revision) { close() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: icon).foregroundStyle(DataLook.mute).frame(width: 14)
@@ -274,13 +274,14 @@ private struct DataSidebar: View {
                 .contentShape(Rectangle())
             }
             .help(object.name)
+            .accessibilityIdentifier("data.table.open")
             .accessibilityAddTraits(selected ? .isSelected : [])
             DataTableMenu(name: "\(namespace).\(object.name)") { part in
-                guard revision == model.structureID else { return }
+                guard model.currentNavigation(grid: grid, revision: revision) else { return }
                 close()
                 model.showStructure(namespace: namespace, name: object.name, part: part, revision: revision)
             }
-            .id(revision)
+            .id([revision, grid])
             .frame(width: DataLook.row, height: DataLook.row)
         }
         .background(selected ? DataLook.selected : hover == id ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))

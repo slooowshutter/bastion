@@ -243,12 +243,12 @@ private struct DataStructureDocument: View {
                 }
             }
             .foregroundStyle(DataLook.mute)
-            if postgresTable && !table.rowSecurity {
-                Label("Row level security is off. Depending on their grants, roles may be able to read or change every row.",
-                      systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(DataLook.amber)
-                    .frame(width: definitionWidth, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("data.structure.rls.warning")
+            if let source = model.selected {
+                DataStructureNotes(table: table, namespace: model.namespace, kind: source.kind) {
+                    [grid = model.gridID, revision = model.structureID] part in
+                    model.showStructureFact(part, grid: grid, revision: revision)
+                }
+                .frame(width: definitionWidth, alignment: .leading)
             }
         }
     }
@@ -381,14 +381,17 @@ private struct DataStructureDocument: View {
     private func link(_ namespace: String, _ table: String, _ columns: String) -> some View {
         let prefix = namespace == model.namespace || namespace.isEmpty ? "" : namespace + "."
         let label = prefix + table + (columns.isEmpty ? "" : "." + columns)
-        return Button {
-            model.showTable(namespace: namespace.isEmpty ? model.namespace : namespace, name: table)
+        return Button { [grid = model.gridID, revision = model.structureID] in
+            guard model.page == .structure, model.currentStructure != nil else { return }
+            model.showTable(namespace: namespace, name: table, grid: grid, revision: revision)
         } label: {
             HStack(spacing: 3) {
                 Text(verbatim: label).font(DataLook.mono()).underline(color: DataLook.faint)
                 Image(systemName: "arrow.up.right").font(DataLook.ui(9)).foregroundStyle(DataLook.mute)
             }
         }
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier("data.structure.link")
     }
 
     private var keys: some View {

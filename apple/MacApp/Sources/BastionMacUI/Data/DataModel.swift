@@ -10,12 +10,12 @@ final class DataModel: ObservableObject {
     typealias Request = @MainActor (BNCommand.OneOf_Body) async throws -> BNCommandResult.OneOf_Result
     static let unexpected = CommandError(code: .internal, message: "The host returned an unexpected database result.")
 
-    var hostID: String { didSet { if hostID != oldValue { resetConnections(); clearSelection() } } }
+    var hostID: String { didSet { if !hostID.utf8.elementsEqual(oldValue.utf8) { changeWorkspace() } } }
     var hostName: String
-    var workspaceID: String { didSet { if workspaceID != oldValue { resetConnections(); clearSelection() } } }
+    var workspaceID: String { didSet { if !workspaceID.utf8.elementsEqual(oldValue.utf8) { changeWorkspace() } } }
     let history: DataHistory
     var request: Request {
-        willSet { if counting { stop() } }
+        willSet { if counting || requestedSort != nil { stop() } }
         didSet { currentDiscovery = false; resetConnections(); invalidateStructure() }
     }
     var attachmentChat: () -> ChatController? = { nil }
@@ -43,7 +43,7 @@ final class DataModel: ObservableObject {
     private var unavailable: Set<String> = []
     private(set) var openingID: String?
     private(set) var repeatedFailureID: String?
-    @Published var selectedID = "" { didSet { if selectedID != oldValue { clearSelection() } } }
+    @Published var selectedID = "" { didSet { if !selectedID.utf8.elementsEqual(oldValue.utf8) { clearSelection() } } }
     // Typing narrows the grid. Selecting another connection can stop a run.
     @Published var search = "" {
         didSet { if !browsing && search != oldValue { pickerID = UUID() } }
@@ -51,7 +51,7 @@ final class DataModel: ObservableObject {
     @Published var tag: BNDataTag = .unspecified { didSet { matchSelection() } }
     @Published var kind = "" { didSet { matchSelection() } }
     @Published var browsing = false
-    @Published var namespace = "" { didSet { if namespace != oldValue { clearSelection() } } }
+    @Published var namespace = "" { didSet { if !namespace.utf8.elementsEqual(oldValue.utf8) { clearSelection() } } }
     @Published var object: BNDataObject? { didSet { clearSelection() } }
     @Published var page: DataPage = .rows {
         didSet {
@@ -178,6 +178,12 @@ final class DataModel: ObservableObject {
 
     static func isSourceKey(_ key: String) -> Bool {
         key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_.-]*/) != nil
+    }
+
+    private func changeWorkspace() {
+        currentDiscovery = false
+        resetConnections()
+        clearSelection()
     }
 
     // A cached schema outlives the session that returned it.
@@ -320,15 +326,39 @@ final class DataModel: ObservableObject {
     }
 
     func showTable(namespace: String, name: String) {
-        guard let table = resolveTable(namespace: namespace, name: name) else { return }
+        showTable(namespace: namespace, name: name, grid: gridID, revision: structureID)
+    }
+
+    // The same names may exist on a different host. The grid also changes
+    // when leaving a page even if the schema itself is still current.
+    func currentNavigation(grid: UUID, revision: UUID) -> Bool {
+        browsing && grid == gridID && revision == structureID && openingID == nil &&
+        (currentDiscovery || connectionState(selectedID) == .open) &&
+        !hostID.isEmpty && !workspaceID.isEmpty && uniqueConnection(selectedID) &&
+        selected?.connectionID.utf8.elementsEqual(selectedID.utf8) == true
+    }
+
+    @discardableResult
+    func showTable(namespace: String, name: String, grid: UUID, revision: UUID) -> Bool {
+        guard currentNavigation(grid: grid, revision: revision),
+              let table = resolveTable(namespace: namespace, name: name) else { return false }
         clearTable()
         self.namespace = namespace
         object = table
         readRows()
+        return true
+    }
+
+    func showStructureFact(_ part: DataStructureSection, grid: UUID, revision: UUID) {
+        guard currentNavigation(grid: grid, revision: revision), page == .structure, currentStructure != nil else { return }
+        structureTarget = StructureTarget(part: part)
     }
 
     private func resolveTable(namespace: String, name: String) -> BNDataObject? {
-        guard let space = schema?.namespaces.first(where: { $0.name.utf8.elementsEqual(namespace.utf8) }),
+        guard !namespace.isEmpty, !name.isEmpty, !namespace.utf8.contains(0), !name.utf8.contains(0),
+              let schema, schema.namespaces.count(where: { $0.name == namespace }) == 1,
+              let space = schema.namespaces.first(where: { $0.name.utf8.elementsEqual(namespace.utf8) }),
+              space.objects.count(where: { $0.name == name }) == 1,
               let table = space.objects.first(where: { $0.name.utf8.elementsEqual(name.utf8) }) else {
             error = "No table \(namespace).\(name). Refresh the schema."
             return nil
@@ -343,7 +373,7 @@ final class DataModel: ObservableObject {
     }
 
     private func resetStructureTarget() {
-        if counting { stop() }
+        if counting || requestedSort != nil { stop() }
         structureCode.cancel()
         pickerID = UUID()
         readingStructure = nil
