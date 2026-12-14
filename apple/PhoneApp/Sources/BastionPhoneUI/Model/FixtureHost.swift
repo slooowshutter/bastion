@@ -281,6 +281,7 @@ actor FixtureWorld {
 
     private var base: BNHostSnapshot
     private(set) var savedArtifacts = BNSavedArtifacts()
+    private var artifactArchive: BNWorkspace?
     private var chats: [BNChat]
     private var terminals: [BNTerminalInfo]
     private var stored: [String: [BNAgentEvent]]
@@ -376,6 +377,7 @@ actor FixtureWorld {
                 archive.state = .archived
                 archive.archivedMs = Self.ms(now)
                 base.workspaces.append(archive)
+                artifactArchive = archive
                 savedArtifacts.revision = BastionID.make()
                 savedArtifacts.entries = [Self.saved(page, from: archive, at: FixtureContent.secondTurnMs)]
             }
@@ -471,14 +473,27 @@ actor FixtureWorld {
         return saved
     }
 
-    func changeSavedArtifact(_ request: BNChangeSavedArtifact) -> BNSavedArtifacts? {
+    func archivedSource(_ id: String, created: UInt64, archived: UInt64) -> BNWorkspace? {
+        guard let space = artifactArchive, space.workspaceID == id, space.createdMs == created,
+              space.archivedMs == archived, base.workspaces.contains(space) else { return nil }
+        return space
+    }
+
+    func changeSavedArtifact(_ request: BNChangeSavedArtifact, archivedMs: UInt64? = nil) -> BNSavedArtifacts? {
         guard request.expectedRevision == savedArtifacts.revision else { return nil }
         switch request.action {
         case .save(let add):
-            guard let page = FixtureTransport.artifactPages.first(where: { $0.path.utf8.elementsEqual(add.source.path.utf8) }),
-                  page.revision == add.revision, let space = base.workspaces.first(where: {
-                      $0.workspaceID == add.source.workspaceID && $0.createdMs == add.source.workspaceCreatedMs && $0.state == .ready
-                  }), !savedArtifacts.entries.contains(where: { $0.source == add.source }) else { return nil }
+            let space: BNWorkspace?
+            if let archivedMs {
+                space = archivedSource(add.source.workspaceID, created: add.source.workspaceCreatedMs, archived: archivedMs)
+            } else {
+                space = base.workspaces.first {
+                    $0.workspaceID == add.source.workspaceID && $0.createdMs == add.source.workspaceCreatedMs && $0.state == .ready
+                }
+            }
+            let pages = archivedMs == nil ? FixtureTransport.artifactPages : FixtureTransport.archivePages
+            guard let space, let page = pages.first(where: { $0.path.utf8.elementsEqual(add.source.path.utf8) }),
+                  page.revision == add.revision, !savedArtifacts.entries.contains(where: { $0.source == add.source }) else { return nil }
             savedArtifacts.entries.append(Self.saved(page, from: space, at: Self.ms(.now)))
             savedArtifacts.entries.sort { $0.savedMs == $1.savedMs ? $0.savedID < $1.savedID : $0.savedMs > $1.savedMs }
         case .remove(let item):
@@ -1986,8 +2001,11 @@ actor FixtureTransport: Transport {
     private var listedArtifacts = false
     fileprivate static let artifactFixture = ["--fixture", "--fixture-agent-turns", "--fixture-workspace-artifacts"]
         .allSatisfy(ProcessInfo.processInfo.arguments.contains)
-    fileprivate static let artifactPages = ["current", "prior"].map { name in
-        let label = name == "current" ? "Current walk" : "Previous walk"
+    fileprivate static let artifactPages = [page("current", "Current walk"), page("prior", "Previous walk")]
+    // The saved prior.html snapshot differs from the later contents in the archive.
+    fileprivate static let archivePages = [page("overlook", "Archived overlook"), page("prior", "Revised walk")]
+
+    private static func page(_ name: String, _ label: String) -> BNFileContent {
         let html = """
             <title>Walk report</title>
             <style>
@@ -2396,9 +2414,34 @@ actor FixtureTransport: Transport {
         case .listSavedArtifacts where Self.artifactFixture:
             reply.commandResult.savedArtifacts = await world.savedArtifacts
             return [.message(reply)]
+        case .listArchivedArtifacts(let request) where Self.artifactFixture:
+            guard await world.archivedSource(request.workspaceID, created: request.workspaceCreatedMs, archived: request.archivedMs) != nil
+            else { return failed(command, .failedPrecondition, "The fixture archive changed.") }
+            reply.commandResult.archivedArtifacts.archive = request
+            reply.commandResult.archivedArtifacts.paths = Self.archivePages.map(\.path)
+            return [.message(reply)]
+        case .readArchivedArtifact(let request) where Self.artifactFixture:
+            let source = request.source
+            guard await world.archivedSource(source.workspaceID, created: source.workspaceCreatedMs, archived: request.archivedMs) != nil,
+                  let page = Self.archivePages.first(where: { $0.path.utf8.elementsEqual(source.path.utf8) }) else {
+                return failed(command, .failedPrecondition, "The fixture archive changed.")
+            }
+            reply.commandResult.file = page
+            return [.message(reply)]
+        case .saveArchivedArtifact(let request) where Self.artifactFixture:
+            var change = BNChangeSavedArtifact()
+            change.expectedRevision = request.expectedRevision
+            change.save = request.page
+            guard let list = await world.changeSavedArtifact(change, archivedMs: request.archivedMs) else {
+                return failed(command, .failedPrecondition, "The archived pages changed.")
+            }
+            reply.commandResult.savedArtifacts = list
+            return [.message(reply)]
         case .readSavedArtifact(let request) where Self.artifactFixture:
             guard await world.savedArtifacts.entries.contains(request.saved),
-                  let page = Self.artifactPages.first(where: { $0.path.utf8.elementsEqual(request.saved.source.path.utf8) }) else {
+                  let page = (Self.artifactPages + Self.archivePages).first(where: {
+                      $0.path.utf8.elementsEqual(request.saved.source.path.utf8) && $0.revision == request.saved.revision
+                  }) else {
                 return failed(command, .failedPrecondition, "The fixture copy changed.")
             }
             reply.commandResult.file = page

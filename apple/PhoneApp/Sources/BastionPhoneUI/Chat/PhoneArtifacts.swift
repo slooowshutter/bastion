@@ -53,7 +53,10 @@ struct PhoneArtifacts {
     }
 
     @MainActor func saved(whileCurrent latest: @escaping @MainActor () -> PhoneArtifacts?) -> SavedArtifactAccess {
-        SavedArtifactAccess(workspace: workspace, connection: connection, host: target.chat.host, resolve: { id in
+        SavedArtifactAccess(workspace: workspace, connection: connection, host: target.chat.host, archives: {
+            guard let source = latest(), source.target == target else { return [] }
+            return ArchivedArtifactWorkspace.eligible(in: source.work)
+        }, resolve: { id in
             // Copies can outlive their active workspace. Resolve them on this
             // Mac again, including while a removal confirmation is open.
             guard let source = latest(), source.target == target else { return nil }
