@@ -5,6 +5,8 @@ import SwiftUI
 struct DataBrowserView: View {
     @ObservedObject var model: DataModel
     var windowButton: DataWindowButton?
+    var settingsLink: DataConnectionLink?
+    var settingsPage: DataConnectionSettings?
     var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
     @State private var choosingTable = false
     @State private var focusTableSearch = false
@@ -14,8 +16,11 @@ struct DataBrowserView: View {
         GeometryReader { box in
             if model.browsing {
                 browser(width: box.size.width)
+            } else if let settingsPage {
+                settingsPage
             } else {
-                DataHomeView(model: model, windowButton: windowButton).id(ObjectIdentifier(model))
+                DataHomeView(model: model, windowButton: windowButton, settingsLink: settingsLink)
+                    .id(ObjectIdentifier(model))
             }
         }
         .font(DataLook.ui()).foregroundStyle(DataLook.text)

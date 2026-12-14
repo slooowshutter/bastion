@@ -16,6 +16,10 @@ final class DataController {
     private let view: NSHostingView<DataBrowserView>
     private let slot = DataWindowSlot()
     private var placement = UUID()
+    private var detachedSettings: DataConnectionSettings?
+    private var settingsPanel: NSHostingView<DataConnectionSettings>? {
+        owner?.dock.panel(DataConnectionSettings.panelID)?.view as? NSHostingView<DataConnectionSettings>
+    }
     private(set) var presentation: DataWindow?
     private(set) var model: DataModel
     let button = NSButton()
@@ -71,6 +75,9 @@ final class DataController {
         let ready = owner.review?.isReady(next.hostID) == true
         let connection = ready ? owner.review?.connection(next.hostID) : nil
         guard next != key || currentConnection !== connection else {
+            if settingsPanel?.rootView.visit != nil, validWindowTitle(owner) == nil {
+                settingsPanel?.rootView = DataConnectionSettings(model: model)
+            }
             if let presentation {
                 if let title = validWindowTitle(owner) { presentation.window.title = title }
                 else { presentation.window.close() }
@@ -138,6 +145,7 @@ final class DataController {
     private func present(_ next: DataModel) {
         presentation?.window.close()
         placement = UUID()
+        settingsPanel?.rootView = DataConnectionSettings(model: next)
         model.onCount = nil
         model.home()
         model = next
@@ -197,7 +205,80 @@ final class DataController {
                 current.window.close()
             }
         }
-        view.rootView = DataBrowserView(model: model, windowButton: model.workspaceID.isEmpty ? nil : move)
+        let link = DataConnectionLink { [weak self, weak model, placement] source, revision in
+            guard let self, self.model === model, self.placement == placement else { return }
+            self.openSettings(source, revision: revision)
+        }
+        view.rootView = DataBrowserView(model: model, windowButton: model.workspaceID.isEmpty ? nil : move,
+                                       settingsLink: link, settingsPage: detachedSettings)
+        if let page = settingsPanel?.rootView { settingsPanel?.rootView = page }
+    }
+
+    private var settingsOwner: DockWindowController? {
+        guard let owner, owner.data === self, let parent = owner.window,
+              !parent.isMiniaturized, parent.attachedSheet == nil, !owner.root.hasSheet,
+              !owner.root.isHome, owner.root.chiefHost == nil, !owner.palette.isOpen,
+              validWindowTitle(owner) != nil else { return nil }
+        return owner
+    }
+
+    private func canUseSettings(_ visit: UUID, detached: Bool) -> Bool {
+        guard let owner = settingsOwner, let parent = owner.window else { return false }
+        if detached {
+            return detachedSettings?.visit == visit && presentation?.hosts(view, for: parent) == true
+                && presentation?.window.attachedSheet == nil && presentation?.window.isMiniaturized == false
+        }
+        let id = DataConnectionSettings.panelID
+        guard let panel = settingsPanel, panel.rootView.visit == visit,
+              panel.window === parent, !panel.isHiddenOrHasHiddenAncestor,
+              let group = owner.dock.model.group(holding: id), group.active == id else { return false }
+        return owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id
+    }
+
+    private func openSettings(_ source: BNDataConnection, revision: UUID) {
+        guard let owner = settingsOwner, let parent = owner.window,
+              let discovery = model.discoveryID, revision == model.pickerID,
+              !model.browsing, !model.busy, model.uniqueConnection(source.connectionID),
+              model.visibleConnections.contains(source),
+              let group = owner.dock.model.group(holding: Self.panelID),
+              owner.dock.panel(Self.panelID)?.view === slot else { return }
+        let visit = UUID()
+        let detached = presentation != nil
+        var page = DataConnectionSettings(model: model, visit: visit, discovery: discovery,
+                                          initialID: source.connectionID, allowed: { [weak self] in
+            self?.canUseSettings(visit, detached: detached) == true
+        })
+        if let presentation {
+            guard detachedSettings == nil, presentation.hosts(view, for: parent),
+                  !presentation.window.isMiniaturized, presentation.window.attachedSheet == nil else { return }
+            page.back = { [weak self] in
+                guard let self, self.canUseSettings(visit, detached: true) else { return }
+                self.detachedSettings = nil
+                self.applyColors()
+            }
+            detachedSettings = page
+            applyColors()
+            return
+        }
+        guard tabActive(owner), view.window === parent, view.superview === slot,
+              !view.isHiddenOrHasHiddenAncestor else { return }
+        let dock = owner.dock
+        let id = DataConnectionSettings.panelID
+        if let found = dock.model.group(holding: id) {
+            guard let settingsPanel else { return }
+            settingsPanel.rootView = page
+            dock.setGroup(holding: id, visible: true)
+            dock.change {
+                if let maximized = $0.maximized, maximized != found.id { $0.restore() }
+                $0.activate(id)
+            }
+        } else {
+            let settings = NSHostingView(rootView: page)
+            settings.sizingOptions = []
+            var panel = DockPanel(id: id, title: "Connection settings", isWork: true, view: settings)
+            panel.glyph = .database
+            dock.open(panel, in: group.id)
+        }
     }
 
     private func validWindowTitle(_ owner: DockWindowController) -> String? {
@@ -230,6 +311,7 @@ final class DataController {
         let detached = DataWindow(parent: parent, title: title, browser: view) { [weak self] closed in
             guard let self, self.presentation === closed else { return }
             self.presentation = nil
+            self.detachedSettings = nil
             self.placement = UUID()
             self.slot.place(self.view)
             self.applyColors()
@@ -256,6 +338,10 @@ final class DataController {
         // A running console belongs to its tab. Bring it forward without cancelling it.
         if !model.isRunning {
             model.home()
+            if detachedSettings != nil {
+                detachedSettings = nil
+                applyColors()
+            }
             model.search = ""
             model.kind = ""
             model.tag = .unspecified
@@ -294,10 +380,17 @@ final class DataController {
 
     private func placed() {
         guard let dock = owner?.dock else { return }
+        if settingsPanel != nil && dock.model.group(holding: DataConnectionSettings.panelID) == nil {
+            dock.forget(DataConnectionSettings.panelID)
+        }
         let group = dock.model.group(holding: Self.panelID)
         if group == nil {
             if let presentation { presentation.window.close(); return }
-            dock.forget(Self.panelID)
+            if dock.panel(Self.panelID) != nil {
+                dock.forget(Self.panelID)
+                placement = UUID()
+                applyColors()
+            }
         }
         // The separate browser stays visible when another dock tab is active.
         guard presentation == nil else { return }
