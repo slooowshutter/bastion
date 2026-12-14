@@ -84,7 +84,11 @@ struct RedisKeyDetail: View {
                         .id(key.request.key)
                         .id(readAt)
                 } else if !missing, let browser {
-                    RedisCollectionView(model: browser, key: key)
+                    if key.kind == "stream" {
+                        RedisStreamView(model: browser, key: key)
+                    } else {
+                        RedisCollectionView(model: browser, key: key)
+                    }
                 }
             }
             .font(DataLook.ui())

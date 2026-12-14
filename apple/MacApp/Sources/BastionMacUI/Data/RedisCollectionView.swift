@@ -190,13 +190,13 @@ struct RedisCollectionView: View {
     }
 }
 
-private struct RedisEntryBytes: View {
+struct RedisEntryBytes: View {
     let name: String
     let bytes: Data
     let id: String
     @State private var expanded = false
 
-    private var summary: String {
+    nonisolated static func summary(_ bytes: Data) -> String {
         if bytes.count <= Limits.dataCellMaxBytes { return RedisKeyDetail.label(bytes) }
         if let text = RedisStringPreview.utf8(bytes) {
             return RedisStringPreview.escaped(RedisStringPreview.section(text, at: 0), key: true) + "…"
@@ -205,7 +205,7 @@ private struct RedisEntryBytes: View {
     }
 
     var body: some View {
-        let preview = summary
+        let preview = Self.summary(bytes)
         VStack(alignment: .leading, spacing: 4) {
             Button { expanded.toggle() } label: {
                 VStack(alignment: .leading, spacing: 4) {
