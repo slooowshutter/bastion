@@ -1,0 +1,251 @@
+import SwiftUI
+
+/// The parent owns the selected Mac and closes the book when that selection ends.
+@MainActor
+public struct HabitBoard: View {
+    private let book: HabitBook
+    private let target: HabitBook.Target
+    private let machine: String
+    private let projects: [BNProject]
+    private let compact: Bool
+    private let current: @MainActor () -> HabitBook.Target?
+
+    private struct Creation: Identifiable {
+        let id = BastionID.make()
+        let revision: String
+    }
+
+    private struct Removal: Identifiable {
+        let row: HabitRow
+        let revision: String
+        var id: String { row.id }
+    }
+
+    @State private var selected: String?
+    @State private var creation: Creation?
+    @State private var removal: Removal?
+    @State private var operation: Task<Void, Never>?
+    @FocusState private var listFocused: Bool
+
+    public init(book: HabitBook, target: HabitBook.Target, machine: String, projects: [BNProject], compact: Bool = true,
+                current: @escaping @MainActor () -> HabitBook.Target?) {
+        self.book = book
+        self.target = target
+        self.machine = machine
+        self.projects = projects
+        self.compact = compact
+        self.current = current
+    }
+
+    private var busy: Bool { book.loading || book.saving || operation != nil }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let message = book.message {
+                Text(verbatim: message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let snapshot = book.snapshot {
+                let rows = HabitRows(snapshot, projects: projects)
+                header(rows, snapshot)
+                Divider()
+                if rows.sorted.isEmpty {
+                    ContentUnavailableView("No habits yet", systemImage: "repeat",
+                        description: Text(rows.choices.isEmpty
+                            ? "Open a project on this Mac to schedule a report."
+                            : "Add a weekly activity report for a project on this Mac."))
+                } else {
+                    contents(rows, snapshot)
+                        .disabled(busy)
+                }
+            } else if busy {
+                ProgressView("Reading habits…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                refresh
+            }
+        }
+        .sheet(item: $creation) { form in
+            if let snapshot = book.snapshot, snapshot.revision == form.revision {
+                HabitBoardForm(id: form.id, machine: machine, projects: projects, snapshot: snapshot, book: book) { draft in
+                    guard current() == target, book.snapshot?.revision == form.revision,
+                          creation?.id == form.id else { return }
+                    if await book.change(.create(draft), revision: form.revision, on: target, current: current),
+                       current() == target, creation?.id == form.id {
+                        selected = draft.habitID
+                        creation = nil
+                    }
+                }
+            } else {
+                VStack {
+                    Text("Habits changed. Refresh before creating a report.")
+                    Button("Close") { creation = nil }
+                }.padding()
+            }
+        }
+        .alert("Remove habit?", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), presenting: removal) { item in
+            Button("Remove", role: .destructive) { act(.remove(item.id), revision: item.revision) }
+                .accessibilityIdentifier("habits.confirmRemove")
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text("This removes “\(item.row.name)” and its saved reports from \(machine).")
+        }
+        .onDisappear {
+            operation?.cancel()
+            operation = nil
+            creation = nil
+            removal = nil
+        }
+    }
+
+    private var refresh: some View {
+        Button {
+            guard !busy, current() == target else { return }
+            operation = Task {
+                defer { operation = nil }
+                await book.load(target, current: current)
+            }
+        } label: {
+            Label("Refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+        }
+        .accessibilityIdentifier("habits.refresh")
+        .disabled(busy)
+    }
+
+    private func header(_ rows: HabitRows, _ snapshot: BNHabitBook) -> some View {
+        HStack {
+            Text(rows.total).monospacedDigit().foregroundStyle(.secondary)
+                .accessibilityLabel("Scheduled habits, \(rows.total)")
+            Spacer()
+            if busy { ProgressView().controlSize(.small) }
+            refresh
+            Button {
+                guard !busy, current() == target, snapshot.revision == book.snapshot?.revision else { return }
+                creation = Creation(revision: snapshot.revision)
+            } label: {
+                Label("New habit", systemImage: "plus")
+            }
+            .accessibilityIdentifier("habits.new")
+            .disabled(busy || rows.choices.isEmpty || rows.sorted.count >= Limits.habitMax)
+        }
+    }
+
+    @ViewBuilder
+    private func contents(_ rows: HabitRows, _ snapshot: BNHabitBook) -> some View {
+        let active = rows.sorted.first(where: { $0.id == selected }) ?? rows.sorted.first
+        #if os(macOS)
+        if compact {
+            list(rows, snapshot, active: active?.id, inline: true)
+        } else {
+            HStack(alignment: .top, spacing: 16) {
+                list(rows, snapshot, active: active?.id, inline: false)
+                if let active {
+                    Divider()
+                    ScrollView {
+                        detail(active, snapshot)
+                            .padding(.trailing, 4)
+                    }
+                    .id(active.id)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        #else
+        list(rows, snapshot, active: active?.id, inline: true)
+        #endif
+    }
+
+    private func list(_ rows: HabitRows, _ snapshot: BNHabitBook, active: String?, inline: Bool) -> some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let first = rows.sorted.first, let next = first.next {
+                        Text(next > snapshot.checkedMs ? "Next · \(first.name) · \(first.status)" : "Waiting for \(machine) to check the schedule.")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
+                    ForEach(rows.sorted) { row in
+                        VStack(alignment: .leading, spacing: 12) {
+                            item(row, snapshot, active: row.id == active)
+                            if inline && row.id == active {
+                                detail(row, snapshot).padding(.horizontal, 8)
+                            }
+                        }
+                        .id(row.id)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .onChange(of: selected) { _, id in
+                if let id { reader.scrollTo(id, anchor: .top) }
+            }
+            #if os(macOS)
+            .focusable()
+            .focused($listFocused)
+            .focusEffectDisabled()
+            .onAppear { listFocused = true }
+            .onKeyPress(keys: [.upArrow, .downArrow, "j", "k"]) { press in
+                guard listFocused, press.modifiers.isEmpty, creation == nil, removal == nil, !busy else { return .ignored }
+                selected = rows.position(active, forward: press.key == .downArrow || press.key == "j")
+                return .handled
+            }
+            #endif
+        }
+    }
+
+    private func item(_ row: HabitRow, _ snapshot: BNHabitBook, active: Bool) -> some View {
+        HStack {
+            Button {
+                selected = row.id
+                listFocused = true
+            } label: {
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: row.paused ? "square" : "square.fill")
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: row.name).fontWeight(.semibold)
+                        Text(verbatim: row.projectName).foregroundStyle(.secondary)
+                        Text(verbatim: row.status).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+                .multilineTextAlignment(.leading)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("habits.row.\(row.id)")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            Toggle(isOn: Binding(get: { !row.paused }, set: { enabled in
+                guard enabled == row.paused else { return }
+                act(enabled ? .resume(row.id) : .pause(row.id), revision: snapshot.revision)
+            })) {
+                Text(row.paused ? "Resume \(row.name)" : "Pause \(row.name)")
+            }
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .disabled(row.paused && row.project == nil)
+            .accessibilityIdentifier(row.paused ? "habits.resume" : "habits.pause")
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(active ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func detail(_ row: HabitRow, _ snapshot: BNHabitBook) -> some View {
+        HabitBoardDetail(row: row, checked: snapshot.checkedMs) { action in
+            if case .remove = action {
+                removal = Removal(row: row, revision: snapshot.revision)
+            } else {
+                act(action, revision: snapshot.revision)
+            }
+        }
+    }
+
+    private func act(_ action: BNChangeHabit.OneOf_Action, revision: String) {
+        guard !busy, book.snapshot?.revision == revision, current() == target else { return }
+        operation = Task {
+            defer { operation = nil }
+            if await book.change(action, revision: revision, on: target, current: current),
+               case .remove(let id) = action, selected == id { selected = nil }
+        }
+    }
+}
