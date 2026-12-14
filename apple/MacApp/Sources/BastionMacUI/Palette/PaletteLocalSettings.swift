@@ -32,6 +32,39 @@ final class LocalSettingPreview {
 }
 
 extension PaletteController {
+    // The Settings rows remain navigation links. These actions change their values here.
+    func chatSendCommands(in rows: [(page: SettingsPage, row: SettingsPage.Row)], matching query: String) -> [(PaletteItem, Double)] {
+        guard let model = pageModel else { return [] }
+        let actions = [(ChatSetting.send, "Chat: Change send key…"), (ChatSetting.whileWorking, "Chat: Change steering or queueing…")]
+        return actions.compactMap { field, title in
+            guard let match = PaletteMatch.fuzzy(query, title) else { return nil }
+            let registered = rows.filter { $0.page.id == .chat && $0.row.id == field.id }
+            guard registered.count == 1, let (page, row) = registered.first, row == field.row,
+                  let store = page.store(model) as? ChatSettings else { return nil }
+            let choices = store.choices(of: field)
+            let saved = store.value(of: field)
+            guard let shown = choices.first(where: { $0.value == saved }) else { return nil }
+            let current: @MainActor () -> Bool = { [weak self, revision = store.sendRevision] in
+                self?.isOpen == true && self?.pageModel === model && page.store(model) === store && store.sendRevision == revision
+            }
+            let available: @MainActor () -> Bool = { [weak self, rowGeneration] in
+                self?.rowGeneration == rowGeneration && current()
+            }
+            let key = "change:\(field.id)"
+            let item = PaletteItem(
+                key: key, label: title, hits: match.hits, aside: .text(shown.label),
+                gear: { [weak self] in
+                    if available() { self?.openInSettings(.chat, row: row.id) }
+                },
+                run: { [weak self] in
+                    guard let self, available() else { return }
+                    self.pickSetting(key, title: title, label: row.label, options: choices, saved: saved,
+                                     current: current, focus: nil, leave: {}, set: { store.set(field, to: $0) })
+                }, contentAvailable: available)
+            return (item, match.score)
+        }
+    }
+
     func configureLocalSetting(_ item: inout PaletteItem, page: SettingsPage, row: SettingsPage.Row) {
         guard let model = pageModel else { return }
         let key = item.key, title = item.label

@@ -264,7 +264,8 @@ extension PaletteController {
         // Card A956. Every other built page's rows, as the web lists its settings; a row that is also a command
         // shows once, as the command.
         let titles = Set(commands.map { Self.sameTitle($0.title) })
-        for (page, row) in pageRows where page.id != .theme {
+        let rows = pageRows
+        for (page, row) in rows where page.id != .theme {
             let title = "\(page.category): \(row.label)"
             guard !titles.contains(Self.sameTitle(title)) else { continue }
             let more = "\(row.keywords) \(row.description ?? "") \(page.label)"
@@ -274,6 +275,9 @@ extension PaletteController {
             if page.id == .statusBar { configureStatusBar(&item, page: page, row: row) }
             else { configureLocalSetting(&item, page: page, row: row) }
             all.append((item, match.score, all.count))
+        }
+        for (item, score) in chatSendCommands(in: rows, matching: query) {
+            all.append((item, score, all.count))
         }
         if !query.isEmpty {
             return all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
