@@ -69,11 +69,17 @@ import SwiftUI
         phase = listPhase
     }
 
-    func enter(_ visit: ArchivedArtifactBrowser) {
+    func enter(_ visit: ArchivedArtifactBrowser, selected: Int? = nil) {
         guard archive == nil, atList, active else { return }
         liveListing = listing
         archive = visit
-        load()
+        if let selected, let names = visit.list, names.paths.indices.contains(selected) {
+            listing = .init(paths: names.paths, incomplete: names.incomplete)
+            phase = .pages
+            select(selected, path: names.paths[selected])
+        } else {
+            load()
+        }
     }
 
     func leave(_ visit: ArchivedArtifactBrowser) {
@@ -257,6 +263,7 @@ import SwiftUI
                             Button {
                                 library.cancel()
                                 reader.back()
+                                if library.catalog != nil { library.leaveArchive(reader: reader) }
                             } label: { Label(library.browsing ? "Saved" : "Pages", systemImage: "chevron.backward") }
                                 .accessibilityIdentifier("artifacts.back")
                             Text(verbatim: Self.filename(path)).font(.callout.monospaced())
@@ -292,9 +299,7 @@ import SwiftUI
                         }
                     }
                     if library.showingArchives && library.archive == nil {
-                        ArchivedArtifactRows(rows: library.access?.archives() ?? []) {
-                            library.chooseArchive($0, reader: reader)
-                        }
+                        ArchivedArtifactChooser(library: library, reader: reader, machineName: workspaceName)
                     } else if library.browsing && reader.path == nil {
                         SavedArtifactPages(library: library, reader: reader)
                     } else {

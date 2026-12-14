@@ -60,9 +60,10 @@ public struct ArchivedArtifactWorkspace: Identifiable, Sendable {
         return generation
     }
 
-    func load() async throws -> WorkspaceArtifact.Listing {
+    func load(expectedGeneration: Int? = nil) async throws -> WorkspaceArtifact.Listing {
         list = nil
         let generation = try await check()
+        if let expectedGeneration, generation != expectedGeneration { throw ConnectionError.stopped }
         let names = try await access.connection.archivedArtifacts(
             source.workspace, generation: generation, expectedHostID: access.host)
         _ = try await check(names)

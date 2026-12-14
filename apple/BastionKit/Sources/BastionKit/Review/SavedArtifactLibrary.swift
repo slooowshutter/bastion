@@ -107,6 +107,7 @@ import Foundation
 
     var active: Bool {
         guard current(), archive?.current != false else { return false }
+        if archive != nil, let catalog, let access, !catalog.matches(access.archives()) { return false }
         guard let access, let selection else { return true }
         return selection.valid(access)
     }
@@ -116,6 +117,7 @@ import Foundation
         list = nil
         browsing = false
         showingArchives = false
+        catalog = nil
         archive = nil
     }
 
@@ -125,9 +127,67 @@ import Foundation
         showingArchives = true
     }
 
+    @Published private(set) var catalog: ArchivedArtifactCatalog?
+    @Published private(set) var scanned = 0
+
+    func scan(_ sources: [ArchivedArtifactWorkspace]) {
+        guard active, !busy, showingArchives, archive == nil, selection == nil, let access,
+              access.workspace == nil, access.supportsArchives else { return }
+        busy = true
+        scanned = 0
+        message = nil
+        catalog = nil
+        list = nil
+        task = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                var results = try ArchivedArtifactCatalog(sources)
+                guard results.matches(access.archives()) else { throw ConnectionError.stopped }
+                let saved = try await Self.fetch(access)
+                for source in sources {
+                    try Task.checkCancellation()
+                    guard active, showingArchives else { throw ConnectionError.stopped }
+                    let visit = ArchivedArtifactBrowser(source: source, access: access)
+                    _ = try await visit.load(expectedGeneration: saved.generation)
+                    try Task.checkCancellation()
+                    guard visit.list?.generation == saved.generation else { throw ConnectionError.stopped }
+                    try results.append(visit)
+                    scanned += 1
+                }
+                _ = try await access.checkLibrary(saved)
+                guard active, showingArchives, results.matches(access.archives()) else { throw ConnectionError.stopped }
+                list = saved
+                catalog = results
+            } catch {
+                guard !Task.isCancelled else { return }
+                if error is ConnectionError || error is CancellationError {
+                    message = "The Mac or its archives changed. Reopen Artifacts to check again."
+                } else if let problem = error as? CommandError, problem.code == .limitExceeded {
+                    message = "Too many pages to list together. Choose one workspace."
+                } else {
+                    message = "Couldn’t verify all the archived pages together. Try again or choose one workspace."
+                }
+            }
+            busy = false
+            task = nil
+        }
+    }
+
+    func choosePage(_ id: UUID, visit: ArchivedArtifactBrowser, index: Int, path: String, reader: WorkspaceArtifactReader) {
+        guard active, !busy, showingArchives, archive == nil, reader.libraryOnly, reader.atList, reader.active,
+              let access, let catalog, catalog.id == id, catalog.visits.contains(where: { $0 === visit }),
+              catalog.matches(access.archives()), visit.current, let names = visit.list,
+              names.generation == list?.generation, names.paths.indices.contains(index),
+              names.paths[index].utf8.elementsEqual(path.utf8) else { return }
+        archive = visit
+        reader.enter(visit, selected: index)
+    }
+
     func chooseArchive(_ item: ArchivedArtifactWorkspace, reader: WorkspaceArtifactReader) {
-        guard showingArchives, archive == nil, active, let access, reader.atList, reader.active,
-              item.current(in: access) else { return }
+        guard showingArchives, !busy, archive == nil, active, let access, reader.atList, reader.active,
+              catalog?.matches(access.archives()) != true, item.current(in: access) else { return }
+        catalog = nil
+        message = nil
         let visit = ArchivedArtifactBrowser(source: item, access: access)
         archive = visit
         reader.enter(visit)
@@ -136,7 +196,7 @@ import Foundation
     func leaveArchive(reader: WorkspaceArtifactReader) {
         guard let archive, reader.path == nil else { return }
         cancel()
-        list = nil
+        if catalog == nil { list = nil }
         reader.leave(archive)
         self.archive = nil
     }
