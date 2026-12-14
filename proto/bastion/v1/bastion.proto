@@ -1616,6 +1616,9 @@ message Chat {
   // (CONTRACTS-3.md 5.11). Unset when it retries nothing. Number 18 is part
   // 14, 19 and 20 are to-do 23.
   ApiRetry retry = 21;
+  // Protocol 2, display only. The current running turn's TurnStarted time,
+  // including intervening waits when showing elapsed time. Absent if unknown.
+  optional uint64 turn_started_ms = 22;
 }
 
 // The place of a record in the journal of its chat.

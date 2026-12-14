@@ -10022,6 +10022,17 @@ public nonisolated struct BNChat: @unchecked Sendable {
   /// Clears the value of `retry`. Subsequent reads from it will return its default value.
   public mutating func clearRetry() {_uniqueStorage()._retry = nil}
 
+  /// Protocol 2, display only. The current running turn's TurnStarted time,
+  /// including intervening waits when showing elapsed time. Absent if unknown.
+  public var turnStartedMs: UInt64 {
+    get {_storage._turnStartedMs ?? 0}
+    set {_uniqueStorage()._turnStartedMs = newValue}
+  }
+  /// Returns true if `turnStartedMs` has been explicitly set.
+  public var hasTurnStartedMs: Bool {_storage._turnStartedMs != nil}
+  /// Clears the value of `turnStartedMs`. Subsequent reads from it will return its default value.
+  public mutating func clearTurnStartedMs() {_uniqueStorage()._turnStartedMs = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -30461,7 +30472,7 @@ nonisolated extension BNGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{4}\u{2}continues_at_ms\0\u{3}continue_at_reset\0\u{1}retry\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{4}\u{2}continues_at_ms\0\u{3}continue_at_reset\0\u{1}retry\0\u{3}turn_started_ms\0")
 
   fileprivate class _StorageClass {
     var _chatID: String = String()
@@ -30484,6 +30495,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     var _continuesAtMs: UInt64 = 0
     var _continueAtReset: String = String()
     var _retry: BNApiRetry? = nil
+    var _turnStartedMs: UInt64? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -30514,6 +30526,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       _continuesAtMs = source._continuesAtMs
       _continueAtReset = source._continueAtReset
       _retry = source._retry
+      _turnStartedMs = source._turnStartedMs
     }
   }
 
@@ -30552,6 +30565,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         case 19: try { try decoder.decodeSingularUInt64Field(value: &_storage._continuesAtMs) }()
         case 20: try { try decoder.decodeSingularStringField(value: &_storage._continueAtReset) }()
         case 21: try { try decoder.decodeSingularMessageField(value: &_storage._retry) }()
+        case 22: try { try decoder.decodeSingularUInt64Field(value: &_storage._turnStartedMs) }()
         default: break
         }
       }
@@ -30624,6 +30638,9 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       try { if let v = _storage._retry {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
       } }()
+      try { if let v = _storage._turnStartedMs {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 22)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -30653,6 +30670,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         if _storage._continuesAtMs != rhs_storage._continuesAtMs {return false}
         if _storage._continueAtReset != rhs_storage._continueAtReset {return false}
         if _storage._retry != rhs_storage._retry {return false}
+        if _storage._turnStartedMs != rhs_storage._turnStartedMs {return false}
         return true
       }
       if !storagesAreEqual {return false}

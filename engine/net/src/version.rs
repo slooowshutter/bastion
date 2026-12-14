@@ -331,6 +331,7 @@ fn old_organization(organization: &mut pb::Organization) {
 fn old_chat(chat: &mut pb::Chat) {
     chat.continues_at_ms = 0;
     chat.continue_at_reset.clear();
+    chat.turn_started_ms = None;
 }
 
 fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {
@@ -848,6 +849,47 @@ mod e3832_tests {
             assert_eq!(numbers.number(8, &event), Some(8));
             rewrite_host_event(version, &mut event);
             assert_eq!(event, Event::WorkspacePorts(expected));
+        }
+    }
+}
+
+#[cfg(test)]
+mod e3976_tests {
+    use super::*;
+
+    #[test]
+    fn e3976_only_version_two_receives_the_turn_start_on_each_chat_path() {
+        let current = pb::Chat {
+            state: pb::SessionState::Running as i32,
+            turn_started_ms: Some(123),
+            ..Default::default()
+        };
+        for (version, started) in [(1, None), (2, current.turn_started_ms)] {
+            let expected = pb::Chat {
+                turn_started_ms: started,
+                ..current.clone()
+            };
+            let mut snapshot = pb::HostSnapshot {
+                chats: vec![current.clone()],
+                ..Default::default()
+            };
+            HostNumbers::start(version, 0, &mut snapshot);
+            assert_eq!(snapshot.chats, std::slice::from_ref(&expected));
+            let mut event = Event::ChatUpserted(current.clone());
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event, Event::ChatUpserted(expected.clone()));
+            let mut reset = pb::SessionReset {
+                chat: Some(current.clone()),
+                ..Default::default()
+            };
+            rewrite_session_reset(version, &mut reset);
+            assert_eq!(reset.chat.as_ref(), Some(&expected));
+            let mut result = pb::CommandResult {
+                result: Some(Outcome::Chat(current.clone())),
+                ..Default::default()
+            };
+            rewrite_result(version, &mut result);
+            assert_eq!(result.result, Some(Outcome::Chat(expected)));
         }
     }
 }
