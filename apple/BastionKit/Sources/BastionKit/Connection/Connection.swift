@@ -709,6 +709,23 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// One on-demand chart for the same Usage period, pairing and connection.
+    public func dailyAccountSpend(
+        _ request: DailyAccountSpend.Request, generation: Int, expectedHostID: String
+    ) async throws -> DailyAccountSpend {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(request.query), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The host could not read daily spending.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let value = DailyAccountSpend(report, request: request) else {
+            throw CommandError(code: .failedPrecondition, message: "The host did not return a complete daily spending report.")
+        }
+        return value
+    }
+
     /// One explicitly requested, workspace-scoped set of turn totals. Never retry
     /// on a replacement host or relax the filter after a refusal.
     public func workspaceTurns(
