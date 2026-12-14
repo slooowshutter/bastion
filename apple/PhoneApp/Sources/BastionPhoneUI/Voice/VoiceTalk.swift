@@ -169,6 +169,20 @@ final class VoiceTalk {
         finish(number, nil)
     }
 
+    /// Pairing can change while permission or the stream is still pending.
+    /// Drop the old part before idle callbacks can start another one.
+    func ownerChanged() {
+        guard let talkOwner, talkOwner != store.x.hostVersion else { return }
+        self.talkOwner = nil
+        talkID = nil
+        title = nil
+        lines = []
+        savedIdeaID = nil
+        resumable = false
+        end = nil
+        finish(number, nil)
+    }
+
     func stop(part: Int) {
         guard part == self.part else { return }
         finish(part, nil)
@@ -213,13 +227,14 @@ final class VoiceTalk {
 
     /// The mic, then the stream of the talk until its end.
     private func run(_ current: Int, talkID: String) async {
+        guard part == current else { return }
         guard await permission() else {
             finish(current, .failed(Self.microphoneDenied))
             return
         }
-        guard current == number, phase == .connecting else { return }
+        guard part == current, phase == .connecting else { return }
         let link = await store.host.talk(talkID)
-        guard current == number, phase == .connecting else {
+        guard part == current, phase == .connecting else {
             link.stop()
             return
         }
@@ -233,7 +248,7 @@ final class VoiceTalk {
     }
 
     private func received(_ event: TalkStreamEvent, talk current: Int) {
-        guard current == number, phase != .idle else { return }
+        guard part == current else { return }
         switch event {
         case .reset:
             startSound(current)
@@ -274,7 +289,7 @@ final class VoiceTalk {
             try sound.start(
                 input: .standard, output: .standard, chunk: input.chunk,
                 ended: { [weak self] reason in self?.finish(current, reason) })
-            guard current == number, phase == .connecting else { return }
+            guard part == current, phase == .connecting else { return }
             startedAt = .now
             phase = .talking
         } catch {
@@ -310,7 +325,12 @@ final class VoiceTalk {
         link?.stop()
         sound?.stop()
         let store = store
-        Task { await store.refreshAll() }
+        if let talkOwner {
+            Task {
+                guard talkOwner == store.x.hostVersion else { return }
+                await store.refreshAll()
+            }
+        }
         let waiting = whenIdle
         whenIdle = []
         for action in waiting { action() }

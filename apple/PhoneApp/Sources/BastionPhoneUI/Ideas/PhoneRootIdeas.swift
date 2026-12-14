@@ -35,14 +35,6 @@ extension PhoneRoot {
         x.selectHost(model.hosts.first?.id)
         let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: x)
         ideas.takeShared()
-        model.recordsChanged = { [weak x, hosts = shared?.hosts] records in
-            x?.selectHost(records.first?.id)
-            do {
-                try hosts?.write(records)
-            } catch {
-                ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
-            }
-        }
         #if targetEnvironment(simulator)
         let talk = FixtureTalkControls.enabled
             ? VoiceTalk(store: ideas, permission: { true }, makeSound: { FixtureTalkControls() })
@@ -50,6 +42,15 @@ extension PhoneRoot {
         #else
         let talk = VoiceTalk(store: ideas)
         #endif
+        model.recordsChanged = { [weak x, weak talk, hosts = shared?.hosts] records in
+            x?.selectHost(records.first?.id)
+            talk?.ownerChanged()
+            do {
+                try hosts?.write(records)
+            } catch {
+                ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
+            }
+        }
         model.ideasReady = { [weak model, weak ideas, weak talk] recordID in
             guard recordID == model?.hosts.first?.id else { return }
             ideas?.connected()

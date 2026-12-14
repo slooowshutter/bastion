@@ -188,9 +188,14 @@ final class XStore {
         let owner = hostVersion
         await refreshPosts()
         guard owner == hostVersion, !olderHost, list == .loaded else { return }
-        async let asks: Void = refreshAsks()
+        async let asks: Void = refreshAsks(for: owner)
         await sync()
         await asks
+    }
+
+    private func refreshAsks(for owner: Int) async {
+        guard owner == hostVersion else { return }
+        await refreshAsks()
     }
 
     /// The newest posts of the host (`list_x_posts` from the top), with the
