@@ -53,12 +53,16 @@ final class DashboardModel: ObservableObject {
     let announcements = DashboardAnnouncements()
     let habits = DashboardHabits()
     let talkRoom = MacTalkRoom()
+    private(set) var overviewVisit = UUID()
+    private var lastOverviewMac: TalkDestination?
+    private var pendingTalk: TalkDestination?
     @Published private(set) var look: DashboardLook
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID?
     @Published var page: DashboardPageID {
         didSet {
             if oldValue != page {
+                retireOverviewTalk(preservingRequest: oldValue == .overview && page == .talks)
                 if oldValue == .habits { habits.close() }
                 needsYou.cancelAdvance()
                 announcements.restart(self)
@@ -118,6 +122,7 @@ final class DashboardModel: ObservableObject {
     }
 
     @objc private func layoutChanged(_ note: Notification) {
+        retireOverviewTalk()
         needsYou.pendingWork = nil
         announcements.restart(self)
         objectWillChange.send()
@@ -129,6 +134,7 @@ final class DashboardModel: ObservableObject {
 
     /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
     func appRegistered() {
+        retireOverviewTalk()
         activeAtWorkMenu = nil
         needsYou.pendingWork = nil
         appGeneration += 1
@@ -137,6 +143,7 @@ final class DashboardModel: ObservableObject {
 
     /// Card A1002. The tab came forward.
     func cameForward() {
+        retireOverviewTalk()
         activeAtWorkMenu = nil
         needsYou.cancelAdvance()
         forward += 1
@@ -167,6 +174,16 @@ final class DashboardModel: ObservableObject {
 
     /// Reads the app and the clock again; the views draw only what changed.
     func refresh() {
+        if page == .overview {
+            let current = talkDestination
+            if lastOverviewMac != current {
+                lastOverviewMac = current
+                overviewVisit = UUID()
+                objectWillChange.send()
+            }
+        } else if let pendingTalk, pendingTalk != talkDestination {
+            self.pendingTalk = nil
+        }
         let next = read()
         let targets = next.leads.isEmpty ? [:] : agentDestinations()
         if targets != agentTargets { agentTargets = targets }
@@ -185,6 +202,55 @@ final class DashboardModel: ObservableObject {
     }
 
     var nowMs: UInt64 { UInt64(max(0, now.timeIntervalSince1970 * 1000)) }
+
+    // The shortcut only opens the picker. MacTalkRoom still decides which Mac can start a session.
+    struct TalkDestination: Equatable {
+        let app: ObjectIdentifier
+        let placement: UUID
+        let home: Bool
+        let selected: String?
+        let target: LiveMachineTarget?
+        let generation: Int?
+        let epoch: UInt32?
+    }
+
+    var talkDestination: TalkDestination? {
+        guard !isFixture, titleProject == nil, let app = registeredApp(), !app.stopping,
+              let owner, owner.work === app.work, let board = owner.dashboard else { return nil }
+        let id = app.work.currentHostID
+        return TalkDestination(app: ObjectIdentifier(app), placement: board.placement, home: board.isInHome,
+                               selected: id, target: id.flatMap { LiveMachineTarget.resolve($0, in: app) },
+                               generation: id.flatMap { app.dashboardGeneration($0) },
+                               epoch: id.flatMap { app.hosts[$0]?.state.epoch })
+    }
+
+    private func retireOverviewTalk(preservingRequest: Bool = false) {
+        overviewVisit = UUID()
+        lastOverviewMac = nil
+        if !preservingRequest { pendingTalk = nil }
+    }
+
+    private func canOpenTalk(_ destination: TalkDestination) -> Bool {
+        guard !needsYou.windowHidden, let board = owner?.dashboard,
+              board.isInHome || board.isInFront, board.presentationWindow != nil,
+              board.allowsPresentationAction, board.canOpenWindow,
+              !board.view.isHiddenOrHasHiddenAncestor else { return false }
+        return talkDestination == destination
+    }
+
+    func openOverviewTalk(_ destination: TalkDestination, visit: UUID) {
+        guard page == .overview, visit == overviewVisit, !needsYou.cover.covered,
+              canOpenTalk(destination) else { return }
+        // The Talks button can mount during the page change.
+        pendingTalk = destination
+        page = .talks
+    }
+
+    func takeOverviewTalk() -> Bool {
+        guard let destination = pendingTalk else { return false }
+        pendingTalk = nil
+        return page == .talks && canOpenTalk(destination)
+    }
 
     // MARK: Mission Control
 

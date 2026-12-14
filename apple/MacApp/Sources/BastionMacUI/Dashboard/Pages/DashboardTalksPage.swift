@@ -93,13 +93,18 @@ struct DashboardTalksPage: View {
 private struct DashboardTalksBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var talks: DashboardTalks
+    // Both widths present the same sheet even when the two-pane layout replaces its bar.
+    @State private var showingTalk = false
 
     var body: some View {
         let look = model.look
         let rows = talks.rows
         let front = talks.front
         DashboardTwoPanes(look: look, isEmpty: rows.isEmpty) {
-            TalksTop(model: model, talks: talks, count: rows.count)
+            TalksTop(model: model, talks: talks, count: rows.count) {
+                guard model.page == .talks, !model.isFixture else { return }
+                showingTalk = true
+            }
         } list: {
             TalksList(model: model, talks: talks, rows: rows, front: front?.id)
         } front: {
@@ -112,19 +117,28 @@ private struct DashboardTalksBody: View {
             TalksEmpty(model: model, talks: talks)
         }
         // Read each time the page comes forward: shown, its tab in front again, the app there at last.
-        .onAppear { talks.refresh() }
+        .onAppear {
+            if model.takeOverviewTalk() { showingTalk = true }
+            talks.refresh()
+        }
         .onChange(of: model.forward) { _, _ in talks.refresh() }
         .onChange(of: model.appGeneration) { _, _ in talks.refresh() }
+        .sheet(isPresented: $showingTalk, onDismiss: {
+            model.talkRoom.close()
+            if model.page == .talks { talks.refresh(again: true) }
+        }) {
+            MacTalkPanel(model: model, room: model.talkRoom)
+        }
     }
 }
 
 // MARK: - The bar
 
 private struct TalksTop: View {
-    @State private var showingTalk = false
     @ObservedObject var model: DashboardModel
     @ObservedObject var talks: DashboardTalks
     let count: Int
+    let showTalk: () -> Void
 
     var body: some View {
         let look = model.look
@@ -138,16 +152,11 @@ private struct TalksTop: View {
             }
             Spacer(minLength: 12)
             if !model.isFixture {
-                Button { showingTalk = true } label: {
+                Button(action: showTalk) {
                     Label("Talk…", systemImage: "mic")
                 }
+                .accessibilityLabel("Talk…")
                 .accessibilityIdentifier("talk.show")
-                .sheet(isPresented: $showingTalk, onDismiss: {
-                    model.talkRoom.close()
-                    if model.page == .talks { talks.refresh(again: true) }
-                }) {
-                    MacTalkPanel(model: model, room: model.talkRoom)
-                }
             }
             DashboardRefreshButton(look: look, isLoading: talks.lists.isLoading, id: DashboardTalksID.refresh) { talks.refresh(again: true) }
         }

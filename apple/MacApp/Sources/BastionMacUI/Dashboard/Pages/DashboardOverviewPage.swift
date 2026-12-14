@@ -34,11 +34,28 @@ struct DashboardOverviewPage: View {
     static let lanesNote = "Bars show elapsed time in the current turn, including waits. Other marks show current status or the last reported change."
 
     var body: some View {
-        // Part 22, card A2207: Home's Overview while the layout is Notion (CONTRACTS-22.md 7); in Classic, this page.
-        if model.layout() == .notion || model.titleProject != nil {
-            HomeOverview(model: model)
-        } else {
-            classic
+        VStack(spacing: 0) {
+            if model.layout() == .notion || model.titleProject != nil {
+                HomeOverview(model: model)
+            } else {
+                classic
+            }
+            if let destination = model.talkDestination {
+                let visit = model.overviewVisit
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        model.openOverviewTalk(destination, visit: visit)
+                    } label: {
+                        Label("Talk…", systemImage: "mic")
+                    }
+                    .accessibilityLabel("Talk…")
+                    .accessibilityIdentifier("overview.talk")
+                    .help("Open the Talk panel to choose a Mac and start a conversation")
+                }
+                .padding(.vertical, DashboardMetrics.pageItemPadding)
+                .dashboardColumn()
+            }
         }
     }
 
