@@ -139,6 +139,9 @@ impl HostNumbers {
             snapshot.pair_offer = None;
             snapshot.workspaces.iter_mut().for_each(old_workspace);
             snapshot.workspace_progress.clear();
+            for report in &mut snapshot.ports {
+                report.sources.clear();
+            }
             snapshot.phones.clear();
             // CONTRACTS-2.md 6.8: the groups are of protocol 2.
             snapshot.workspace_groups.clear();
@@ -191,6 +194,7 @@ pub fn rewrite_host_event(version: u32, event: &mut Event) {
     }
     match event {
         Event::WorkspaceUpserted(workspace) => old_workspace(workspace),
+        Event::WorkspacePorts(report) => report.sources.clear(),
         Event::OrganizationUpserted(organization) => old_organization(organization),
         Event::ChatUpserted(chat) => old_chat(chat),
         Event::ProjectUpserted(project) => old_project(project),
@@ -802,6 +806,45 @@ mod tests {
                 (pb::ErrorCode::InvalidArgument, "This command needs protocol 2.")
             );
             assert!(check_command(2, &command).is_ok());
+        }
+    }
+}
+
+#[cfg(test)]
+mod e3832_tests {
+    use super::*;
+
+    #[test]
+    fn e3832_only_protocol_two_keeps_the_sources_in_snapshots_and_replacements() {
+        let original = pb::WorkspacePorts {
+            workspace_id: "one".into(),
+            ports: vec![pb::ListeningPort {
+                port: 8000,
+                pid: 24,
+                command: "server".into(),
+                address: "::1".into(),
+            }],
+            sources: vec![pb::ListenerSource {
+                port: 8000,
+                pid: 24,
+                tree: pb::listener_source::Tree::Terminal as i32,
+            }],
+        };
+        for version in [1, 2] {
+            let mut expected = original.clone();
+            if version == 1 {
+                expected.sources.clear();
+            }
+            let mut snapshot = pb::HostSnapshot {
+                ports: vec![original.clone()],
+                ..Default::default()
+            };
+            let mut numbers = HostNumbers::start(version, 7, &mut snapshot);
+            assert_eq!(snapshot.ports, std::slice::from_ref(&expected));
+            let mut event = Event::WorkspacePorts(original.clone());
+            assert_eq!(numbers.number(8, &event), Some(8));
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event, Event::WorkspacePorts(expected));
         }
     }
 }

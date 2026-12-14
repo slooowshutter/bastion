@@ -2674,6 +2674,19 @@ message ListeningPort {
 message WorkspacePorts {
   string workspace_id = 1;
   repeated ListeningPort ports = 2;
+  // Protocol 2, CONTRACTS-running.md. Missing means origin unknown.
+  repeated ListenerSource sources = 3;
+}
+
+message ListenerSource {
+  uint32 port = 1;
+  uint32 pid = 2;
+  enum Tree {
+    TREE_UNSPECIFIED = 0;
+    TREE_TERMINAL = 1;
+    TREE_AGENT = 2;
+  }
+  Tree tree = 3;
 }
 
 // ====================================================================== part 5
