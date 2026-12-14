@@ -9,10 +9,18 @@ struct PhoneAgentCallsSheet: View {
     let calls: [PhoneAgentCalls.Call]
     var access: PhoneToolAccess.Source? = nil
     var tool: String?
+    var clock: PhoneToolClock?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @State private var category: String?
     @State private var expanded: String?
     @State private var showingAccess = false
+    @State private var reading = PhoneToolClock.Reading()
+
+    private struct Running: PreferenceKey {
+        static let defaultValue = false
+        static func reduce(value: inout Bool, nextValue: () -> Bool) { value = nextValue() || value }
+    }
 
     var body: some View {
         let groups = Dictionary(grouping: calls, by: \.category)
@@ -71,6 +79,11 @@ struct PhoneAgentCallsSheet: View {
                                 }
                             }
                         }
+                        .backgroundPreferenceValue(Running.self) { visible in
+                            if visible, phase == .active, let clock {
+                                PhoneToolClock.Ticker(clock: clock, reading: reading).id(clock.id)
+                            }
+                        }
                     }
                     .id(category)
                 }
@@ -119,7 +132,7 @@ struct PhoneAgentCallsSheet: View {
         let title = call.title
         let when = call.when == 0 ? "" : Date(timeIntervalSince1970: Double(call.when) / 1000)
             .formatted(date: .abbreviated, time: .standard)
-        let detail = [title == call.category ? "" : call.category, call.pending ? "Pending" : call.statusWithDuration, when]
+        let detail = [title == call.category ? "" : call.category, reading.status(call, on: clock), when]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: H.gap) {
             Button {
@@ -147,6 +160,7 @@ struct PhoneAgentCallsSheet: View {
         }
         .padding(M.cardInside)
         .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
+        .preference(key: Running.self, value: call.line.status == .running && !call.pending)
     }
 
     private func field(_ heading: String, text: String, id: String) -> some View {

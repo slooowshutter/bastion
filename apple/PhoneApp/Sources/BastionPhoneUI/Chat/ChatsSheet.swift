@@ -242,7 +242,7 @@ struct ChatsSheet: View {
                     PhoneAgentCallsSheet(calls: current.calls, access: .init(id: id, connection: current.connection,
                                                                           history: { agentCalls?() }) {
                         selection.wrappedValue == id && agentCalls?()?.id == id
-                    })
+                    }, clock: current.clock)
                     .id(id)
                 }
             }

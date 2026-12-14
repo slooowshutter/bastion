@@ -1591,6 +1591,19 @@ enum FixtureContent {
             event.tsMs = nowMs > ageMs ? nowMs - ageMs : 0
             event.turnID = "review-1"
             event.turnStarted.promptID = "review-prompt"
+            if ProcessInfo.processInfo.arguments.contains("--fixture-tool-clock") {
+                var call = BNAgentEvent()
+                call.seq = 2
+                call.tsMs = nowMs
+                call.turnID = event.turnID
+                call.itemID = "review-read"
+                call.itemCompleted.item.itemID = call.itemID
+                call.itemCompleted.item.kind = .toolCall
+                call.itemCompleted.item.name = "Read"
+                call.itemCompleted.item.toolKind = .read
+                call.itemCompleted.item.status = .running
+                return [event, call]
+            }
             return [event]
         case .working, .idle, .failed:
             return []
