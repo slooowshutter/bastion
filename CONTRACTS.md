@@ -143,6 +143,8 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 
 | Name | Value | What | From |
 |---|---|---|---|
+| `TALK_SAMPLE_HZ` | 16,000 Hz | Mono PCM for Talk | CONTRACTS-11.md §3 |
+| `TALK_HOLD_TAIL_MS` | 1,200 ms | Capture after releasing the focused Talk key | CONTRACTS-mac-talk.md §2 |
 | `HABIT_MAX` | 32 | Weekly project reports per host, leaving room for every run and note inside IDEA_LIST_BYTES | CONTRACTS-habits.md |
 | `HABIT_HISTORY` | 6 | Latest reports kept for one habit | CONTRACTS-habits.md |
 | `HABIT_UPCOMING` | 5 | Upcoming weekly slots that can be skipped or restored | CONTRACTS-habits.md |

@@ -1056,6 +1056,11 @@ pub const VOICE_START_TIMEOUT: Duration = Duration::from_secs(10);
 // The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
 // `Limits.swift`.
 
+/// Mono PCM for the Talk stream (CONTRACTS-11.md §3).
+pub const TALK_SAMPLE_HZ: u32 = 16_000;
+/// Keep the last spoken words on release (CONTRACTS-mac-talk.md §2).
+pub const TALK_HOLD_TAIL_MS: u64 = 1_200;
+
 /// The `pcm` of one `talk_audio`, in bytes (0.5 s of 16 kHz 16 bit mono).
 pub const TALK_AUDIO_MAX_BYTES: usize = 16_000;
 

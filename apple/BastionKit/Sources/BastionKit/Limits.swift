@@ -394,6 +394,9 @@ public enum Limits {
     // The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
     // `limits.rs`.
 
+    /// Talk's mono PCM sample rate and right Option tail (CONTRACTS-mac-talk.md).
+    public static let talkSampleHz = 16_000
+    public static let talkHoldTailMs = 1_200
     /// The `pcm` of one `talk_audio`, in bytes (`TALK_AUDIO_MAX_BYTES`).
     public static let talkAudioMaxBytes = 16_000
     /// Pieces of the agent's audio that wait for the phone (`TALK_AUDIO_QUEUE`).

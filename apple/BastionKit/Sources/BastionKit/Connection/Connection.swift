@@ -2099,6 +2099,14 @@ public actor Connection {
         listen(on: .talk(talkID))
     }
 
+    /// Permission may return after a reconnect. Check the original selection in the same actor turn as listen.
+    public func talk(_ talkID: String, generation: Int, expectedHostID: String) throws -> TalkLink {
+        try Task.checkCancellation()
+        guard BastionID.isValid(talkID) else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        return talk(talkID)
+    }
+
     /// Part 28 (CONTRACTS-28.md 2). One dictation: subscribes
     /// `dictate:<a new ID>` as `talk` subscribes a talk, with the same
     /// events. `finish` sends done.

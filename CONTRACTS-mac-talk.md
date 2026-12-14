@@ -1,0 +1,12 @@
+# Live Talk in the Mac dashboard
+
+## 1. Session
+Use CONTRACTS-11.md §§1, 3–4 as an app device on protocol 2, checked against the exact connection generation and verified welcome. Start a new talk ID from the app only. Never resume or retry automatically. Start a stream only on an explicit Talk action in the open Talks panel after microphone permission. The panel names the current Mac and explains that a Talk can send audio to the configured providers, consume credits and save a transcript. It never uses the currently displayed history row as authority. A trusted current target, live visible window and selected page are mandatory. Stop if the target or selection changes, app or page hides, window loses key status or panel closes. No background listening. If the permission dialog interrupted focus, the owner can start again after granting it. Keep Mac dictation and Talk mutually exclusive.
+
+## 2. Sound and controls
+Reuse TalkLink, the host’s configured voice and MicConverter, mono signed 16-bit little-endian PCM at TALK_SAMPLE_HZ. A piece has at most TALK_AUDIO_MAX_BYTES on input. Cap queued playback with TALK_AUDIO_QUEUE, apply the existing message limit to received frames and existing line limits to visible transcript. Start hardware only after a matching TalkReset. Mac conversation mode uses system voice processing for echo cancellation, with no silent fallback to unprocessed duplex. On interruption stop pending speech immediately. On route errors fail closed. Never log the transcript, raw server errors, account identity or audio.
+
+In a focused hold control only, holding right Option starts the talk and interrupts active playback. On release keep listening for TALK_HOLD_TAIL_MS to catch the last words, then close microphone capture and let the existing session play the reply. A new press cancels release. Another press can start listening again while the talk is open. An inactive microphone never sends silence to keep a session alive. The engine's TALK_NO_AUDIO_END policy still applies. Conversation mode listens continuously until stopped, right Option can still interrupt. Stop, cancel, visibility or trust loss always ends the session at once including the tail. No global hotkeys or event monitors. No new settings.
+
+## 3. Limits
+TALK_SAMPLE_HZ = 16,000 Hz as in CONTRACTS-11.md §3. TALK_HOLD_TAIL_MS = 1,200 ms from testing-ui/app/jarvis/jarvis.tsx. Define both through CONTRACTS.md §5, Rust and Swift limits.
