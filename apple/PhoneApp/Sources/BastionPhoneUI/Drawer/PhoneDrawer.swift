@@ -440,7 +440,12 @@ struct PhoneDrawer: View {
             ForEach(results.pinned) { row($0, marked: mark == .workspace($0.id)) }
         }
         ForEach(results.groups) { group in
-            section(group.title)
+            switch group.id {
+            case .group(let record, let id):
+                section(group.title, look: PhoneDrawerGroupLook(recordID: record, groupID: id, in: values.groupHosts))
+            case .done:
+                section(group.title)
+            }
             ForEach(group.rows) { row($0, marked: mark == .workspace($0.id)) }
         }
         ForEach(results.statuses, id: \.group) { status in
@@ -706,8 +711,11 @@ struct PhoneDrawer: View {
         .accessibilityIdentifier("drawer.\(id)")
     }
 
-    private func section(_ title: String) -> some View {
-        Text(title)
+    private func section(_ title: String, look: PhoneDrawerGroupLook? = nil) -> some View {
+        Group {
+            if let look { look.heading(title) }
+            else { Text(title) }
+        }
             .phoneFont(D.sectionSize, .medium)
             .foregroundStyle(C.soft)
             .padding(.horizontal, D.sectionSide)
@@ -856,9 +864,14 @@ struct PhoneDrawer: View {
                 })
                 Picker("Group", selection: selection) {
                     ForEach(source.groups, id: \.groupID) { group in
-                        Text(verbatim: group.name).tag(group.groupID)
+                        PhoneDrawerGroupLook(recordID: row.recordID, groupID: group.groupID, in: values.groupHosts)
+                            .menuLabel(group.name)
+                            .tag(group.groupID)
+                            .disabled(source.duplicateGroups.contains(group.groupID))
                     }
-                    Text("No group").tag("")
+                    PhoneDrawerGroupLook(recordID: row.recordID, groupID: "", in: values.groupHosts)
+                        .menuLabel("No group")
+                        .tag("")
                 }
                 .pickerStyle(.inline)
             }

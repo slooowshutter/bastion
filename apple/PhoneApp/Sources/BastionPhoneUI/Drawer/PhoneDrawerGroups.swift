@@ -10,6 +10,7 @@ struct PhoneDrawerGroups: Equatable, Sendable {
     let epoch: UInt32?
     let machine: String
     let groups: [BNWorkspaceGroup]
+    let duplicateGroups: Set<String>
     let current: Bool
     let connectionID: ObjectIdentifier?
 
@@ -19,7 +20,14 @@ struct PhoneDrawerGroups: Equatable, Sendable {
         epoch = host.host.epoch
         self.machine = machine
         var known = Set<String>()
-        groups = host.work.workspaceGroups.filter { !$0.groupID.isEmpty && known.insert($0.groupID).inserted }
+        var repeated = Set<String>()
+        groups = host.work.workspaceGroups.filter { group in
+            guard !group.groupID.isEmpty else { return false }
+            if known.insert(group.groupID).inserted { return true }
+            repeated.insert(group.groupID)
+            return false
+        }
+        duplicateGroups = repeated
         current = PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
         connectionID = current ? connection.map(ObjectIdentifier.init) : nil
     }
@@ -32,12 +40,13 @@ struct PhoneDrawerGroups: Equatable, Sendable {
     }
 
     func selection(_ row: PhoneDrawerRow) -> String {
-        guard row.recordID == recordID, groups.contains(where: { $0.groupID == row.groupID }) else { return "" }
+        guard row.recordID.utf8.elementsEqual(recordID.utf8),
+              groups.contains(where: { $0.groupID.utf8.elementsEqual(row.groupID.utf8) }) else { return "" }
         return row.groupID
     }
 
     func isLive(on host: PhoneHost, connection: Connection) -> Bool {
-        host.id == recordID && host.record.firstHostID == hostID && host.host.epoch == epoch
+        host.id.utf8.elementsEqual(recordID.utf8) && host.record.firstHostID == hostID && host.host.epoch == epoch
             && connectionID == ObjectIdentifier(connection) && PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
     }
 }
@@ -61,9 +70,9 @@ extension PhoneDrawerValues {
         var done: [PhoneDrawerGroupSection] = []
         for host in groupHosts {
             guard let rows = byHost[host.recordID] else { continue }
-            let known = Set(host.groups.map(\.groupID))
+            let known = Set(host.groups.map { Data($0.groupID.utf8) })
             let members = Dictionary(grouping: rows.filter { $0.group != .done }) {
-                known.contains($0.groupID) ? $0.groupID : ""
+                $0.recordID.utf8.elementsEqual(host.recordID.utf8) && known.contains(Data($0.groupID.utf8)) ? $0.groupID : ""
             }
             func title(_ name: String, count: Int) -> String {
                 "\(name) · \(count)" + (groupHosts.count > 1 ? " · \(host.machine)" : "")
@@ -94,8 +103,9 @@ struct PhoneDrawerGroupMove: Sendable {
     let destination: String
 
     init?(_ row: PhoneDrawerRow, on source: PhoneDrawerGroups, to groupID: String) {
-        guard row.recordID == source.recordID, !row.workspace.id.isEmpty, let created = UInt64(exactly: row.workspace.created),
-              groupID.isEmpty || source.groups.contains(where: { $0.groupID == groupID }),
+        guard row.recordID.utf8.elementsEqual(source.recordID.utf8), !row.workspace.id.isEmpty,
+              let created = UInt64(exactly: row.workspace.created), !source.duplicateGroups.contains(groupID),
+              groupID.isEmpty || source.groups.contains(where: { $0.groupID.utf8.elementsEqual(groupID.utf8) }),
               source.selection(row) != groupID else { return nil }
         self.source = source
         workspaceID = row.workspace.id
@@ -106,14 +116,17 @@ struct PhoneDrawerGroupMove: Sendable {
     }
 
     @MainActor func perform(on model: PhoneModel) async throws {
-        guard let host = model.hosts.first(where: { $0.id == source.recordID }),
+        guard model.hosts.count(where: { $0.id == source.recordID }) == 1,
+              let host = model.hosts.first(where: { $0.id == source.recordID }),
               let connection = model.connection(ofRecord: source.recordID),
               source.isLive(on: host, connection: connection) else {
             throw PhoneCreateError(message: "Wait for \(source.machine) to reconnect and finish syncing, then try again.")
         }
-        guard PhoneDrawerGroups(host, machine: source.machine, connection: connection).groups == source.groups,
+        let currentGroups = PhoneDrawerGroups(host, machine: source.machine, connection: connection)
+        guard currentGroups.groups == source.groups, currentGroups.duplicateGroups == source.duplicateGroups,
+              destination.isEmpty || currentGroups.groups.contains(where: { $0.groupID.utf8.elementsEqual(destination.utf8) }),
               let space = host.work.workspaces.first(where: { $0.workspaceID == workspaceID }),
-              space.projectID == projectID, space.createdMs == createdMs, space.groupID == previous,
+              space.projectID == projectID, space.createdMs == createdMs, space.groupID.utf8.elementsEqual(previous.utf8),
               PhoneRoot.isListed(space), !host.work.isChiefWorkspace(workspaceID) else {
             throw PhoneCreateError(message: "The workspace or groups changed. Choose a group again.")
         }
@@ -137,7 +150,7 @@ private extension Connection {
         // a newer assignment already received on that stream.
         switch result.result {
         case .workspace(let space) where space.workspaceID == move.workspaceID && space.projectID == move.projectID
-            && space.createdMs == move.createdMs && space.groupID == move.destination:
+            && space.createdMs == move.createdMs && space.groupID.utf8.elementsEqual(move.destination.utf8):
             return
         case .error(let error): throw CommandError(code: error.code, message: error.message)
         default: throw PhoneCreateError(message: "\(move.source.machine) did not confirm the requested group.")
