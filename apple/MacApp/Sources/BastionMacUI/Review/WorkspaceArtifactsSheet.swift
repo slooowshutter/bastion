@@ -148,6 +148,10 @@ final class WorkspaceArtifactsSheet {
     private var library: SavedArtifactAccess {
         SavedArtifactAccess(
             workspace: target.workspace, connection: target.machine.connection, host: target.machine.welcome,
+            archives: { [weak self] in
+                guard let self, self.current, let work = self.app?.hosts[self.target.machine.record.id]?.work else { return [] }
+                return ArchivedArtifactWorkspace.eligible(in: work)
+            },
             resolve: { [weak self] in self?.resolve($0) },
             ready: { [weak self] in
                 guard let self else { throw ConnectionError.stopped }
