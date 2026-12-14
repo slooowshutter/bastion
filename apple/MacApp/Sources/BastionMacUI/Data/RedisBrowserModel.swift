@@ -14,7 +14,7 @@ final class RedisBrowserModel: ObservableObject {
     private let current: @MainActor () -> Bool
     private var generation: Int?
     private var closed = false
-    private enum Read { case sources, first, more, key }
+    private enum Read { case sources, first, more, key, entries }
     private var reading: Read?
     private var pending: Task<Void, Never>?
 
@@ -35,6 +35,16 @@ final class RedisBrowserModel: ObservableObject {
     private(set) var detail: BNRedisKey?
     private(set) var detailReadAt: Date?
     private(set) var error: String?
+
+    private(set) var entries: [BNRedisEntry] = []
+    private(set) var entryCount: UInt64?
+    private(set) var reverse = false
+    private var entryCursor: UInt64?
+    private var entryCursors = Set<UInt64>()
+    private var entryIDs = Set<Data>()
+    private var entryBytes = 0
+    private var repeated = false
+    private var entryHalt: String?
 
     init(workspace: BNWorkspace, connection: Connection, expectedHostID: String, current: @escaping @MainActor () -> Bool) {
         self.workspace = workspace
@@ -73,6 +83,7 @@ final class RedisBrowserModel: ObservableObject {
         case .first: return "Reading the first batch…"
         case .more: return "Reading the next batch…"
         case .key: return "Reading the selected key…"
+        case .entries: return "Reading entries…"
         case nil: break
         }
         guard discovered else { return nil }
@@ -116,6 +127,8 @@ final class RedisBrowserModel: ObservableObject {
     }
 
     private func clearDetail() {
+        clearEntries()
+        reverse = false
         detail = nil
         detailReadAt = nil
     }
@@ -280,6 +293,7 @@ final class RedisBrowserModel: ObservableObject {
     func closeDetail(revision: UUID) {
         guard accepts(revision) else { return }
         if reading == .key { stop(revision: revision); return }
+        if reading == .entries { cancelRead() }
         guard !busy, detail != nil else { return }
         clearDetail()
         self.revision = UUID()
@@ -287,9 +301,156 @@ final class RedisBrowserModel: ObservableObject {
 
     func stop(revision: UUID) {
         guard accepts(revision), busy else { return }
-        clearScan()
+        if reading == .entries {
+            cancelRead()
+            clearEntries()
+        } else {
+            clearScan()
+        }
         error = "Stopped waiting. The server may finish the read."
         self.revision = UUID()
+    }
+
+    private var collection: BNRedisKey? {
+        guard !closed, let detail, let selected, ["hash", "set", "list", "zset"].contains(detail.kind),
+              detail.request.target == target(selected), seen.contains(detail.request.key) else { return nil }
+        return detail
+    }
+
+    var canReadEntries: Bool { !busy && collection != nil }
+    var canReadMoreEntries: Bool {
+        canReadEntries && entryHalt == nil && (entryCursor ?? 0) != 0
+    }
+
+    var entryProgress: String? {
+        guard collection != nil else { return nil }
+        var words: [String] = []
+        if let entryCount {
+            words.append("\(entries.count.formatted()) of \(entryCount.formatted()) items.")
+        }
+        if reading == .entries {
+            words.append("Reading entries…")
+        } else if let entryHalt {
+            words.append(entryHalt)
+        } else if entryCount == nil {
+            words.append("No entries read yet.")
+        } else if entryCursor != 0 {
+            words.append("More pages available.")
+        }
+        if repeated { words.append("Repeated entries shown once, as first read.") }
+        words.append("Live data can change between reads.")
+        return words.joined(separator: " ")
+    }
+
+    private func clearEntries() {
+        entries.removeAll()
+        entryCount = nil
+        entryCursor = nil
+        entryCursors.removeAll()
+        entryIDs.removeAll()
+        entryBytes = 0
+        repeated = false
+        entryHalt = nil
+        error = nil
+    }
+
+    func setReverse(_ value: Bool, revision: UUID) {
+        guard accepts(revision), value != reverse, let key = collection,
+              key.kind == "list" || key.kind == "zset", !busy || reading == .entries else { return }
+        cancelRead()
+        clearEntries()
+        reverse = value
+        self.revision = UUID()
+    }
+
+    func readEntries(revision: UUID) {
+        guard accepts(revision), canReadEntries else { return }
+        clearEntries()
+        loadEntries(0)
+    }
+
+    func moreEntries(revision: UUID) {
+        guard accepts(revision), canReadMoreEntries, let entryCursor, !entryCursors.contains(entryCursor) else { return }
+        loadEntries(entryCursor)
+    }
+
+    private func loadEntries(_ position: UInt64) {
+        guard let key = collection else { return }
+        let request = BNReadRedisEntries.with {
+            $0.source = key.request
+            $0.kind = key.kind
+            $0.cursor = position
+            $0.reverse = reverse
+        }
+        start(.entries) { connection, generation, host in
+            try await connection.readRedisEntries(request, generation: generation, expectedHostID: host)
+        } receive: { model, page in
+            model.appendEntries(page)
+        }
+    }
+
+    private func restartEntries() {
+        clearEntries()
+        error = "The collection changed between reads. Start again from the first page."
+    }
+
+    private func appendEntries(_ page: BNRedisEntries) {
+        let request = page.request
+        guard let key = collection, key.request == request.source, key.kind == request.kind,
+              request.reverse == reverse, request.cursor == (entryCursor ?? 0),
+              entryCount == nil || entryCount == page.count else { restartEntries(); return }
+        guard page.nextCursor == 0 || (page.nextCursor != request.cursor && !entryCursors.contains(page.nextCursor)) else {
+            entryHalt = "Incomplete. Redis repeated a cursor. Start again from the first page."
+            return
+        }
+
+        // A whole page must fit. Hash and set scans may repeat keys, but a
+        // repeated ranked member would make all subsequent ranks misleading.
+        let countLimit = "Incomplete. Reached the \(Limits.dataSchemaObjectsMax.formatted()) item limit."
+        let byteLimit = "Incomplete. Reached the \(Limits.dataResultBytes.formatted()) byte limit."
+        var fresh: [BNRedisEntry] = []
+        var ids = Set<Data>()
+        var duplicate = false
+        var total = entryBytes
+        for item in page.entries {
+            if key.kind != "list" {
+                let id = key.kind == "hash" ? item.field : item.value
+                if entryIDs.contains(id) || !ids.insert(id).inserted {
+                    guard key.kind != "zset" else { restartEntries(); return }
+                    duplicate = true
+                    continue
+                }
+            }
+            if key.kind == "zset", let last = fresh.last ?? entries.last {
+                guard let a = Double(last.score), let b = Double(item.score) else { restartEntries(); return }
+                let ordered = a == b ? last.value.lexicographicallyPrecedes(item.value) : a < b
+                guard ordered != reverse else { restartEntries(); return }
+            }
+            let size = item.field.count + item.value.count + item.score.utf8.count
+            guard entries.count + fresh.count < Limits.dataSchemaObjectsMax else { entryHalt = countLimit; return }
+            guard size <= Limits.dataResultBytes - total else { entryHalt = byteLimit; return }
+            total += size
+            fresh.append(item)
+        }
+
+        guard UInt64(entries.count + fresh.count) <= page.count else { restartEntries(); return }
+        entries.append(contentsOf: fresh)
+        entryIDs.formUnion(ids)
+        entryBytes = total
+        repeated = repeated || duplicate
+        entryCount = page.count
+        entryCursors.insert(request.cursor)
+        entryCursor = page.nextCursor
+        if page.nextCursor == 0 {
+            if UInt64(entries.count) != page.count { entryHalt = "Incomplete. The scan ended before the reported count." }
+        } else if entries.count == Limits.dataSchemaObjectsMax {
+            entryHalt = countLimit
+        } else if total == Limits.dataResultBytes {
+            entryHalt = byteLimit
+        } else if entryCursors.count == Limits.dataSchemaObjectsMax {
+            // Even a long sequence of empty scan pages retains cursors.
+            entryHalt = "Incomplete. Reached the limit of \(Limits.dataSchemaObjectsMax.formatted()) saved cursors."
+        }
     }
 
     private func start<Value: Sendable>(
@@ -323,6 +484,19 @@ final class RedisBrowserModel: ObservableObject {
                 guard let self, accepts(attempt), !Task.isCancelled else { return }
                 guard stillReady == ready else { retire(); return }
                 pending = nil
+                // A failed page can be retried at the same cursor. An expired
+                // key or changed source requires fresh discovery instead.
+                if operation == .entries, let code = (error as? CommandError)?.code,
+                   code == .toolFailed || code == .limitExceeded {
+                    reading = nil
+                    if code == .limitExceeded {
+                        entryHalt = "Incomplete. The page exceeds the data limit."
+                    } else {
+                        self.error = "Couldn’t read this collection page. Try again."
+                    }
+                    revision = UUID()
+                    return
+                }
                 clearSources()
                 // Neither server diagnostics nor host-supplied command errors
                 // are safe to display. The source might also have been replaced.
