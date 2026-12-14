@@ -20,7 +20,7 @@ struct VaultPoolEdit: Equatable, Identifiable {
 extension BNVaultPool {
     /// Two resources can share a host and differ only by port. Show exactly the
     /// authority of a stored resource, never an address containing credentials.
-    private var azureResource: String? {
+    var azureResource: String? {
         guard providerID == "azure", endpoint.hasPrefix("https://") else { return nil }
         let resource = endpoint.dropFirst("https://".count)
         let parts = resource.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
@@ -69,8 +69,16 @@ extension BNVaultPool {
 
 struct VaultPools: View {
     @ObservedObject var feed: VaultFeed
+    @ObservedObject private var providers: VoiceProvidersFeed
     let hostID: String
     let tokens: StyleTokens
+
+    init(feed: VaultFeed, hostID: String, tokens: StyleTokens) {
+        self.feed = feed
+        self.providers = feed.providers
+        self.hostID = hostID
+        self.tokens = tokens
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
@@ -106,7 +114,11 @@ struct VaultPools: View {
                 Text(pool.name).foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.labelFont)
                 Spacer(minLength: 0)
                 if facts.poolBusy == pool.statusID {
-                    VaultBusy(text: "Saving…", tokens: tokens)
+                    if facts.checking {
+                        VaultBusy(text: facts.checks.values.contains(.checking) ? "Checking…" : "Waiting for the host…", tokens: tokens)
+                    } else {
+                        VaultBusy(text: "Saving…", tokens: tokens)
+                    }
                 } else if !pool.isInactiveBackupList {
                     AgentsButton(title: "Add alternative", small: true, isEnabled: facts.poolEnabled && facts.poolEdit == nil, tokens: tokens) {
                         feed.during(facts.visit) { feed.editPool(.add, in: pool, hostID: hostID) }
@@ -116,6 +128,18 @@ struct VaultPools: View {
             note(pool.scope)
             ForEach(Array(pool.keys.enumerated()), id: \.element.keyID) { index, key in
                 row(key, index: index, in: pool)
+                let check = VaultKeyCheck(providerID: pool.providerID, keyID: key.keyID)
+                if !pool.isInactiveBackupList, let status = facts.checks[check] {
+                    switch status {
+                    case .checking: note("Checking \(key.name) for \(check.scope)…")
+                    case .accepted:
+                        Label(check.accepted, systemImage: "checkmark.circle.fill")
+                            .font(tokens.ui(SettingsMetrics.descriptionFont))
+                            .foregroundStyle(Color(tokens.text), Color(tokens.accent))
+                            .fixedSize(horizontal: false, vertical: true)
+                    case .failed(let reason): AgentsErrorLine(text: check.message(reason), tokens: tokens)
+                    }
+                }
             }
             if let edit = facts.poolEdit, edit.pool == pool, facts.poolBusy == nil {
                 form(edit).id(edit.id)
@@ -128,21 +152,43 @@ struct VaultPools: View {
     }
 
     private func row(_ key: BNVaultKey, index: Int, in pool: BNVaultPool) -> some View {
-        let visit = feed.facts.visit
+        let facts = feed.facts
+        let visit = facts.visit
+        let masked = Text(VaultKeyCheck.masked(key.masked) ? key.masked : "••••")
+            .font(tokens.mono(VaultMetrics.maskedFont)).foregroundStyle(Color(tokens.soft))
+        let name = Text(key.name).foregroundStyle(Color(tokens.text)).help(key.name)
         return HStack(spacing: VaultMetrics.controlSpacing) {
             Text("\(index + 1)").monospacedDigit().foregroundStyle(Color(tokens.soft))
                 .frame(width: VaultMetrics.stepNumber)
-            Text(key.name).lineLimit(1).foregroundStyle(Color(tokens.text)).help(key.name)
-            if key.keyID == "primary" { note("Original") }
-            Spacer(minLength: 0)
-            Text(key.masked.contains("••••") ? key.masked : "••••").font(tokens.mono(VaultMetrics.maskedFont)).foregroundStyle(Color(tokens.soft))
-                .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: VaultMetrics.controlSpacing) {
+                    name
+                    if key.keyID == "primary" { note("Original") }
+                    Spacer(minLength: 0)
+                    masked.frame(width: VaultMetrics.maskedWidth, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    name.lineLimit(1)
+                    if key.keyID == "primary" { note("Original") }
+                    masked
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
             if pool.isInactiveBackupList {
                 Button("Remove…", role: .destructive) {
                     feed.during(visit) { feed.editPool(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID) }
                 }
                 .accessibilityLabel(pool.removalLabel(for: key.name))
             } else {
+                if facts.checkable.contains(pool.providerID) {
+                    let check = VaultKeyCheck(providerID: pool.providerID, keyID: key.keyID)
+                    AgentsButton(title: "Check", small: true, isEnabled: feed.canCheckKey(on: hostID), tokens: tokens) {
+                        feed.during(visit) {
+                            feed.checkKey(key.keyID, in: pool, hostID: hostID, listing: facts.listing)
+                        }
+                    }
+                    .accessibilityLabel("Check \(key.name) for \(check.scope)")
+                    .help("Check this saved key for \(check.scope).")
+                }
                 moveButton(key, in: pool, up: true, enabled: index > 0)
                 moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)
                 Menu {

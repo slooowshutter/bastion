@@ -62,6 +62,8 @@ Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Source
 
 Tests with the prefix `e1803_`: each row of each table above, one test each; the file mode 0600; a broken file; a value never in the debug print of the command, of the error, or of the log; `cli` refused for the three commands; a phone refused for `set_vault_key` and `remove_vault_key` and allowed `list_vault`; the three arms refused on protocol 1.
 
+An approver may explicitly check one active stored key with `change_vault_pool` (350), action `verify` (11). The request identifies the provider, exact endpoint, saved key ID and expected masked pool in display order. Check that the entire pool matches before and after the provider request, and that the selected secret is unchanged. Check only that key using the provider tests in part 23 §1.2. For ElevenLabs this checks Text to Speech access only. Never try another key, save a result, refresh deployments or modify a file. A successful response is the current masked Vault (110). A stale or ambiguous selection, unsupported service, unreadable file or provider error returns a safe error without response text. The check makes no claim about balance, future availability or other permissions.
+
 ## 3. Signing in to X (E1801)
 
 ### 3.1 The owner's part, once (what the Vault page explains, 6.1)

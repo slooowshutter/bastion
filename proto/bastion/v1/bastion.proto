@@ -5109,6 +5109,12 @@ message ConfigureElevenLabs {
   VaultPool inactive = 2;
 }
 
+// A manual check takes only the masked list and the saved key's ID.
+message VerifyVaultKey {
+  string key_id = 1;
+  VaultPool expected = 2;
+}
+
 message ChangeVaultPool {
   string provider_id = 1;
   // Echo the endpoint from VaultPool. Reject edits after a resource change.
@@ -5127,6 +5133,7 @@ message ChangeVaultPool {
     ConfigureElevenLabs configure_elevenlabs = 9;
     // Remove a provider original only if its masked list and resource still match.
     VaultPool remove_original = 10;
+    VerifyVaultKey verify = 11;
   }
 }
 
