@@ -171,6 +171,17 @@ final class DockReviewHost: ReviewHost {
         review?.activateEditor(file.view)
     }
 
+    /// A retained control from a hidden split must not navigate the current file.
+    func presents(_ view: EditorView, path: String) -> Bool {
+        let id = Self.filePanelID(path)
+        guard !syncing, !restoring, let dock, let window = dock.window, view.window === window,
+              !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty, root?.hasSheet == false,
+              window.attachedSheet == nil, let group = dock.model.group(holding: id),
+              dock.placement.rect(of: group.id) != nil, group.active.utf8.elementsEqual(id.utf8),
+              let panel = dock.panel(id), panel.filePath?.utf8.elementsEqual(path.utf8) == true else { return false }
+        return panel.view === view || (panel.view as? EnvTab)?.editor === view
+    }
+
     /// After each placing of the groups. A file whose tab the person closed
     /// closes its editor, and a drawer whose tab came in front is drawn.
     private func placed() {

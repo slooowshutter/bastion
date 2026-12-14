@@ -311,6 +311,21 @@ public final class EditorView: NSView {
     private var lastDirty = false
 
     private let backButton = NSButton()
+    private let counts = DiffCountView(webAdded: 0, removed: 0)
+    var changeCounts: EditorNavigationCounts? {
+        didSet {
+            guard oldValue != changeCounts else { return }
+            if let changeCounts {
+                counts.added = changeCounts.added
+                counts.removed = changeCounts.removed
+                counts.setAccessibilityLabel("\(changeCounts.added) lines added, \(changeCounts.removed) lines removed")
+            } else {
+                counts.isHidden = true
+                counts.setAccessibilityLabel(nil)
+            }
+            needsLayout = true
+        }
+    }
     var onBack: (@MainActor () -> Void)? {
         didSet {
             backButton.isHidden = onBack == nil
@@ -454,10 +469,19 @@ public final class EditorView: NSView {
         backButton.isBordered = false
         backButton.image = NSImage(systemSymbolName: "arrow.left", accessibilityDescription: "Go back")
         backButton.toolTip = "Go back to the previous file (⌃-)"
+        backButton.setAccessibilityLabel("Go back to the previous file")
         backButton.target = self
         backButton.action = #selector(backPressed)
         backButton.isHidden = true
         backButton.isEnabled = false
+        counts.identifier = NSUserInterfaceItemIdentifier("editor.changes")
+        for field in counts.subviews {
+            if let id = field.identifier { field.identifier = NSUserInterfaceItemIdentifier("editor." + id.rawValue) }
+        }
+        counts.setAccessibilityElement(true)
+        counts.setAccessibilityRole(.staticText)
+        counts.isHidden = true
+        addSubview(counts)
 
         closeButton.identifier = NSUserInterfaceItemIdentifier(EditorID.close)
         closeButton.isBordered = false
@@ -693,11 +717,11 @@ public final class EditorView: NSView {
     }
 
     @objc private func fileLayoutChanged() {
+        needsLayout = true
         guard storedModel.fileState != nil else { return }
         updateHead()
         updateFileMessage()
         updateFoot()
-        needsLayout = true
     }
 
     private func updateFileMessage() {
@@ -834,15 +858,30 @@ public final class EditorView: NSView {
             hintLabel.frame = .zero
         }
         let pathSize = pathLabel.fittingSize
+        let notion = AppearanceSettings.current.layout == .notion
+        var pathMinX = look.headPaddingX
         let fitsBack = onBack != nil && pathMaxX > look.headPaddingX + side + look.saveGap
         backButton.isHidden = !fitsBack
         if fitsBack {
-            backButton.frame = NSRect(x: pathMaxX - side, y: closeButton.frame.minY, width: side, height: side)
-            pathMaxX = backButton.frame.minX - look.saveGap
+            backButton.contentTintColor = notion ? Theme.Color.soft : nil
+            backButton.frame = NSRect(x: notion ? pathMinX : pathMaxX - side, y: closeButton.frame.minY, width: side, height: side)
+            if notion {
+                pathMinX = backButton.frame.maxX + look.saveGap
+            } else {
+                pathMaxX = backButton.frame.minX - look.saveGap
+            }
+        }
+        let countSize = counts.intrinsicContentSize
+        let room = pathMaxX - pathMinX - countSize.width - look.saveGap
+        counts.isHidden = !notion || changeCounts == nil || room < look.button
+        if !counts.isHidden {
+            pathMaxX = pathMinX + min(ceil(pathSize.width), room)
+            counts.frame = NSRect(x: pathMaxX + look.saveGap, y: (height - (headHeight + countSize.height) / 2).rounded(),
+                                  width: countSize.width, height: countSize.height)
         }
         pathLabel.frame = NSRect(
-            x: look.headPaddingX, y: (height - (headHeight - pathSize.height) / 2 - pathSize.height).rounded(),
-            width: max(0, pathMaxX - look.headPaddingX), height: pathSize.height)
+            x: pathMinX, y: (height - (headHeight - pathSize.height) / 2 - pathSize.height).rounded(),
+            width: max(0, pathMaxX - pathMinX), height: pathSize.height)
 
         layoutNotice(width: width, height: height, headHeight: headHeight)
         let codeTop = noticeView.isHidden ? headHeight : headHeight + Theme.Code.noticeHeight
