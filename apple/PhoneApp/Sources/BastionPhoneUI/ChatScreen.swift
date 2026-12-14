@@ -125,12 +125,21 @@ struct ChatScreen: View {
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
             if let dock {
-                dock
-                    .id(dock.key)
-                    .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, PhoneTheme.Composer.side)
-                    .padding(.bottom, PhoneTheme.Composer.bottom)
+                // Keep the chat mounted without offering the covered
+                // approval to VoiceOver while inspecting the agent.
+                Group {
+                    if railCovered && !enabled {
+                        dock.accessibilityRepresentation { EmptyView() }
+                            .accessibilityHidden(true)
+                    } else {
+                        dock
+                    }
+                }
+                .id(dock.key)
+                .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PhoneTheme.Composer.side)
+                .padding(.bottom, PhoneTheme.Composer.bottom)
             } else if let info, shipRoute != nil {
                 PhoneShipBar(info: info, availableHeight: height) { sheet in
                     openShip(sheet, from: info)

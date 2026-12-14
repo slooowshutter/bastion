@@ -990,6 +990,25 @@ struct PhoneLiveRoot: View {
         let shipping = NeedsYouShipping.live(rows, model: model)
         let needs = NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date(),
                                       shipping: shipping, model: model)
+        func homeValues() -> PhoneHomeValues {
+            PhoneHomeValues.of(
+                rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
+                projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
+                attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
+        }
+        func openAgent(_ row: PhoneDrawerRow, _ chatID: String?, in home: PhoneHomeValues) -> Bool {
+            guard home.organizations.current(row, in: model.hosts),
+                  PhoneRoot.canOpenAgent(row, chatID: chatID, in: model.hosts) else { return false }
+            openRow(row, chatID: chatID)
+            return true
+        }
+        func currentReview(_ ref: PhoneChatRef, _ workspaceID: String) -> PhoneLiveRoute? {
+            let route = PhoneLiveRoute.chat(recordID: ref.recordID, workspaceID: workspaceID)
+            guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen, showing == nil,
+                  ideaFlow.sheet == nil, ideaFlow.viewing == nil,
+                  path.first == route, model.chatRecordID == ref.recordID, model.chat?.chatID == ref.chatID else { return nil }
+            return route
+        }
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
         let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
@@ -999,6 +1018,7 @@ struct PhoneLiveRoot: View {
         let rail = rail(for: contents, usage: usage, needs: needs)
         let project = selectedProject(in: rail)
         let railOpen = drawer == .rail || rail?.hasPanel == true
+        let inspecting: Bool = if case .needsAgent = showing { true } else { false }
         let menu = Binding(get: { drawer == .menu || rail?.hasPanel == true }, set: { if drawer != .commands { drawerOpen = $0 } })
         let overlay = drawer == .commands
             ? PhoneCommandOverlay(values: contents, actions: drawerActions(for: contents)) { drawer = nil }
@@ -1009,22 +1029,15 @@ struct PhoneLiveRoot: View {
                     Group {
                         if let first = path.first {
                             destination(first, in: $path).id(first)
-                                .environment(\.phoneRailCovered, railOpen)
+                                .environment(\.phoneRailCovered, railOpen || inspecting)
+                                .disabled(inspecting)
                         } else {
-                            let home = PhoneHomeValues.of(
-                                rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
-                                projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
-                                attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
+                            let home = homeValues()
                             PhoneHomeScreen(
                                 values: home,
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
-                                    openAgent: { row, chatID in
-                                        guard home.organizations.current(row, in: model.hosts),
-                                              PhoneRoot.canOpenAgent(row, chatID: chatID, in: model.hosts) else { return false }
-                                        openRow(row, chatID: chatID)
-                                        return true
-                                    },
+                                    openAgent: { openAgent($0, $1, in: home) },
                                     current: { [model] in $0.current(model) },
                                     openMachines: { showing = .machines },
                                     ship: { row in
@@ -1087,14 +1100,21 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
                         values: needs, actions: needsActions(shipping), answers: answers,
-                        approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen ? notifier : nil,
+                        approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil ? notifier : nil,
                         review: { ref, workspaceID in
-                            let route = PhoneLiveRoute.chat(recordID: ref.recordID, workspaceID: workspaceID)
-                            guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen, showing == nil,
-                                  path.first == route, model.chatRecordID == ref.recordID, model.chat?.chatID == ref.chatID else { return }
+                            guard let route = currentReview(ref, workspaceID) else { return }
                             // Reveal the original chat and composer without asking for another watch.
                             if path.count > 1 { path = [route] }
                             tab = .workspaces
+                        }, inspector: { run in
+                            guard currentReview(run.ref, run.workspaceID) != nil,
+                                  let selected = run.agent(in: homeValues(), model: model, controls: agentControls) else { return nil }
+                            return { ref, workspace in
+                                guard currentReview(ref, workspace) != nil,
+                                      run.agent(in: homeValues(), model: model, controls: agentControls) == selected else { return }
+                                opening.cancel()
+                                showing = .needsAgent(selected.target)
+                            }
                         })
                         .phoneHidesNavigationBar()
                         .navigationDestination(for: PhoneLiveRoute.self) { route in
@@ -1197,6 +1217,14 @@ struct PhoneLiveRoot: View {
             case .machines:
                 MachinesSheet(machines: values.machines, actions: actions, terminalModel: model,
                               terminalVisible: { showing == .machines && scenePhase == .active })
+            case .needsAgent(let target):
+                let home = homeValues()
+                NeedsYouStepsBrowser(target: target, home: home) { row, chatID in
+                    guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen,
+                          showing == .needsAgent(target) else { return false }
+                    return openAgent(row, chatID, in: home)
+                }
+                .environment(agentControls)
             case .ship(let key):
                 PhoneShipLive(model: model, key: key)
                     .environment(\.phoneReviewRoute, PhoneReviewRoute(
@@ -1700,6 +1728,7 @@ struct PhoneLiveRoot: View {
 /// The sheets the drawer opens over every place.
 enum PhoneRootSheet: Hashable, Identifiable {
     case newWorkspace, homeStart, machines
+    case needsAgent(PhoneAgentDetails.Target)
     case settings(recordID: String?)
     case archive(PhoneArchiveTarget?)
     /// The Ship sheet of a workspace, from a row of Ready to ship.
