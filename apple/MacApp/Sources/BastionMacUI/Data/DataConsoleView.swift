@@ -700,42 +700,58 @@ struct DataConsoleView: View {
         .lineLimit(1).padding(.leading, 20).padding(.trailing, 12).frame(height: 52)
     }
 
+    private var outputTabs: some View {
+        HStack(spacing: 2) {
+            DataSegment(title: "Results", selected: !showingHistory && !showingPlan) {
+                editor.closeHistory()
+                showingPlan = false
+            }
+            if model.consolePlan != nil {
+                DataSegment(title: "Plan", selected: showingPlan) {
+                    editor.closeHistory()
+                    showingPlan = true
+                }
+            }
+            DataSegment(title: "History", selected: showingHistory) { [grid = model.gridID, revision = model.structureID] in
+                editor.openHistory(model, grid: grid, revision: revision)
+                if showingHistory { showingPlan = false }
+            }
+            .disabled(model.busy || editor.checking != nil)
+        }
+        .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private var outputStatus: some View {
+        if let run = model.consoleRun {
+            HStack {
+                ProgressView().controlSize(.small)
+                TimelineView(.periodic(from: .now, by: Limits.commandStepsEvery)) { _ in
+                    Text(verbatim: run.runningLabel).monospacedDigit()
+                        .accessibilityIdentifier("data.console.running")
+                }
+            }
+        } else if let list = visibleHistory {
+            Text("\(list.items.count) queries")
+        } else if let result = model.console {
+            let summary = Self.summary(result)
+            if !summary.isEmpty {
+                Text(verbatim: summary).monospacedDigit().textSelection(.enabled)
+                    .accessibilityIdentifier("data.console.summary")
+            }
+        }
+    }
+
     private var output: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 16) {
-                HStack(spacing: 2) {
-                    DataSegment(title: "Results", selected: !showingHistory && !showingPlan) {
-                        editor.closeHistory()
-                        showingPlan = false
-                    }
-                    if model.consolePlan != nil {
-                        DataSegment(title: "Plan", selected: showingPlan) {
-                            editor.closeHistory()
-                            showingPlan = true
-                        }
-                    }
-                    DataSegment(title: "History", selected: showingHistory) { [grid = model.gridID, revision = model.structureID] in
-                        editor.openHistory(model, grid: grid, revision: revision)
-                        if showingHistory { showingPlan = false }
-                    }
-                    .disabled(model.busy || editor.checking != nil)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { outputTabs; outputStatus }.fixedSize()
+                VStack(alignment: .leading, spacing: 6) {
+                    outputTabs
+                    outputStatus.fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
-                if let run = model.consoleRun {
-                    ProgressView().controlSize(.small)
-                    TimelineView(.periodic(from: .now, by: Limits.commandStepsEvery)) { _ in
-                        Text(verbatim: run.runningLabel).monospacedDigit()
-                            .accessibilityIdentifier("data.console.running")
-                    }
-                } else if let list = visibleHistory {
-                    Text("\(list.items.count) queries")
-                } else if let result = model.console {
-                    Text(verbatim: Self.summary(result))
-                        .monospacedDigit().textSelection(.enabled)
-                }
-                Spacer(minLength: 0)
             }
-            .foregroundStyle(DataLook.mute).padding(.horizontal, 16).frame(height: 44)
+            .foregroundStyle(DataLook.mute).padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let list = visibleHistory {
                 history(list).id(list.id)
             } else if let stopped = model.stoppedQuery {
@@ -745,6 +761,7 @@ struct DataConsoleView: View {
             if !showingHistory, let result = model.console, !model.isRunning {
                 if !result.notice.isEmpty {
                     Text(verbatim: result.notice).foregroundStyle(DataLook.mute)
+                        .accessibilityIdentifier("data.console.notice")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
                 }
                 if result.hasError {
@@ -765,16 +782,29 @@ struct DataConsoleView: View {
     }
 
     static func summary(_ result: BNDataResult) -> String {
-        var facts = [result.tag, "\(result.elapsedMs) ms"]
-        if result.more {
-            let rows = Limits.dataQueryRowsMax.formatted(.number.locale(Locale(identifier: "en_US")))
-            if result.rows.count < Limits.dataQueryRowsMax {
-                facts.append("\(result.rows.count.formatted()) shown  ·  First \(rows) rows at most")
+        // Zero cannot distinguish an omitted duration from a sub-millisecond run.
+        let time = result.elapsedMs > 0 ? "\(result.elapsedMs) ms" : ""
+        var facts: [String] = []
+        if !result.hasError, !result.columns.isEmpty {
+            let count = result.rows.count
+            let format = IntegerFormatStyle<Int>(locale: Locale(identifier: "en_US"))
+            let rows = count == 1 ? "1 row" : "\(count.formatted(format)) rows"
+            let duration = time.isEmpty ? "" : " in \(time)"
+            if !result.more {
+                facts.append(rows + duration)
+            } else if count == Limits.dataQueryRowsMax {
+                facts.append("First \(rows)" + duration)
             } else {
-                facts.append("First \(rows) rows")
+                facts.append("\(count.formatted(format)) shown" + duration)
+                facts.append(count < Limits.dataQueryRowsMax
+                    ? "First \(Limits.dataQueryRowsMax.formatted(format)) rows at most"
+                    : "More rows excluded")
             }
+        } else if !time.isEmpty {
+            facts.append(time)
         }
-        return facts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        if !result.tag.isEmpty { facts.append(result.tag) }
+        return facts.joined(separator: "  ·  ")
     }
 
     @ViewBuilder private func history(_ list: DataSQLEditor.History) -> some View {
