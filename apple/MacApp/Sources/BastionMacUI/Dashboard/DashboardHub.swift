@@ -30,6 +30,10 @@ final class DashboardHub {
     private var sawUpdate = false
     private var operation: Task<Void, Never>?
     private var problem: (name: String, text: String)?
+    private var browser: UUID?
+    private var project: (key: AgentsProject.ID, visit: UUID)?
+    private var captured: ProjectMac?
+    private var reveal: (target: Target, server: BNMcpServer)?
 
     init(app: AppModel, source: DashboardToolsSource) {
         self.app = app
@@ -38,23 +42,28 @@ final class DashboardHub {
     }
 
     func show(_ id: String?) {
+        if id != reveal?.target.mac.record.id { reveal = nil }
         selected = id
         refresh()
     }
 
     private func live() -> Target? {
-        guard let app, let owner, owner.page == .tools, !owner.isFixture,
-              let source, source.part == .servers, source.currentApp(owner),
+        guard owner?.page == .tools, let source, source.part == .servers, let id = selected else { return nil }
+        let hosts = source.hosts()
+        let picked = hosts.first { $0.chip.id == source.chosenHost } ?? hosts.first
+        guard picked?.chip.id == id else { return nil }
+        return verified(id)
+    }
+
+    private func verified(_ id: String) -> Target? {
+        guard let app, let owner, !owner.isFixture, let source, source.currentApp(owner),
               DashboardToolsSource.of(owner) === source, owner.registeredApp() === app,
-              let id = selected, let mac = LiveMachineTarget.resolve(id, in: app),
+              let mac = LiveMachineTarget.resolve(id, in: app), source.hosts().count(where: { $0.chip.id == id }) == 1,
               let epoch = app.hosts[id]?.state.epoch else { return nil }
         if let window = owner.owner {
             guard window.work === app.work, let board = window.dashboard,
                   board.isInHome || board.isInFront else { return nil }
         }
-        let hosts = source.hosts()
-        let picked = hosts.first { $0.chip.id == source.chosenHost } ?? hosts.first
-        guard picked?.chip.id == id, hosts.filter({ $0.chip.id == id }).count == 1 else { return nil }
         return Target(mac: mac, epoch: epoch, visit: owner.forward)
     }
 
@@ -63,14 +72,86 @@ final class DashboardHub {
         source?.objectWillChange.send()
     }
 
+    // Home reads only the server stream for this Mac. A server's login
+    // applies to the whole Mac, regardless of workspace overrides.
+    private struct ProjectMac: Equatable {
+        let target: Target
+        let organization: String
+        let created: UInt64
+        let visit: UUID
+    }
+
+    struct Server: Identifiable {
+        let id: String
+        let name: String
+        let state: BNMcpServerState
+        let expired: Bool
+        let review: (@MainActor () -> Void)?
+    }
+
+    func watchProject(_ id: AgentsProject.ID?, visit: UUID) {
+        guard id != nil || project?.visit == visit else { return }
+        project = id.map { ($0, visit) }
+        refresh()
+    }
+
+    private func projectMac() -> ProjectMac? {
+        guard let (key, visit) = project, let owner, owner.page == .overview, owner.layout() == .notion,
+              owner.owner?.chief.isOn != true, owner.titleProject == nil || owner.titleProject == key,
+              let target = verified(key.hostID), let work = app?.hosts[key.hostID]?.work,
+              AgentsProject.ordered(source?.hosts() ?? []).contains(where: { $0.id == key }),
+              let record = work.projects.first(where: { $0.projectID.utf8.elementsEqual(key.projectID.utf8) }),
+              !record.chief else { return nil }
+        return ProjectMac(target: target, organization: record.organizationID, created: record.createdMs, visit: visit)
+    }
+
+    func report(_ key: AgentsProject.ID, visit: UUID) -> [Server]? {
+        guard project?.key == key, let captured, captured.visit == visit, captured == projectMac(),
+              servers == app?.hosts[key.hostID]?.tools.servers else { return nil }
+        var rows: [Server] = []
+        for server in servers {
+            let name = server.name
+            guard BastionID.isValid(server.serverID), McpServerForm.isServerName(name),
+                  matching(server, on: key.hostID) == server else { return nil }
+            var review: (@MainActor () -> Void)?
+            if eligible(name, on: key.hostID) != nil {
+                review = { [weak self, version] in self?.review(name, key: key, visit: visit, version: version) }
+            }
+            rows.append(Server(id: server.serverID, name: name, state: server.state,
+                               expired: server.state == .needsLogin && server.error == "The login expired. Log in again.",
+                               review: review))
+        }
+        return rows.sorted { $0.name < $1.name }
+    }
+
+    private func review(_ name: String, key: AgentsProject.ID, visit: UUID, version: UUID) {
+        guard self.version == version, let owner, let source, let captured,
+              !owner.needsYou.windowHidden, !owner.needsYou.cover.covered, owner.owner?.window?.attachedSheet == nil,
+              report(key, visit: visit) != nil, let server = eligible(name, on: key.hostID) else { return }
+        reveal = (captured.target, server)
+        source.chosenHost = key.hostID
+        source.part = .servers
+        owner.page = .tools
+    }
+
+    func highlighted(on id: String) -> String? {
+        guard let reveal, reveal.target.mac.record.id == id, reveal.target == live(),
+              matching(reveal.server) != nil else { return nil }
+        return reveal.server.name
+    }
+
     /// The reply and the host stream can arrive in either order. The stream
     /// alone supplies the rows, including the final count of available tools.
     func refresh() {
         let current = live()
-        let latest = current.flatMap { app?.hosts[$0.mac.record.id]?.tools.servers } ?? []
+        let snapshot = projectMac()
+        let latest = (current ?? snapshot?.target).flatMap { app?.hosts[$0.mac.record.id]?.tools.servers } ?? []
+        let different = snapshot != captured
+        captured = snapshot
         if current != target {
             operation?.cancel()
             operation = nil
+            browser = nil
             pending = nil
             problem = nil
             generation = nil
@@ -84,7 +165,7 @@ final class DashboardHub {
                 self.generation = ready
                 self.changed()
             }
-        } else if latest != servers {
+        } else if different || latest != servers {
             servers = latest
             problem = nil
             changed()
@@ -108,8 +189,8 @@ final class DashboardHub {
         changed()
     }
 
-    private func matching(_ expected: BNMcpServer) -> BNMcpServer? {
-        guard let id = selected, let list = app?.hosts[id]?.tools.servers else { return nil }
+    private func matching(_ expected: BNMcpServer, on host: String? = nil) -> BNMcpServer? {
+        guard let id = host ?? selected, let list = app?.hosts[id]?.tools.servers else { return nil }
         let matches = list.filter { $0.name == expected.name || $0.serverID == expected.serverID }
         guard matches.count == 1, let entry = matches.first else { return nil }
         var config = entry
@@ -122,13 +203,13 @@ final class DashboardHub {
         return entry
     }
 
-    private func eligible(_ name: String) -> BNMcpServer? {
+    private func eligible(_ name: String, on host: String? = nil) -> BNMcpServer? {
         guard let server = servers.first(where: { $0.name == name }),
               BastionID.isValid(server.serverID), server.enabled,
               server.state == .failed || (server.state == .needsLogin && server.transport == .http && server.auth == .oauth),
               server.transport == .http || server.transport == .stdio,
               McpServerForm(server: server).validate().isEmpty,
-              matching(server) == server else { return nil }
+              matching(server, on: host) == server else { return nil }
         return server
     }
 
@@ -136,6 +217,9 @@ final class DashboardHub {
         guard let target, target.mac.record.id == id, generation != nil, live() == target,
               item.inHub, McpServerForm.isServerName(item.name) else { return nil }
         if pending?.name == item.name, pending?.state == item.state {
+            if browser != nil {
+                return Row(title: nil, progress: "Waiting for \(item.name) in your browser", problem: nil, run: {})
+            }
             return Row(title: nil, progress: item.state == .needsLogin ? "Logging in…" : "Connecting…", problem: nil, run: {})
         }
         guard let server = eligible(item.name), server.state == item.state,
@@ -203,6 +287,10 @@ final class DashboardHub {
         let request: BNCommand.OneOf_Body
         if server.state == .needsLogin {
             guard let url = URL(string: server.url) else { throw McpLoginFlow.RefusedPage() }
+            let visit = UUID()
+            defer {
+                if browser == visit { browser = nil; changed() }
+            }
             let (flow, redirect) = try await McpLoginFlow.authorize(serverURL: url, wait: Limits.oauthLoginWait) { port in
                 try check()
                 let start = BNBeginMcpLogin.with { $0.serverID = server.serverID; $0.redirectPort = UInt32(port) }
@@ -212,6 +300,9 @@ final class DashboardHub {
             } open: { page in
                 try check()
                 open(page)
+                try check()
+                self.browser = visit
+                self.changed()
             }
             request = .finishMcpLogin(.with {
                 $0.serverID = server.serverID

@@ -228,6 +228,11 @@ struct HomeProjects<Row: View>: View {
                 }
                 .id(item.id)
             }
+            if model.layout() == .notion, !model.isFixture, !item.unavailable, !item.ambiguous,
+               let source = DashboardToolsSource.of(model), source.hub != nil {
+                HomeProjectTools(model: model, source: source, item: item) { stillSelected(item) }
+                    .id(item.id)
+            }
             Divider()
             if item.rows.isEmpty && !item.ambiguous {
                 Text("No active workspaces in this project").foregroundStyle(Color(tokens.soft))

@@ -507,13 +507,16 @@ struct DashboardToolsServers: View {
                     .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             }
             let hostID = host.chip.id
-            ForEach(servers) { server in
+            let highlighted = source.hub?.highlighted(on: hostID)
+            let ordered = servers.filter { $0.name == highlighted } + servers.filter { $0.name != highlighted }
+            ForEach(ordered) { server in
                 DashboardToolsServerRow(
                     server: server, organizations: organizations, lists: lists, acts: acts, compact: compact, look: look,
                     recovery: source.hub?.row(server, on: hostID)
                 ) {
                     source.openServers(hostID)
                 }
+                .background(server.name == highlighted ? look.accentWash : Color.clear)
                 .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             }
             ViewThatFits(in: .horizontal) {
