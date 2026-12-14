@@ -2112,6 +2112,9 @@ private struct PhoneChatLive: View {
                     .environment(\.phoneChatCaptions, { [model] calls in
                         PhoneRoot.chatCaptions(for: key, model: model, calls: calls)
                     })
+                    .environment(\.phoneWorkspaceFacts, { [model] calls in
+                        PhoneWorkspaceFacts(key, model: model, calls: calls)
+                    })
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,

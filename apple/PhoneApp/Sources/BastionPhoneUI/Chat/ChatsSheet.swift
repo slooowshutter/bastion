@@ -197,40 +197,62 @@ struct ChatHead: View {
 extension EnvironmentValues {
     /// Resolve labels only while the sheet has a verified watch, never per transcript update in a closed picker.
     @Entry var phoneChatCaptions: (@MainActor @Sendable (PhoneAgentCalls) -> [String: String])?
+    @Entry var phoneWorkspaceFacts: (@MainActor @Sendable (PhoneAgentCalls) -> PhoneWorkspaceFacts?)?
 }
 
 extension PhoneRoot {
     static func chatCaptions(for key: PhoneGitKey, model: PhoneModel, calls: PhoneAgentCalls) -> [String: String] {
+        guard let source = pickerSource(for: key, model: model, calls: calls) else { return [:] }
+        return chatCaptions(in: source.workspace, host: source.host, lists: model.modelLists)
+    }
+
+    static func pickerSource(for key: PhoneGitKey, model: PhoneModel, calls: PhoneAgentCalls)
+        -> (host: PhoneHost, workspace: BNWorkspace, project: BNProject)? {
         let current = calls.id
         guard model.presence.active, !model.chatCatchingUp, current.ref.recordID == key.recordID, current.epoch != nil,
               current.workspace.utf8.elementsEqual(key.workspaceID.utf8), current.created > 0, current.projectCreated > 0,
               model.chatRecordID == key.recordID, let watch = model.chat, ObjectIdentifier(watch) == current.watch,
+              // The allocator can reuse a closed watch's address for another chat.
+              watch.chatID.utf8.elementsEqual(current.ref.chatID.utf8),
+              watch.state.chat.workspaceID.utf8.elementsEqual(current.workspace.utf8),
+              watch.state.chat.createdMs == current.chatCreated,
               watch.holdsCurrentTranscript(on: calls.connection), model.connection(ofRecord: key.recordID) === calls.connection,
               model.modelListsConnection[key.recordID] == current.generation,
               let link = PhoneMachineLink(key.recordID, hosts: model.hosts, connection: calls.connection, generation: current.generation),
               link.id.epoch == current.epoch, link.id.source.hostID.utf8.elementsEqual(current.host.utf8),
-              let space = link.host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
+              let space = pickerWorkspace(for: key, host: link.host), space.branch.utf8.elementsEqual(current.branch.utf8),
               space.createdMs == current.created, space.projectID.utf8.elementsEqual(current.project.utf8),
-              let project = link.host.work.projects.first(where: { $0.projectID == current.project }),
+              link.host.work.projects.count(where: { $0.projectID == current.project }) == 1,
+              let project = link.host.work.projects.first(where: { $0.projectID.utf8.elementsEqual(current.project.utf8) }),
               project.createdMs == current.projectCreated, !project.chief
-        else { return [:] }
-        return chatCaptions(for: key, host: link.host, lists: model.modelLists)
+        else { return nil }
+        return (link.host, space, project)
     }
 
-    static func chatCaptions(for key: PhoneGitKey, host: PhoneHost, lists: ModelLists) -> [String: String] {
+    private static func pickerWorkspace(for key: PhoneGitKey, host: PhoneHost) -> BNWorkspace? {
         let work = host.work
         let spaces = work.workspaces.filter { $0.workspaceID == key.workspaceID }
         guard host.id.utf8.elementsEqual(key.recordID.utf8), host.state == .ready, !host.catchingUp, host.row == nil,
               spaces.count == 1, let space = spaces.first, space.state == .ready, space.archivedMs == 0,
               space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
-              !work.isChiefWorkspace(key.workspaceID) else { return [:] }
+              space.workspaceID.utf8.elementsEqual(key.workspaceID.utf8), !work.isChiefWorkspace(key.workspaceID) else { return nil }
+        return space
+    }
+
+    static func chatCaptions(for key: PhoneGitKey, host: PhoneHost, lists: ModelLists) -> [String: String] {
+        guard let space = pickerWorkspace(for: key, host: host) else { return [:] }
+        return chatCaptions(in: space, host: host, lists: lists)
+    }
+
+    static func chatCaptions(in space: BNWorkspace, host: PhoneHost, lists: ModelLists) -> [String: String] {
+        let work = host.work
         var result: [String: String] = [:]
         // A duplicate elsewhere on this Mac also makes the chat ID ambiguous.
         let rows = Dictionary(grouping: work.chats, by: \.chatID)
-        for row in work.chats(ofWorkspace: key.workspaceID) {
-            guard row.workspaceID.utf8.elementsEqual(key.workspaceID.utf8), rows[row.chatID]?.count == 1,
+        for row in work.chats(ofWorkspace: space.workspaceID) {
+            guard row.workspaceID.utf8.elementsEqual(space.workspaceID.utf8), rows[row.chatID]?.count == 1,
                   row.parentChatID.isEmpty || (row.parentChatID != row.chatID && rows[row.parentChatID]?.count == 1
-                      && rows[row.parentChatID]?.first?.workspaceID == key.workspaceID) else { continue }
+                      && rows[row.parentChatID]?.first?.workspaceID == space.workspaceID) else { continue }
             result[row.chatID] = chatCaption(row, on: host, lists: lists)
         }
         return result
@@ -249,11 +271,13 @@ extension PhoneRoot {
               !choice.name.isEmpty else { return nil }
         let name = AgentKinds.name(of: agent)
         let model = lists.name(of: chat.model, agent: chat.agent, host: host.id)
-        guard [name, model].allSatisfy({ label in
-            !label.allSatisfy(\.isWhitespace) && !ToolCallText.sensitive(label)
-                && !label.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.isBidiControl }
-        }) else { return nil }
+        guard pickerLabel(name), pickerLabel(model) else { return nil }
         return "\(name) · \(model)"
+    }
+
+    static func pickerLabel(_ label: String) -> Bool {
+        !label.allSatisfy(\.isWhitespace) && !ToolCallText.sensitive(label)
+            && !label.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.isBidiControl }
     }
 }
 
@@ -283,6 +307,7 @@ struct ChatsSheet: View {
     @State private var showingArtifacts: PhoneArtifacts.Visit?
     @Environment(\.scenePhase) private var phase
     @Environment(\.phoneChatCaptions) private var chatCaptions
+    @Environment(\.phoneWorkspaceFacts) private var workspaceFacts
     @State private var visit: PhoneChatReplies.Visit?
     @State private var replies: Result<[String: String], PhoneCreateError>?
 
@@ -309,8 +334,9 @@ struct ChatsSheet: View {
         let selection = $showingCalls
         let presented = showingCalls
         let source = canPreview ? history?.replySource() : nil
-        let captions = canPreview ? history.flatMap { chatCaptions?($0) } ?? [:] : [:]
-        ScrollView { content(history?.id, source: source, target: target, captions: captions) }
+        let facts = canPreview ? history.flatMap { workspaceFacts?($0) } : nil
+        let captions = canPreview ? facts?.captions ?? history.flatMap { chatCaptions?($0) } ?? [:] : [:]
+        ScrollView { content(history?.id, source: source, target: target, captions: captions, facts: facts) }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(C.bg.ignoresSafeArea())
@@ -361,7 +387,7 @@ struct ChatsSheet: View {
     }
 
     private func content(_ history: PhoneAgentCalls.ID?, source: PhoneChatReplies?, target: PhoneArtifacts.Target?,
-                         captions: [String: String]) -> some View {
+                         captions: [String: String], facts: PhoneWorkspaceFacts?) -> some View {
         let active = visit != nil && source?.target == visit?.target
         return VStack(alignment: .leading, spacing: S.gap) {
             HStack(spacing: S.gap) {
@@ -445,6 +471,9 @@ struct ChatsSheet: View {
                     .accessibilityHint("Lists pages for a static preview")
                     .accessibilityIdentifier("chats.artifacts")
                 }
+            }
+            if let facts, let history {
+                PhoneWorkspaceDetails(facts: facts).id(history)
             }
             if let source {
                 HStack(spacing: S.gap) {
