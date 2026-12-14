@@ -328,18 +328,24 @@ async fn when_done(setup: &BatchSetup, keys: &Keys, listening: pb::TalkReset, in
 
 /// The words of `pcm` (16 kHz 16-bit mono), or the line for the owner.
 async fn transcribe(setup: &BatchSetup, keys: &Keys, pcm: &[u8]) -> Result<String, String> {
+    transcribe_within(setup, keys, pcm, DICTATION_BATCH_WAIT).await
+}
+
+async fn transcribe_within(setup: &BatchSetup, keys: &Keys, pcm: &[u8], wait: Duration) -> Result<String, String> {
+    // A refusal can change the key, but it cannot restart the wait after Done.
+    let deadline = Instant::now() + wait;
     let boundary = format!("bastion-{}", bastion_protocol::ids::new_id());
     let body = multipart(&boundary, &setup.model, &wav(pcm));
     let kind = format!("multipart/form-data; boundary={boundary}");
     let waits = HttpWaits {
         connect: VOICE_AZURE_WAIT,
-        answer: DICTATION_BATCH_WAIT,
+        answer: wait,
     };
     let provider = setup.provider;
     let original = setup.auth.1.strip_prefix("Bearer ").unwrap_or(&setup.auth.1);
     let mut body = Some(body);
     let kind = kind.as_str();
-    keys.attempt(original, |key| {
+    let transcription = keys.attempt(original, |key| {
         let payload = if keys.is_single() { body.take() } else { body.clone() };
         async move {
             let auth = format!("Bearer {key}");
@@ -352,8 +358,11 @@ async fn transcribe(setup: &BatchSetup, keys: &Keys, pcm: &[u8]) -> Result<Strin
                 })?;
             words(provider, answer.status, &answer.body).map_err(|why| (Some(answer.status), why))
         }
-    })
-    .await
+    });
+    tokio::time::timeout_at(deadline, transcription).await.map_err(|_| {
+        tracing::warn!(provider, ?wait, "the transcription of a dictation timed out");
+        format!("{provider} took too long to transcribe.")
+    })?
 }
 
 /// The words of an answer of `/audio/transcriptions`, or the line for the owner.
@@ -412,6 +421,62 @@ fn wav(pcm: &[u8]) -> Vec<u8> {
     file.extend_from_slice(&length.to_le_bytes());
     file.extend_from_slice(pcm);
     file
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn e3899_batch_refusal_and_backup_body_share_one_deadline() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::voice_providers::requests::e3508::pair;
+    use bastion_protocol::ids::new_id;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let first = new_id();
+    let keys = pair(&first, &new_id());
+    let setup = BatchSetup {
+        url: format!("http://{}", listener.local_addr()?),
+        auth: ("authorization".into(), format!("Bearer {first}")),
+        model: "test".into(),
+        provider: "OpenRouter",
+        loopback: true,
+    };
+    let wait = VOICE_AZURE_WAIT / 10;
+    let mut backup_started = false;
+    let server = async {
+        for refusal in [true, false] {
+            let (mut client, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            while !request.ends_with(b"--\r\n") {
+                if client.read_buf(&mut request).await? == 0 {
+                    return Err("incomplete multipart request".into());
+                }
+            }
+            if refusal {
+                tokio::time::sleep(wait / 2).await;
+                client.write_all(b"HTTP/1.1 429 X\r\nContent-Length: 0\r\n\r\n").await?;
+            } else {
+                client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{").await?;
+                backup_started = true;
+                // Each wait fits by itself. A fresh timer would accept the late body.
+                tokio::select! {
+                    extra = listener.accept() => {
+                        extra?;
+                        return Err("unexpected third request".into());
+                    }
+                    () = tokio::time::sleep(wait * 3 / 4) => return Err("the backup restarted the wait".into()),
+                }
+            }
+        }
+        Ok(())
+    };
+    let result = tokio::select! {
+        result = transcribe_within(&setup, &keys, &[0, 0], wait) => result,
+        error = server => return error,
+    };
+    assert!(backup_started);
+    assert_eq!(result, Err("OpenRouter took too long to transcribe.".to_owned()));
+    Ok(())
 }
 
 #[cfg(test)]
