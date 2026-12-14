@@ -807,6 +807,32 @@ public actor Connection {
         return value
     }
 
+    /// Compare only the recorded model charges of the selected visit.
+    public func modelSpendChange(
+        _ request: ModelSpendChange.Request, generation: Int, expectedHostID: String
+    ) async throws -> ModelSpendChange {
+        let incomplete = CommandError(code: .failedPrecondition, message: "Complete model prices are unavailable for this comparison.")
+        func prices(_ range: Range<UInt64>) async throws -> BNUsageReport {
+            try Task.checkCancellation()
+            try checkTarget(generation, expectedHostID)
+            let command = BNCommand.OneOf_Body.usageQuery(request.query(range))
+            let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+            try Task.checkCancellation()
+            try checkTarget(generation, expectedHostID)
+            if case .error(let error) = reply.result {
+                throw CommandError(code: error.code, message: "This Mac could not compare reported prices.")
+            }
+            guard case .usageReport(let raw) = reply.result, let prices = ModelSpendChange.priced(raw)
+            else { throw incomplete }
+            return prices
+        }
+        let current = try await prices(request.interval)
+        guard request.matches(ModelSpend(current)) else { throw incomplete }
+        let prior = try await prices(request.prior)
+        guard let value = ModelSpendChange(request: request, verifiedCurrent: current, verifiedPrior: prior) else { throw incomplete }
+        return value
+    }
+
     /// One explicitly requested, complete report on the current host connection.
     public func hourlyToolActivity(
         _ window: HourlyToolActivity.Window, generation: Int, expectedHostID: String
