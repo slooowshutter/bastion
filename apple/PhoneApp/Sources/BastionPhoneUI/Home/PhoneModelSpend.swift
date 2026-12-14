@@ -15,10 +15,13 @@ struct PhoneModelSpendSource: Sendable {
         let zone: TimeZone
 
         func matches(_ host: PhoneUsageSource, recordID: String?, period: PhoneUsagePeriod) -> Bool {
-            guard id.machine.recordID == recordID, self.period == period, host.models?.id == id,
-                  host.connectionID == id.machine.connection, host.now.timeIntervalSince1970 > 0,
-                  host.now < .distantFuture else { return false }
-            let current = PhoneUsageRange(period, now: host.now, timeZone: zone)
+            id.machine.recordID == recordID && self.period == period && host.models?.id == id
+                && host.connectionID == id.machine.connection && contains(now: host.now)
+        }
+
+        func contains(now: Date) -> Bool {
+            guard now.timeIntervalSince1970 > 0, now < .distantFuture else { return false }
+            let current = PhoneUsageRange(period, now: now, timeZone: zone)
             return current.tokensFromMs == range.tokensFromMs && current.toMs >= range.toMs
         }
     }

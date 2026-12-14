@@ -1333,11 +1333,13 @@ enum FixtureContent {
         let waits = ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
         let priority = ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
-        if waits || priority || split {
+        let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
+        if daily { organization.createdMs = firstTurnMs }
+        if waits || priority || split || daily {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
         }
-        if priority {
+        if priority || daily {
             var reserve = BNAgentAccount()
             reserve.accountID = BastionID.make()
             reserve.agent = AgentKinds.claude.id
@@ -2071,6 +2073,22 @@ actor FixtureTransport: Transport {
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
+            && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily"):
+            let snapshot = await world.hostState().snapshot
+            guard let usage = world.usage, case .success(let report) = usage.report(query),
+                  let accounts = snapshot.organizations.first?.accounts else {
+                return failed(command, .internal, "No fixture account report.")
+            }
+            reply.commandResult.usageReport.rows = report.rows.flatMap { row in
+                zip(accounts, [3.0, 1.0]).map { account, amount in
+                    var item = row
+                    item.keys = Array(row.keys.dropLast()) + [account.name]
+                    item.costReportedUsd = amount
+                    return item
+                }
+            }
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.organization, .agent, .account, .model, .workspace]
             && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-split"):
