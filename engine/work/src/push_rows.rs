@@ -45,6 +45,8 @@ use bastion_term::registry::Caller;
 use crate::helpers::lock;
 use crate::push::{Notification, NotifyKind};
 
+mod alerts;
+
 /// The error of `register_push` and `remove_push` from a caller that is not
 /// a keyed device on the WebSocket (7.3), as a `FAILED_PRECONDITION`.
 pub const NOT_A_PHONE: &str = "Push is for a paired phone.";
@@ -129,7 +131,9 @@ pub trait PushSender: Send + Sync {
 /// (7.3 rule 4). A restart forgets it. Made once with the engine.
 #[derive(Default)]
 pub struct PushState {
-    _private: (),
+    /// Standalone, in-memory senders do not belong to a host folder.
+    alerts_folder: Option<std::path::PathBuf>,
+    alert_changes: Mutex<()>,
     /// Held for a few map operations only, never across an `await`.
     inner: Mutex<Inner>,
 }
@@ -585,6 +589,9 @@ async fn deliver_read<S: PushSender>(
     let body = payload(host_id, notification);
     let collapse_id = format!("{}:{}", notification.chat_id, notification.kind.name());
     for row in kept {
+        if !state.permits_alert(store, &row.device_id, notification.kind).await {
+            continue;
+        }
         if !state.inner().take_turn(&row.device_id, &notification.chat_id, now, &standing) {
             continue;
         }
@@ -1433,5 +1440,143 @@ mod tests {
         forget_push_of_revoked(&world.store, &world.devices).expect("the start goes on");
         assert_eq!(bad_count(&world), 0, "removed at the start");
         assert_eq!(world.rows().len(), 1);
+    }
+
+    fn alert_world() -> World {
+        let mut host = world();
+        host.state = PushState::for_host(host._dir.path().join("state"));
+        host
+    }
+
+    fn mute(revision: &str, needs: bool, finished: bool, failed: bool) -> pb::ChangePhoneAlerts {
+        pb::ChangePhoneAlerts {
+            expected_revision: revision.into(),
+            mute_needs_you: Some(needs),
+            mute_finished: Some(finished),
+            mute_failed: Some(failed),
+        }
+    }
+
+    #[test]
+    fn e3720_choices_require_a_current_key_and_complete_revision_checked_values() -> Result<(), Box<dyn std::error::Error>> {
+        let host = alert_world();
+        let a = host.phone();
+        let b = host.phone();
+        let caller = ws(&a, 1);
+        let read = |who: &Caller, change| host.state.phone_alerts(&host.devices, who, change);
+        assert_eq!(read(&caller, None)?, pb::PhoneAlerts::default());
+        let mut local = caller.clone();
+        local.local = true;
+        for denied in [local, ws(&a, 0), ws(CLI_DEVICE_ID, 4), ws(&new_id(), 1)] {
+            assert!(read(&denied, None).is_err());
+            assert!(read(&denied, Some(mute("", false, false, false))).is_err());
+        }
+        let mut incomplete = mute("", true, false, true);
+        incomplete.mute_finished = None;
+        assert!(read(&caller, Some(incomplete)).is_err());
+        let saved = read(&caller, Some(mute("", true, false, true)))?;
+        assert!(saved.mute_needs_you && saved.mute_failed && !saved.mute_finished);
+        assert!(bastion_protocol::ids::is_valid_id(&saved.revision));
+        assert!(read(&caller, Some(mute("", false, true, false))).is_err());
+        assert_eq!(read(&ws(&b, 2), None)?, pb::PhoneAlerts::default());
+        let restart = PushState::for_host(host._dir.path().join("state"));
+        assert_eq!(restart.phone_alerts(&host.devices, &caller, None)?, saved);
+        host.devices.revoke(&a)?;
+        assert!(read(&caller, None).is_err());
+        assert!(read(&caller, Some(mute(&saved.revision, false, true, false))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e3720_mute_applies_to_one_device_before_the_gap_and_survives_token_rotation() -> Result<(), Box<dyn std::error::Error>> {
+        let host = alert_world();
+        let a = host.registered(&token(1));
+        let b = host.registered(&token(2));
+        let sender = Recorder::default();
+        let now = Instant::now();
+        let phone = ws(&a, 1);
+        let both = sorted(vec![a.clone(), b.clone()]);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let deliver = |chat: &str, kind| runtime.block_on(host.deliver(&sender, &note(chat, kind), now));
+        let saved = host.state.phone_alerts(&host.devices, &phone, Some(mute("", true, true, false)))?;
+        register_push(&host.store, &host.devices, &phone, &register(&token(3)), 2)?;
+        assert_eq!(deliver("a", NotifyKind::NeedsYou), vec![b.clone()]);
+        assert_eq!(deliver("b", NotifyKind::Finished), vec![b.clone()]);
+        assert_eq!(deliver("a", NotifyKind::Failed), vec![a.clone()]);
+        assert_eq!(deliver("c", NotifyKind::Failed), both);
+        host.state
+            .phone_alerts(&host.devices, &phone, Some(mute(&saved.revision, false, false, true)))?;
+        assert_eq!(deliver("d", NotifyKind::Failed), vec![b.clone()]);
+        assert_eq!(deliver("d", NotifyKind::Finished), vec![a.clone()]);
+        assert_eq!(deliver("e", NotifyKind::NeedsYou), both);
+        set_presence(&host.state, &phone, &presence(true, "f"));
+        assert!(deliver("f", NotifyKind::Finished).is_empty());
+        assert_eq!(deliver("g", NotifyKind::Finished), vec![b]);
+        Ok(())
+    }
+
+    #[test]
+    fn e3720_corruption_isolated_and_never_replaced_or_followed() -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let host = alert_world();
+        let a = host.registered(&token(1));
+        let b = host.registered(&token(2));
+        let caller = ws(&a, 1);
+        let write = |revision: &str| {
+            host.state
+                .phone_alerts(&host.devices, &caller, Some(mute(revision, true, true, true)))
+        };
+        let saved = write("")?;
+        let path = host.file.with_file_name(format!("phone-alerts-{a}.pb"));
+        let target = path.with_extension("other");
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        assert!(write(&saved.revision).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        fs::hard_link(&path, &target)?;
+        assert!(write(&saved.revision).is_err());
+        fs::remove_file(&path)?;
+        symlink(&target, &path)?;
+        assert!(write(&saved.revision).is_err());
+        fs::remove_file(&path)?;
+        let mut bytes = fs::read(&target)?;
+        bytes.push(0);
+        fs::rename(&target, &path)?;
+        fs::write(&path, &bytes)?;
+        assert!(write(&saved.revision).is_err());
+        assert_eq!(fs::read(&path)?, bytes);
+        fs::write(&path, [])?;
+        assert!(write("").is_err());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let sender = Recorder::default();
+        let received = runtime.block_on(host.deliver(&sender, &note("a", NotifyKind::NeedsYou), Instant::now()));
+        assert_eq!(received, vec![b]);
+        assert_eq!(host.rows().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn e3720_two_writers_cannot_accept_the_same_revision() -> Result<(), Box<dyn std::error::Error>> {
+        let host = Arc::new(alert_world());
+        let a = host.phone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let launch = |setting| {
+            let host = host.clone();
+            let caller = ws(&a, 1);
+            runtime.spawn_blocking(move || {
+                host.state
+                    .phone_alerts(&host.devices, &caller, Some(mute("", false, setting, false)))
+            })
+        };
+        let first = launch(true);
+        let second = launch(false);
+        let (left, right) = runtime.block_on(async { tokio::join!(first, second) });
+        let (left, right) = (left?, right?);
+        assert_ne!(left.is_ok(), right.is_ok());
+        let actual = host.state.phone_alerts(&host.devices, &ws(&a, 1), None)?;
+        assert_eq!(actual, left.or(right)?);
+        Ok(())
     }
 }
