@@ -27,6 +27,24 @@ struct DashboardBuildReceipt: Equatable {
         }
     }
 
+    @MainActor func lookup(in app: AppModel, current: @MainActor () -> Bool) async throws -> BNAsks {
+        let host = source.key.hostID
+        guard let machine = LiveMachineTarget.resolve(host, in: app), !machine.welcome.isEmpty,
+              connection == ObjectIdentifier(machine.connection), let generation else {
+            throw ConnectionError.stopped
+        }
+        func valid() -> Bool {
+            app.dashboardGeneration(host) == generation && LiveMachineTarget.resolve(host, in: app) == machine && current()
+        }
+        guard let live = await machine.connection.chatActionGeneration, valid() else {
+            throw ConnectionError.stopped
+        }
+        var result = BNAsks()
+        result.asks = try await machine.connection.listAsks(generation: live, expectedHostID: machine.welcome)
+        guard valid() else { throw ConnectionError.stopped }
+        return result
+    }
+
     struct Action {
         let checking: Bool
         let message: String?

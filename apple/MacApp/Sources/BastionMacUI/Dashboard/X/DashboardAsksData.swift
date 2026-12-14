@@ -387,7 +387,7 @@ final class DashboardAsks: ObservableObject {
                 opening = (receipt, visit, id, false, "The Mac or project changed. Check Asks.")
                 return
             }
-            commands.send(host, .listAsks(BNListAsks())) { [weak self] result in
+            let finish: @MainActor (DashboardCommands.Answer) -> Void = { [weak self] result in
                 guard let self, opening?.id == id else { return }
                 guard current() else { opening = nil; return }
                 let problem: String?
@@ -398,6 +398,21 @@ final class DashboardAsks: ObservableObject {
                 case .failure(let error): problem = PairSheetModel.shown(error.text)
                 }
                 if opening?.id == id { opening = (receipt, visit, id, false, problem) }
+            }
+            if dashboard.isFixture {
+                commands.send(host, .listAsks(BNListAsks()), finish)
+                return
+            }
+            Task { @MainActor in
+                do {
+                    guard let app = dashboard.registeredApp() else { throw ConnectionError.stopped }
+                    let list = try await receipt.lookup(in: app) {
+                        self.opening?.id == id && current()
+                    }
+                    finish(.success(.asks(list)))
+                } catch {
+                    finish(.failure(DashboardCommandFailure(AppModel.text(of: error))))
+                }
             }
         }, leave: { [weak self] in
             if self?.opening?.receipt == receipt, self?.opening?.visit == visit { self?.opening = nil }
