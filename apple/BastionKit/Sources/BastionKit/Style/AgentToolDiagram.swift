@@ -34,6 +34,13 @@ public struct AgentToolDiagram: View {
         return "\(Self.count(total)) · \(running) running"
     }
 
+    var unmatchedNote: String? {
+        guard let count = map.unmatched, count > 0 else { return nil }
+        return count == 1
+            ? "1 call couldn’t be matched to a listed tool."
+            : "\(count) calls couldn’t be matched to listed tools."
+    }
+
     static func value(_ tool: AgentToolMap.Tool) -> String {
         guard let calls = tool.calls, let activity = tool.activity else { return "Loaded calls unknown" }
         if calls.isEmpty { return activity }
@@ -53,15 +60,37 @@ public struct AgentToolDiagram: View {
         open(tool)
     }
 
+    private var loadedActivity: some View {
+        Text(verbatim: totals)
+            .font(.subheadline.weight(.medium)).monospacedDigit()
+            .accessibilityLabel("Loaded tool activity")
+            .accessibilityValue(Text(verbatim: totals))
+            .accessibilityIdentifier("\(rowPrefix).totals")
+    }
+
     public var body: some View {
         let twoSides = wide && !typeSize.isAccessibilitySize && map.rows.count > 1
         let needed = nodeWidth * 4
         VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: totals)
+            if let count = map.running, count > 0, let total = map.total {
+                HStack(spacing: 8) {
+                    Text("\(count) running")
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Color.blue.opacity(0.12), in: Capsule())
+                    Text(verbatim: Self.count(total))
+                }
                 .font(.subheadline.weight(.medium)).monospacedDigit()
-                .accessibilityLabel("Loaded tool activity")
-                .accessibilityValue(Text(verbatim: totals))
-                .accessibilityIdentifier("\(rowPrefix).totals")
+                .accessibilityRepresentation { loadedActivity }
+            } else {
+                loadedActivity
+            }
+            if let note = unmatchedNote {
+                Text(verbatim: note)
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(rowPrefix).unmatched")
+            }
             Group {
                 if twoSides {
                     let middle = (map.rows.count + 1) / 2
@@ -129,7 +158,9 @@ public struct AgentToolDiagram: View {
                             }
                         }
                         Text(verbatim: "\(row.source) · \(row.status)").font(.footnote).foregroundStyle(.secondary)
-                        Text(verbatim: value).font(.caption.weight(.medium)).monospacedDigit()
+                        Text(verbatim: value)
+                            .font(.caption.weight(.medium)).monospacedDigit()
+                            .foregroundStyle(tool.running > 0 ? Color.blue : tool.calls?.first?.failed == true ? .red : .primary)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)

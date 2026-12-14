@@ -14,12 +14,20 @@ public struct AgentToolMap: Sendable {
             guard let recent = calls.first else { return "No loaded calls" }
             if running > 0 { return "Running" }
             if recent.failed { return "Failed" }
-            return recent.duration.map { "Last call \($0)" } ?? "Last call \(recent.status)"
+            if let duration = recent.duration { return "Last call \(duration)" }
+            return recent.line.status == .done ? "Completed" : "Last call \(recent.status)"
         }
     }
 
     public let rows: [Tool]
     public let total: Int?
+
+    /// History may include tools that left the profile or cannot be attributed safely.
+    public var unmatched: Int? {
+        guard let total else { return nil }
+        return total - rows.reduce(0) { $0 + ($1.calls?.count ?? 0) }
+    }
+
     public let running: Int?
 
     public init(access: ChatToolAccess, state: ChatState?, agents: [BNAgent] = []) {
