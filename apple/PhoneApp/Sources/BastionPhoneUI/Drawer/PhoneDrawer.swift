@@ -773,14 +773,18 @@ struct PhoneDrawer: View {
         let expanded = isOpen(row)
         let pinned = values.pinned.contains(row.id)
         let source = values.groupHosts.first { $0.recordID == row.recordID }
-        let next = (grouping == .stages || project != nil) && source?.connectionID != nil ? row.stageAction : nil
+        let stage = row.projectStage(in: project, source: source)
+        let showAction = project == nil ? grouping == .stages : stage != nil
+        let next = showAction && source?.connectionID != nil ? row.stageAction : nil
         let review = row.currentReview(in: values.groupHosts)
         let badge = grouping == .groups && project == nil && values.hasGroups ? review : nil
-        let subtitle = next?.subtitle(pending: row.pendingChecks(review)) ?? ""
+        let pending = row.pendingChecks(review)
+        let subtitle = next?.subtitle(pending: pending) ?? ""
         let detail = subtitle.isEmpty ? row.workspace.detail : subtitle
         var spoken = row.workspace
         spoken.detail = detail
-        let below = next != nil && (textSize >= .xLarge || row.chats.count > 1)
+        let chip = stage.flatMap(PhoneStageChip.word).map { PhoneStageChip(word: $0, tone: .plain) }
+        let below = next != nil && (project != nil || textSize >= .xLarge || row.chats.count > 1)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
         return VStack(spacing: 0) {
             layout {
@@ -796,25 +800,33 @@ struct PhoneDrawer: View {
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
                                     if let badge { PhoneDrawerReviewMark(review: badge) }
-                                    if marked {
-                                        PhoneDrawerReturnMark()
-                                    } else if next == nil {
+                                    if project != nil || (!marked && next == nil) {
                                         Text(row.workspace.age)
                                             .phoneFont(D.ageSize)
                                             .monospacedDigit()
                                             .foregroundStyle(C.faint)
+                                            .fixedSize(horizontal: project != nil, vertical: false)
                                     }
+                                    if marked { PhoneDrawerReturnMark() }
                                 }
-                                PhoneDrawerMatch(text: detail)
-                                    .phoneFont(D.detailSize)
-                                    .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
-                                    .lineLimit(1)
+                                HStack(spacing: D.sectionBottom) {
+                                    // Pending checks replace the button's stage symbol with a spinner.
+                                    if let stage, next == nil || pending {
+                                        Image(systemName: PhoneStageChip.symbol(stage))
+                                            .foregroundStyle(PhoneStageChip.color(stage))
+                                            .accessibilityHidden(true)
+                                    }
+                                    PhoneDrawerMatch(text: detail)
+                                        .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
+                                        .lineLimit(1)
+                                }
+                                .phoneFont(D.detailSize)
                             }
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(Text(verbatim: spoken.spoken(host: spoken.machine) + (badge.map { ", " + $0.spoken } ?? "")))
+                    .accessibilityLabel(Text(verbatim: spoken.spoken(host: spoken.machine, stage: chip) + (badge.map { ", " + $0.spoken } ?? "")))
                     .accessibilityHint(marked ? "Press Return to open" : "")
                     .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
                     if row.chats.count > 1 {
@@ -850,7 +862,7 @@ struct PhoneDrawer: View {
                         swiped = nil
                         actions.workspaceAction(.ship, row, source)
                     }
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: project == nil, vertical: project != nil)
                     .padding(.leading, below ? D.project + D.placeGap : 0)
                 }
             }
