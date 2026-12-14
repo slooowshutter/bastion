@@ -625,10 +625,12 @@ extension PaletteController {
 
     /// Card A956. Opens the Settings window at the row's page, and closes the bar. Card A960: the page brings the
     /// row into view and washes it, as the web's palette does.
-    func openInSettings(_ page: SettingsPageID, row: String? = nil) {
+    func openInSettings(_ page: SettingsPageID, row: String? = nil, linked: Bool = false) {
         close()
         if let openSettingsPage {
             openSettingsPage(page, row ?? "")
+        } else if linked, let row {
+            SettingsWindowController.shared(style: style).openLinkedRow(page: page, row: row)
         } else {
             SettingsWindowController.open(page: page, row: row, style: style)
         }

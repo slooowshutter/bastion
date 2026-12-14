@@ -84,7 +84,7 @@ extension PaletteController {
             return row("Open Settings · " + match.page.label + " · " + match.row.label) { bar, _ in
                 guard let model = bar.pageModel,
                       model.pageRows.filter({ $0.row.id == name }).map(\.page.id) == [match.page.id] else { return }
-                bar.openInSettings(match.page.id, row: name)
+                bar.openInSettings(match.page.id, row: name, linked: true)
             }
         }
         if target.hasPrefix("dashboard:"), let dashboard = owner.dashboard {
