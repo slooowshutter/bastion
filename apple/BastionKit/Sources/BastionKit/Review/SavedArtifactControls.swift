@@ -28,7 +28,7 @@ struct SavedArtifactControls: View {
                     }
                     .accessibilityHint("Review removal of the saved copy")
                     .accessibilityIdentifier("artifacts.saved")
-                    if !library.browsing {
+                    if !library.browsing && !library.showingArchives {
                         Text("This copy stays in Saved when the workspace is archived.").font(.footnote)
                     }
                 } else {
@@ -76,9 +76,9 @@ struct SavedArtifactPages: View {
                                     VStack(alignment: .leading) {
                                         Text(verbatim: WorkspaceArtifactsView.filename(item.path)).font(.headline)
                                         Text(verbatim: space.name).font(.callout)
-                                        Text("Saved \(date(item.savedMs))").font(.footnote).foregroundStyle(.secondary)
+                                        Text("Saved \(artifactDate(item.savedMs))").font(.footnote).foregroundStyle(.secondary)
                                         if space.state == .archived {
-                                            Text("Archived \(date(space.archivedMs))").font(.footnote)
+                                            Text("Archived \(artifactDate(space.archivedMs))").font(.footnote)
                                         }
                                     }
                                     .multilineTextAlignment(.leading)
@@ -99,7 +99,8 @@ struct SavedArtifactPages: View {
         }
     }
 
-    private func date(_ value: UInt64) -> String {
-        Date(timeIntervalSince1970: TimeInterval(value) / 1000).formatted(date: .abbreviated, time: .shortened)
-    }
+}
+
+func artifactDate(_ value: UInt64) -> String {
+    Date(timeIntervalSince1970: TimeInterval(value) / 1000).formatted(date: .abbreviated, time: .shortened)
 }

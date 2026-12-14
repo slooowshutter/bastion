@@ -7,18 +7,25 @@ import Foundation
     let workspace: BNWorkspace
     let connection: Connection
     let host: String
+    private let candidates: (@MainActor () -> [ArchivedArtifactWorkspace])?
     let resolve: @MainActor (String) -> BNWorkspace?
     let ready: @MainActor () async throws -> Int
 
     public init(workspace: BNWorkspace, connection: Connection, host: String,
+                archives: (@MainActor () -> [ArchivedArtifactWorkspace])? = nil,
                 resolve: @escaping @MainActor (String) -> BNWorkspace?,
                 ready: @escaping @MainActor () async throws -> Int) {
         self.workspace = workspace
         self.connection = connection
         self.host = host
+        self.candidates = archives
         self.resolve = resolve
         self.ready = ready
     }
+
+    var supportsArchives: Bool { candidates != nil }
+
+    public func archives() -> [ArchivedArtifactWorkspace] { candidates?() ?? [] }
 
     func lookup(_ entry: SavedArtifactList.Entry) -> BNWorkspace? {
         guard let space = resolve(entry.workspaceID), entry.belongs(to: space) else { return nil }
@@ -62,6 +69,8 @@ import Foundation
     private let current: @MainActor () -> Bool
     @Published private(set) var list: SavedArtifactList?
     @Published private(set) var browsing = false
+    @Published private(set) var showingArchives = false
+    @Published private(set) var archive: ArchivedArtifactBrowser?
     @Published private(set) var selection: Choice?
     @Published private(set) var message: String?
     @Published private(set) var busy = false
@@ -74,7 +83,7 @@ import Foundation
     }
 
     var active: Bool {
-        guard current() else { return false }
+        guard current(), archive?.current != false else { return false }
         guard let access, let selection else { return true }
         return selection.valid(access)
     }
@@ -83,6 +92,29 @@ import Foundation
         cancel()
         list = nil
         browsing = false
+        showingArchives = false
+        archive = nil
+    }
+
+    func showArchives() {
+        guard active, !browsing, !busy, access?.supportsArchives == true else { return }
+        showingArchives = true
+    }
+
+    func chooseArchive(_ item: ArchivedArtifactWorkspace, reader: WorkspaceArtifactReader) {
+        guard showingArchives, archive == nil, active, let access, reader.atList, reader.active,
+              item.current(in: access) else { return }
+        let visit = ArchivedArtifactBrowser(source: item, access: access)
+        archive = visit
+        reader.enter(visit)
+    }
+
+    func leaveArchive(reader: WorkspaceArtifactReader) {
+        guard let archive, reader.path == nil else { return }
+        cancel()
+        list = nil
+        reader.leave(archive)
+        self.archive = nil
     }
 
     func cancel() {
@@ -95,7 +127,7 @@ import Foundation
     }
 
     func open() {
-        guard !busy, selection == nil, active, let access else { return }
+        guard !showingArchives, !busy, selection == nil, active, let access else { return }
         browsing = true
         list = nil
         perform { try await Self.fetch(access) }
@@ -120,13 +152,16 @@ import Foundation
     func saved(_ page: WorkspaceArtifact) -> Choice? {
         guard let access, let list else { return nil }
         if let selection { return selection }
-        guard let entry = list.entry(for: access.workspace, path: page.path) else { return nil }
-        return Choice(item: entry, space: access.workspace, list: list)
+        let workspace = archive?.source.workspace ?? access.workspace
+        guard let entry = list.entry(for: workspace, path: page.path) else { return nil }
+        return Choice(item: entry, space: workspace, list: list)
     }
 
     func save(_ page: WorkspaceArtifact) {
         guard active, !browsing, selection == nil, !busy, let access, saved(page) == nil else { return }
-        let workspace = access.workspace
+        let visit = archive
+        guard !showingArchives || visit != nil else { return }
+        let workspace = visit?.source.workspace ?? access.workspace
         // Saving is the first point at which the person asked to read the
         // library. An already saved path must not silently toggle or overwrite.
         let prior = list
@@ -136,7 +171,13 @@ import Foundation
             if snapshot.entry(for: workspace, path: page.path) != nil { return snapshot }
             _ = try await access.check(workspace, list: snapshot)
             guard self?.active == true else { throw ConnectionError.stopped }
-            let updated = try await access.connection.saveArtifact(page, workspace: workspace, in: snapshot)
+            let updated: SavedArtifactList
+            if let visit {
+                guard self?.archive === visit, let names = visit.list else { throw ArchivedArtifactList.changed }
+                updated = try await access.connection.saveArchivedArtifact(page, workspace: workspace, archive: names, in: snapshot)
+            } else {
+                updated = try await access.connection.saveArtifact(page, workspace: workspace, in: snapshot)
+            }
             _ = try await access.check(workspace, list: updated)
             return updated
         }

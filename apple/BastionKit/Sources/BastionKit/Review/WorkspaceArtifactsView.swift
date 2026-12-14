@@ -11,6 +11,8 @@ import SwiftUI
 
     private let list: @MainActor () async throws -> WorkspaceArtifact.Listing
     private let read: @MainActor (String) async throws -> WorkspaceArtifact
+    private var archive: ArchivedArtifactBrowser?
+    private var liveListing: WorkspaceArtifact.Listing?
     private var savedRead: (@MainActor () async throws -> WorkspaceArtifact)?
     private let current: @MainActor () -> Bool
     private var window: RGB
@@ -29,7 +31,7 @@ import SwiftUI
 
     var active: Bool {
         if case .stale = phase { return false }
-        return current()
+        return current() && archive?.current != false
     }
 
     func dismiss() {
@@ -38,6 +40,8 @@ import SwiftUI
         path = nil
         listing = nil
         savedRead = nil
+        archive = nil
+        liveListing = nil
         phase = .stale
     }
 
@@ -51,10 +55,31 @@ import SwiftUI
         phase = listing == nil ? .failed : .pages
     }
 
+    func enter(_ visit: ArchivedArtifactBrowser) {
+        guard archive == nil, atList, active else { return }
+        liveListing = listing
+        archive = visit
+        load()
+    }
+
+    func leave(_ visit: ArchivedArtifactBrowser) {
+        guard archive === visit, path == nil else { return }
+        guard active else { return dismiss() }
+        task?.cancel()
+        task = nil
+        archive = nil
+        listing = liveListing
+        liveListing = nil
+        phase = listing == nil ? .failed : .pages
+    }
+
     func load() {
         guard path == nil, task == nil else { return }
         listing = nil
-        perform(.listing, list) { reader, result in
+        perform(.listing, { [archive, list] in
+            if let archive { return try await archive.load() }
+            return try await list()
+        }) { reader, result in
             guard let result, result.paths.allSatisfy(WorkspaceArtifact.accepts(path:)) else {
                 reader.phase = .failed
                 return
@@ -80,7 +105,7 @@ import SwiftUI
     }
 
     func openSaved(_ path: String, read: @escaping @MainActor () async throws -> WorkspaceArtifact) {
-        guard atList, active else { return }
+        guard archive == nil, atList, active else { return }
         self.path = path
         savedRead = read
         fetch(path)
@@ -108,7 +133,8 @@ import SwiftUI
 
     private func fetch(_ path: String) {
         // Retry must always use the selected copy, even if a live file has the same path.
-        perform(.reading, { [read, savedRead] in
+        perform(.reading, { [read, savedRead, archive] in
+            if let archive { return try await archive.read(path) }
             if let savedRead { return try await savedRead() }
             return try await read(path)
         }) { reader, result in
@@ -173,8 +199,9 @@ import SwiftUI
 
     public var body: some View {
         let active = reader.active && current() && library.active
-        let title = library.browsing ? "Saved artifacts" : "Artifacts"
-        let subtitle = library.browsing ? (library.selection?.space.name ?? "On this Mac") : workspaceName
+        let title = library.showingArchives ? "Archived artifacts" : (library.browsing ? "Saved artifacts" : "Artifacts")
+        let subtitle = library.archive?.source.workspace.name ?? library.selection?.space.name
+            ?? (library.browsing || library.showingArchives ? "On this Mac" : workspaceName)
         let scale = Double(UInt8.max)
         VStack(spacing: 0) {
             HStack {
@@ -208,17 +235,31 @@ import SwiftUI
                                 .lineLimit(2).truncationMode(.middle)
                         }
                     }
-                    if reader.atList, library.access != nil {
-                        if library.browsing {
+                    if library.archive != nil, reader.path == nil {
+                        Button { library.leaveArchive(reader: reader) } label: {
+                            Label("Archived workspaces", systemImage: "chevron.backward")
+                        }.accessibilityIdentifier("artifacts.archives")
+                    } else if reader.atList, library.access != nil {
+                        if library.browsing || library.showingArchives {
                             Button { library.dismiss() } label: {
                                 Label("Workspace pages", systemImage: "chevron.backward")
                             }.accessibilityIdentifier("artifacts.workspace")
                         } else {
-                            Button { library.open() } label: { Label("Saved", systemImage: "bookmark") }
-                                .accessibilityIdentifier("artifacts.library")
+                            HStack {
+                                Button { library.open() } label: { Label("Saved", systemImage: "bookmark") }
+                                    .accessibilityIdentifier("artifacts.library")
+                                if library.access?.supportsArchives == true {
+                                    Button { library.showArchives() } label: { Label("Archived", systemImage: "archivebox") }
+                                        .accessibilityIdentifier("artifacts.archived")
+                                }
+                            }
                         }
                     }
-                    if library.browsing && reader.path == nil {
+                    if library.showingArchives && library.archive == nil {
+                        ArchivedArtifactRows(rows: library.access?.archives() ?? []) {
+                            library.chooseArchive($0, reader: reader)
+                        }
+                    } else if library.browsing && reader.path == nil {
                         SavedArtifactPages(library: library, reader: reader)
                     } else {
                         content
@@ -256,7 +297,13 @@ import SwiftUI
 
     @ViewBuilder private var content: some View {
         switch reader.phase {
-        case .idle, .listing: ProgressView("Looking for pages…")
+        case .idle, .listing:
+            if let archive = library.archive {
+                ProgressView("Looking for pages in \(archive.source.workspace.name)…")
+                    .accessibilityIdentifier("artifacts.archive.loading")
+            } else {
+                ProgressView("Looking for pages…")
+            }
         case .pages:
             if let listing = reader.listing { pages(listing) }
         case .reading: ProgressView("Reading page…")
@@ -276,6 +323,12 @@ import SwiftUI
     private func pages(_ listing: WorkspaceArtifact.Listing) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading) {
+                if let source = library.archive?.source {
+                    Text(verbatim: source.project.name).font(.headline)
+                    Text("Archived \(artifactDate(source.workspace.archivedMs))").font(.footnote).foregroundStyle(.secondary)
+                    let count = listing.paths.count
+                    Text(count == 1 ? "1 page" : "\(count) pages").font(.subheadline)
+                }
                 if listing.incomplete {
                     Label("Some pages may be missing from this list.", systemImage: "exclamationmark.triangle")
                         .accessibilityIdentifier("artifacts.incomplete")
