@@ -11,6 +11,7 @@ struct FeedTurnDetail: View {
     let record: WorkspaceTurnReport.Record
     let look: DashboardLook
     let open: (@MainActor () -> Void)?
+    var inspection: FeedTurnInspection.Source?
     @State private var expanded = false
 
     static func details(_ record: WorkspaceTurnReport.Record, calendar: Calendar) -> [String] {
@@ -57,6 +58,7 @@ struct FeedTurnDetail: View {
                             .accessibilityLabel(Text(verbatim: "Open chat, \(event.title)"))
                             .accessibilityIdentifier("feed.open." + event.id)
                     }
+                    if let inspection { FeedTurnInspection.row(event, in: inspection, look: look) }
                 }
                 .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)

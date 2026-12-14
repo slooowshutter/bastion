@@ -15,7 +15,10 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     private var windowVisible: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
     private var visit = UUID()
     private let defaults: UserDefaults
-    @Published private(set) var feed: WorkspaceFeed?
+    private(set) var turnVisit = UUID()
+    @Published private(set) var feed: WorkspaceFeed? {
+        didSet { turnVisit = UUID() }
+    }
     @Published private(set) var review: FeedReview?
     private var reviewVisit = UUID()
     @Published private(set) var visible = false
@@ -316,7 +319,7 @@ private struct WorkspaceFeedView: View {
                 WorkspaceTimeline(feed: figures.includingRecords(in: feed).including(branch?.report),
                                   show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
                                   live: panel.visible, selection: $panel.layout, figures: figures.display, review: review,
-                                  commits: branch)
+                                  commits: branch, panel: panel)
                     .id(feed.key)
             } else {
                 Text("Choose a ready workspace to see its feed.")
@@ -335,7 +338,9 @@ struct WorkspaceTimeline: View {
     let openPending: (WorkspaceFeed.Event) -> Void
     let live: Bool
     @State private var filter: WorkspaceFeed.Filter
+    @State private var filterVisit = UUID()
     @State private var localLayout: WorkspaceFeed.Layout
+    private let panel: WorkspaceFeedPanel?
     private let selection: Binding<WorkspaceFeed.Layout>?
     private let figures: FeedFigures.Display?
     private let commits: FeedCommits.Display?
@@ -345,7 +350,8 @@ struct WorkspaceTimeline: View {
     init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
          live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all,
          selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil, review: FeedReviewLinks? = nil,
-         commits: FeedCommits.Display? = nil) {
+         commits: FeedCommits.Display? = nil, panel: WorkspaceFeedPanel? = nil) {
+        self.panel = panel
         self.feed = feed
         self.show = show
         self.openPending = openTest
@@ -382,6 +388,7 @@ struct WorkspaceTimeline: View {
     private func content(now: Date, reader: ScrollViewProxy) -> some View {
         let calendar = Calendar.current
         let daily = figures?.daily(in: feed, layout: layout, filter: filter)
+        let inspection = turnSource(calendar: calendar, now: now)
         let code = filter == .all || filter == .code ? commits : nil
         return LazyVStack(alignment: .leading, spacing: 12) {
             header(now: now)
@@ -397,7 +404,7 @@ struct WorkspaceTimeline: View {
             } else if layout == .byChat {
                 ForEach(feed.groups(filter)) { group in
                     FeedOutline(group: group, look: look, now: now, show: show, openPending: openPending,
-                                commits: group.id == nil ? code : nil)
+                                commits: group.id == nil ? code : nil, inspection: inspection)
                 }
             } else {
                 let waits = feed.waiting.filter(filter.includes)
@@ -405,7 +412,8 @@ struct WorkspaceTimeline: View {
                     FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending)
                 }
                 ForEach(feed.days(filter, calendar: calendar)) { day in
-                    FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily, commits: code)
+                    FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily,
+                            commits: code, inspection: inspection)
                 }
             }
             Text(figures?.report == nil
@@ -420,8 +428,22 @@ struct WorkspaceTimeline: View {
         .padding(16)
     }
 
+    private func turnSource(calendar: Calendar, now: Date) -> FeedTurnInspection.Source? {
+        guard live, let panel, let figures, figures.report != nil,
+              layout == .log || layout == .cards || layout == .byChat, filter == .all || filter == .agents
+        else { return nil }
+        let id = FeedTurnInspection.Source.ID(report: figures.revision, feed: panel.turnVisit, filter: filterVisit,
+                                              day: calendar.startOfDay(for: now), zone: calendar.timeZone)
+        return .init(id: id, figures: panel.figures, display: figures, current: { [weak panel, filter = $filterVisit] in
+            panel?.figures.display?.revision == id.report && panel?.turnVisit == id.feed && filter.wrappedValue == id.filter &&
+                Calendar.current.timeZone == id.zone && Calendar.current.isDateInToday(id.day)
+        })
+    }
+
     private var filters: some View {
-        Picker("Activity", selection: $filter) {
+        Picker("Activity", selection: Binding(get: { filter }, set: {
+            if filter != $0 { filterVisit = UUID(); filter = $0 }
+        })) {
             ForEach(WorkspaceFeed.Filter.allCases, id: \.self) { kind in
                 Text("\(kind.rawValue)  \(feed.count(kind))").tag(kind)
             }
