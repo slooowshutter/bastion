@@ -10976,6 +10976,16 @@ public nonisolated struct BNChat: @unchecked Sendable {
   /// Clears the value of `lastTurn`. Subsequent reads from it will return its default value.
   public mutating func clearLastTurn() {_uniqueStorage()._lastTurn = nil}
 
+  /// Protocol 2. Present for failures that can be set aside or have been.
+  public var failureSetAside: Bool {
+    get {_storage._failureSetAside ?? false}
+    set {_uniqueStorage()._failureSetAside = newValue}
+  }
+  /// Returns true if `failureSetAside` has been explicitly set.
+  public var hasFailureSetAside: Bool {_storage._failureSetAside != nil}
+  /// Clears the value of `failureSetAside`. Subsequent reads from it will return its default value.
+  public mutating func clearFailureSetAside() {_uniqueStorage()._failureSetAside = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -12325,12 +12335,23 @@ public nonisolated struct BNCheckedChatAction: Sendable {
     set {action = .continueAtReset(newValue)}
   }
 
+  /// True only. Acknowledge the exact observed failure without running a turn.
+  public var setFailureAside: Bool {
+    get {
+      if case .setFailureAside(let v)? = action {return v}
+      return false
+    }
+    set {action = .setFailureAside(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Action: Equatable, Sendable {
     case interrupt(BNInterruptChat)
     case retry(BNRetryChat)
     case continueAtReset(Bool)
+    /// True only. Acknowledge the exact observed failure without running a turn.
+    case setFailureAside(Bool)
 
   }
 
@@ -33413,7 +33434,7 @@ nonisolated extension BNGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{4}\u{2}continues_at_ms\0\u{3}continue_at_reset\0\u{1}retry\0\u{3}turn_started_ms\0\u{3}last_turn\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{1}capabilities\0\u{3}parent_chat_id\0\u{4}\u{2}continues_at_ms\0\u{3}continue_at_reset\0\u{1}retry\0\u{3}turn_started_ms\0\u{3}last_turn\0\u{3}failure_set_aside\0")
 
   fileprivate class _StorageClass {
     var _chatID: String = String()
@@ -33438,6 +33459,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     var _retry: BNApiRetry? = nil
     var _turnStartedMs: UInt64? = nil
     var _lastTurn: BNChatTurnOutcome? = nil
+    var _failureSetAside: Bool? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -33470,6 +33492,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       _retry = source._retry
       _turnStartedMs = source._turnStartedMs
       _lastTurn = source._lastTurn
+      _failureSetAside = source._failureSetAside
     }
   }
 
@@ -33510,6 +33533,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         case 21: try { try decoder.decodeSingularMessageField(value: &_storage._retry) }()
         case 22: try { try decoder.decodeSingularUInt64Field(value: &_storage._turnStartedMs) }()
         case 23: try { try decoder.decodeSingularMessageField(value: &_storage._lastTurn) }()
+        case 24: try { try decoder.decodeSingularBoolField(value: &_storage._failureSetAside) }()
         default: break
         }
       }
@@ -33588,6 +33612,9 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       try { if let v = _storage._lastTurn {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
       } }()
+      try { if let v = _storage._failureSetAside {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 24)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -33619,6 +33646,7 @@ nonisolated extension BNChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         if _storage._retry != rhs_storage._retry {return false}
         if _storage._turnStartedMs != rhs_storage._turnStartedMs {return false}
         if _storage._lastTurn != rhs_storage._lastTurn {return false}
+        if _storage._failureSetAside != rhs_storage._failureSetAside {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -35911,7 +35939,7 @@ nonisolated extension BNInterruptChat: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension BNCheckedChatAction: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CheckedChatAction"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}expected\0\u{1}interrupt\0\u{1}retry\0\u{3}continue_at_reset\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}expected\0\u{1}interrupt\0\u{1}retry\0\u{3}continue_at_reset\0\u{3}set_failure_aside\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -35954,6 +35982,14 @@ nonisolated extension BNCheckedChatAction: SwiftProtobuf.Message, SwiftProtobuf.
           self.action = .continueAtReset(v)
         }
       }()
+      case 5: try {
+        var v: Bool?
+        try decoder.decodeSingularBoolField(value: &v)
+        if let v = v {
+          if self.action != nil {try decoder.handleConflictingOneOf()}
+          self.action = .setFailureAside(v)
+        }
+      }()
       default: break
       }
     }
@@ -35979,6 +36015,10 @@ nonisolated extension BNCheckedChatAction: SwiftProtobuf.Message, SwiftProtobuf.
     case .continueAtReset?: try {
       guard case .continueAtReset(let v)? = self.action else { preconditionFailure() }
       try visitor.visitSingularBoolField(value: v, fieldNumber: 4)
+    }()
+    case .setFailureAside?: try {
+      guard case .setFailureAside(let v)? = self.action else { preconditionFailure() }
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 5)
     }()
     case nil: break
     }

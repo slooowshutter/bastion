@@ -12,6 +12,8 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::{Result, Store, StoreError};
 
+pub(crate) const FAILURE_PREFIX: &str = "failure_set_aside:";
+
 /// One row of `chat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatRow {
@@ -262,6 +264,65 @@ fn checkpoint_of(row: &rusqlite::Row<'_>) -> Result<CheckpointRow> {
 }
 
 impl Store {
+    fn failure_identity(&self, chat: &ChatRow, turn_no: u32, outcome: &pb::ChatTurnOutcome) -> Result<Option<String>> {
+        let Some(turn) = self.newest_chat_turn(&chat.chat_id)? else {
+            return Ok(None);
+        };
+        if turn_no == 0
+            || turn.turn_no != turn_no
+            || !bastion_protocol::ids::is_valid_id(&turn.turn_id)
+            || outcome.status() != pb::TurnStatus::Failed
+            || outcome.completed_ms < chat.created_ms
+            || outcome.completed_ms > chat.active_ms
+            || outcome.seq <= turn.first_seq
+            || outcome.seq > chat.last_seq
+        {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "{}:{}:{}:{}:{}:{}",
+            chat.workspace_id, chat.created_ms, chat.cuts, turn.turn_id, outcome.seq, outcome.completed_ms
+        )))
+    }
+
+    /// The matching turn must still be the last one after any journal repair.
+    pub fn failure_is_set_aside(&self, chat: &ChatRow, turn_no: u32, outcome: &pb::ChatTurnOutcome) -> Result<bool> {
+        let Some(value) = self.engine_value(&format!("{FAILURE_PREFIX}{}", chat.chat_id))? else {
+            return Ok(false);
+        };
+        Ok(self.failure_identity(chat, turn_no, outcome)?.as_ref() == Some(&value))
+    }
+
+    /// Called only under the chat lock, with the host's own completed turn.
+    pub fn set_failure_aside(&self, chat: &ChatRow, turn_no: u32, outcome: &pb::ChatTurnOutcome) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(self.conn(), rusqlite::TransactionBehavior::Immediate)?;
+        let workspace = self
+            .workspace(&chat.workspace_id)?
+            .ok_or_else(|| StoreError::NotFound(chat.workspace_id.clone()))?;
+        if workspace.state() != pb::WorkspaceState::Ready
+            || workspace.archived_ms != 0
+            || workspace.error.is_some()
+            || !workspace.move_id.is_empty()
+            || workspace.moved_ms != 0
+            || !workspace.moved_to_host_id.is_empty()
+            || self.project(&workspace.project_id)?.is_none_or(|project| project.chief)
+            || self.chat(&chat.chat_id)?.as_ref() != Some(chat)
+            || !self.parent_chat_id(&chat.chat_id)?.is_empty()
+        {
+            return Err(StoreError::Refused("the chat or its workspace changed".into()));
+        }
+        let value = self
+            .failure_identity(chat, turn_no, outcome)?
+            .ok_or_else(|| StoreError::Refused("the last turn changed".into()))?;
+        let key = format!("{FAILURE_PREFIX}{}", chat.chat_id);
+        if self.engine_value(&key)?.as_ref() == Some(&value) {
+            return Err(StoreError::Refused("this failure was already set aside".into()));
+        }
+        self.set_engine_value(&key, &value)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Every chat, in the order of `created_ms`, then of the ID.
     pub fn chats(&self) -> Result<Vec<ChatRow>> {
         let sql = format!("SELECT {CHAT_COLUMNS} FROM chat ORDER BY created_ms, chat_id");
@@ -731,6 +792,50 @@ mod tests {
             created_ms: 5_000 + u64::from(n),
             skipped: vec![],
         }
+    }
+
+    #[test]
+    fn e4142_marks_only_the_exact_turn_and_deletes_only_that_workspaces_marks() -> Result<()> {
+        let (store, a, b) = store_with_workspaces();
+        let failure = pb::ChatTurnOutcome {
+            seq: 12,
+            status: pb::TurnStatus::Failed as i32,
+            completed_ms: 20,
+            duration_ms: None,
+        };
+        let mut ids = Vec::new();
+        for space in [&a, &b] {
+            let mut row = chat(space, 10);
+            row.last_seq = 15;
+            row.active_ms = 25;
+            store.insert_chat(&row)?;
+            store.insert_chat_turn(&turn(&row.chat_id, 1))?;
+            assert!(store.set_failure_aside(&row, 1, &failure).is_err());
+            store.conn().execute(
+                "UPDATE workspace SET state = ?1 WHERE workspace_id = ?2",
+                params![pb::WorkspaceState::Ready as i32, space],
+            )?;
+            store.set_failure_aside(&row, 1, &failure)?;
+            assert!(store.set_failure_aside(&row, 1, &failure).is_err());
+            assert!(store.failure_is_set_aside(&row, 1, &failure)?);
+            assert!(!store.failure_is_set_aside(&row, 2, &failure)?);
+            assert!(!store.failure_is_set_aside(
+                &row,
+                1,
+                &pb::ChatTurnOutcome {
+                    completed_ms: 21,
+                    ..failure
+                }
+            )?);
+            row.cuts += 1;
+            assert!(!store.failure_is_set_aside(&row, 1, &failure)?);
+            assert!(store.set_failure_aside(&row, 1, &failure).is_err());
+            ids.push(format!("{FAILURE_PREFIX}{}", row.chat_id));
+        }
+        store.delete_workspace_rows(&a, &new_id(), 30)?;
+        assert!(store.engine_value(&ids[0])?.is_none());
+        assert!(store.engine_value(&ids[1])?.is_some());
+        Ok(())
     }
 
     #[test]

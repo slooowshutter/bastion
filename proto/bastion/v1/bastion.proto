@@ -1810,6 +1810,8 @@ message Chat {
   optional uint64 turn_started_ms = 22;
   // Protocol 2, display only. Cleared at the next stored TurnStarted.
   ChatTurnOutcome last_turn = 23;
+  // Protocol 2. Present for failures that can be set aside or have been.
+  optional bool failure_set_aside = 24;
 }
 
 // The latest completed turn on this chat. No message or error text.
@@ -2340,6 +2342,8 @@ message CheckedChatAction {
     InterruptChat interrupt = 2;
     RetryChat retry = 3;
     bool continue_at_reset = 4;
+    // True only. Acknowledge the exact observed failure without running a turn.
+    bool set_failure_aside = 5;
   }
 }
 

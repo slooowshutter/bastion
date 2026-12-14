@@ -612,6 +612,10 @@ impl Store {
         let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
         // `chat_turn` and `chat_prompt` go with their chat, `checkpoint`
         // with its workspace (ON DELETE CASCADE).
+        tx.execute(
+            "DELETE FROM engine WHERE key IN (SELECT ?1 || chat_id FROM chat WHERE workspace_id = ?2)",
+            params![crate::chats::FAILURE_PREFIX, workspace_id],
+        )?;
         tx.execute("DELETE FROM chat WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
         // The tool profile of the workspace (CONTRACTS-4.md 4.2 rule 3).

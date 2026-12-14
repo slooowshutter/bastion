@@ -333,6 +333,7 @@ fn old_chat(chat: &mut pb::Chat) {
     chat.continue_at_reset.clear();
     chat.turn_started_ms = None;
     chat.last_turn = None;
+    chat.failure_set_aside = None;
 }
 
 fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {
@@ -937,6 +938,47 @@ mod e4132_tests {
             };
             rewrite_result(version, &mut result);
             assert_eq!(result.result, Some(Outcome::Chat(expected.clone())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod e4142_tests {
+    use super::*;
+
+    #[test]
+    fn e4142_no_acknowledgement_metadata_on_a_legacy_snapshot() {
+        for set in [false, true] {
+            let current = pb::Chat {
+                last_seq: 37,
+                failure_set_aside: Some(set),
+                last_turn: Some(pb::ChatTurnOutcome {
+                    seq: 35,
+                    status: pb::TurnStatus::Failed as i32,
+                    completed_ms: 80,
+                    duration_ms: None,
+                }),
+                ..Default::default()
+            };
+            for version in [1, 2] {
+                let mut snapshot = pb::HostSnapshot {
+                    chats: vec![current.clone()],
+                    ..Default::default()
+                };
+                HostNumbers::start(version, 0, &mut snapshot);
+                let mut change = Event::ChatUpserted(current.clone());
+                rewrite_host_event(version, &mut change);
+                let expected = if version == 2 {
+                    current.clone()
+                } else {
+                    pb::Chat {
+                        last_seq: 37,
+                        ..Default::default()
+                    }
+                };
+                assert_eq!(snapshot.chats, std::slice::from_ref(&expected));
+                assert_eq!(change, Event::ChatUpserted(expected));
+            }
         }
     }
 }

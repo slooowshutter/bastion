@@ -433,6 +433,9 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     }
     let mut state = State::new(row, journal, kind);
     state.last_turn = last_turn;
+    if let Some(last) = last_turn.filter(|last| last.status() == pb::TurnStatus::Failed) {
+        state.failure_set_aside = store.failure_is_set_aside(&state.row, turn_no, &last)?;
+    }
     state.had_process = had_process;
     state.model_provider = model_provider;
     state.capabilities = capabilities;
