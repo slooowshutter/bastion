@@ -1208,6 +1208,42 @@ public actor Connection {
         }
     }
 
+    public func archivedArtifacts(
+        _ workspace: BNWorkspace, generation: Int, expectedHostID: String
+    ) async throws -> ArchivedArtifactList {
+        try Task.checkCancellation()
+        guard let target = ArchivedArtifactList.target(workspace) else { throw ArchivedArtifactList.changed }
+        let reply = try await reviewRead(
+            .listArchivedArtifacts(target), generation: generation, hostID: expectedHostID,
+            failure: "The Mac could not list pages in this archive."
+        )
+        guard case .archivedArtifacts(let list) = reply else { throw Self.otherKind }
+        let verified = try ArchivedArtifactList(list, workspace: workspace, connection: self, generation: generation, host: expectedHostID)
+        try Task.checkCancellation()
+        return verified
+    }
+
+    public func archivedArtifact(
+        _ path: String, workspace: BNWorkspace, in list: ArchivedArtifactList
+    ) async throws -> WorkspaceArtifact {
+        try Task.checkCancellation()
+        guard list.connection === self else { throw ConnectionError.stopped }
+        try list.check(path, in: workspace)
+        var read = BNReadArchivedArtifact()
+        read.source.workspaceID = workspace.workspaceID
+        read.source.workspaceCreatedMs = workspace.createdMs
+        read.source.path = path
+        read.archivedMs = workspace.archivedMs
+        let reply = try await reviewRead(
+            .readArchivedArtifact(read), generation: list.generation, hostID: list.host,
+            failure: "The Mac could not read this archived page."
+        )
+        guard case .file(let file) = reply else { throw Self.otherKind }
+        let page = try WorkspaceArtifact(file, expectedPath: path, origin: .archived(list.visit))
+        try Task.checkCancellation()
+        return page
+    }
+
     public func savedArtifacts(generation: Int, expectedHostID: String) async throws -> SavedArtifactList {
         let reply = try await reviewRead(
             .listSavedArtifacts(BNListSavedArtifacts()), generation: generation, hostID: expectedHostID,
@@ -1230,7 +1266,7 @@ public actor Connection {
         )
         guard case .file(let file) = reply else { throw Self.otherKind }
         guard file.revision == entry.revision, file.bytes == entry.wire.bytes else { throw SavedArtifactList.changed }
-        let page = try WorkspaceArtifact(file, expectedPath: entry.path)
+        let page = try WorkspaceArtifact(file, expectedPath: entry.path, origin: .saved)
         try Task.checkCancellation()
         return page
     }
@@ -1239,18 +1275,50 @@ public actor Connection {
         _ page: WorkspaceArtifact, workspace: BNWorkspace, in list: SavedArtifactList
     ) async throws -> SavedArtifactList {
         try checkArtifactWorkspace(workspace)
+        guard page.origin == .workspace else { throw SavedArtifactList.changed }
+        return try await savePage(page, workspace: workspace, in: list)
+    }
+
+    public func saveArchivedArtifact(
+        _ page: WorkspaceArtifact, workspace: BNWorkspace, archive: ArchivedArtifactList, in list: SavedArtifactList
+    ) async throws -> SavedArtifactList {
+        try Task.checkCancellation()
+        guard archive.connection === self, list.connection === self, list.generation == archive.generation,
+              list.host.utf8.elementsEqual(archive.host.utf8) else { throw ConnectionError.stopped }
+        try archive.check(page.path, in: workspace)
+        guard page.origin == .archived(archive.visit) else { throw ArchivedArtifactList.changed }
+        return try await savePage(page, workspace: workspace, in: list, archivedMs: workspace.archivedMs)
+    }
+
+    private func savePage(
+        _ page: WorkspaceArtifact, workspace: BNWorkspace, in list: SavedArtifactList, archivedMs: UInt64? = nil
+    ) async throws -> SavedArtifactList {
         guard list.entry(for: workspace, path: page.path) == nil else { throw SavedArtifactList.changed }
         var save = BNSaveArtifact()
         save.source.workspaceID = workspace.workspaceID
         save.source.workspaceCreatedMs = workspace.createdMs
         save.source.path = page.path
         save.revision = page.revision
-        let updated = try await changeSavedArtifacts(.save(save), in: list)
+        let command: BNCommand.OneOf_Body
+        if let archivedMs {
+            var change = BNSaveArchivedArtifact()
+            change.page = save
+            change.archivedMs = archivedMs
+            change.expectedRevision = list.revision
+            command = .saveArchivedArtifact(change)
+        } else {
+            var change = BNChangeSavedArtifact()
+            change.save = save
+            change.expectedRevision = list.revision
+            command = .changeSavedArtifact(change)
+        }
+        let updated = try await changeSavedArtifacts(command, in: list)
         guard let entry = updated.entry(for: workspace, path: page.path),
               entry.revision == page.revision, entry.wire.bytes == UInt64(page.html.utf8.count) else {
             throw SavedArtifactList.changed
         }
         try updated.checkChange(from: list, adding: entry)
+        try Task.checkCancellation()
         return updated
     }
 
@@ -1258,20 +1326,20 @@ public actor Connection {
         _ entry: SavedArtifactList.Entry, workspace: BNWorkspace, in list: SavedArtifactList
     ) async throws -> SavedArtifactList {
         try list.check(entry, in: workspace)
-        let updated = try await changeSavedArtifacts(.remove(entry.wire), in: list)
+        var change = BNChangeSavedArtifact()
+        change.expectedRevision = list.revision
+        change.remove = entry.wire
+        let updated = try await changeSavedArtifacts(.changeSavedArtifact(change), in: list)
         try updated.checkChange(from: list, removing: entry)
         return updated
     }
 
     private func changeSavedArtifacts(
-        _ action: BNChangeSavedArtifact.OneOf_Action, in list: SavedArtifactList
+        _ command: BNCommand.OneOf_Body, in list: SavedArtifactList
     ) async throws -> SavedArtifactList {
         guard list.connection === self else { throw ConnectionError.stopped }
-        var change = BNChangeSavedArtifact()
-        change.expectedRevision = list.revision
-        change.action = action
         let reply = try await reviewRead(
-            .changeSavedArtifact(change), generation: list.generation, hostID: list.host,
+            command, generation: list.generation, hostID: list.host,
             failure: "The Mac did not confirm this change. Check saved pages again."
         )
         guard case .savedArtifacts(let updated) = reply else { throw Self.otherKind }
@@ -1758,7 +1826,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
         switch command {
-        case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact:
+        case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
+             .listArchivedArtifacts, .readArchivedArtifact, .saveArchivedArtifact:
             throw CommandError(code: .failedPrecondition, message: "Opening a page requires its current connection.")
         default: break
         }

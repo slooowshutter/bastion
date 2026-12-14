@@ -6,6 +6,12 @@ public struct WorkspaceArtifact: Sendable, CustomStringConvertible, CustomDebugS
     public let revision: String
     public let html: String
 
+    // A saved copy and an archive can have the same path and digest as a live file.
+    enum Origin: Equatable, Sendable {
+        case workspace, saved, archived(UUID)
+    }
+    let origin: Origin
+
     public var description: String { "WorkspaceArtifact(<hidden>)" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: ["content": "<hidden>"], displayStyle: .struct) }
@@ -24,7 +30,7 @@ public struct WorkspaceArtifact: Sendable, CustomStringConvertible, CustomDebugS
             && !path.unicodeScalars.contains { $0 == "\u{2028}" || $0 == "\u{2029}" }
     }
 
-    init(_ file: BNFileContent, expectedPath: String) throws {
+    init(_ file: BNFileContent, expectedPath: String, origin: Origin = .workspace) throws {
         guard Self.accepts(path: expectedPath), file.path.utf8.elementsEqual(expectedPath.utf8),
               file.text, !file.binary, !file.written, file.mode == 0, file.offset == 0,
               !file.data.isEmpty, file.data.count <= Limits.fileReadMaxBytes,
@@ -36,5 +42,6 @@ public struct WorkspaceArtifact: Sendable, CustomStringConvertible, CustomDebugS
         path = expectedPath
         revision = file.revision
         html = page
+        self.origin = origin
     }
 }
