@@ -622,6 +622,16 @@ actor FixtureWorld {
         return (changed, told(.organizationUpserted(changed)))
     }
 
+    func setResetDefault(_ request: BNSetResetDefault) -> (BNOrganization, ChiefEvent)? {
+        guard let index = base.organizations.firstIndex(where: { $0.organizationID == request.organizationID }),
+              let policy = ResetDefault(base.organizations[index], in: base.organizations),
+              request == policy.request else { return nil }
+        var changed = policy.owner
+        changed.continueAtReset = request.continueAtReset
+        base.organizations[index] = changed
+        return (changed, told(.organizationUpserted(changed)))
+    }
+
     func setRestart(_ request: BNCheckedChatAction) -> ChiefEvent? {
         guard case .continueAtReset(let enabled)? = request.action, request.hasExpected,
               var chat = record(chat: request.expected.chatID), chat == request.expected, chat.state == .limitWait,
@@ -1464,8 +1474,9 @@ enum FixtureContent {
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
         let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
         let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
-        if daily || turns { organization.createdMs = firstTurnMs }
-        if waits || priority || split || daily || turns {
+        let resetDefault = ProcessInfo.processInfo.arguments.contains("--fixture-reset-default")
+        if daily || turns || resetDefault { organization.createdMs = firstTurnMs }
+        if waits || priority || split || daily || turns || resetDefault {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
         }
@@ -2301,6 +2312,12 @@ actor FixtureTransport: Transport {
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-event-first") {
                 return hostEvents([event]) + [.message(reply)]
             }
+            return [.message(reply)] + hostEvents([event])
+        case .setResetDefault(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
+            guard let (organization, event) = await world.setResetDefault(request) else {
+                return failed(command, .failedPrecondition, "The restart default changed.")
+            }
+            reply.commandResult.organization = organization
             return [.message(reply)] + hostEvents([event])
         case .setAccountChange(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
             guard let (organization, event) = await world.setAccountChange(request) else {

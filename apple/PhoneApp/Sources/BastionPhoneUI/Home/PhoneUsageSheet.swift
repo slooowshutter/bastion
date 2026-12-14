@@ -12,6 +12,7 @@ struct PhoneUsageSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.timeZone) private var zone
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var phase
     @State var selectedID: String? = nil
     var accountPicker: PhoneAccountPicker?
     var changes: (model: PhoneModel, visible: @MainActor () -> Bool)?
@@ -205,6 +206,8 @@ struct PhoneUsageSheet: View {
             }
         }
 
+        restartDefaults(report, host: host)
+
         HStack(spacing: 0) {
             ForEach(PhoneUsagePeriod.allCases, id: \.self) { choice in
                 let active = period == choice
@@ -253,6 +256,36 @@ struct PhoneUsageSheet: View {
             } else {
                 message("Refresh to see workspace usage for the current period.")
             }
+        }
+    }
+
+    @ViewBuilder private func restartDefaults(_ report: PhoneUsageReport, host: PhoneUsageSource) -> some View {
+        if phase == .active, changes?.visible() != false, let machine = selected,
+           let verified = host.models?.id, verified == report.limitSource, verified.machine.recordID == machine.id,
+           let revision = report.historyRevision, let resolve = host.resetDefaults,
+           let targets = resolve(machine), !targets.isEmpty {
+            title("Automatically restart after a limit")
+            message("Each chat’s own choice wins. Turning this on won’t schedule a restart for chats already waiting without one.")
+            let order = targets.map(\.policy.id)
+            ForEach(targets, id: \.policy.id) { target in
+                let policy = target.policy
+                PhoneUsageToggle<ResetDefault>(
+                    target: target, current: {
+                        guard changes?.visible() != false, let selected, selected.id == machine.id,
+                              loader.report?.historyRevision == revision, loader.request?.refresh == refresh,
+                              loader.request?.period == period, let live = resolve(selected),
+                              live.map(\.policy.id) == order else { return nil }
+                        return live.first { $0.policy.id == policy.id }
+                    }, scope: "usage.reset", label: policy.owner.name,
+                    spoken: "Automatically restart after a limit for \(policy.owner.name) on \(target.machine)",
+                    question: "Change the automatic restart default?",
+                    notice: { "Automatic restarts are \(policy.automatic ? "on" : "off") by default for \(policy.owner.name)." },
+                    activity: { track($0, $1) })
+                .padding(M.cardInside)
+                .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
+            }
+            .id(order)
+            .id(revision)
         }
     }
 
