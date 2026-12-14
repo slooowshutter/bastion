@@ -7,9 +7,41 @@ private typealias M = PhoneTheme.Metric
 
 struct PhoneUsageWaitList: View {
     let now: Date
+    var model: PhoneModel?
+    var recordID = ""
+    var available: @MainActor () -> Bool = { false }
+    var activity: (@MainActor (UUID, Bool) -> Void)?
     let current: @MainActor () -> [UsageWaitAction.Target]?
 
+    @Environment(\.scenePhase) private var phase
+    @State private var visit: PhoneUsageWaitChoice?
+    @State private var issue: String?
+
     var body: some View {
+        rows
+            .sheet(item: Binding(get: { visit }, set: { if $0 == nil { close() } })) { pick in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: H.gap) {
+                        Text("Choose another account").phoneFont(H.sectionSize, .semibold)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(verbatim: pick.context).phoneFont(H.rowSize, .medium)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("usage.wait.context")
+                        NeedsYouLimitCard(ask: pick.ask, chat: pick.target.chat, model: model,
+                            open: { close() }, report: { issue = $0; close() }, visit: pick)
+                    }
+                    .foregroundStyle(C.text)
+                    .padding(M.side)
+                }
+                .background(C.bg.ignoresSafeArea())
+                .presentationDetents([.medium, .large])
+                .presentationBackground(C.bg)
+                .onDisappear { pick.close() }
+            }
+            .onChange(of: phase) { if phase != .active { close() } }
+    }
+
+    @ViewBuilder private var rows: some View {
         if let targets = current() {
             VStack(alignment: .leading, spacing: H.gap) {
                 Text(verbatim: UsageWait.summary(targets.map(\.policy)))
@@ -17,6 +49,11 @@ struct PhoneUsageWaitList: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("usage.wait.summary")
+                if let issue {
+                    Text(verbatim: issue).phoneFont(H.detailSize).foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("usage.wait.issue")
+                }
                 let order = targets.map(\.policy.id)
                 ForEach(targets, id: \.policy.id) { target in
                     row(target, order: order)
@@ -53,10 +90,29 @@ struct PhoneUsageWaitList: View {
                 scope: "usage.wait", label: "Restart automatically",
                 spoken: "Restart \(wait.title) automatically in \(wait.workspace) on \(target.machine)",
                 question: "Change restart for this chat?",
-                notice: { wait.restartNotice(now: now, timeZone: .current, locale: .current) })
-                .disabled(!wait.canChange)
+                notice: { wait.restartNotice(now: now, timeZone: .current, locale: .current) }, activity: activity)
+                .disabled(!wait.canChange || visit != nil)
+            if let model, let pick = PhoneUsageWaitChoice(target, recordID: recordID, model: model, live: { [available, current] in
+                available() ? current() : nil
+            }) {
+                Button("Choose another account") {
+                    guard visit == nil, pick.current(in: model) == pick.target else { return }
+                    issue = nil
+                    visit = pick
+                }
+                .phoneFont(H.rowSize, .semibold).foregroundStyle(C.accent)
+                .frame(minHeight: M.tap)
+                .disabled(visit != nil || !available())
+                .accessibilityLabel(Text(verbatim: "Choose another account for " + pick.context))
+                .accessibilityIdentifier("usage.wait.choose")
+            }
         }
         .padding(M.cardInside)
         .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
+    }
+
+    private func close() {
+        visit?.close()
+        visit = nil
     }
 }

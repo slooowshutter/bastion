@@ -127,7 +127,11 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .presentationBackground(C.bg)
         .sheet(item: $showing) { shown in
             switch shown {
-            case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker)
+            case .usage:
+                PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker,
+                    changes: toolsModel.map { model in
+                        (model, { [route = $showing] in self.shown && terminalVisible() && route.wrappedValue == .usage })
+                    })
             case .tools:
                 if let tools {
                     PhoneToolsSheet(machines: machines, source: tools, retry: self.shown ? hubRetry : nil,

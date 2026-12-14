@@ -265,6 +265,7 @@ struct FixtureXMarks: Sendable {
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     let machineLoad: FixtureMachineLoad?
+    let usageMove: Bool
     let phoneAlerts: FixturePhoneAlerts?
     private(set) var agentChecks: [BNCheckAgent] = []
 
@@ -347,8 +348,10 @@ actor FixtureWorld {
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
          machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
-         phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled) {
+         phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled,
+         usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move")) {
         self.machineLoad = machineLoad
+        self.usageMove = usageMove
         self.phoneAlerts = phoneAlerts
         self.terminalSample = terminalSample
         if ownerMemory { memory = BNOwnerMemories() }
@@ -357,7 +360,7 @@ actor FixtureWorld {
         asks = FixtureContent.asks(now: now)
         xMarks = FixtureContent.xMarks(now: now)
         do {
-            let content = try FixtureContent.make(now: now)
+            let content = try FixtureContent.make(now: now, usageMove: usageMove)
             usage = FixtureUsage(content)
             base = content.snapshot
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry") {
@@ -687,13 +690,30 @@ actor FixtureWorld {
         return (FixtureChange(workspace: base.workspaces[index], hostSeq: hostSeq), base.workspaces[index].state == .ready)
     }
 
-    /// `update_chat` of the model or the effort.
+    /// The optional waiting-chat sample can also move to the account with reported limits.
     func updateChat(_ update: BNUpdateChat) -> FixtureChange? {
         guard let index = chats.firstIndex(where: { $0.chatID == update.chatID }) else { return nil }
+        if usageMove, update.hasAccount {
+            guard chats[index].state == .limitWait, chats[index].continuesAtMs == 0,
+                  update.account != chats[index].account, update.account == base.organizations.first?.accounts.first?.name
+            else { return nil }
+            chats[index].account = update.account
+            chats[index].lastSeq += 1
+            chats[index].resetsAtMs = 0
+        }
         if update.hasModel { chats[index].model = update.model }
         if update.hasEffort { chats[index].effort = update.effort }
         hostSeq += 1
         return FixtureChange(chat: chats[index], hostSeq: hostSeq)
+    }
+
+    func retryMovedChat(_ id: String) -> ChiefEvent? {
+        guard usageMove, var chat = record(chat: id), chat.state == .limitWait,
+              chat.account == base.organizations.first?.accounts.first?.name,
+              chat.continuesAtMs == 0, chat.resetsAtMs == 0 else { return nil }
+        chat.state = .running
+        chat.lastSeq += 1
+        return told(.chatUpserted(chat))
     }
 
     func resize(terminal id: String, cols: UInt32, rows: UInt32) -> FixtureChange? {
@@ -1317,7 +1337,7 @@ enum FixtureContent {
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
 
-    static func make(now: Date) throws -> Made {
+    static func make(now: Date, usageMove: Bool = false) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = BNHostSnapshot()
         snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
@@ -1330,8 +1350,8 @@ enum FixtureContent {
         account.agent = "claude"
         account.name = "Claude account b"
         organization.accounts = [account]
-        let waits = ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
-        let priority = ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
+        let waits = usageMove || ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
+        let priority = usageMove || ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
         let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
         let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
@@ -1480,6 +1500,7 @@ enum FixtureContent {
                 var record = chat(id: id, workspace: space.workspaceID, title: scheduled ? "Check standings" : "Review the export",
                                   state: .idle, activeMs: events.first?.tsMs ?? 0, events: events)
                 record.account = account.name
+                if usageMove, !scheduled, let reserve = organization.accounts.last { record.account = reserve.name }
                 record.state = .limitWait
                 record.continueAtReset = scheduled ? "on" : "off"
                 if scheduled {
@@ -2257,6 +2278,12 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.voiceAgent = agent
             return [.message(reply)]
+        case .retryChat(let retry) where world.usageMove:
+            guard let event = await world.retryMovedChat(retry.chatID) else {
+                return failed(command, .failedPrecondition, "No matching account change.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)] + hostEvents([event])
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")
