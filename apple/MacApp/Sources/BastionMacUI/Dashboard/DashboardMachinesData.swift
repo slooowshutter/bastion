@@ -157,7 +157,7 @@ struct DashboardMachinesRoom: Equatable, Sendable {
 /// Where the page reads the hosts and what its actions do: the app's (A947's feed and the app's work), a test's, or
 /// the fixture's sample.
 @MainActor
-final class DashboardMachinesSource: ObservableObject {
+final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
     let facts: @MainActor () -> [AppModel.MachineFacts]
     let hosts: @MainActor () -> [WorkHost]
     let thisMac: MachinesThisMac
@@ -213,8 +213,12 @@ final class DashboardMachinesSource: ObservableObject {
     }
 
     private func readyHost(_ fact: AppModel.MachineFacts) -> AppModel.Host? {
-        guard viewers > 0, let app, owner == nil || owner?.registeredApp() === app,
-              !fact.failed, fact.connection == .ready, !fact.id.isEmpty,
+        guard viewers > 0, let app, owner == nil || owner?.registeredApp() === app else { return nil }
+        return Self.readyHost(fact, in: app)
+    }
+
+    static func readyHost(_ fact: AppModel.MachineFacts, in app: AppModel) -> AppModel.Host? {
+        guard !fact.failed, fact.connection == .ready, !fact.id.isEmpty,
               let host = app.hosts[fact.id], host.record.isLocal == fact.isLocal, host.record.name == fact.name,
               host.record.id.utf8.elementsEqual(fact.id.utf8), host.connectionState == .ready, host.failure == nil,
               fact.isLocal || (!host.welcomeHostID.isEmpty && host.record.firstHostID?.utf8.elementsEqual(host.welcomeHostID.utf8) == true),
@@ -241,6 +245,11 @@ final class DashboardMachinesSource: ObservableObject {
               let host = readyHost(fact), host.connection === app.work.connection(id),
               host.welcomeOS == fact.os, host.welcomeBuild == fact.build else { return nil }
         return host
+    }
+
+    func sleepHost(for row: DashboardMachineSleep) -> AppModel.Host? {
+        guard sleepRows[row.id] === row else { return nil }
+        return verifiedHost(row.id)
     }
 
     func refreshSleep() {

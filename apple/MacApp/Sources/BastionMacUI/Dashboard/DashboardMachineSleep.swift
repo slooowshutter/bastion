@@ -1,6 +1,14 @@
 import BastionKit
 import SwiftUI
 
+/// Setup and Dashboard have separate visibility and selection lifetimes.
+@MainActor
+protocol MachineSleepSource: AnyObject {
+    var app: AppModel? { get }
+    func sleepHost(for row: DashboardMachineSleep) -> AppModel.Host?
+    func refreshSleep()
+}
+
 /// A visible card owns exactly one report from one live Mac. A replacement
 /// card never inherits an action, even if the host file reused its record ID.
 @MainActor
@@ -9,23 +17,28 @@ final class DashboardMachineSleep: ObservableObject {
         case reading, ready, saving, saved, unsupported, failed(String)
     }
 
-    private weak var source: DashboardMachinesSource?
+    private weak var source: (any MachineSleepSource)?
     private let connection: Connection
     private let welcome: String
-    private let local: Bool
+    private let record: HostRecord
+    private let epoch: UInt32?
     let id: String
     let name: String
     private var request: Task<Void, Never>?
     private var health: BNMachineHealth?
     private var generation: Int?
     private var running: Int?
-    @Published private(set) var phase: Phase = .reading
+    var onChange: (@MainActor () -> Void)?
+    @Published private(set) var phase: Phase = .reading {
+        didSet { onChange?() }
+    }
 
-    init(host: AppModel.Host, source: DashboardMachinesSource) {
+    init(host: AppModel.Host, source: any MachineSleepSource) {
         self.source = source
         connection = host.connection
         welcome = host.welcomeHostID
-        local = host.record.isLocal
+        record = host.record
+        epoch = host.state.epoch
         id = host.record.id
         name = PairSheetModel.shown(host.record.name)
         running = source.app.flatMap { Self.running(on: host, in: $0) }
@@ -33,12 +46,12 @@ final class DashboardMachineSleep: ObservableObject {
 
     func matches(_ host: AppModel.Host) -> Bool {
         host.connection === connection && host.welcomeHostID.utf8.elementsEqual(welcome.utf8)
-            && host.record.isLocal == local && host.record.id.utf8.elementsEqual(id.utf8)
-            && PairSheetModel.shown(host.record.name) == name && host.welcomeOS == "macos"
+            && host.record == record && host.record.id.utf8.elementsEqual(id.utf8)
+            && host.state.epoch == epoch && host.welcomeOS == "macos"
     }
 
     private var current: AppModel.Host? {
-        guard source?.sleepRows[id] === self, let host = source?.verifiedHost(id), matches(host) else { return nil }
+        guard let host = source?.sleepHost(for: self), matches(host) else { return nil }
         return host
     }
 
@@ -59,6 +72,7 @@ final class DashboardMachineSleep: ObservableObject {
         guard next != running else { return }
         objectWillChange.send()
         running = next
+        onChange?()
     }
 
     // Chat dots can be newer than the host list. They are keyed by chat ID,

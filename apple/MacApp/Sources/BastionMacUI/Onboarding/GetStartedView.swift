@@ -65,6 +65,8 @@ public final class GetStartedView: NSView {
     private var columnStack = GSStack()
     private var foot = gsParagraph("", 12.5, color: GS.mute, line: 19)
     private var pageStack = GSStack()
+    weak var sleepOwner: GetStartedController?
+    private weak var sleepCard: GetStartedSleepCard?
 
     public init() {
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: 1100, height: 800)))
@@ -83,6 +85,26 @@ public final class GetStartedView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override public var isFlipped: Bool { true }
+
+    override public func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        sleepOwner?.refreshSleep()
+    }
+
+    override public func viewDidHide() {
+        super.viewDidHide()
+        sleepOwner?.refreshSleep()
+    }
+
+    override public func viewDidUnhide() {
+        super.viewDidUnhide()
+        sleepOwner?.refreshSleep()
+    }
+
+    func updateSleep() {
+        sleepCard?.show(sleepOwner?.sleepRow)
+        needsLayout = true
+    }
 
     /// Draws the tab for `model`, in the theme in front.
     public func show(_ model: GetStartedModel) {
@@ -283,6 +305,12 @@ public final class GetStartedView: NSView {
             card.onPress = { [weak self] in self?.send(.choose(machineID: machine.id)) }
             card.setAccessibilityLabel("\(machine.name), \(machine.isReady ? "ready" : "not ready")\(on ? ", chosen" : "")")
             cards.append(card)
+            if on, let sleepOwner, sleepOwner.app != nil {
+                let sleep = GetStartedSleepCard(machine: machine)
+                sleep.show(sleepOwner.sleepRow)
+                sleepCard = sleep
+                cards.append(sleep)
+            }
         }
         let title = GSTitleWithTag(title: GetStartedText.otherTitle, tag: GetStartedText.otherTag)
         let detail = gsParagraph(GetStartedText.otherDetail, 13, color: GS.soft, line: 19.5)
