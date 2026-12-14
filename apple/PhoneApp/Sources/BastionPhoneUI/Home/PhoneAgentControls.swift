@@ -243,16 +243,12 @@ final class PhoneAgentControls {
     func target(_ item: PhoneAgentsTreeRow) -> PhoneAgentTurn? {
         let row = item.workspace
         guard item.parent == nil, item.chat.parentID.isEmpty,
-              let connection = model.connection(ofRecord: row.recordID) else { return nil }
-        let hosts = model.hosts.filter { $0.id == row.recordID }
-        guard hosts.count == 1, let host = hosts.first else { return nil }
-        let source = PhoneDrawerGroups(host, machine: PhoneRoot.machine(of: host.record).name, connection: connection)
+              let (host, source, generation) = model.agentSource(on: row.recordID) else { return nil }
         let ref = PhoneChatRef(recordID: host.id, chatID: item.chat.id)
         let retry = model.chatRecordID == host.id && model.chat?.chatID == item.chat.id
             ? model.watchedRetry() : model.previousStarts[ref]
         guard item.chat.state == .working || retry != nil else { return nil }
-        return PhoneAgentTurn(row, chat: item.chat, host: host, source: source,
-                              generation: model.modelListsConnection[host.id, default: 0], retry: retry)
+        return PhoneAgentTurn(row, chat: item.chat, host: host, source: source, generation: generation, retry: retry)
     }
 
     func status(_ turn: PhoneAgentTurn) -> String? {
