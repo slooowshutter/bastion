@@ -349,16 +349,17 @@ struct WorkspaceTimeline: View {
     }
 
     private func content(now: Date, reader: ScrollViewProxy) -> some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        let calendar = Calendar.current
+        let daily = figures?.daily(in: feed, layout: layout, filter: filter)
+        return LazyVStack(alignment: .leading, spacing: 12) {
             header(now: now)
             ViewThatFits(in: .horizontal) {
                 filters.pickerStyle(.segmented).fixedSize()
                 filters.pickerStyle(.menu)
             }
             if layout == .lanes, feed.count(.all) > 0 {
-                let calendar = Calendar.current
                 FeedLanes(days: feed.laneDays(calendar: calendar), filter: $filter, look: look, now: now, reader: reader,
-                          show: show, openPending: openPending, calendar: calendar, report: figures?.report)
+                          show: show, openPending: openPending, calendar: calendar, report: daily?.report)
             } else if feed.count(filter) == 0 {
                 Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
             } else if layout == .byChat {
@@ -370,8 +371,8 @@ struct WorkspaceTimeline: View {
                 if !waits.isEmpty {
                     FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending)
                 }
-                ForEach(feed.days(filter)) { day in
-                    FeedDay(day: day, layout: layout, look: look, show: show)
+                ForEach(feed.days(filter, calendar: calendar)) { day in
+                    FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily)
                 }
             }
             Text(figures?.report == nil
@@ -380,6 +381,9 @@ struct WorkspaceTimeline: View {
                 .foregroundStyle(look.soft).font(look.ui(11))
                 .fixedSize(horizontal: false, vertical: true)
         }
+        // A lazy stack can retain the old rows and controls while a
+        // different presentation revalidates the report for the same days.
+        .id(layout)
         .padding(16)
     }
 

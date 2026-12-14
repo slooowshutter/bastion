@@ -37,6 +37,7 @@ struct WorkspaceFeed: Equatable {
         var chatID: String?
         var pending = false
         var request: FeedWait?
+        var turn: WorkspaceTurnReport.Record?
 
         var date: Date? {
             guard ms >= DashboardState.knownFrom else { return nil }
