@@ -186,6 +186,8 @@ struct PhoneAgentsScreen: View {
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var filter = PhoneAgentsFilter()
+    @State private var layout = PhoneProjectLayout.list
+    @State private var displayedMonth: Date?
     @State private var unavailable = false
     @Environment(\.dismiss) private var dismiss
 
@@ -194,6 +196,7 @@ struct PhoneAgentsScreen: View {
         let selected = home.organizations.choices.first { $0.id == filter.organization }
         let details = controls?.details(in: home) ?? PhoneAgentDetails()
         let stale = home.waiting?.stale == true
+        let now = Date()
         NavigationStack {
             List {
                 if stale {
@@ -205,7 +208,11 @@ struct PhoneAgentsScreen: View {
                         selection: Binding(get: { filter.organization }, set: { filter.chooseOwner($0) }),
                         agents: page == .agents ? filter.summary(groups, selected: selected, stale: stale) : nil)
                 }
-                if page == .agents { filters }
+                if page == .agents {
+                    filters
+                } else {
+                    PhoneProjectLayoutMenu(layout: $layout, displayedMonth: $displayedMonth, now: now)
+                }
                 if groups.isEmpty {
                     ContentUnavailableView {
                         if filter.organization != nil, selected == nil {
@@ -239,12 +246,10 @@ struct PhoneAgentsScreen: View {
                             }
                             .disabled(group.agentCount == 0)
                             .accessibilityIdentifier("project.agents." + group.id)
-                            ForEach(group.rows) { row in
-                                VStack(alignment: .leading) {
-                                    workspace(row)
-                                    PhoneAgentDetailButton(agents: details.agents(row), id: "project." + row.id,
-                                                           context: row.workspace.name, choose: { inspect($0) })
-                                }
+                            if !group.rows.isEmpty {
+                                PhoneProjectRows(
+                                    layout: layout, rows: group.rows, details: details, displayedMonth: displayedMonth, now: now,
+                                    open: { select($0, chatID: nil) }, inspect: { inspect($0) })
                             }
                         } else {
                             PhoneAgentsTree(items: group.agents, filter: $filter, details: details, inspect: { inspect($0) }) {
@@ -366,22 +371,6 @@ struct PhoneAgentsScreen: View {
             }
         }
         .pickerStyle(.menu)
-    }
-
-    private func workspace(_ row: PhoneDrawerRow) -> some View {
-        Button {
-            select(row, chatID: nil)
-        } label: {
-            VStack(alignment: .leading) {
-                Text(row.workspace.name).font(.headline)
-                if !row.workspace.branch.isEmpty { Text(row.workspace.branch).font(.subheadline) }
-                Text(row.workspace.detail).foregroundStyle(.secondary).font(.footnote)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("project.workspace." + row.id)
     }
 
     private func select(_ row: PhoneDrawerRow, chatID: String?) {
