@@ -1,0 +1,296 @@
+import SwiftUI
+
+/// One visit owns the list and at most one page. Returning to the list
+/// drops both the original HTML and its picture.
+@MainActor final class WorkspaceArtifactReader: ObservableObject {
+    enum Phase {
+        case idle, listing, pages, reading, failed, stale
+        case rendering(WorkspaceArtifact)
+        case ready(WorkspaceArtifact, CGImage?)
+    }
+
+    private let list: @MainActor () async throws -> WorkspaceArtifact.Listing
+    private let read: @MainActor (String) async throws -> WorkspaceArtifact
+    private let current: @MainActor () -> Bool
+    private var window: RGB
+    private(set) var task: Task<Void, Never>?
+    private(set) var listing: WorkspaceArtifact.Listing?
+    private(set) var path: String?
+    @Published private(set) var phase: Phase = .idle
+
+    init(window: RGB, list: @escaping @MainActor () async throws -> WorkspaceArtifact.Listing,
+         read: @escaping @MainActor (String) async throws -> WorkspaceArtifact, current: @escaping @MainActor () -> Bool) {
+        self.window = window
+        self.list = list
+        self.read = read
+        self.current = current
+    }
+
+    var active: Bool {
+        if case .stale = phase { return false }
+        return current()
+    }
+
+    func dismiss() {
+        task?.cancel()
+        task = nil
+        path = nil
+        listing = nil
+        phase = .stale
+    }
+
+    func back() {
+        guard active else { return dismiss() }
+        guard path != nil else { return }
+        task?.cancel()
+        task = nil
+        path = nil
+        phase = .pages
+    }
+
+    func load() {
+        guard path == nil, task == nil else { return }
+        listing = nil
+        perform(.listing, list) { reader, result in
+            guard let result, result.paths.allSatisfy(WorkspaceArtifact.accepts(path:)) else {
+                reader.phase = .failed
+                return
+            }
+            reader.listing = result
+            reader.phase = .pages
+        }
+    }
+
+    func select(_ index: Int, path: String) {
+        guard case .pages = phase, let paths = listing?.paths, paths.indices.contains(index),
+              paths[index].utf8.elementsEqual(path.utf8) else { return }
+        self.path = path
+        fetch(path)
+    }
+
+    func retry() {
+        switch phase {
+        case .failed:
+            if let path { fetch(path) } else { load() }
+        case .ready(let page, nil): render(page)
+        default: break
+        }
+    }
+
+    func update(window: RGB) {
+        guard active else { return dismiss() }
+        let changed = WorkspaceArtifactPreview.scheme(for: self.window) != WorkspaceArtifactPreview.scheme(for: window)
+        self.window = window
+        guard changed else { return }
+        switch phase {
+        case .rendering(let page), .ready(let page, _): render(page)
+        default: break
+        }
+    }
+
+    private func fetch(_ path: String) {
+        perform(.reading, { [read] in try await read(path) }) { reader, result in
+            guard let result, result.path.utf8.elementsEqual(path.utf8) else {
+                reader.phase = .failed
+                return
+            }
+            reader.render(result)
+        }
+    }
+
+    private func render(_ page: WorkspaceArtifact) {
+        perform(.rendering(page), { [window] in
+            try await WorkspaceArtifactPreview.image(of: page, window: window)
+        }) { reader, image in reader.phase = .ready(page, image) }
+    }
+
+    private func perform<Value>(_ phase: Phase, _ work: @escaping @MainActor () async throws -> Value,
+                                finish: @escaping @MainActor (WorkspaceArtifactReader, Value?) -> Void) {
+        guard active else { return dismiss() }
+        task?.cancel()
+        self.phase = phase
+        task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            guard self?.active == true else { self?.dismiss(); return }
+            let value: Value?
+            do { value = try await work() }
+            catch { value = nil } // Never display a host's error or a path from it.
+            guard !Task.isCancelled, let self else { return }
+            guard active else { return dismiss() }
+            task = nil
+            finish(self, value)
+        }
+    }
+}
+
+/// A local viewer for one verified workspace visit. The presenting app
+/// invalidates current when the visit is replaced, covered or dismissed.
+@MainActor public struct WorkspaceArtifactsView: View {
+    private let workspaceName: String
+    private let window: RGB
+    private let current: @MainActor () -> Bool
+    private let close: @MainActor () -> Void
+    @StateObject private var reader: WorkspaceArtifactReader
+    @FocusState private var focused: Bool
+    @AccessibilityFocusState private var spoken: Bool
+    @State private var source = false
+    @State private var expanded = false
+
+    public init(workspaceName: String, window: RGB,
+                list: @escaping @MainActor () async throws -> WorkspaceArtifact.Listing,
+                read: @escaping @MainActor (String) async throws -> WorkspaceArtifact,
+                current: @escaping @MainActor () -> Bool, close: @escaping @MainActor () -> Void) {
+        self.workspaceName = workspaceName
+        self.window = window
+        self.current = current
+        self.close = close
+        _reader = StateObject(wrappedValue: WorkspaceArtifactReader(window: window, list: list, read: read, current: current))
+    }
+
+    public var body: some View {
+        let active = reader.active && current()
+        let scale = Double(UInt8.max)
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "square.stack.3d.up").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                VStack(alignment: .leading) {
+                    Text("Artifacts").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: workspaceName).font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(2).truncationMode(.middle)
+                }
+                Spacer()
+                Button {
+                    reader.dismiss()
+                    close()
+                } label: { Label("Close", systemImage: "xmark").labelStyle(.iconOnly) }
+                .keyboardShortcut(.cancelAction).focused($focused).accessibilityFocused($spoken)
+                .accessibilityIdentifier("artifacts.close")
+            }
+            .padding()
+            Divider()
+            VStack(alignment: .leading) {
+                if active {
+                    if let path = reader.path {
+                        HStack {
+                            Button { reader.back() } label: { Label("Pages", systemImage: "chevron.backward") }
+                                .accessibilityIdentifier("artifacts.back")
+                            Text(verbatim: Self.filename(path)).font(.callout.monospaced())
+                                .lineLimit(2).truncationMode(.middle)
+                        }
+                    }
+                    content
+                } else {
+                    ContentUnavailableView("Workspace changed", systemImage: "folder.badge.questionmark",
+                                           description: Text("Close and reopen Artifacts to check the current workspace."))
+                        .accessibilityIdentifier("artifacts.stale")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding()
+        }
+        .background(Color(red: Double(window.red) / scale, green: Double(window.green) / scale, blue: Double(window.blue) / scale))
+        .environment(\.colorScheme, WorkspaceArtifactPreview.scheme(for: window) == "dark" ? .dark : .light)
+        .onAppear {
+            focused = true
+            spoken = true
+            if active, case .idle = reader.phase { reader.load() }
+        }
+        .onChange(of: active) { _, value in if !value { reader.dismiss() } }
+        .onChange(of: window) { _, value in reader.update(window: value) }
+        .onDisappear { reader.dismiss() }
+    }
+
+    private static func filename(_ path: String) -> String {
+        String(decoding: path.utf8.dropFirst(WorkspaceArtifact.directory.utf8.count), as: UTF8.self)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch reader.phase {
+        case .idle, .listing: ProgressView("Looking for pages…")
+        case .pages:
+            if let listing = reader.listing { pages(listing) }
+        case .reading: ProgressView("Reading page…")
+        case .failed:
+            Text(reader.path == nil ? "Couldn’t verify the list of pages." : "Couldn’t verify this page.")
+            retry
+        case .rendering(let page): detail(page, image: nil, loading: true)
+        case .ready(let page, let image): detail(page, image: image, loading: false)
+        case .stale: EmptyView()
+        }
+    }
+
+    private var retry: some View {
+        Button("Try again") { reader.retry() }.accessibilityIdentifier("artifacts.retry")
+    }
+
+    private func pages(_ listing: WorkspaceArtifact.Listing) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading) {
+                if listing.incomplete {
+                    Label("Some pages may be missing from this list.", systemImage: "exclamationmark.triangle")
+                        .accessibilityIdentifier("artifacts.incomplete")
+                } else if listing.paths.isEmpty {
+                    Text("No HTML pages found in this workspace.").accessibilityIdentifier("artifacts.empty")
+                }
+                if listing.incomplete || listing.paths.isEmpty {
+                    Button("Check again") { reader.load() }.accessibilityIdentifier("artifacts.retry")
+                }
+                ForEach(listing.paths.indices, id: \.self) { index in
+                    let path = listing.paths[index]
+                    Button {
+                        source = false
+                        expanded = false
+                        reader.select(index, path: path)
+                    } label: {
+                        HStack {
+                            Image(systemName: "doc.text").foregroundStyle(.tint)
+                            Text(verbatim: Self.filename(path)).multilineTextAlignment(.leading)
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: Self.filename(path)))
+                    .accessibilityHint("Show a static preview")
+                    .accessibilityIdentifier("artifacts.page.\(index)")
+                    Divider()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func detail(_ page: WorkspaceArtifact, image: CGImage?, loading: Bool) -> some View {
+        HStack {
+            Button(source ? "Preview" : "Source") { source.toggle() }
+                .accessibilityIdentifier("artifacts.source")
+            if !source, image != nil {
+                Button(expanded ? "Fit width" : "Full size") { expanded.toggle() }
+                    .accessibilityIdentifier("artifacts.expand")
+            }
+        }
+        Text("Static preview of the first screen. Scripts and linked resources are disabled.")
+            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Divider()
+        if source {
+            ScrollView {
+                Text(verbatim: page.html).font(.system(.callout, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("artifacts.html")
+            }
+        } else if let image {
+            ScrollView(expanded ? [.horizontal, .vertical] : .vertical) {
+                Image(image, scale: 1, label: Text("Static preview"))
+                    .resizable().scaledToFit()
+                    .frame(width: expanded ? CGFloat(Limits.artifactPreviewWidth) : nil)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("artifacts.image")
+            }
+        } else if loading {
+            ProgressView("Drawing preview…")
+        } else {
+            Text("No preview available. You can still read the source.")
+            retry
+        }
+    }
+}
