@@ -1316,6 +1316,7 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     var dragOpens = true
     var commands: PhoneCommandOverlay?
     var rail: PhoneRail?
+    var presentingSheet = false
     @ViewBuilder var screen: Screen
     @ViewBuilder var drawer: Drawer
 
@@ -1345,6 +1346,8 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
     }
 
     var body: some View {
+        // A swipe may still be cancelled. Hand off input only at a committed stop.
+        let covered = open || peek || commands != nil
         let progress = shift / width
         let reveal = min(1, shift / R.width)
         let panel = rail == nil ? 1 : min(1, max(0, (shift - R.width) / R.fade))
@@ -1372,7 +1375,8 @@ struct PhoneDrawerShell<Screen: View, Drawer: View>: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
                 .environment(\.phoneDrawerMenu, { open = true })
                 .environment(\.phoneDrawerHold, { held = $0 })
-                .allowsHitTesting(!open && !peek && commands == nil)
+                .environment(\.phoneDrawerVisible, covered || presentingSheet)
+                .allowsHitTesting(!covered)
                 .overlay {
                     Color.black
                         .opacity(amount)

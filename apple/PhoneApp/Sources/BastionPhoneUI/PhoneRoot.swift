@@ -1034,7 +1034,7 @@ struct PhoneLiveRoot: View {
         let overlay = drawer == .commands
             ? PhoneCommandOverlay(values: contents, actions: drawerActions(for: contents)) { drawer = nil }
             : nil
-        return PhoneDrawerShell(open: menu, dragOpens: atRoot, commands: overlay, rail: rail) {
+        return PhoneDrawerShell(open: menu, dragOpens: atRoot, commands: overlay, rail: rail, presentingSheet: showing != nil) {
             ZStack {
                 NavigationStack(path: Binding(get: { Array(path.dropFirst()) }, set: { path = Array(path.prefix(1)) + $0 })) {
                     Group {

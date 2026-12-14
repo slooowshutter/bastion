@@ -1349,6 +1349,8 @@ private struct Composer: View {
     let changes: PhoneChangesEntry?
     @State private var attachments = PhoneAttachments()
     @FocusState private var focused: Bool
+    @Environment(\.phoneDrawerVisible) private var drawerVisible
+    @Environment(\.phoneDrawerHold) private var holdDrawer
     let creating: Bool
     let openChats: () -> Void
     @Environment(\.phoneShipRoute) private var shipRoute
@@ -1687,7 +1689,6 @@ private struct Composer: View {
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
         .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
-        .onChange(of: focusRequests) { focused = true }
         .onChange(of: draftTarget, initial: true) { _, next in enterEditor(next) }
         // The host's efforts are those of the model the chat has now: asked again when it changes.
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
@@ -1870,6 +1871,8 @@ private struct Composer: View {
     }
 
     private func field(_ menu: PhoneSlashMenu?) -> some View {
+        // The visibility key defaults to true outside the shell, which supplies the hold action.
+        let covered = holdDrawer != nil && drawerVisible
         let spacing = PhoneTheme.lineSpacing(Z.textLine, size: Z.textSize, factor: factor)
         let offersCommands = live?.values.recordID != nil && live?.values.thread == false && editing == nil
             && attachments.chips(for: target).isEmpty
@@ -1884,27 +1887,39 @@ private struct Composer: View {
                     .foregroundStyle(C.placeholder)
                     .accessibilityHidden(true)
             }
-            TextField("", text: typed, axis: .vertical)
-                .textFieldStyle(.plain)
-                .phoneFont(Z.textSize, mono: menu != nil)
-                .foregroundStyle(C.text)
-                .tint(C.text)
-                .lineLimit(1...Z.maxLines)
-                .focused($focused)
-                .submitLabel(menu?.first == nil ? .return : .go)
-                .onSubmit {
-                    if let menu, let first = menu.first { choose(first, in: menu) }
+            Group {
+                // Remove the responder as search appears. Otherwise iOS can restore
+                // it under a sheet opened from the drawer.
+                if covered {
+                    Text(verbatim: text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityHidden(true)
+                } else {
+                    TextField("", text: typed, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .focused($focused)
+                        .submitLabel(menu?.first == nil ? .return : .go)
+                        .onSubmit {
+                            if let menu, let first = menu.first { choose(first, in: menu) }
+                        }
+                        .onKeyPress(keys: [.return, .escape], phases: .down) { key in
+                            guard let menu else { return .ignored }
+                            return menu.handle(key.key, modifiers: key.modifiers, keepText: { slashDismissed = true }) {
+                                choose($0, in: menu)
+                            }
+                        }
+                        .accessibilityLabel("Ask for a change")
+                        .accessibilityHint(offersCommands ? "Type slash for commands" : "")
+                        .accessibilityIdentifier("composer.text")
                 }
-                .onKeyPress(keys: [.return, .escape], phases: .down) { key in
-                    guard let menu else { return .ignored }
-                    return menu.handle(key.key, modifiers: key.modifiers, keepText: { slashDismissed = true }) {
-                        choose($0, in: menu)
-                    }
-                }
-                .accessibilityLabel("Ask for a change")
-                .accessibilityHint(offersCommands ? "Type slash for commands" : "")
-                .accessibilityIdentifier("composer.text")
+            }
+            .phoneFont(Z.textSize, mono: menu != nil)
+            .foregroundStyle(C.text)
+            .tint(C.text)
+            .lineLimit(1...Z.maxLines)
         }
+        .onChange(of: covered) { if covered && focused { focused = false } }
+        .onChange(of: focusRequests) { if !covered { focused = true } }
         .lineSpacing(spacing)
         // Half of the extra space above and under, so a line is as high as
         // `textLine` and the first one sits as in the design.
