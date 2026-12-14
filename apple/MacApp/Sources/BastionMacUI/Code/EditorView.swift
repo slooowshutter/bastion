@@ -531,6 +531,7 @@ public final class EditorView: NSView {
         languageLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.language)
         lineEndsLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.lineEnds)
         stateLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.state)
+        stateLabel.lineBreakMode = .byTruncatingTail
         hostDot.wantsLayer = true
         hostDot.layer?.cornerRadius = Theme.Code.footDot / 2
 
@@ -798,7 +799,6 @@ public final class EditorView: NSView {
         case .mixed: lineEndsLabel.stringValue = "Mixed line ends"
         case nil: lineEndsLabel.stringValue = ""
         }
-        utf8Label.isHidden = !(model.document != nil && model.document?.readOnly == nil)
         if model.isSaving {
             stateLabel.stringValue = "Saving…"
         } else if isDirty {
@@ -808,7 +808,6 @@ public final class EditorView: NSView {
         } else {
             stateLabel.stringValue = model.hostName.isEmpty ? "Saved" : "Saved on \(model.hostName)"
         }
-        hostDot.isHidden = model.hostName.isEmpty
         hostDot.layer?.backgroundColor = (NSColor(hexString: model.hostColorHex) ?? Theme.Color.mute).cgColor
     }
 
@@ -895,17 +894,29 @@ public final class EditorView: NSView {
         }
         layoutConflict(width: width, height: height, headHeight: headHeight, footHeight: footHeight)
 
-        var x = look.headPaddingX
-        for label in [languageLabel, lineEndsLabel, utf8Label] where !label.isHidden {
-            let size = label.fittingSize
-            label.frame = NSRect(x: x, y: ((footHeight - size.height) / 2).rounded(), width: ceil(size.width), height: size.height)
-            x += ceil(size.width) + look.footGap
-        }
-        let stateSize = stateLabel.fittingSize
-        let stateX = width - look.headPaddingX - ceil(stateSize.width)
-        stateLabel.frame = NSRect(x: stateX, y: ((footHeight - stateSize.height) / 2).rounded(), width: ceil(stateSize.width), height: stateSize.height)
+        // Keep save status readable first. Reconsider all metadata on every
+        // resize, including labels that did not fit in the previous split.
+        let available = max(0, width - 2 * look.headPaddingX)
         let dot = look.footDot
-        hostDot.frame = NSRect(x: stateX - look.footDotGap - dot, y: (footHeight - dot) / 2, width: dot, height: dot)
+        let indicator = dot + look.footDotGap
+        hostDot.isHidden = storedModel.hostName.isEmpty || available <= indicator
+        let stateSize = stateLabel.fittingSize
+        let stateWidth = min(ceil(stateSize.width), available - (hostDot.isHidden ? 0 : indicator))
+        let stateX = width - look.headPaddingX - stateWidth
+        stateLabel.frame = NSRect(x: stateX, y: ((footHeight - stateSize.height) / 2).rounded(), width: stateWidth, height: stateSize.height)
+        stateLabel.toolTip = stateWidth < stateSize.width ? stateLabel.stringValue : nil
+        hostDot.frame = NSRect(x: stateX - indicator, y: (footHeight - dot) / 2, width: dot, height: dot)
+
+        var x = look.headPaddingX
+        let edge = hostDot.isHidden ? stateX : hostDot.frame.minX
+        let editable = storedModel.document != nil && storedModel.document?.readOnly == nil
+        for label in [languageLabel, lineEndsLabel, utf8Label] {
+            let size = label.fittingSize
+            let end = x + ceil(size.width) + look.footGap
+            label.isHidden = end > edge || (label === utf8Label && !editable)
+            label.frame = NSRect(x: x, y: ((footHeight - size.height) / 2).rounded(), width: ceil(size.width), height: size.height)
+            x = end
+        }
     }
 
     /// From the edge to the text of a notice: lined up with the path.
