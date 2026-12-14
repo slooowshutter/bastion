@@ -41,10 +41,13 @@ final class DataModel: ObservableObject {
     private(set) var pickerID = UUID()
     private var openedConnection: String?
     private var unavailable: Set<String> = []
-    private var readingSchema = false
+    private(set) var openingID: String?
+    private(set) var repeatedFailureID: String?
     @Published var selectedID = "" { didSet { if selectedID != oldValue { clearSelection() } } }
     // Typing narrows the grid. Selecting another connection can stop a run.
-    @Published var search = ""
+    @Published var search = "" {
+        didSet { if !browsing && search != oldValue { pickerID = UUID() } }
+    }
     @Published var tag: BNDataTag = .unspecified { didSet { matchSelection() } }
     @Published var kind = "" { didSet { matchSelection() } }
     @Published var browsing = false
@@ -179,7 +182,8 @@ final class DataModel: ObservableObject {
 
     // A cached schema outlives the session that returned it.
     private func resetConnections() {
-        if readingSchema { stop() }
+        if openingID != nil { stop() }
+        repeatedFailureID = nil
         openedConnection = nil
         unavailable.removeAll()
     }
@@ -188,6 +192,21 @@ final class DataModel: ObservableObject {
         if failures[id] != nil { return unavailable.contains(id) ? .unavailable : .failed }
         guard schemas[id] != nil else { return .untried }
         return browsing && id == selectedID && openedConnection == id ? .open : .cached
+    }
+
+    func homeState(_ id: String) -> String {
+        if openingID == id { return failures[id] == nil ? "Connecting…" : "Trying again…" }
+        return connectionState(id).rawValue
+    }
+
+    func uniqueConnection(_ id: String) -> Bool {
+        !id.isEmpty && connections.count(where: { $0.connectionID == id }) == 1
+    }
+
+    func openFromHome(_ connection: BNDataConnection, revision: UUID) {
+        guard !busy, !browsing, revision == pickerID, !hostID.isEmpty, !workspaceID.isEmpty,
+              uniqueConnection(connection.connectionID), visibleConnections.contains(connection) else { return }
+        open(connection.connectionID)
     }
 
     func switchConnection(_ connection: BNDataConnection) {
@@ -637,7 +656,7 @@ final class DataModel: ObservableObject {
     /// The host cancels by run ID. A reply can still arrive after Stop, including after another run has started.
     func stop() {
         ticket += 1
-        readingSchema = false
+        openingID = nil
         readingStructure = nil
         consoleRun = nil
         stoppedQuery = nil
@@ -677,7 +696,10 @@ final class DataModel: ObservableObject {
                      receive: @escaping @MainActor (DataModel, BNCommandResult.OneOf_Result) throws -> Void) {
         stop()
         if case .listDataConnections = body { discovering = true }
-        if case .readDataSchema = body { readingSchema = true }
+        if case .readDataSchema(let read) = body {
+            openingID = read.connectionID
+            repeatedFailureID = nil
+        }
         if case .runDataQuery = body, page == .rows || page == .structure { counting = true }
         if case .readDataCell = body { readingCell = true }
         if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending) }
@@ -714,12 +736,15 @@ final class DataModel: ObservableObject {
                     let code = (error as? CommandError)?.code
                     if code == .toolFailed || code == .notFound { unavailable.insert(read.connectionID) }
                     else { unavailable.remove(read.connectionID) }
+                    if failures[read.connectionID]?.utf8.elementsEqual(message.utf8) == true {
+                        repeatedFailureID = read.connectionID
+                    }
                     failures[read.connectionID] = message
                 }
             }
             guard let self, ticket == current else { return }
             pending = nil
-            readingSchema = false
+            openingID = nil
             readingStructure = nil
             requestedSort = nil
             counting = false
