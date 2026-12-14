@@ -130,6 +130,19 @@ fn listed_len(event: &pb::AgentEvent) -> usize {
 // ponytail: a page inside a very long turn reads that turn from its start
 // each time. An index of places inside a turn when a chat shows it.
 pub(super) fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
+    page_with_frames(store, dir, kind, chat_id, end, |_, _| {})
+}
+
+/// Turns are visited newest first. An observed event can fall outside the
+/// final page, so check the returned sequence range before using it.
+pub(super) fn page_with_frames(
+    store: &SharedStore,
+    dir: &Path,
+    kind: AgentKind,
+    chat_id: &str,
+    end: u64,
+    mut observe: impl FnMut(&pb::AgentEvent, Option<&Value>),
+) -> Result<pb::EventList, EngineError> {
     let mut window: VecDeque<pb::AgentEvent> = VecDeque::new();
     let mut size = 0;
     let mut upto = end;
@@ -142,7 +155,8 @@ pub(super) fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &s
         // The events of this turn up to `upto`: of those, the end that fits.
         let mut chunk: VecDeque<pb::AgentEvent> = VecDeque::new();
         let mut full = false;
-        let read = read_stored(dir, Origin::of(kind, turn.as_ref())?, upto, |event| {
+        let read = read_stored_with_frames(dir, Origin::of(kind, turn.as_ref())?, upto, |event, frame| {
+            observe(&event, frame);
             size += listed_len(&event);
             chunk.push_back(event);
             while size > READ_EVENTS_MAX_BYTES && chunk.len() + window.len() > 1 {

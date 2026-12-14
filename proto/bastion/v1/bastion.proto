@@ -735,6 +735,7 @@ message Command {
     ReadBranchCommits read_branch_commits = 363;
     ReadTurnPreview read_turn_preview = 364;
     ReadRecentTools read_recent_tools = 365;
+    ReadChatPreview read_chat_preview = 366;
   }
 }
 
@@ -920,6 +921,7 @@ message CommandResult {
     BranchCommits branch_commits = 225;
     TurnPreview turn_preview = 226;
     RecentTools recent_tools = 227;
+    ChatPreview chat_preview = 228;
   }
 }
 
@@ -6265,4 +6267,19 @@ message RecentTools {
   ReadRecentTools target = 1;
   uint64 first_seq = 2;
   repeated AgentEvent events = 3;
+}
+
+// CONTRACTS-chat-preview.md. A private, read-only snapshot of a chat's latest assistant line.
+message ReadChatPreview {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  uint64 through_seq = 4;
+}
+
+message ChatPreview {
+  ReadChatPreview target = 1;
+  // Zero with an empty line if no safe completed reply was found in the page.
+  uint64 reply_seq = 2;
+  string line = 3;
 }

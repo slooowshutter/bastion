@@ -1287,6 +1287,10 @@ impl Engine {
                 .store_blocking(move |engine| engine.read_recent_tools(target))
                 .await
                 .map(Outcome::RecentTools),
+            Body::ReadChatPreview(target) => self
+                .store_blocking(move |engine| engine.read_chat_preview(target))
+                .await
+                .map(Outcome::ChatPreview),
             Body::ReadTurnPreview(target) => self
                 .store_blocking(move |engine| engine.read_turn_preview(target))
                 .await
@@ -2095,7 +2099,7 @@ impl Engine {
         }
         // A journal read for one selection belongs to this request alone. Never share it with a
         // concurrent caller that happens to supply the same command ID.
-        if matches!(body, Body::ReadTurnPreview(_) | Body::ReadRecentTools(_)) {
+        if matches!(body, Body::ReadTurnPreview(_) | Body::ReadRecentTools(_) | Body::ReadChatPreview(_)) {
             return answer(self.run(body, caller, &command_id).await);
         }
         let stored = Engine::is_stored(&body);

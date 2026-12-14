@@ -50,6 +50,18 @@ impl Engine {
     }
 
     pub(crate) fn read_recent_tools(&self, target: pb::ReadRecentTools) -> Result<pb::RecentTools, EngineError> {
+        self.with_recent_chat(&target, |chat, kind| {
+            let page =
+                read::page(&self.inner.options.store, &chat.dir, kind, &target.chat_id, target.through_seq).map_err(|_| unavailable())?;
+            project(&target, &page)
+        })
+    }
+
+    pub(super) fn with_recent_chat<T>(
+        &self,
+        target: &pb::ReadRecentTools,
+        read: impl FnOnce(&Chat, AgentKind) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
         if !is_valid_id(&target.workspace_id)
             || !is_valid_id(&target.chat_id)
             || target.chat_created_ms == 0
@@ -58,18 +70,16 @@ impl Engine {
             return Err(EngineError::invalid("Choose a chat with recorded events."));
         }
         let chat = self.chat(&target.chat_id).map_err(|_| unavailable())?;
-        let owner = self.recent_owner(&chat, &target)?;
-        let page =
-            read::page(&self.inner.options.store, &chat.dir, owner.0, &target.chat_id, target.through_seq).map_err(|_| unavailable())?;
-        let recent = project(&target, &page)?;
-        if self.recent_owner(&chat, &target)? != owner {
+        let owner = self.recent_owner(&chat, target)?;
+        let recent = read(&chat, owner.0)?;
+        if self.recent_owner(&chat, target)? != owner {
             return Err(unavailable());
         }
         Ok(recent)
     }
 }
 
-fn valid_event_id(id: &str) -> bool {
+pub(super) fn valid_event_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= EVENT_NAME_MAX_BYTES
         && !id.chars().any(|c| {
@@ -80,8 +90,16 @@ fn valid_event_id(id: &str) -> bool {
         && hide(id) == id
 }
 
+pub(super) fn valid_page(page: &pb::EventList, through: u64) -> bool {
+    page.first_seq > 0
+        && page.events.last().map(|event| event.seq) == Some(through)
+        && page.events.iter().enumerate().all(|(offset, event)| {
+            event.seq.checked_sub(page.first_seq) == Some(offset as u64) && event.raw_ref.is_some() && event.body.is_some()
+        })
+}
+
 fn project(target: &pb::ReadRecentTools, page: &pb::EventList) -> Result<pb::RecentTools, EngineError> {
-    if page.first_seq == 0 || page.events.last().map(|event| event.seq) != Some(target.through_seq) {
+    if !valid_page(page, target.through_seq) {
         return Err(unavailable());
     }
     let mut result = pb::RecentTools {
@@ -97,10 +115,7 @@ fn project(target: &pb::ReadRecentTools, page: &pb::EventList) -> Result<pb::Rec
         ended: bool,
     }
     let mut identities = HashMap::new();
-    for (offset, event) in page.events.iter().enumerate() {
-        if event.seq.checked_sub(page.first_seq) != Some(offset as u64) || event.raw_ref.is_none() {
-            return Err(unavailable());
-        }
+    for event in &page.events {
         let item = match &event.body {
             Some(EventBody::ItemStarted(value)) => &value.item,
             Some(EventBody::ItemUpdated(value)) => &value.item,

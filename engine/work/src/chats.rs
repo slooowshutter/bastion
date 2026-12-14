@@ -29,6 +29,7 @@
 
 pub mod accounts;
 mod acp;
+mod chat_preview;
 mod checkpoints;
 mod codex;
 pub(crate) mod hub_approval;
