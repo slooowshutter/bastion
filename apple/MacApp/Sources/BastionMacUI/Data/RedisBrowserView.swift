@@ -6,6 +6,7 @@ struct RedisBrowserView: View {
     var data: DataModel?
     let close: @MainActor () -> Void
     @State private var folders: [Data] = []
+    @State private var showingMemory = false
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -75,9 +76,21 @@ struct RedisBrowserView: View {
                     }
                     status(revision)
                     if !model.keys.isEmpty && (model.measureCount > 0 || !model.measurements.isEmpty) {
-                        RedisMeasurementView(count: model.measureCount, measured: model.measurements.count,
-                                             loaded: model.keys.count) {
-                            model.measure(revision: revision)
+                        HStack(spacing: 8) {
+                            RedisMeasurementView(count: model.measureCount, measured: model.measurements.count,
+                                                 loaded: model.keys.count) {
+                                model.measure(revision: revision)
+                            }
+                            Spacer(minLength: 0)
+                            if !model.measurements.isEmpty {
+                                Button(showingMemory ? "Keys" : "Memory") {
+                                    searching = false
+                                    showingMemory.toggle()
+                                }
+                                .fixedSize()
+                                .accessibilityIdentifier("data.redis.memory")
+                                .help(showingMemory ? "Return to the key tree" : "Compare sizes from loaded measurements")
+                            }
                         }
                     }
                 }
@@ -88,6 +101,11 @@ struct RedisBrowserView: View {
                     if model.selected != nil && !model.busy {
                         Text("Run reads one batch. Each additional batch contacts Redis again.")
                             .foregroundStyle(DataLook.soft).padding(12)
+                    }
+                } else if showingMemory && !model.measurements.isEmpty {
+                    RedisMemoryView(summary: RedisMemorySummary(model.measurements), canOpen: model.canOpen) { key in
+                        guard showingMemory, model.measurements[key]?.hasMemoryBytes == true else { return }
+                        model.open(key, revision: revision)
                     }
                 } else {
                     tree(revision)
@@ -100,9 +118,13 @@ struct RedisBrowserView: View {
         .privacySensitive()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("data.redis.browser")
+        .onChange(of: model.measurements.isEmpty) { _, empty in
+            if empty { showingMemory = false }
+        }
         .onExitCommand {
             if model.showingServer { model.closeServer(revision: revision) }
             else if model.detail != nil { model.closeDetail(revision: revision) }
+            else if showingMemory && !searching { showingMemory = false }
             else if searching || !model.pattern.isEmpty {
                 folders = []
                 model.setPattern("", revision: revision)
