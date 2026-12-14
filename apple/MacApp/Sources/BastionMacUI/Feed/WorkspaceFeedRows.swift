@@ -78,6 +78,7 @@ struct FeedOutline: View {
                     FeedWaits(events: group.waiting, look: look, now: now, show: show, openPending: openPending)
                 }
                 ForEach(group.days) { day in
+                    FeedDayHeading(day: day, now: now, calendar: .current, look: look)
                     FeedDay(day: day, layout: .byChat, look: look, show: show, commits: commits,
                             inspection: expanded ? inspection : nil)
                 }
@@ -111,13 +112,6 @@ struct FeedDay: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: layout == .cards ? 8 : 0) {
-            HStack(spacing: 8) {
-                Text(day.id?.formatted(date: .complete, time: .omitted) ?? "Time unknown")
-                    .font(look.ui(12, .semibold)).layoutPriority(1)
-                Rectangle().fill(look.line).frame(height: 1)
-                Text("\(day.events.count)").font(look.mono(11))
-            }
-            .foregroundStyle(look.soft).padding(.vertical, 4)
             FeedCommitDay(day: day, display: commits, look: look)
             if let totals = usage?.figures(on: day.id, calendar: calendar) {
                 VStack(alignment: .leading, spacing: 3) {

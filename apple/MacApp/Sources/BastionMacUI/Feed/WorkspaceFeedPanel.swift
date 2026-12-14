@@ -429,7 +429,7 @@ struct WorkspaceTimeline: View {
         let daily = figures?.daily(in: feed, layout: layout, filter: filter)
         let inspection = turnSource(calendar: calendar, now: now)
         let code = filter == .all || filter == .code ? commits : nil
-        return LazyVStack(alignment: .leading, spacing: 12) {
+        return LazyVStack(alignment: .leading, spacing: 12, pinnedViews: layout == .log ? .sectionHeaders : []) {
             header(now: now)
                 .background {
                     if let headerRing {
@@ -456,9 +456,14 @@ struct WorkspaceTimeline: View {
                 if !waits.isEmpty {
                     FeedWaits(events: waits, look: look, now: now, show: show, openPending: openPending)
                 }
-                ForEach(feed.days(filter, calendar: calendar)) { day in
-                    FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily,
-                            commits: code, inspection: inspection)
+                ForEach(feed.readingDays(filter, layout: layout, calendar: calendar)) { day in
+                    Section {
+                        FeedDay(day: day, layout: layout, look: look, show: show, calendar: calendar, usage: daily,
+                                commits: code, inspection: inspection)
+                    } header: {
+                        FeedDayHeading(day: day, now: now, calendar: calendar, look: look)
+                            .background(Color(Theme.style.sheet))
+                    }
                 }
             }
             Text(figures?.report == nil
