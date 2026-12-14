@@ -1453,6 +1453,22 @@ public actor Connection {
         return reply
     }
 
+    /// One receipt lookup. A reconnect must never resume a tap from an earlier visit.
+    public func listAsks(generation: Int, expectedHostID: String) async throws -> [BNAsk] {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.listAsks(BNListAsks()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not check this build. Check Asks.")
+        }
+        guard case .asks(let list) = reply.result, list.asks.count <= Limits.asksListMax else {
+            throw Self.otherKind
+        }
+        return list.asks
+    }
+
     /// The user confirmed one revision on one Mac. Losing the connection
     /// means we must check the list again before offering another attempt.
     public func deleteIdea(_ request: BNDeleteIdea, generation: Int, expectedHostID: String) async throws {
