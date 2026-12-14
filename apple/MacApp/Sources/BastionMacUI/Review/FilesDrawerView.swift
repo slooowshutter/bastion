@@ -13,6 +13,7 @@ public struct FilesDrawerModel: Equatable, Sendable {
     /// `FileTree.filtered` while the filter has text.
     public var rows: [FileTreeRow] = []
     var folderLabels: [String: String] = [:]
+    var isWorkspaceTree = false
     /// The path of the file that is open in the peek or the editor. Its
     /// row is drawn as selected. `nil`: none.
     public var selectedPath: String?
@@ -452,7 +453,8 @@ extension FilesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
         var target = storedModel.rows[row]
         if target.kind == .folder, let label = storedModel.folderLabels[target.id] { target.name = label }
         let view = FileRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: tableView.rowHeight))
-        view.configure(target, selected: target.id == storedModel.selectedPath, hovered: target.id == hoveredID)
+        view.configure(target, selected: target.id == storedModel.selectedPath, hovered: target.id == hoveredID,
+                       notion: storedModel.isWorkspaceTree && AppearanceSettings.current.layout == .notion)
         return view
     }
 }
@@ -471,7 +473,7 @@ private final class FileRowView: FlippedView {
     /// glyphs, and the mark of a changed file as a dot.
     private let glyphView = ReviewGlyphView()
     private let markDot = ReviewGlyphView()
-    private let notion = AppearanceSettings.current.layout == .notion
+    private var notion = false
     private var caret: NSImageView?
     private var kind = FileTreeRow.Kind.file
 
@@ -492,7 +494,8 @@ private final class FileRowView: FlippedView {
         fatalError("FileRowView is made in code")
     }
 
-    func configure(_ row: FileTreeRow, selected: Bool, hovered: Bool) {
+    func configure(_ row: FileTreeRow, selected: Bool, hovered: Bool, notion: Bool) {
+        self.notion = notion
         depth = row.depth
         isSelected = selected
         identifier = NSUserInterfaceItemIdentifier(FilesID.row(row.id))
