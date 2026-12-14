@@ -382,13 +382,32 @@ struct HomeOverviewHead<Extra: View>: View {
     @ViewBuilder let extra: Extra
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: M.headGap) {
-            NotionHeading(title, count: count)
-            extra
-            Spacer(minLength: 0)
-            if let button {
-                HomeOverviewQuietButton(title: button.title, id: button.id, action: button.action)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: M.headGap) {
+                heading
+                extra.fixedSize()
+                Spacer(minLength: 0)
+                action
             }
+            VStack(alignment: .leading, spacing: M.lineGap) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: M.headGap) {
+                        heading
+                        Spacer(minLength: 0)
+                        action
+                    }
+                    VStack(alignment: .leading, spacing: M.lineGap) { heading; action }
+                }
+                extra
+            }
+        }
+    }
+
+    private var heading: some View { NotionHeading(title, count: count).fixedSize() }
+
+    @ViewBuilder private var action: some View {
+        if let button {
+            HomeOverviewQuietButton(title: button.title, id: button.id, action: button.action)
         }
     }
 }

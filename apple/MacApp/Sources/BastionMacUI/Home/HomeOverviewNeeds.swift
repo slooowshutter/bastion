@@ -42,7 +42,7 @@ struct HomeNeeds: View {
         let shown = HomeOverviewData.shown(entries, all: all, rows: M.needRows, answering: answering)
         VStack(alignment: .leading, spacing: 0) {
             HomeOverviewHead(title: "Needs you", count: entries.count, button: ("Open Needs you", HomeOverviewID.openNeedsYou, { model.page = .needsYou })) {
-                HStack(spacing: M.tagGap) {
+                DashboardFlow(spacing: M.tagGap, lineSpacing: M.tagGap) {
                     ForEach(HomeOverviewData.kinds(entries), id: \.kind) { kind in
                         NotionTag("\(kind.count) \(kind.kind.label.lowercased())", tone: kind.kind.tone)
                     }
