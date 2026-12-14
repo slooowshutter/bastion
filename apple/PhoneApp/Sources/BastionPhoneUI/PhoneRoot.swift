@@ -688,6 +688,7 @@ struct PhoneLiveRoot: View {
     @State private var homeStart: PhoneWorkspaceStart
     @State private var searchStart: PhoneWorkspaceStart?
     @State private var archiveUndo = PhoneArchiveUndo()
+    @State private var railRestoring: PhoneArchiveTarget?
     @State private var railDraft = PhoneRailIdeaDraft()
     @State private var usageMachineID: String?
     @State private var agentControls: PhoneAgentControls
@@ -1180,7 +1181,7 @@ struct PhoneLiveRoot: View {
             }
             if lastChat == saved.id.recordID + "\n" + saved.id.workspaceID { lastChat = "" }
             archiveUndo.show(saved, source: source)
-        }, restoring: archiveUndo.restoring)
+        }, restoring: archiveUndo.restoring ?? railRestoring)
     }
 
     /// Card A3000. What the screens ask of the root about Chief: its place comes forward, with a thread or a plan
@@ -1303,7 +1304,12 @@ struct PhoneLiveRoot: View {
             shown: mode == .rail, place: contents.place, projects: projects, needs: contents.needsYou,
             pick: pick, close: { if drawer == mode && visible { drawer = nil } },
             panel: panel?.id, target: target, owner: owner, usage: visible ? usage : nil)
-        if mode == .needsPanel {
+        if let panel, let target, let epoch = panel.id.epoch {
+            rail.archive = PhoneRailArchive(project: target, epoch: epoch, model: model, undo: archiveUndo, restoring: $railRestoring) {
+                drawer == mode && contents.place == drawerPlace && showing == nil && scenePhase == .active &&
+                    atRoot && current.current(model) && panel.current(model)
+            }
+        } else if mode == .needsPanel {
             let cards = PhoneHomeNeedsChat.live(contents.rows, model: model, allWaiting: true)
             rail.attention = PhoneRailNeeds(
                 values: needs, cards: cards, waiting: PhoneHomeNeeds(needs, machines: contents.machines, attention: cards),

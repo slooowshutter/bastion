@@ -24,7 +24,7 @@ struct PhoneArchiveSheet: View {
         check = nil
     }
 
-    private enum Confirmation {
+    enum Confirmation {
         case archive(PhoneArchiveReview)
         case restore(PhoneArchiveTarget)
 
@@ -98,7 +98,7 @@ struct PhoneArchiveSheet: View {
             case .archive(let review):
                 Text(verbatim: archiveMessage(review))
             case .restore(let item):
-                Text(verbatim: "\(item.project) · \(item.branch)\nChanges return unstaged. Approved setup commands can run again.")
+                Text(verbatim: item.restoreMessage)
             }
         }
         .accessibilityElement(children: .contain)

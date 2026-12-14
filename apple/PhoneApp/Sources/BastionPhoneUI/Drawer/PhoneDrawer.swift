@@ -249,6 +249,17 @@ struct PhoneDrawer: View {
                     .padding(.bottom, D.rowInset)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("rail.title")
+                if let repository = project.id.repository {
+                    Text(verbatim: repository)
+                        .phoneFont(D.detailSize)
+                        .foregroundStyle(C.soft)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, D.side)
+                        .padding(.bottom, D.rowInset)
+                        .accessibilityIdentifier("rail.repository")
+                }
             }
             HStack(spacing: D.rowInset) {
                 search(current: current, term: results.term)
@@ -281,7 +292,16 @@ struct PhoneDrawer: View {
                         searchResults(results, mark: mark)
                             .environment(\.phoneDrawerTerms, results.terms)
                     }
-                    if cancelCommand == nil, project == nil, let count = values.archivedCount {
+                    if visible, let project, results.term.isEmpty {
+                        if values.rows.isEmpty {
+                            Text(verbatim: "No active workspaces in \(project.id.name).")
+                                .phoneFont(D.detailSize)
+                                .foregroundStyle(C.soft)
+                                .padding(D.side)
+                                .accessibilityIdentifier("rail.project.empty")
+                        }
+                        if let archive = rail?.archive { archive.id(project.id) }
+                    } else if cancelCommand == nil, project == nil, let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
                             .padding(.horizontal, D.rowInset)
                             .padding(.top, D.sectionTop)
