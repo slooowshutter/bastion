@@ -92,6 +92,7 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
     fileprivate var toolTimes = ToolTimes()
 
     var toolDurationMs: UInt64? { toolTimes.elapsed }
+    var toolStartedAtMs: UInt64? { toolTimes.elapsed == nil ? nil : toolTimes.start }
 
     fileprivate func timing(through later: Self) -> ToolTimes {
         var times = toolTimes

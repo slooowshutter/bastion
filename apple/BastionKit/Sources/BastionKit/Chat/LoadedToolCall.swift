@@ -8,9 +8,10 @@ public struct LoadedToolCall: Identifiable, Sendable {
     public let inputCut: Bool
     public let pending: Bool
     public private(set) var durationMs: UInt64?
+    private(set) var measuredStartMs: UInt64?
     public var duration: String? { Self.formatted(durationMs) }
 
-    private static func formatted(_ durationMs: UInt64?) -> String? {
+    static func formatted(_ durationMs: UInt64?) -> String? {
         guard let durationMs else { return nil }
         return durationMs < 1_000 ? "\(durationMs) ms" : ChatRows.duration(durationMs)
     }
@@ -65,6 +66,7 @@ public struct LoadedToolCall: Identifiable, Sendable {
             fileprivate let status: BNToolStatus
             fileprivate let inputCut: Bool
             fileprivate let durationMs: UInt64?
+            fileprivate let measuredStartMs: UInt64?
             public var duration: String? { LoadedToolCall.formatted(durationMs) }
         }
 
@@ -90,7 +92,8 @@ public struct LoadedToolCall: Identifiable, Sendable {
                 if case .UNRECOGNIZED = item.status { continue }
                 if case .UNRECOGNIZED = item.toolKind { continue }
                 calls[entry.id] = Call(id: entry.id, when: entry.tsMs, status: item.status, inputCut: item.inputCut,
-                                       durationMs: ChatRows.status(item.status) == .running ? nil : entry.toolDurationMs)
+                                       durationMs: ChatRows.status(item.status) == .running ? nil : entry.toolDurationMs,
+                                       measuredStartMs: entry.toolStartedAtMs)
             }
         }
 
@@ -110,6 +113,7 @@ public struct LoadedToolCall: Identifiable, Sendable {
                 guard let entry = observed[line] else { continue }
                 var call = Self(line: line, when: entry.when, inputCut: entry.inputCut, pending: entry.status == .pending)
                 call.durationMs = entry.durationMs
+                call.measuredStartMs = entry.measuredStartMs
                 calls.append(call)
             }
         }

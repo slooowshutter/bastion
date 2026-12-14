@@ -99,6 +99,14 @@ struct AgentsToolCalls: View {
 
     private func list(selected id: String) -> some View {
         ScrollViewReader { reader in
+            AgentStepStrip(calls: calls, selected: id, accent: look.accent, failure: look.red,
+                           height: DashboardAgentsMetrics.toolTile / 2) { target in
+                guard calls.contains(where: { $0.id == target }) else { return }
+                selected = target
+                reader.scrollTo(target)
+                focus = target
+            }
+            .foregroundStyle(look.muted)
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(calls.enumerated()), id: \.element.id) { index, call in

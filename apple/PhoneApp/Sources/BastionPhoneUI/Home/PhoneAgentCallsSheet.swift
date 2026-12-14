@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 private typealias C = PhoneTheme.Color
@@ -55,10 +56,19 @@ struct PhoneAgentCallsSheet: View {
                         }
                     }
                     .scrollIndicators(.hidden)
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: H.gap) {
-                            ForEach(Array(shown.enumerated()), id: \.element.id) { index, call in
-                                row(call, index: index)
+                    ScrollViewReader { reader in
+                        AgentStepStrip(calls: shown, selected: expanded, accent: C.accent, failure: C.del,
+                                       height: M.tap) { target in
+                            expanded = target
+                            reader.scrollTo(target, anchor: .top)
+                        }
+                        .phoneFont(H.detailSize)
+                        .foregroundStyle(C.soft)
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: H.gap) {
+                                ForEach(Array(shown.enumerated()), id: \.element.id) { index, call in
+                                    row(call, index: index).id(call.id)
+                                }
                             }
                         }
                     }
