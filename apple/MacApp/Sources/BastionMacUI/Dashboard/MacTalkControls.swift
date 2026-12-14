@@ -59,3 +59,31 @@ struct MacTalkControls: View {
         .contentShape(Rectangle())
     }
 }
+
+struct MacTalkMicrophone: View {
+    let started: ContinuousClock.Instant
+    let action: MacTalkSession.MicrophoneAction?
+    let perform: @MainActor (MacTalkSession.MicrophoneAction) -> Void
+
+    var body: some View {
+        HStack {
+            if let action {
+                Button {
+                    perform(action)
+                } label: {
+                    Label(action.mute ? "Mute" : "Unmute", systemImage: action.mute ? "mic.slash" : "mic")
+                }
+                .accessibilityIdentifier(action.mute ? "talk.mute" : "talk.unmute")
+                if !action.mute { Text("Muted").foregroundStyle(.secondary) }
+            }
+            Spacer()
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let elapsed = max(Duration.zero, started.duration(to: .now))
+                Text(verbatim: elapsed.formatted(.time(pattern: .minuteSecond)))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("talk.elapsed")
+            }
+        }
+    }
+}

@@ -37,11 +37,15 @@ struct MacTalkPanel: View {
                     guard session.phase == .idle else { return }
                     room.start(session, held: false)
                 }, stop: { session.close() })
-                MacTalkHold(enabled: room.ready, holding: session.holding, focus: room.ready,
+                let muted = session.microphoneAction?.mute == false
+                if let started = session.startedAt {
+                    MacTalkMicrophone(started: started, action: session.microphoneAction, perform: session.perform)
+                }
+                MacTalkHold(enabled: room.ready && !muted, holding: session.holding, focus: room.ready && !muted,
                             press: { room.start(session, held: true) },
-                            release: { session.release() }, cancel: { session.close() })
+                            release: { session.release() }, cancel: { if session.holding { session.close() } })
                     .id(ObjectIdentifier(session))
-                Text("With this control focused, hold right Option to speak or interrupt a reply. Release to finish speaking. Conversation mode listens until you stop.")
+                Text("With this control focused, hold right Option to speak or interrupt a reply. Release to finish speaking. Conversation mode listens until you mute or stop.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }

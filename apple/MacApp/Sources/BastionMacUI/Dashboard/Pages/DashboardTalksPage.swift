@@ -37,7 +37,7 @@ enum DashboardTalksWords {
     static func count(_ n: Int) -> String { n == 1 ? "1 talk" : "\(n) talks" }
     static let from = "With your voice agent on your iPhone"
     static let emptyTitle = "No talks yet"
-    static let emptyText = "Talk to your voice agent on your iPhone. Each talk shows here word for word, with the ideas it saved."
+    static let emptyText = "Start a conversation here or on your iPhone. Each talk shows here with the ideas it saved."
     static let reading = "Reading your talks…"
     /// A talk that runs, in place of its date.
     static let now = "Now"

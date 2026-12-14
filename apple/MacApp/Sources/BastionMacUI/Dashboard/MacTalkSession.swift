@@ -22,6 +22,19 @@ final class MacTalkSession {
     private let open: @MainActor (LiveMachineTarget, String, Int) async throws -> TalkLink
     private let waitForTail: @MainActor () async throws -> Void
 
+    private(set) var startedAt: ContinuousClock.Instant?
+
+    struct MicrophoneAction: Equatable {
+        fileprivate let talk: String
+        fileprivate let tap: Int
+        let mute: Bool
+    }
+
+    var microphoneAction: MicrophoneAction? {
+        guard conversation, phase == .listening || phase == .waiting, let talkID else { return nil }
+        return MicrophoneAction(talk: talkID, tap: tap, mute: phase == .listening)
+    }
+
     @ObservationIgnored private var talkID: String?
     @ObservationIgnored private var target: LiveMachineTarget?
     @ObservationIgnored private var current: (@MainActor () -> Bool)?
@@ -67,7 +80,7 @@ final class MacTalkSession {
             return
         }
         guard self.target == target, current() else { close(); return }
-        guard valid(id), !holding else { return }
+        guard valid(id), !holding, !(conversation && phase == .waiting) else { return }
         tail?.cancel()
         tail = nil
         holding = true
@@ -90,17 +103,38 @@ final class MacTalkSession {
             self.tail = nil
             // A late permission or reset must never turn on a released microphone.
             guard self.phase == .listening, let sound = self.sound else { self.close(); return }
-            self.stopCapture()
-            do {
-                try sound.finishListening()
-                if self.valid(id) { self.phase = .waiting }
-            } catch {
-                self.end(id, Self.audioFailed)
-            }
+            self.silence(id, sound: sound)
+        }
+    }
+
+    /// A retained Unmute control cannot reopen the mic in a later conversation or tap.
+    func perform(_ action: MicrophoneAction) {
+        guard action == microphoneAction, valid(action.talk), let sound, let target, let generation else { return }
+        if action.mute {
+            holding = false
+            silence(action.talk, sound: sound)
+            return
+        }
+        Task { [weak self] in
+            let live = await target.connection.chatActionGeneration
+            guard let self, action == self.microphoneAction, self.valid(action.talk) else { return }
+            guard live == generation else { self.end(action.talk, Self.unavailable); return }
+            self.listen(action.talk)
+        }
+    }
+
+    private func silence(_ id: String, sound: any MacTalkSound) {
+        stopCapture()
+        do {
+            try sound.finishListening()
+            if valid(id) { phase = .waiting }
+        } catch {
+            end(id, Self.audioFailed)
         }
     }
 
     func close() {
+        startedAt = nil
         talkID = nil
         target = nil
         current = nil
@@ -187,6 +221,7 @@ final class MacTalkSession {
                 end(id, Self.unavailable)
                 return
             }
+            startedAt = .now
             sound = makeSound()
             listen(id)
         case .lost:
