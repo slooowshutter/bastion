@@ -69,6 +69,8 @@ public enum Limits {
     /// The text of one prompt, all its text blocks together, in UTF-8
     /// bytes (512 KiB, `PROMPT_TEXT_MAX_BYTES` of CONTRACTS-3.md section 12).
     public static let promptTextMaxBytes = 524_288
+    /// Engine TITLE_MAX_BYTES bounds a recorded reply line (CONTRACTS-chat-preview.md).
+    public static let titleMaxBytes = 256
     /// Per text field of a recorded turn (PROMPT_PREVIEW_MAX_BYTES, CONTRACTS-3 §12).
     public static let promptPreviewMaxBytes = 4_096
     /// Maximum listening ports per workspace (PORTS_MAX, CONTRACTS-6 §11.1).

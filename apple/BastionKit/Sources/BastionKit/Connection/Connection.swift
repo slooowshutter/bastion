@@ -773,6 +773,25 @@ public actor Connection {
         return history
     }
 
+    /// One displayed chat, bound to this pairing and this connection only.
+    public func chatPreview(
+        _ chat: BNChat, generation: Int, expectedHostID: String
+    ) async throws -> String? {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let target = BNChatPreview.request(for: chat) else {
+            throw CommandError(code: .failedPrecondition, message: "No recorded reply is available for this chat.")
+        }
+        let reply = try await enqueue(.readChatPreview(target), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read the recorded reply.")
+        }
+        guard case .chatPreview(let preview) = reply.result else { throw Self.otherKind }
+        return try preview.verifiedLine(for: target)
+    }
+
     /// One explicit read. A preview must not follow the user to another host or session.
     public func agentTurnPreview(
         _ request: AgentTurnCalls.Request, generation: Int, expectedHostID: String
