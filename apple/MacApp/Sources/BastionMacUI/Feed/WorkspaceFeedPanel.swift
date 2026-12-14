@@ -397,8 +397,9 @@ struct WorkspaceTimeline: View {
                 filters.pickerStyle(.menu)
             }
             if layout == .lanes, feed.count(.all) > 0 {
-                FeedLanes(days: feed.laneDays(calendar: calendar), filter: $filter, look: look, now: now, reader: reader,
-                          show: show, openPending: openPending, calendar: calendar, report: daily?.report, commits: code)
+                FeedLanes(days: feed.laneDays(calendar: calendar), filter: activityFilter, look: look, now: now, reader: reader,
+                          show: show, openPending: openPending, calendar: calendar, report: daily?.report, commits: code,
+                          inspection: inspection, revision: figures?.revision)
             } else if feed.count(filter) == 0 {
                 Text("No matching activity").foregroundStyle(look.soft).padding(.vertical, 16)
             } else if layout == .byChat {
@@ -430,7 +431,8 @@ struct WorkspaceTimeline: View {
 
     private func turnSource(calendar: Calendar, now: Date) -> FeedTurnInspection.Source? {
         guard live, let panel, let figures, figures.report != nil,
-              layout == .log || layout == .cards || layout == .byChat, filter == .all || filter == .agents
+              layout == .log || layout == .cards || layout == .byChat || layout == .lanes,
+              filter == .all || filter == .agents
         else { return nil }
         let id = FeedTurnInspection.Source.ID(report: figures.revision, feed: panel.turnVisit, filter: filterVisit,
                                               day: calendar.startOfDay(for: now), zone: calendar.timeZone)
@@ -440,10 +442,14 @@ struct WorkspaceTimeline: View {
         })
     }
 
-    private var filters: some View {
-        Picker("Activity", selection: Binding(get: { filter }, set: {
+    private var activityFilter: Binding<WorkspaceFeed.Filter> {
+        Binding(get: { filter }, set: {
             if filter != $0 { filterVisit = UUID(); filter = $0 }
-        })) {
+        })
+    }
+
+    private var filters: some View {
+        Picker("Activity", selection: activityFilter) {
             ForEach(WorkspaceFeed.Filter.allCases, id: \.self) { kind in
                 Text("\(kind.rawValue)  \(feed.count(kind))").tag(kind)
             }

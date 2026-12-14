@@ -10,6 +10,15 @@ struct FeedTurnInspection: View {
             let filter: UUID
             let day: Date
             let zone: TimeZone
+            var laneDay: Date?
+
+            func allows(_ event: WorkspaceFeed.Event, in layout: WorkspaceFeed.Layout) -> Bool {
+                if layout == .lanes {
+                    guard let laneDay, let date = event.date else { return false }
+                    return Calendar.current.startOfDay(for: date) == laneDay
+                }
+                return laneDay == nil && (layout == .log || layout == .cards || layout == .byChat)
+            }
         }
 
         let id: ID
