@@ -15,7 +15,7 @@ final class DataModel: ObservableObject {
     var workspaceID: String { didSet { if !workspaceID.utf8.elementsEqual(oldValue.utf8) { changeWorkspace() } } }
     let history: DataHistory
     var request: Request {
-        willSet { if counting || requestedSort != nil { stop() } }
+        willSet { if counting || requestedSort != nil || consoleRun != nil { stop() } }
         didSet { discoveryID = nil; resetConnections(); invalidateStructure() }
     }
     var attachmentChat: () -> ChatController? = { nil }
@@ -69,7 +69,7 @@ final class DataModel: ObservableObject {
     @Published var page: DataPage = .rows {
         didSet {
             guard page != oldValue else { return }
-            if counting { stop() }
+            if counting || consoleRun != nil { stop() }
             structureCode.cancel()
             if page == .console || oldValue == .console {
                 clearCells()
@@ -519,7 +519,7 @@ final class DataModel: ObservableObject {
     }
 
     private func resetStructureTarget() {
-        if counting || requestedSort != nil { stop() }
+        if counting || requestedSort != nil || consoleRun != nil { stop() }
         structureCode.cancel()
         pickerID = UUID()
         readingStructure = nil
@@ -723,6 +723,10 @@ final class DataModel: ObservableObject {
         selected?.kind == .sqlite ? "\(selectedID)/\(workspaceID)" : selectedID
     }
 
+    var historyEntries: [DataHistory.Entry] {
+        history.recent(host: hostID, connection: historyKey)
+    }
+
     var statements: [String] {
         history.statements(host: hostID, connection: historyKey)
     }
@@ -762,7 +766,8 @@ final class DataModel: ObservableObject {
             $0.runID = UUID().uuidString.lowercased()
             $0.sql = statement
         }
-        if !isCount {
+        let submission = isCount ? nil : DataHistory.Run(id: query.runID, explain: explain != nil)
+        if let submission {
             // A padded selection can fit the trimmed SQL limit but exceed a message frame.
             if statement.utf8.count > Limits.dataSqlMaxBytes {
                 var message = BNClientMessage()
@@ -775,7 +780,7 @@ final class DataModel: ObservableObject {
                     return
                 }
             }
-            history.record(explain?.statement.sql ?? statement, host: hostID, connection: historyKey)
+            history.record(explain?.statement.sql ?? statement, host: hostID, connection: historyKey, run: submission)
         }
         let queriedSchema = structureID
         ask(.runDataQuery(query), run: query.runID, explain: explain) { model, answer in
@@ -800,9 +805,14 @@ final class DataModel: ObservableObject {
                 model.console = result
                 if plan && !result.hasError { model.consolePlan = DataExplainPlan(result) }
             }
-            if !isCount, result.hasError { model.errorSchemaID = queriedSchema }
+            if let submission {
+                // SQL errors, notices and command tags can all contain user text.
+                let facts = result.consoleFacts.joined(separator: "  ·  ")
+                submission.outcome = result.hasError ? .queryError(facts) : .completed(facts)
+                if result.hasError { model.errorSchemaID = queriedSchema }
+            }
         }
-        if !isCount { consoleRun = DataConsoleRun(id: query.runID, statement: source) }
+        if let submission { consoleRun = DataConsoleRun(history: submission, statement: source) }
     }
 
     var cell: BNDataCell? {
@@ -901,6 +911,7 @@ final class DataModel: ObservableObject {
         ticket += 1
         openingID = nil
         readingStructure = nil
+        consoleRun?.history.outcome = .stopped
         consoleRun = nil
         stoppedQuery = nil
         // Cancelling the waiter also drops a queued command before a reconnect can replay it.
@@ -974,6 +985,7 @@ final class DataModel: ObservableObject {
                 }
             } catch {
                 guard let self, ticket == current else { return }
+                consoleRun?.history.outcome = .requestFailed
                 let message = page == .console && error is ConnectionError ? AppModel.text(of: error)
                     : (error as? CommandError)?.message ?? error.localizedDescription
                 if protectedRead {

@@ -415,7 +415,8 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
         let revision: UUID
         let draft: String
         let selection: NSRange
-        let items: [String]
+        let entries: [DataHistory.Entry]
+        var items: [String] { entries.map(\.sql) }
     }
 
     private func historyEditor(_ source: DataModel, grid: UUID, revision: UUID) -> NSTextView? {
@@ -431,7 +432,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
         guard let editor = historyEditor(source, grid: grid, revision: revision) else { return }
         dismissAdvice()
         history = History(owner: ObjectIdentifier(source), grid: grid, revision: revision, draft: source.sql,
-                          selection: editor.selectedRange(), items: source.statements)
+                          selection: editor.selectedRange(), entries: source.historyEntries)
     }
 
     func closeHistory() {
@@ -445,10 +446,11 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
         guard let model, ObjectIdentifier(model) == list.owner,
               let editor = historyEditor(model, grid: list.grid, revision: list.revision),
               editor.selectedRange() == list.selection, model.sql.utf8.elementsEqual(list.draft.utf8) else { return }
-        let current = model.statements
-        guard current.count == list.items.count, current.indices.contains(index),
-              current[index].utf8.elementsEqual(list.items[index].utf8) else { return }
-        recall(current[index])
+        let current = model.historyEntries
+        guard current.count == list.entries.count, current.indices.contains(index),
+              current[index].run === list.entries[index].run,
+              current[index].sql.utf8.elementsEqual(list.entries[index].sql.utf8) else { return }
+        recall(current[index].sql)
     }
 
     /// Keep a draft intact. Selecting the recalled SQL also lets Run send
@@ -838,7 +840,7 @@ struct DataConsoleView: View {
                 }
             }
         } else if let list = visibleHistory {
-            Text("\(list.items.count) queries")
+            Text("\(list.entries.count) queries")
         } else if let result = model.console {
             let summary = Self.summary(result)
             if !summary.isEmpty {
@@ -889,33 +891,13 @@ struct DataConsoleView: View {
     }
 
     static func summary(_ result: BNDataResult) -> String {
-        // Zero cannot distinguish an omitted duration from a sub-millisecond run.
-        let time = result.elapsedMs > 0 ? "\(result.elapsedMs) ms" : ""
-        var facts: [String] = []
-        if !result.hasError, !result.columns.isEmpty {
-            let count = result.rows.count
-            let format = IntegerFormatStyle<Int>(locale: Locale(identifier: "en_US"))
-            let rows = count == 1 ? "1 row" : "\(count.formatted(format)) rows"
-            let duration = time.isEmpty ? "" : " in \(time)"
-            if !result.more {
-                facts.append(rows + duration)
-            } else if count == Limits.dataQueryRowsMax {
-                facts.append("First \(rows)" + duration)
-            } else {
-                facts.append("\(count.formatted(format)) shown" + duration)
-                facts.append(count < Limits.dataQueryRowsMax
-                    ? "First \(Limits.dataQueryRowsMax.formatted(format)) rows at most"
-                    : "More rows excluded")
-            }
-        } else if !time.isEmpty {
-            facts.append(time)
-        }
+        var facts = result.consoleFacts
         if !result.tag.isEmpty { facts.append(result.tag) }
         return facts.joined(separator: "  ·  ")
     }
 
     @ViewBuilder private func history(_ list: DataSQLEditor.History) -> some View {
-        let items = list.items
+        let items = list.entries
         if items.isEmpty {
             Text("No history for this connection").foregroundStyle(DataLook.mute)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -923,21 +905,41 @@ struct DataConsoleView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(items.indices, id: \.self) { i in
+                        let entry = items[i]
+                        let details = entry.run.map { historyDetails($0) }
                         Button {
                             editor.recall(list, at: i)
                         } label: {
-                            Text(verbatim: items[i]).font(DataLook.mono()).lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: entry.sql).font(DataLook.mono()).lineLimit(2)
+                                if let details {
+                                    Text(details).font(DataLook.ui(12)).monospacedDigit()
+                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 9))
                         }
                         .help("Put it in the editor")
+                        .accessibilityLabel(Text(verbatim: entry.sql + (details.map { ", " + String($0.characters) } ?? "")))
                         .accessibilityIdentifier("data.console.history.\(i)")
                     }
                 }
                 .padding(.horizontal, 8)
             }
         }
+    }
+
+    private func historyDetails(_ run: DataHistory.Run) -> AttributedString {
+        let when = run.submittedAt.formatted(date: .abbreviated, time: .standard)
+        let action = run.explain ? "Explain  ·  " : ""
+        var line = AttributedString(when + "  ·  " + action)
+        line.foregroundColor = DataLook.mute
+        var state = AttributedString(run.outcome.label)
+        state.foregroundColor = run.outcome.failed ? DataLook.red : DataLook.soft
+        line.append(state)
+        return line
     }
 
     private func error(_ error: BNDataQueryError) -> some View {
