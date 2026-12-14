@@ -76,6 +76,7 @@ struct AgentsToolCalls: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back to tools")
                 .accessibilityIdentifier("dashboard.agents.calls.back")
+                .focusable()
                 .focused($focus, equals: "")
                 Text(verbatim: AgentsToolCall.name(kind)).font(look.ui(14, .medium)).lineLimit(1)
                 Spacer(minLength: 4)
@@ -128,6 +129,7 @@ struct AgentsToolCalls: View {
                         .accessibilityLabel("\(call.brief), \(status)")
                         .accessibilityAddTraits(id == call.id ? .isSelected : [])
                         .accessibilityIdentifier("dashboard.agents.call.\(index)")
+                        .focusable()
                         .focused($focus, equals: call.id)
                         .id(call.id)
                     }
