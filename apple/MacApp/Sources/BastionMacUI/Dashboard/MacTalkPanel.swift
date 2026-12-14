@@ -37,6 +37,7 @@ struct MacTalkPanel: View {
                     guard session.phase == .idle else { return }
                     room.start(session, held: false)
                 }, stop: session.stopAction)
+                .environment(\.notionTokens, model.look.tokens)
                 let muted = session.microphoneAction?.mute == false
                 if let started = session.startedAt {
                     MacTalkMicrophone(started: started, action: session.microphoneAction, meter: session.meter, perform: session.perform)

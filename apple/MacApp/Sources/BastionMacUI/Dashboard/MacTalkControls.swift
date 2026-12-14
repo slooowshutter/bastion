@@ -6,6 +6,7 @@ struct MacTalkControls: View {
     let start: @MainActor () -> Void
     let stop: @MainActor () -> Void
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.notionTokens) private var tokens
 
     private var listening: Bool { phase == .listening }
 
@@ -36,18 +37,19 @@ struct MacTalkControls: View {
     }
 
     private func label(_ action: String) -> some View {
-        HStack(spacing: 12) {
+        let look = DashboardLook(tokens)
+        return HStack(spacing: 12) {
             ZStack {
-                Circle().fill(listening ? Color.accentColor : Color(nsColor: .controlColor))
+                Circle().fill(listening ? look.accent : look.control)
                 Image(systemName: listening ? "mic.fill" : "mic.slash")
                     .font(.title3)
-                    .foregroundStyle(listening ? Color.white : .primary)
+                    .foregroundStyle(listening ? Color(NotionButton<EmptyView>.onAccent(tokens)) : look.strong)
                 if listening {
                     Image(systemName: "circle")
                         .resizable()
                         .fontWeight(.light)
                         .padding(-6)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(look.accent)
                         .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && contrast != .increased)
                         .allowsHitTesting(false)
                 }
