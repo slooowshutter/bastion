@@ -20,11 +20,12 @@ struct PhoneArtifacts {
     let target: Target
     let workspace: BNWorkspace
     private let connection: Connection
+    private let work: WorkState
 
     @MainActor init?(_ model: PhoneModel, calls: PhoneAgentCalls) {
         let chat = calls.id
         let record = chat.ref.recordID
-        guard chat.epoch != nil, chat.chatCreated > 0, chat.projectCreated > 0,
+        guard model.presence.active, chat.epoch != nil, chat.chatCreated > 0, chat.projectCreated > 0,
               chat.created > 0, BastionID.isValid(chat.workspace),
               model.chatRecordID == record, let watch = model.chat, ObjectIdentifier(watch) == chat.watch,
               !model.chatCatchingUp, watch.holdsCurrentTranscript(on: calls.connection),
@@ -40,6 +41,7 @@ struct PhoneArtifacts {
               space.branch.utf8.elementsEqual(chat.branch.utf8) else { return nil }
         workspace = space
         connection = calls.connection
+        work = link.host.work
         target = Target(chat: chat, machine: link.id, name: Data(space.name.utf8), branch: Data(chat.branch.utf8),
                         session: Data(chat.session.utf8))
     }
@@ -48,6 +50,32 @@ struct PhoneArtifacts {
         guard await connection.connectionVersion == Limits.protocolVersion,
               await connection.chatActionGeneration == target.machine.commandGeneration else { return false }
         return !Task.isCancelled
+    }
+
+    @MainActor func saved(whileCurrent latest: @escaping @MainActor () -> PhoneArtifacts?) -> SavedArtifactAccess {
+        SavedArtifactAccess(workspace: workspace, connection: connection, host: target.chat.host, resolve: { id in
+            // Copies can outlive their active workspace. Resolve them on this
+            // Mac again, including while a removal confirmation is open.
+            guard let source = latest(), source.target == target else { return nil }
+            return Self.savedWorkspace(id, in: source.work)
+        }, ready: {
+            guard latest()?.target == target, await ready(), latest()?.target == target else {
+                throw ConnectionError.stopped
+            }
+            return target.machine.commandGeneration
+        })
+    }
+
+    static func savedWorkspace(_ id: String, in work: WorkState) -> BNWorkspace? {
+        let matches = work.workspaces.filter { $0.workspaceID == id }
+        guard BastionID.isValid(id), matches.count == 1, let space = matches.first, space.createdMs > 0,
+              space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
+              (space.state == .ready && space.archivedMs == 0) || (space.state == .archived && space.archivedMs > 0),
+              BastionID.isValid(space.projectID), !work.isChiefWorkspace(id) else { return nil }
+        let projects = work.projects.filter { $0.projectID == space.projectID }
+        guard projects.count == 1, let project = projects.first, project.createdMs > 0, !project.chief,
+              project.projectID.utf8.elementsEqual(space.projectID.utf8) else { return nil }
+        return space
     }
 
     @MainActor func list(whileCurrent current: () -> Bool) async throws -> WorkspaceArtifact.Listing {
@@ -94,6 +122,9 @@ struct PhoneArtifactsSheet: View {
             if valid && confirmed {
                 WorkspaceArtifactsView(
                     workspaceName: visit.source.workspace.name, window: window,
+                    saved: visit.source.saved {
+                        environment.scenePhase == .active && selection?.id == visit.id ? latest() : nil
+                    },
                     list: { try await visit.source.list { current } },
                     read: { path in try await visit.source.read(path) { current } },
                     current: { current }, close: close

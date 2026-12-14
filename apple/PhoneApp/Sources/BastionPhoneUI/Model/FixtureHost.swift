@@ -280,6 +280,7 @@ actor FixtureWorld {
     static let epoch: UInt32 = 1
 
     private var base: BNHostSnapshot
+    private(set) var savedArtifacts = BNSavedArtifacts()
     private var chats: [BNChat]
     private var terminals: [BNTerminalInfo]
     private var stored: [String: [BNAgentEvent]]
@@ -365,6 +366,19 @@ actor FixtureWorld {
             let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait, workspacePins: workspacePins)
             usage = FixtureUsage(content)
             base = content.snapshot
+            if FixtureTransport.artifactFixture, let project = content.snapshot.projects.first,
+               let page = FixtureTransport.artifactPages.last {
+                var archive = BNWorkspace()
+                archive.workspaceID = BastionID.make()
+                archive.projectID = project.projectID
+                archive.name = "Trail notes"
+                archive.createdMs = FixtureContent.firstTurnMs
+                archive.state = .archived
+                archive.archivedMs = Self.ms(now)
+                base.workspaces.append(archive)
+                savedArtifacts.revision = BastionID.make()
+                savedArtifacts.entries = [Self.saved(page, from: archive, at: FixtureContent.secondTurnMs)]
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture"),
                ProcessInfo.processInfo.arguments.contains("--fixture-idea-delete") {
                 base.supportsIdeaDeletion = true
@@ -443,6 +457,37 @@ actor FixtureWorld {
         // Card A3000: the four fields of part 30. The level of a workspace is in its own record (`told`).
         chief?.fill(&snapshot)
         return (snapshot, hostSeq)
+    }
+
+    private static func saved(_ page: BNFileContent, from space: BNWorkspace, at time: UInt64) -> BNSavedArtifact {
+        var saved = BNSavedArtifact()
+        saved.savedID = BastionID.make()
+        saved.source.workspaceID = space.workspaceID
+        saved.source.workspaceCreatedMs = space.createdMs
+        saved.source.path = page.path
+        saved.savedMs = time
+        saved.revision = page.revision
+        saved.bytes = page.bytes
+        return saved
+    }
+
+    func changeSavedArtifact(_ request: BNChangeSavedArtifact) -> BNSavedArtifacts? {
+        guard request.expectedRevision == savedArtifacts.revision else { return nil }
+        switch request.action {
+        case .save(let add):
+            guard let page = FixtureTransport.artifactPages.first(where: { $0.path.utf8.elementsEqual(add.source.path.utf8) }),
+                  page.revision == add.revision, let space = base.workspaces.first(where: {
+                      $0.workspaceID == add.source.workspaceID && $0.createdMs == add.source.workspaceCreatedMs && $0.state == .ready
+                  }), !savedArtifacts.entries.contains(where: { $0.source == add.source }) else { return nil }
+            savedArtifacts.entries.append(Self.saved(page, from: space, at: Self.ms(.now)))
+            savedArtifacts.entries.sort { $0.savedMs == $1.savedMs ? $0.savedID < $1.savedID : $0.savedMs > $1.savedMs }
+        case .remove(let item):
+            guard let index = savedArtifacts.entries.firstIndex(of: item) else { return nil }
+            savedArtifacts.entries.remove(at: index)
+        case nil: return nil
+        }
+        savedArtifacts.revision = BastionID.make()
+        return savedArtifacts
     }
 
     // MARK: Chief (card A3000)
@@ -1939,9 +1984,9 @@ actor FixtureTransport: Transport {
     private var recordedTurn: BNReadTurnPreview?
     private var modelPeriod: Range<UInt64>?
     private var listedArtifacts = false
-    private static let artifactFixture = ["--fixture", "--fixture-agent-turns", "--fixture-workspace-artifacts"]
+    fileprivate static let artifactFixture = ["--fixture", "--fixture-agent-turns", "--fixture-workspace-artifacts"]
         .allSatisfy(ProcessInfo.processInfo.arguments.contains)
-    private static let artifactPages = ["current", "prior"].map { name in
+    fileprivate static let artifactPages = ["current", "prior"].map { name in
         let label = name == "current" ? "Current walk" : "Previous walk"
         let html = """
             <title>Walk report</title>
@@ -1952,7 +1997,13 @@ actor FixtureTransport: Transport {
             </style>
             <article>TRAIL JOURNAL<h1>\(label)</h1><p>Lake overlook · Meadow loop · Ridge trail</p></article>
             """
-        return (path: ".context/artifacts/\(name).html", data: Data(html.utf8))
+        var file = BNFileContent()
+        file.path = ".context/artifacts/\(name).html"
+        file.data = Data(html.utf8)
+        file.bytes = UInt64(file.data.count)
+        file.revision = KeyProofs.fingerprint(file.data)
+        file.text = true
+        return file
     }
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
@@ -2340,11 +2391,23 @@ actor FixtureTransport: Transport {
                   await world.hostState().snapshot.workspaces.contains(where: {
                       $0.workspaceID == request.workspaceID && $0.createdMs == request.workspaceCreatedMs && $0.state == .ready
                   }) else { return failed(command, .failedPrecondition, "The fixture page changed.") }
-            reply.commandResult.file.path = page.path
-            reply.commandResult.file.data = page.data
-            reply.commandResult.file.bytes = UInt64(page.data.count)
-            reply.commandResult.file.revision = KeyProofs.fingerprint(page.data)
-            reply.commandResult.file.text = true
+            reply.commandResult.file = page
+            return [.message(reply)]
+        case .listSavedArtifacts where Self.artifactFixture:
+            reply.commandResult.savedArtifacts = await world.savedArtifacts
+            return [.message(reply)]
+        case .readSavedArtifact(let request) where Self.artifactFixture:
+            guard await world.savedArtifacts.entries.contains(request.saved),
+                  let page = Self.artifactPages.first(where: { $0.path.utf8.elementsEqual(request.saved.source.path.utf8) }) else {
+                return failed(command, .failedPrecondition, "The fixture copy changed.")
+            }
+            reply.commandResult.file = page
+            return [.message(reply)]
+        case .changeSavedArtifact(let request) where Self.artifactFixture:
+            guard let list = await world.changeSavedArtifact(request) else {
+                return failed(command, .failedPrecondition, "The saved pages changed.")
+            }
+            reply.commandResult.savedArtifacts = list
             return [.message(reply)]
         case .readChatPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-chat-previews"):
             guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,
