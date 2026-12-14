@@ -132,7 +132,13 @@ struct DashboardWorkspaceBreakdown: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focusable()
             .focused($focused, equals: row.id)
+            .onKeyPress(.return) {
+                guard request == usage.workspaceRequest else { return .ignored }
+                expanded = open ? nil : row.id
+                return .handled
+            }
             .accessibilityFocused($spoken, equals: row.id)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("usage.workspace.toggle.\(row.id)")
@@ -153,8 +159,17 @@ struct DashboardWorkspaceBreakdown: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(look.accent)
                     .accessibilityLabel("Open workspace \(label.title)")
+                    DashboardWorkspaceTurns(usage: usage, row: label, period: request) {
+                        expanded == row.id && self.measure == measure
+                    }
                 }
             }
+        }
+        .onKeyPress(.escape) {
+            guard expanded == row.id else { return .ignored }
+            expanded = nil
+            focused = row.id
+            return .handled
         }
     }
 
