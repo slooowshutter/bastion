@@ -10,9 +10,11 @@ public struct WorkspaceArtifact: Sendable, CustomStringConvertible, CustomDebugS
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: ["content": "<hidden>"], displayStyle: .struct) }
 
+    static let directory = ".context/artifacts/"
+
     public static func accepts(path: String) -> Bool {
         // Match the host's raw separators even beside a combining mark.
-        let prefix = ".context/artifacts/".utf8
+        let prefix = directory.utf8
         let suffix = ".html".utf8
         let name = path.utf8.dropFirst(prefix.count)
         return path.utf8.starts(with: prefix) && name.count > suffix.count

@@ -8,9 +8,15 @@ extension BNWorkspaceDiff {
     /// A Git path as returned by the host. A tool's more restrictive file
     /// reference rules apply separately to the one path selected in chat.
     public static func validStepPath(_ path: String) -> Bool {
-        !path.isEmpty && !path.unicodeScalars.contains {
+        !path.unicodeScalars.contains {
             $0.properties.generalCategory == .control || $0.properties.isBidiControl
-        } && path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
+        } && validPathComponents(path)
+    }
+
+    // list_files can include names with controls that cannot be opened, e.g. tabs.
+    static func validPathComponents(_ path: String) -> Bool {
+        guard !path.isEmpty, !path.utf8.contains(0) else { return false }
+        return path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
             let part = String(decoding: $0, as: UTF8.self)
             return !part.isEmpty && part != "." && part != ".." && part.lowercased() != ".git"
         }

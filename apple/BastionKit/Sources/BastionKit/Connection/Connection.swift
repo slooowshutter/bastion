@@ -1168,27 +1168,53 @@ public actor Connection {
     public func workspaceArtifact(
         _ workspace: BNWorkspace, path: String, generation: Int, expectedHostID: String
     ) async throws -> WorkspaceArtifact {
-        try Task.checkCancellation()
-        try checkTarget(generation, expectedHostID)
-        guard workspace.state == .ready, BastionID.isValid(workspace.workspaceID), workspace.createdMs != 0,
-              workspace.archivedMs == 0, workspace.movedMs == 0, workspace.moveID.isEmpty,
-              workspace.movedToHostID.isEmpty, WorkspaceArtifact.accepts(path: path) else {
+        try checkArtifactWorkspace(workspace)
+        guard WorkspaceArtifact.accepts(path: path) else {
             throw CommandError(code: .failedPrecondition, message: "Choose a page in a ready workspace.")
         }
         var request = BNReadWorkspaceArtifact()
         request.workspaceID = workspace.workspaceID
         request.workspaceCreatedMs = workspace.createdMs
         request.path = path
-        let reply = try await enqueue(.readWorkspaceArtifact(request), id: BastionID.make(), boundTo: generation)
-        try Task.checkCancellation()
-        try checkTarget(generation, expectedHostID)
-        if case .error(let error) = reply.result {
-            throw CommandError(code: error.code, message: "The Mac could not read this page.")
-        }
-        guard case .file(let file) = reply.result else { throw Self.otherKind }
+        let reply = try await reviewRead(
+            .readWorkspaceArtifact(request), generation: generation, hostID: expectedHostID,
+            failure: "The Mac could not read this page."
+        )
+        guard case .file(let file) = reply else { throw Self.otherKind }
         let artifact = try WorkspaceArtifact(file, expectedPath: path)
         try Task.checkCancellation()
         return artifact
+    }
+
+    /// Names only. A selection still needs a fresh verified read of this workspace.
+    public func workspaceArtifacts(
+        _ workspace: BNWorkspace, generation: Int, expectedHostID: String
+    ) async throws -> WorkspaceArtifact.Listing {
+        try checkArtifactWorkspace(workspace)
+        var scan = WorkspaceArtifact.Scan()
+        var request = BNListFiles()
+        request.workspaceID = workspace.workspaceID
+        while true {
+            request.after = scan.after
+            let reply = try await reviewRead(
+                .listFiles(request), generation: generation, hostID: expectedHostID,
+                failure: "The Mac could not list the workspace pages."
+            )
+            guard case .files(let files) = reply else { throw Self.otherKind }
+            if let list = try scan.append(files) {
+                try Task.checkCancellation()
+                return list
+            }
+        }
+    }
+
+    private func checkArtifactWorkspace(_ workspace: BNWorkspace) throws {
+        try Task.checkCancellation()
+        guard workspace.state == .ready, BastionID.isValid(workspace.workspaceID), workspace.createdMs != 0,
+              workspace.archivedMs == 0, workspace.movedMs == 0, workspace.moveID.isEmpty,
+              workspace.movedToHostID.isEmpty else {
+            throw CommandError(code: .failedPrecondition, message: "Choose a ready workspace.")
+        }
     }
 
     /// A step in a chat addresses one visible Mac. Generic review reads can be
@@ -1221,7 +1247,8 @@ public actor Connection {
     }
 
     private func reviewRead(
-        _ command: BNCommand.OneOf_Body, generation: Int, hostID: String
+        _ command: BNCommand.OneOf_Body, generation: Int, hostID: String,
+        failure: String = "The Mac could not read these changes."
     ) async throws -> BNCommandResult.OneOf_Result {
         try Task.checkCancellation()
         try checkTarget(generation, hostID)
@@ -1230,7 +1257,7 @@ public actor Connection {
         try checkTarget(generation, hostID)
         guard let result = reply.result else { throw Self.otherKind }
         if case .error(let error) = result {
-            throw CommandError(code: error.code, message: "The Mac could not read these changes.")
+            throw CommandError(code: error.code, message: failure)
         }
         return result
     }

@@ -95,6 +95,10 @@ public enum Limits {
     /// A964's AgentsRequest.mostShown, in characters. SwiftUI lays out the
     /// entire request or tool detail at once, even inside a scroll view.
     public static let toolCallMostShown = 20_000
+    /// Entries, encoded entry bytes per page, and the roots walk (CONTRACTS-6 §14).
+    public static let fileListPage = 5_000
+    public static let fileListPageBytes = 786_432
+    public static let fileListMax = 200_000
     /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
     /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
     public static let fileReadMaxBytes = 524_288
