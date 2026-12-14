@@ -55,8 +55,8 @@ private func connection94(_ wire: ClockWire94) -> Connection {
     Connection(dialer: wire, credentials: Credentials(deviceID: BastionID.make(), token: "", build: "fixture"))
 }
 
-@Test(arguments: [true, false])
-func a3794_clockOnlyWhileCaughtUpOnTheMatchingStream(_ valid: Bool) async throws {
+@Test(arguments: [true, false], [true, false])
+func a3794_clockOnlyWhileCaughtUpOnTheMatchingStream(_ valid: Bool, _ otherHost: Bool) async throws {
     let welcome = valid ? UInt64(Date().addingTimeInterval(250).timeIntervalSince1970 * 1000) : 0
     let host = ClockWire94(welcome)
     let link = connection94(host)
@@ -90,11 +90,15 @@ func a3794_clockOnlyWhileCaughtUpOnTheMatchingStream(_ valid: Bool) async throws
     } else {
         #expect(time == nil)
     }
-    await link.setDeviceTool(DeviceToolSwitches(), name: "test", expectedHostID: "other")
-    #expect(await clock(2) == nil)
-    await link.setDeviceTool(DeviceToolSwitches(), name: "test", expectedHostID: "paired")
-    await link.unwatchChat("chat")
-    #expect(await clock(2) == nil)
+    // Restoring a matched device configuration would itself enqueue a registration command.
+    // Exercise each invalidation on a fresh watch so every command remains unexpected.
+    if otherHost {
+        await link.setDeviceTool(DeviceToolSwitches(), name: "test", expectedHostID: "other")
+        #expect(await clock(2) == nil)
+    } else {
+        await link.unwatchChat("chat")
+        #expect(await clock(2) == nil)
+    }
     #expect(await host.commands == 0)
 }
 
