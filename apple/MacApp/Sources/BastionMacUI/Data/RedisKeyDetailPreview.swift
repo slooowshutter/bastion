@@ -7,9 +7,13 @@ struct RedisStringPreview {
     let cut: Bool
 
     init(_ key: BNRedisKey) {
-        bytes = key.value
-        text = Self.utf8(key.value)
-        cut = key.cut
+        self.init(bytes: key.value, cut: key.cut)
+    }
+
+    init(bytes: Data, cut: Bool = false) {
+        self.bytes = bytes
+        text = Self.utf8(bytes)
+        self.cut = cut
     }
 
     static func utf8(_ bytes: Data) -> String? {

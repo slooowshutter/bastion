@@ -5,6 +5,7 @@ import SwiftUI
 struct RedisKeyDetail: View {
     let key: BNRedisKey
     let readAt: Date
+    var browser: RedisBrowserModel?
 
     nonisolated static func label(_ bytes: Data) -> String {
         if bytes.isEmpty { return "\"\"" }
@@ -12,10 +13,16 @@ struct RedisKeyDetail: View {
             return RedisStringPreview.escaped(text, key: true)
         }
         // Never collapse distinct binary keys to the same replacement character.
-        return bytes.map { byte in
-            if (32...126).contains(byte), byte != UInt8(ascii: "\\"), byte != UInt8(ascii: "\"") { return String(UnicodeScalar(byte)) }
-            return String(format: "\\x%02X", byte)
-        }.joined()
+        let digits = Array("0123456789ABCDEF".utf8)
+        var escaped = [UInt8]()
+        for byte in bytes {
+            if (32...126).contains(byte), byte != UInt8(ascii: "\\"), byte != UInt8(ascii: "\"") {
+                escaped.append(byte)
+            } else {
+                escaped += [UInt8(ascii: "\\"), UInt8(ascii: "x"), digits[Int(byte >> 4)], digits[Int(byte & 15)]]
+            }
+        }
+        return String(decoding: escaped, as: UTF8.self)
     }
 
     var hierarchy: String {
@@ -71,6 +78,8 @@ struct RedisKeyDetail: View {
                     } else {
                         Text("String value unavailable").accessibilityIdentifier("data.redis.unavailable")
                     }
+                } else if !missing, let browser {
+                    RedisCollectionView(model: browser, key: key)
                 }
             }
             .font(DataLook.ui())
@@ -98,7 +107,7 @@ struct RedisKeyDetail: View {
     }
 }
 
-private struct RedisStringInspector: View {
+struct RedisStringInspector: View {
     enum Mode: String, CaseIterable {
         case text = "Text"
         case json = "JSON"
@@ -106,13 +115,22 @@ private struct RedisStringInspector: View {
         case number = "Number"
     }
 
-    let preview: RedisStringPreview
+    private let preview: RedisStringPreview
+    private let formatted: String?
+    private let prefix: String
     @State private var selected: Mode?
     @State private var section = 0
+
+    init(preview: RedisStringPreview, detectJSON: Bool = false, prefix: String = "data.redis") {
+        self.preview = preview
+        self.prefix = prefix
+        formatted = detectJSON ? preview.json : nil
+    }
 
     private var mode: Mode {
         if let selected { return selected }
         if preview.number != nil { return .number }
+        if formatted != nil { return .json }
         return preview.text == nil ? .hex : .text
     }
 
@@ -122,12 +140,12 @@ private struct RedisStringInspector: View {
                 .monospacedDigit()
                 .foregroundStyle(preview.cut ? DataLook.amber : DataLook.soft)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("data.redis.size")
+                .accessibilityIdentifier(prefix + ".size")
             Picker("View as", selection: Binding(get: { mode }, set: { selected = $0; section = 0 })) {
                 ForEach(Mode.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag($0) }
             }
             .pickerStyle(.menu)
-            .accessibilityIdentifier("data.redis.mode")
+            .accessibilityIdentifier(prefix + ".mode")
             switch mode {
             case .hex:
                 if preview.bytes.isEmpty {
@@ -137,7 +155,7 @@ private struct RedisStringInspector: View {
                     ScrollView(.horizontal) {
                         Text(verbatim: preview.hex(section: section))
                             .fixedSize().font(DataLook.mono())
-                            .accessibilityIdentifier("data.redis.hex.\(section)")
+                            .accessibilityIdentifier(prefix + ".hex.\(section)")
                     }
                 }
             case .text:
@@ -149,7 +167,7 @@ private struct RedisStringInspector: View {
                 }
             case .json:
                 if preview.cut { Text("JSON requires the complete value.") }
-                else if let json = preview.json { content(json) }
+                else if let json = formatted ?? preview.json { content(json) }
                 else { Text("This value isn’t valid JSON.") }
             case .number:
                 if preview.cut { Text("Number requires the complete value.") }
@@ -171,7 +189,7 @@ private struct RedisStringInspector: View {
                 if section + 1 < count {
                     Button { if section + 1 < count { section += 1 } } label: { Image(systemName: "chevron.right") }
                         .accessibilityLabel("Show next section")
-                        .accessibilityIdentifier("data.redis.more")
+                        .accessibilityIdentifier(prefix + ".more")
                 }
             }
         }
@@ -186,6 +204,6 @@ private struct RedisStringInspector: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
             .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityIdentifier("data.redis.content")
+            .accessibilityIdentifier(prefix + ".content")
     }
 }
