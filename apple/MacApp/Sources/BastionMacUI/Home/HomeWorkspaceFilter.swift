@@ -40,11 +40,12 @@ struct HomeWorkspaceFilter: Hashable {
         self = Self(group: group)
     }
 
-    func apply(_ rows: [HomeWorkspace], nowMs: UInt64, timeZone: TimeZone) -> [HomeWorkspace] {
+    func apply(_ rows: [HomeWorkspace], nowMs: UInt64, timeZone: TimeZone, verifiedStages: Bool = false) -> [HomeWorkspace] {
         let dates = when?.range(nowMs: nowMs, timeZone: timeZone)
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         return rows.filter { row in
-            guard stage == nil || row.statusGroup == stage,
+            let missing = verifiedStages && row.reportedStage == nil
+            guard stage == nil || (!missing && row.statusGroup == stage),
                   machine == nil || row.hostID == machine,
                   project == nil || row.projectKey == project else { return false }
             if when != nil {
@@ -54,7 +55,7 @@ struct HomeWorkspaceFilter: Hashable {
             }
             guard !words.isEmpty else { return true }
             let terms = [row.project, row.name, row.hostName, row.branch, row.pullLabel ?? "",
-                         row.statusGroup.title, row.mark.label]
+                         missing ? row.reportedStageTitle : row.statusGroup.title, row.mark.label]
             return words.allSatisfy { word in terms.contains { $0.localizedStandardContains(word) } }
         }
     }
@@ -85,7 +86,7 @@ struct HomeWorkspaceLayout {
     let columns: [Column]
 
     @MainActor init(hosts: [WorkHost], workspaces: [HomeWorkspace], filter: HomeWorkspaceFilter,
-                    nowMs: UInt64, timeZone: TimeZone) {
+                    nowMs: UInt64, timeZone: TimeZone, verifiedStages: Bool = false) {
         let known = AgentsProject.ordered(hosts)
         let allowed = Set(known.map(\.id))
         let identities = Dictionary(grouping: workspaces, by: \.id)
@@ -103,7 +104,7 @@ struct HomeWorkspaceLayout {
         let projects = known.filter { used.contains($0.id) }
         var seen = Set<String>()
         let machines = projects.filter { seen.insert($0.id.hostID).inserted }
-        let rows = filter.apply(visible, nowMs: nowMs, timeZone: timeZone)
+        let rows = filter.apply(visible, nowMs: nowMs, timeZone: timeZone, verifiedStages: verifiedStages)
         self.projects = projects
         self.machines = machines
         self.eligible = visible
@@ -135,6 +136,7 @@ struct HomeWorkspaceFilters: View {
     @Binding var filter: HomeWorkspaceFilter
     let layout: HomeWorkspaceLayout
     let grouping: Bool
+    var showsCount = true
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
@@ -148,9 +150,11 @@ struct HomeWorkspaceFilters: View {
                     Button { filter.query = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).accessibilityLabel("Clear search")
                 }
-                Text("\(layout.rows.count) of \(layout.eligible.count)")
-                    .foregroundStyle(Color(tokens.soft)).monospacedDigit().fixedSize()
-                    .accessibilityLabel("\(layout.rows.count) of \(layout.eligible.count) workspaces")
+                if showsCount {
+                    Text("\(layout.rows.count) of \(layout.eligible.count)")
+                        .foregroundStyle(Color(tokens.soft)).monospacedDigit().fixedSize()
+                        .accessibilityLabel("\(layout.rows.count) of \(layout.eligible.count) workspaces")
+                }
             }
             .padding(M.quietInsetX)
             .overlay(RoundedRectangle(cornerRadius: M.quietRadius).strokeBorder(Color(tokens.soft)))

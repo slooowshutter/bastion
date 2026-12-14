@@ -125,6 +125,7 @@ struct HomeViewsMenu: View {
     @ObservedObject var saved: HomeSavedViews
     @ObservedObject var selection: HomeWorkspaceSelection
     @Binding var presentation: HomeWorkspaceMode
+    var dashboard: @MainActor () -> Bool = { false }
 
     enum Action {
         case new, keep, open(HomeSavedView), remove(HomeSavedView)
@@ -133,19 +134,20 @@ struct HomeViewsMenu: View {
     /// Menu actions can be delivered after a refresh, including from the keyboard.
     func actions(projects: [AgentsProject]) -> (Action) -> Void {
         let mode = presentation
+        let composed = dashboard()
         let filter = selection.filter
         let project = model.titleProject
         let displayed = saved.views
         return { action in
             guard model.layout() == .notion, model.page == .overview, presentation == mode,
-                  selection.filter == filter, model.titleProject == project else { return }
+                  dashboard() == composed, selection.filter == filter, model.titleProject == project else { return }
             let live = AgentsProject.ordered(work.source.hosts())
             switch action {
             case .new:
                 selection.filter = HomeWorkspaceFilter()
                 presentation = .table
             case .keep:
-                guard let items = displayed, let current = HomeSavedView(mode, filter), let name = current.title(in: projects),
+                guard !composed, let items = displayed, let current = HomeSavedView(mode, filter), let name = current.title(in: projects),
                       current.title(in: live) == name else { return }
                 saved.keep(current, displayed: items)
             case .open(let item):
@@ -162,7 +164,7 @@ struct HomeViewsMenu: View {
     var body: some View {
         let mode = presentation
         let filter = selection.filter
-        let current = HomeSavedView(mode, filter)
+        let current = dashboard() ? nil : HomeSavedView(mode, filter)
         let projects = AgentsProject.ordered(work.source.hosts())
         let act = actions(projects: projects)
         Menu {

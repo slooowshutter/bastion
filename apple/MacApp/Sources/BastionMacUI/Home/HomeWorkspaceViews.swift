@@ -53,9 +53,29 @@ struct HomeWorkspaceViews: View {
     @State private var hovered: String?
 
     @ObservedObject var selection = HomeWorkspaceSelection()
+    struct Preview {
+        let rows: [HomeWorkspace]
+        let current: @MainActor () -> Bool
+    }
+    var preview: Preview?
     private var filter: HomeWorkspaceFilter { selection.filter }
 
     var body: some View {
+        if let preview {
+            if presentation == .timeline {
+                let dates = HomeWorkspaceDates(timeZone: model.timeZone, nowMs: model.nowMs, rows: preview.rows)
+                HomeWorkspaceDateView(dates: dates, width: width, mode: .timeline, look: model.look, verifiedStages: true) { [filter] row in
+                    open(row, selected: filter)
+                }
+            } else {
+                collection(preview.rows)
+            }
+        } else {
+            full
+        }
+    }
+
+    @ViewBuilder private var full: some View {
         let hosts = work.source.hosts()
         let rows = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
         if presentation == .projects {
@@ -122,53 +142,62 @@ struct HomeWorkspaceViews: View {
         VStack(alignment: .leading, spacing: M.headGap) {
             ForEach(columns.filter { !$0.rows.isEmpty }) { column in
                 heading(column)
-                if presentation == .gallery {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: min(width, M.wordsMin)), spacing: M.rowGap)],
-                              alignment: .leading, spacing: M.rowGap) {
-                        ForEach(column.rows) { row in
-                            workspaceButton(row) {
-                                VStack(alignment: .leading, spacing: M.rowGap) {
-                                    title(row)
-                                    HStack {
-                                        agent(row)
-                                        Spacer(minLength: 0)
-                                        NotionTag(row.statusGroup.title, tone: tone(row.statusGroup))
-                                    }
-                                    .lineLimit(1)
-                                    Text([row.project, row.hostName].filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .foregroundStyle(Color(tokens.soft)).lineLimit(1)
-                                    HStack {
-                                        counts(row)
-                                        Spacer(minLength: 0)
-                                        Text(ago(row)).foregroundStyle(Color(tokens.soft))
-                                    }
-                                    .font(tokens.ui(M.sideFont))
-                                }
-                                .padding(M.rowGap)
-                                .overlay(RoundedRectangle(cornerRadius: M.cardRadius).strokeBorder(model.look.line))
+                collection(column.rows)
+            }
+        }
+    }
+
+    @ViewBuilder private func collection(_ rows: [HomeWorkspace]) -> some View {
+        if presentation == .gallery {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: min(width, M.wordsMin)), spacing: M.rowGap)],
+                      alignment: .leading, spacing: M.rowGap) {
+                ForEach(rows) { row in
+                    workspaceButton(row) {
+                        VStack(alignment: .leading, spacing: M.rowGap) {
+                            title(row)
+                            HStack {
+                                agent(row)
+                                Spacer(minLength: 0)
+                                stage(row)
                             }
-                        }
-                    }
-                } else {
-                    ForEach(column.rows) { row in
-                        workspaceButton(row) {
-                            HStack(spacing: M.lineGap) {
-                                title(row)
-                                if width >= M.runningMin + M.wordsMin {
-                                    Text(row.project).lineLimit(1).foregroundStyle(Color(tokens.soft))
-                                    agent(row)
-                                }
-                                NotionTag(row.statusGroup.title, tone: tone(row.statusGroup))
-                                Text(ago(row)).font(tokens.ui(M.sideFont)).foregroundStyle(Color(tokens.soft))
-                                    .monospacedDigit().fixedSize()
+                            .lineLimit(1)
+                            Text([row.project, row.hostName].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .foregroundStyle(Color(tokens.soft)).lineLimit(1)
+                            HStack {
+                                counts(row)
+                                Spacer(minLength: 0)
+                                Text(ago(row)).foregroundStyle(Color(tokens.soft))
                             }
-                            .padding(.vertical, M.lineGap)
-                            .overlay(alignment: .bottom) { Rectangle().fill(model.look.line).frame(height: 1) }
+                            .font(tokens.ui(M.sideFont))
                         }
+                        .padding(M.rowGap)
+                        .overlay(RoundedRectangle(cornerRadius: M.cardRadius).strokeBorder(model.look.line))
                     }
                 }
             }
+        } else {
+            ForEach(rows) { row in
+                workspaceButton(row) {
+                    HStack(spacing: M.lineGap) {
+                        title(row)
+                        if width >= M.runningMin + M.wordsMin {
+                            Text(row.project).lineLimit(1).foregroundStyle(Color(tokens.soft))
+                            agent(row)
+                        }
+                        stage(row)
+                        Text(ago(row)).font(tokens.ui(M.sideFont)).foregroundStyle(Color(tokens.soft))
+                            .monospacedDigit().fixedSize()
+                    }
+                    .padding(.vertical, M.lineGap)
+                    .overlay(alignment: .bottom) { Rectangle().fill(model.look.line).frame(height: 1) }
+                }
+            }
         }
+    }
+
+    private func stage(_ row: HomeWorkspace) -> some View {
+        NotionTag(preview == nil ? row.statusGroup.title : row.reportedStageTitle,
+                  tone: preview != nil && row.reportedStage == nil ? .gray : tone(row.statusGroup))
     }
 
     private func heading(_ column: HomeWorkspaceLayout.Column) -> some View {
@@ -301,7 +330,8 @@ struct HomeWorkspaceViews: View {
     }
 
     @ViewBuilder private func counts(_ row: HomeWorkspace) -> some View {
-        if let progress = row.progress, progress.hasLinesAdded || progress.hasLinesRemoved {
+        if let progress = row.progress, preview == nil || progress.workspaceID.utf8.elementsEqual(row.workspaceID.utf8),
+           progress.hasLinesAdded || progress.hasLinesRemoved {
             HStack(spacing: M.sideGap) {
                 if progress.hasLinesAdded {
                     Text(DiffCount.addedText(UInt64(progress.linesAdded))).foregroundStyle(Color(Theme.Color.add))
@@ -316,7 +346,9 @@ struct HomeWorkspaceViews: View {
     }
 
     private func open(_ row: HomeWorkspace, selected: HomeWorkspaceFilter) {
-        if presentation != .projects {
+        if let preview {
+            guard preview.current(), preview.rows.contains(row) else { return }
+        } else if presentation != .projects {
             guard selected == filter else { return }
             let hosts = work.source.hosts()
             let workspaces = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
@@ -332,12 +364,13 @@ struct HomeWorkspaceViews: View {
     private func workspaceButton<Content: View>(_ row: HomeWorkspace, current: @escaping @MainActor () -> Bool = { true },
                                                  @ViewBuilder label: () -> Content) -> some View {
         let selected = filter
-        var parts = [row.project, row.name, row.hostName, row.statusGroup.title, DashboardAgent.Status(row.mark).word,
+        let stage = preview == nil ? row.statusGroup.title : row.reportedStageTitle
+        var parts = [row.project, row.name, row.hostName, stage, DashboardAgent.Status(row.mark).word,
                      row.branch, ago(row)]
         if presentation == .board {
             parts += [HomeOverviewData.next(row), row.pullLabel ?? ""]
         }
-        if let progress = row.progress {
+        if let progress = row.progress, preview == nil || progress.workspaceID.utf8.elementsEqual(row.workspaceID.utf8) {
             if progress.hasLinesAdded { parts.append("\(progress.linesAdded) lines added") }
             if progress.hasLinesRemoved { parts.append("\(progress.linesRemoved) lines removed") }
         }

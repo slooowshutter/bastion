@@ -18,6 +18,7 @@ struct HomeWorkspaceDateView: View {
     let width: CGFloat
     let mode: HomeWorkspaceMode
     let look: DashboardLook
+    var verifiedStages = false
     let open: @MainActor (HomeWorkspace) -> Void
     @State private var displayed: Date?
 
@@ -40,7 +41,8 @@ struct HomeWorkspaceDateView: View {
     private var calendar: Calendar { dates.calendar }
 
     private func tone(_ row: HomeWorkspace) -> Color {
-        switch row.statusGroup {
+        if verifiedStages && row.reportedStage == nil { return look.soft }
+        return switch row.statusGroup {
         case .done: look.green
         case .inReview: look.amber
         case .inProgress: look.accent
@@ -49,7 +51,8 @@ struct HomeWorkspaceDateView: View {
     }
 
     private func detail(_ row: HomeWorkspace) -> String {
-        [row.name, row.project, row.hostName, row.statusGroup.title].filter { !$0.isEmpty }.joined(separator: ", ")
+        [row.name, row.project, row.hostName, verifiedStages ? row.reportedStageTitle : row.statusGroup.title]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private func monthView(_ month: HomeWorkspaceDates.Month) -> some View {
