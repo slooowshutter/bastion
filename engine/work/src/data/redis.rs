@@ -340,7 +340,17 @@ async fn inspect(client: &mut Client, name: &[u8]) -> Result<pb::RedisKey, Engin
         memory_bytes,
         ..Default::default()
     };
-    if result.kind == "string" {
+    let size: Option<&[u8]> = match result.kind.as_str() {
+        "hash" => Some(b"HLEN"),
+        "list" => Some(b"LLEN"),
+        "set" => Some(b"SCARD"),
+        "zset" => Some(b"ZCARD"),
+        "stream" => Some(b"XLEN"),
+        _ => None,
+    };
+    if let Some(command) = size {
+        result.element_count = statistic(client, &[command, name]).await?;
+    } else if result.kind == "string" {
         // GETRANGE has an inclusive upper bound.
         let end = DATA_CELL_FULL_MAX_BYTES.to_string();
         let mut bytes = match request(client, &[b"GETRANGE", name, b"0", end.as_bytes()]).await? {
@@ -419,6 +429,43 @@ mod tests {
     const MEMORY: &[&[u8]] = &[b"MEMORY", b"USAGE", NAME];
     const GET: &[&[u8]] = &[b"JSON.GET", NAME];
     const TTL: &[&[u8]] = &[b"PTTL", NAME];
+
+    #[tokio::test]
+    async fn e4038_read_one_matching_size_before_expiry_without_reading_members() -> TestResult {
+        for (kind, command) in [
+            ("hash", "HLEN"),
+            ("list", "LLEN"),
+            ("set", "SCARD"),
+            ("zset", "ZCARD"),
+            ("stream", "XLEN"),
+        ] {
+            for (reply, count) in [(":12", Some(12)), (":0", Some(0)), ("-ERR disabled", None), ("$-1", None)] {
+                let wire = format!("+{kind}\r\n:42\r\n{reply}\r\n:57\r\n");
+                let key = read(wire.as_bytes(), &[TYPE, MEMORY, &[command.as_bytes(), NAME], TTL]).await??;
+                assert_eq!(key.kind, kind);
+                assert_eq!(key.element_count, count);
+                assert_eq!(key.ttl_ms, Some(57));
+                assert_eq!(key.memory_bytes, Some(42));
+                assert!(key.value.is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4038_expiry_unknown_and_malformed_sizes_never_manufacture_counts() -> TestResult {
+        let size: &[&[u8]] = &[b"XLEN", NAME];
+        let expired = read(b"+stream\r\n:70\r\n:19\r\n:-2\r\n", &[TYPE, MEMORY, size, TTL]).await??;
+        assert_eq!(expired, gone());
+        let unknown = read(b"+custom\r\n:42\r\n:-1\r\n", &[TYPE, MEMORY, TTL]).await??;
+        assert_eq!(unknown.element_count, None);
+        for bad in [":-1", "+0", ":9223372036854775808", "$1\r\n9"] {
+            let wire = format!("+stream\r\n:70\r\n{bad}\r\n");
+            assert!(read(wire.as_bytes(), &[TYPE, MEMORY, size]).await?.is_err());
+        }
+        Ok(())
+    }
+
     const HEADER: &[u8] = b"+ReJSON-RL\r\n:431\r\n";
 
     fn response(payload: &[u8], ttl: &[u8]) -> Vec<u8> {

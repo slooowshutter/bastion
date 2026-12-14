@@ -8979,6 +8979,15 @@ public nonisolated struct BNRedisKey: Sendable {
 
   public var cut: Bool = false
 
+  public var elementCount: UInt64 {
+    get {_elementCount ?? 0}
+    set {_elementCount = newValue}
+  }
+  /// Returns true if `elementCount` has been explicitly set.
+  public var hasElementCount: Bool {self._elementCount != nil}
+  /// Clears the value of `elementCount`. Subsequent reads from it will return its default value.
+  public mutating func clearElementCount() {self._elementCount = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -8987,6 +8996,7 @@ public nonisolated struct BNRedisKey: Sendable {
   fileprivate var _ttlMs: Int64? = nil
   fileprivate var _memoryBytes: UInt64? = nil
   fileprivate var _value: Data? = nil
+  fileprivate var _elementCount: UInt64? = nil
 }
 
 /// One explicitly requested page of an existing collection.
@@ -29460,7 +29470,7 @@ nonisolated extension BNReadRedisKey: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension BNRedisKey: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RedisKey"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}request\0\u{1}kind\0\u{3}ttl_ms\0\u{3}memory_bytes\0\u{1}value\0\u{1}cut\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}request\0\u{1}kind\0\u{3}ttl_ms\0\u{3}memory_bytes\0\u{1}value\0\u{1}cut\0\u{3}element_count\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -29474,6 +29484,7 @@ nonisolated extension BNRedisKey: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self._memoryBytes) }()
       case 5: try { try decoder.decodeSingularBytesField(value: &self._value) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      case 7: try { try decoder.decodeSingularUInt64Field(value: &self._elementCount) }()
       default: break
       }
     }
@@ -29502,6 +29513,9 @@ nonisolated extension BNRedisKey: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if self.cut != false {
       try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 6)
     }
+    try { if let v = self._elementCount {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 7)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -29512,6 +29526,7 @@ nonisolated extension BNRedisKey: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs._memoryBytes != rhs._memoryBytes {return false}
     if lhs._value != rhs._value {return false}
     if lhs.cut != rhs.cut {return false}
+    if lhs._elementCount != rhs._elementCount {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
