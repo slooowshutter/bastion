@@ -735,6 +735,26 @@ public actor Connection {
         return value
     }
 
+    /// A selected agent may no longer be the same target after reconnection.
+    public func checkToolAccess(chatID: String, generation: Int) async throws -> ChatToolAccess {
+        try Task.checkCancellation()
+        guard ChatToolAccess.validID(chatID), chatActionGeneration == generation else {
+            throw ConnectionError.stopped
+        }
+        var check = BNListChatTools()
+        check.chatID = chatID
+        let reply = try await enqueue(.listChatTools(check), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The host could not check tool access.")
+        }
+        guard case .chatTools(let tools) = reply.result, let snapshot = ChatToolAccess(tools, chatID: chatID) else {
+            throw Self.otherKind
+        }
+        return snapshot
+    }
+
     /// A manual load read is for this exact paired machine and cannot follow a reconnect.
     public func machineLoad(generation: Int, expectedHostID: String) async throws -> MachineLoadSeries {
         try checkTarget(generation, expectedHostID)

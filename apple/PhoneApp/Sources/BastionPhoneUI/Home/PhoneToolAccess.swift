@@ -49,7 +49,7 @@ struct PhoneToolAccess: View {
             do {
                 guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
                 guard !Task.isCancelled, current() else { return nil }
-                let result = try await ChatToolAccess.read(chatID: id.chatID, on: connection, generation: generation)
+                let result = try await connection.checkToolAccess(chatID: id.chatID, generation: generation)
                 guard !Task.isCancelled, current() else { return nil }
                 return .success(result)
             } catch {

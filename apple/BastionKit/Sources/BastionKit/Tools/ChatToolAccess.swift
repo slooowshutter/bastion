@@ -28,7 +28,7 @@ public struct ChatToolAccess: Sendable, Equatable {
         return snapshot
     }
 
-    private static func validID(_ value: String) -> Bool {
+    static func validID(_ value: String) -> Bool {
         !value.isEmpty && !value.unicodeScalars.contains {
             $0.properties.isWhitespace || $0.properties.isBidiControl || $0.properties.generalCategory == .control
         }

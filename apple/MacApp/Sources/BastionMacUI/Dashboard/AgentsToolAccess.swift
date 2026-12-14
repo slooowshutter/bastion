@@ -163,8 +163,9 @@ struct AgentsToolAccess: View {
         guard await current() else { return }
         let outcome: Result<ChatToolAccess, any Error>
         do {
-            outcome = .success(try await ChatToolAccess.read(chatID: source.target.identity.shown.chatID,
-                                                              on: source.connection, generation: source.generation))
+            outcome = .success(try await source.connection.checkToolAccess(
+                chatID: source.target.identity.shown.chatID, generation: source.generation
+            ))
         } catch {
             outcome = .failure(error)
         }
