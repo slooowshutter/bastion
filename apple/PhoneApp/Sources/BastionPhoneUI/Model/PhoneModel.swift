@@ -53,6 +53,7 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     /// The `host` stream, folded by `WorkStore.reduce`.
     public var work: WorkState
     var toolServers: [String: PhoneToolServer]?
+    var runningServers: PhoneRunningServers?
     var machineTerminalAvailable = false
     // Command generations belong to one Connection. The UI revision spans replacements.
     var commandGeneration = 0
@@ -638,6 +639,7 @@ extension PhoneModel {
     /// gets none: `keyMissing`, row 23. Its host is in `hosts` already.
     private func connect(_ record: HostRecord, start: Bool) {
         guard let index = hosts.firstIndex(where: { $0.id == record.id }) else { return }
+        hosts[index].runningServers = nil
         guard let hostID = record.firstHostID, let hex = record.hostKey, let hostKey = KeyProofs.bytes(hex: hex),
             case .webSocket(let url) = record.endpoint
         else {
@@ -737,6 +739,7 @@ extension PhoneModel {
         }
         for stop in stops { await stop.value }
         for index in hosts.indices {
+            hosts[index].runningServers = nil
             switch hosts[index].state {
             case .rejected, .keyMissing: break
             default: hosts[index].state = .disconnected
@@ -774,7 +777,10 @@ extension PhoneModel {
         guard heldRecordID != recordID else { return }
         releaseHeld()
         heldRecordID = recordID
-        if let index = hosts.firstIndex(where: { $0.id == recordID }) { hosts[index].catchingUp = false }
+        if let index = hosts.firstIndex(where: { $0.id == recordID }) {
+            hosts[index].catchingUp = false
+            hosts[index].runningServers = nil
+        }
         guard let link = links[recordID] else { return }
         let connection = link.connection
         link.then { await connection.stop() }
@@ -983,6 +989,7 @@ extension PhoneModel {
         }
         hosts[index].state = state
         hosts[index].row = row
+        hosts[index].runningServers = nil
         hosts[index].machineTerminalAvailable = false
         if machineTerminal?.mac.recordID == recordID { machineTerminal?.end() }
         switch state {
@@ -1025,7 +1032,7 @@ extension PhoneModel {
             clockOffsets[recordID] = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
         case .host(let message):
             noticeNewer(message, recordID: recordID)
-            folded(message, recordID: recordID)
+            folded(message, recordID: recordID, connection: connection)
             if onTerminal { terminal?.receive(message) }
         case .terminalStreamFailed(let terminalID, let code, let message):
             modelLog.error("the stream of terminal \(terminalID, privacy: .public) failed: \(String(describing: code), privacy: .public) \(message, privacy: .public)")
@@ -1056,7 +1063,7 @@ extension PhoneModel {
     }
 
     /// One message of the `host` stream of a record.
-    private func folded(_ message: BNHostMessage, recordID: String) {
+    private func folded(_ message: BNHostMessage, recordID: String, connection: Connection) {
         guard let index = hosts.firstIndex(where: { $0.id == recordID }) else { return }
         var host = hosts[index]
         let previousSequence = host.host.seq
@@ -1075,6 +1082,10 @@ extension PhoneModel {
             notifyReviewReset?(recordID, initial.snapshot.workspaceProgress)
             host.catchingUp = false
             gone = true
+        }
+        if heldRecordID != recordID {
+            host.receiveServers(message, previousSequence: previousSequence, effect: effect, connection: connection,
+                                generation: modelListsConnection[recordID, default: 0])
         }
         if case .hostEvent(let event)? = message.body, case .chatRemoved? = event.event { gone = true }
         if gone, !host.drawerReads.isEmpty {

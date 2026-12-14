@@ -1393,6 +1393,40 @@ enum FixtureContent {
         }
         other.kind = .git
         snapshot.projects = [project, other]
+        if ProcessInfo.processInfo.arguments.contains("--fixture-running-servers") {
+            var sample = BNProject()
+            sample.projectID = BastionID.make()
+            sample.organizationID = organization.organizationID
+            sample.name = "Charts"
+            sample.kind = .git
+            sample.createdMs = firstTurnMs
+            snapshot.projects.append(sample)
+            var space = BNWorkspace()
+            space.workspaceID = "7e877044-fe03-46b4-a71f-13504c593835"
+            space.name = "Preview"
+            space.state = .ready
+            space.projectID = sample.projectID
+            space.createdMs = secondTurnMs
+            snapshot.workspaces.append(space)
+            var report = BNWorkspacePorts()
+            report.workspaceID = space.workspaceID
+            for (port, command) in [(3000, "node"), (5173, "vite"), (8080, "private arguments")] {
+                var server = BNListeningPort()
+                server.port = UInt32(port)
+                server.address = "127.0.0.1"
+                server.pid = UInt32(port + 1)
+                server.command = command
+                report.ports.append(server)
+                if port != 8080 {
+                    var source = BNListenerSource()
+                    source.port = server.port
+                    source.pid = server.pid
+                    source.tree = port == 3000 ? .terminal : .agent
+                    report.sources.append(source)
+                }
+            }
+            snapshot.ports.append(report)
+        }
         if turns {
             var space = BNWorkspace()
             space.workspaceID = BastionID.make()
