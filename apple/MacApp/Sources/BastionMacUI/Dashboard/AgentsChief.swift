@@ -9,6 +9,7 @@ struct AgentsChief: Equatable {
         let session: Data
         let title: String
         let status: DashboardAgent.Status
+        let through: UInt64?
         var id: String { target.shown.chatID }
     }
 
@@ -81,8 +82,11 @@ struct AgentsChief: Equatable {
                 if let slot = app.chat.slots[row.id], slot.chat != target.shown { return nil }
                 if let held = app.chat.heldState(ofChat: row.id, onHost: id),
                    !target.matches(held.chat) || !held.chat.nativeSessionID.utf8.elementsEqual(target.session.utf8) { return nil }
+                let canInspect = chat.lastSeq > 0 && chat.lastSeq < UInt64.max && chat.pendingApprovals == 0
+                    && chat.state != .requiresAction && row.status != .needsYou && !app.chat.isBehind(ofChat: row.id, onHost: id)
                 return Thread(target: target, session: Data(target.session.utf8),
-                              title: chat.title.isEmpty ? "New thread" : PairSheetModel.shown(chat.title), status: row.status)
+                              title: chat.title.isEmpty ? "New thread" : PairSheetModel.shown(chat.title), status: row.status,
+                              through: canInspect ? chat.lastSeq : nil)
             }
             guard !threads.isEmpty else { continue }
             let name = names[index]
