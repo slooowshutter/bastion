@@ -175,6 +175,7 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
     private let watchFeed: @MainActor (Bool) -> Void
     private(set) weak var app: AppModel?
     private(set) weak var owner: DashboardModel?
+    lazy var load = DashboardMachineLoad()
     private(set) var sleepRows: [String: DashboardMachineSleep] = [:]
     private var viewers = 0
     private var pingChanges: AnyCancellable?
@@ -328,6 +329,7 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
         app.followChanges { [weak source] in
             source?.refreshMeasurements()
             source?.refreshSleep()
+            source?.load.refresh()
         }
         return source
     }

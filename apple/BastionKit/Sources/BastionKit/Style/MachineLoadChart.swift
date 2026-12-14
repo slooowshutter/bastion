@@ -168,6 +168,12 @@ public struct MachineLoadChart: View {
             Button(period.rawValue) { display.show(period) }
                 .font(.subheadline.weight(display.period == period ? .semibold : .regular))
                 .buttonStyle(.bordered)
+                .overlay {
+                    if display.period == period {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(processor, lineWidth: 1.5)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .accessibilityAddTraits(display.period == period ? .isSelected : [])
                 .accessibilityIdentifier("machine.load.\(period.rawValue.lowercased())")
         }
@@ -199,13 +205,18 @@ public struct MachineLoadChart: View {
             .font(.caption2).foregroundStyle(.secondary)
             GeometryReader { proxy in
                 Canvas { context, size in
-                    for y in [0, size.height / 2, size.height] {
+                    // Leave room for complete marks at both ends of the scale.
+                    let step = size.width / CGFloat(buckets.count)
+                    let side = min(8, step * 0.7)
+                    let diameter = min(5, step * 0.5)
+                    let inset = side / 2 + 1
+                    for y in [inset, size.height / 2, size.height - inset] {
                         var rule = Path()
                         rule.move(to: CGPoint(x: 0, y: y))
                         rule.addLine(to: CGPoint(x: size.width, y: y))
                         context.stroke(rule, with: .color(.secondary.opacity(0.35)), lineWidth: 1)
                     }
-                    let x = size.width * (CGFloat(index) + 0.5) / CGFloat(buckets.count)
+                    let x = step * (CGFloat(index) + 0.5)
                     var cursor = Path()
                     cursor.move(to: CGPoint(x: x, y: 0))
                     cursor.addLine(to: CGPoint(x: x, y: size.height))
@@ -214,17 +225,18 @@ public struct MachineLoadChart: View {
                         let color = cpu ? processor : memory
                         let runs = Display.runs(buckets, cpu ? \.processor : \.memory)
                         for run in runs {
-                            let points = run.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+                            let points = run.map { CGPoint(x: $0.x * size.width, y: inset + $0.y * (size.height - 2 * inset)) }
                             var line = Path()
                             line.addLines(points)
                             context.stroke(line, with: .color(color), lineWidth: 1.5)
                             for point in points {
                                 if cpu {
-                                    let dot = CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)
+                                    let dot = CGRect(x: point.x - diameter / 2, y: point.y - diameter / 2,
+                                                     width: diameter, height: diameter)
                                     context.fill(Path(ellipseIn: dot), with: .color(color))
                                 } else {
-                                    let mark = CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)
-                                    context.stroke(Path(mark), with: .color(color), lineWidth: 1.5)
+                                    let mark = CGRect(x: point.x - side / 2, y: point.y - side / 2, width: side, height: side)
+                                    context.stroke(Path(mark), with: .color(color), lineWidth: min(1.5, side / 3))
                                 }
                             }
                         }
@@ -244,7 +256,7 @@ public struct MachineLoadChart: View {
                     }
                 })
             }
-            .padding(6)
+            .padding(.horizontal, 6)
         }
         .frame(height: 140)
         .focusable()
