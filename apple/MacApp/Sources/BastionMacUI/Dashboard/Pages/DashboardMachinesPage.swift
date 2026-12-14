@@ -132,17 +132,18 @@ private struct DashboardMachinesBody: View {
                         DashboardMachinesActionsLine(look: look, source: source)
                             .padding(.top, 12)
                         if let shown {
+                            let activity = DashboardMachineActivity(shown.id, model: model, source: source) { chosen }
                             Group {
                                 if inner >= DashboardMachinesMetrics.depthRowFrom {
                                     HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source)
+                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source, activity: activity)
                                         DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source)
                                             .frame(width: DashboardMachinesMetrics.factsWidth)
                                     }
                                 } else {
                                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                                         DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source)
-                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source)
+                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source, activity: activity)
                                     }
                                 }
                             }
@@ -700,6 +701,7 @@ private struct DashboardMachinesWork: View {
     let look: DashboardLook
     let model: DashboardModel
     let source: DashboardMachinesSource
+    let activity: DashboardMachineActivity
 
     var body: some View {
         VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
@@ -712,6 +714,7 @@ private struct DashboardMachinesWork: View {
                 }
             }
             if let list = machine.workspaces, !list.isEmpty {
+                let turns = DashboardRunningTurn.readings(machine.alive, in: model)
                 VStack(spacing: 0) {
                     ForEach(list) { workspace in
                         HStack(spacing: 0) {
@@ -721,6 +724,9 @@ private struct DashboardMachinesWork: View {
                             if let lead = workspace.lead, lead.hostID == machine.id, lead.workspaceID == workspace.id {
                                 DashboardOpenAgent(model: model, agent: lead, machine: source)
                             }
+                        }
+                        ForEach(machine.siblings(in: workspace)) { agent in
+                            sibling(agent, turn: turns[agent.id])
                         }
                     }
                 }
@@ -741,6 +747,35 @@ private struct DashboardMachinesWork: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardMachinesID.work)
+    }
+
+    private func sibling(_ agent: DashboardAgent, turn: DashboardRunningTurn?) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 8) {
+                DashboardAgentMark(id: agent.id, look: look, size: DashboardMachinesMetrics.mark)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: agent.name).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.ink)
+                    if !agent.model.isEmpty { Text(verbatim: agent.model).foregroundStyle(look.soft) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(verbatim: agent.status.word).foregroundStyle(look.tone(agent.status).text)
+                    if let turn {
+                        Text(verbatim: "Turn \(turn.elapsed)").foregroundStyle(look.soft)
+                            .accessibilityLabel(turn.label).help(turn.label)
+                    }
+                }
+                .fixedSize()
+            }
+            .font(look.ui(DashboardMetrics.smallFont))
+            .lineLimit(1)
+            .padding(.leading, DashboardMachinesMetrics.mark)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: DashboardMachinesMetrics.rowHeight)
+            .accessibilityElement(children: .combine)
+            DashboardOpenAgent(model: model, agent: agent, machine: source, activity: activity)
+        }
     }
 }
 

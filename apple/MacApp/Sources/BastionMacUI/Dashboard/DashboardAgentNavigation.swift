@@ -82,7 +82,7 @@ extension DashboardModel {
     }
 
     func openAgent(_ agent: DashboardAgent, target: DashboardAgentTarget?, from machine: DashboardMachinesSource? = nil,
-                   atWork: NSMenu? = nil, inChat: Bool = false) {
+                   atWork: NSMenu? = nil, inChat: Bool = false, activity: DashboardMachineActivity? = nil) {
         if let atWork {
             guard activeAtWorkMenu === atWork else { return }
             activeAtWorkMenu = nil
@@ -92,11 +92,19 @@ extension DashboardModel {
             guard agent.status == .needsYou || agent.status == .running,
                   [drawn, live].allSatisfy({ $0.status == agent.status && $0.name == agent.name && $0.task == agent.task }) else { return }
         } else if let machine {
-            let facts = machine.facts().filter { $0.id == agent.hostID }
+            let facts = machine.facts()
+            let matches = facts.filter { $0.id == agent.hostID }
+            let hosts = machine.hosts()
             guard page == .machines, DashboardMachinesSource.of(self) === machine,
-                  DashboardAgentTarget.targets(machine.hosts(), chat: chat, fixture: isFixture)[agent.id] == target,
-                  facts.count == 1, facts.first?.workspaces != nil,
-                  current.leads.first(where: { $0.hostID == agent.hostID && $0.workspaceID == agent.workspaceID })?.id == agent.id else { return }
+                  DashboardAgentTarget.targets(hosts, chat: chat, fixture: isFixture)[agent.id] == target,
+                  matches.count == 1, matches.first?.workspaces != nil else { return }
+            if let activity {
+                guard activity.includes(live, in: current, model: self, source: machine, facts: facts, hosts: hosts),
+                      [drawn, live].allSatisfy({ $0.status == agent.status && $0.name == agent.name && $0.model == agent.model
+                          && $0.task == agent.task }) else { return }
+            } else {
+                guard current.leads.first(where: { $0.hostID == agent.hostID && $0.workspaceID == agent.workspaceID })?.id == agent.id else { return }
+            }
         } else {
             guard page == .overview, layout() == .classic, titleProject == nil, shownLeads.contains(where: { $0.id == agent.id }) else { return }
         }
@@ -117,6 +125,7 @@ struct DashboardOpenAgent: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     var machine: DashboardMachinesSource? = nil
+    var activity: DashboardMachineActivity? = nil
     @State private var visible = false
 
     var body: some View {
@@ -124,7 +133,9 @@ struct DashboardOpenAgent: View {
         let placement = model.owner?.dashboard?.placement
         let label = "Open \(agent.name) in Agents"
         let action = {
-            if visible, placement == model.owner?.dashboard?.placement { model.openAgent(agent, target: target, from: machine) }
+            if visible, placement == model.owner?.dashboard?.placement {
+                model.openAgent(agent, target: target, from: machine, activity: activity)
+            }
         }
         Button(action: action) {
             Image(systemName: "arrow.up.right.square")

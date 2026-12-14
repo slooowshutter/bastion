@@ -51,6 +51,12 @@ struct DashboardMachine: Equatable, Identifiable {
     var waiting: Int { alive.filter { $0.status == .needsYou }.count }
     /// Its agents that failed, named apart.
     var failed: Int { alive.filter { $0.status == .failed }.count }
+
+    func siblings(in workspace: Workspace) -> [DashboardAgent] {
+        guard let lead = workspace.lead, lead.hostID == id, lead.workspaceID == workspace.id else { return [] }
+        return alive.filter { $0.hostID == id && $0.workspaceID == workspace.id && $0.id != lead.id }
+    }
+
     /// How the app reaches it: the Local engine of this Mac, or a WebSocket on the tailnet (ARCHITECTURE.md 1).
     var link: String { isLocal ? "This computer" : "Tailscale" }
     var latency: String? {
@@ -152,6 +158,47 @@ struct DashboardMachinesRoom: Equatable, Sendable {
 
     var memoryShare: Double { memoryTotal == 0 ? 0 : Double(memoryUsed) / Double(memoryTotal) }
     var diskShare: Double { diskTotal == 0 ? 0 : 1 - Double(diskFree) / Double(diskTotal) }
+}
+
+/// The first Mac shown can change with the activity list, even without a click.
+@MainActor
+struct DashboardMachineActivity {
+    private let id: String
+    private let selected: @MainActor () -> String?
+    private let forward: Int
+    private let appGeneration: Int
+    private let generation: Int?
+    private let epoch: UInt32?
+    private let record: HostRecord?
+
+    init(_ id: String, model: DashboardModel, source: DashboardMachinesSource, selected: @escaping @MainActor () -> String?) {
+        self.id = id
+        self.selected = selected
+        forward = model.forward
+        appGeneration = model.appGeneration
+        generation = source.app?.dashboardGeneration(id)
+        epoch = source.app?.hosts[id]?.state.epoch
+        record = source.app?.hosts[id]?.record
+    }
+
+    func includes(_ agent: DashboardAgent, in state: DashboardState, model: DashboardModel,
+                  source: DashboardMachinesSource, facts: [AppModel.MachineFacts], hosts: [WorkHost]) -> Bool {
+        guard id == agent.hostID, forward == model.forward, appGeneration == model.appGeneration else { return false }
+        if !model.isFixture {
+            guard let host = source.verifiedHost(id), let generation, source.app?.dashboardGeneration(id) == generation,
+                  let epoch, host.state.epoch == epoch, host.record == record,
+                  LiveMachineTarget.resolve(id, in: source.app)?.connection === host.connection else { return false }
+        }
+        guard let host = hosts.first(where: { $0.chip.id == id }),
+              let record = host.work.workspaces.first(where: { $0.workspaceID == agent.workspaceID }),
+              record.moveID.isEmpty, record.movedMs == 0, record.movedToHostID.isEmpty else { return false }
+        let machines = DashboardMachine.make(facts: facts, hosts: hosts, state: state, thisMac: source.thisMac)
+        let choice = selected()
+        guard let shown = machines.first(where: { $0.id == choice }) ?? DashboardMachinesActions.firstShown(machines),
+              shown.id == id, shown.state == .connected || shown.state == .runningHere,
+              let workspace = shown.workspaces?.first(where: { $0.id == agent.workspaceID }) else { return false }
+        return shown.siblings(in: workspace).contains { $0.id == agent.id }
+    }
 }
 
 /// Where the page reads the hosts and what its actions do: the app's (A947's feed and the app's work), a test's, or
