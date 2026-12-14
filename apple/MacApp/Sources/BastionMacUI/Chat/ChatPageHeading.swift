@@ -8,10 +8,12 @@ struct ChatPageReview: Equatable {
     let changes: String?
     let checks: String?
     let pending: Bool
+    let command: ComposerSlash.ReviewCommand?
 
     init(visit: UUID, connection: ObjectIdentifier?, git: BNGitState?, diff: BNWorkspaceDiff?) {
         self.visit = visit
         self.connection = connection
+        command = git.flatMap(ComposerSlash.ReviewCommand.init)
         changes = Self.changes(git, diff: diff)
         let request = git?.pullRequest
         if let git, git.hasPullRequest, git.prError.isEmpty, let request,

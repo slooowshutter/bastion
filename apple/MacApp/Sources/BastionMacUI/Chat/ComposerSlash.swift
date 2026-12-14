@@ -12,6 +12,29 @@ enum ComposerSlash: String, CaseIterable {
         return allCases.filter { $0.rawValue.hasPrefix(prefix) }
     }
 
+    /// Only derived from the same fresh Git report as the heading. A retained
+    /// Git value from an earlier connection may still be visible in Review.
+    enum ReviewCommand: Equatable {
+        case draft
+        case checks(url: URL, number: UInt32, merge: Bool)
+
+        init?(_ git: BNGitState) {
+            guard !git.noOrigin, git.prError.isEmpty, git.fetchError.isEmpty, !git.branch.isEmpty else { return nil }
+            if !git.hasPullRequest {
+                guard let next = WorkspaceAction.next(git),
+                      [.commitAndPush, .push, .createPullRequest].contains(next) else { return nil }
+                self = .draft
+                return
+            }
+            let request = git.pullRequest
+            guard request.state == .open || request.state == .draft, request.number > 0,
+                  let checked = ChiefLinks.pullRequest(request.url), checked.label == "PR #\(request.number)"
+            else { return nil }
+            self = .checks(url: checked.url, number: request.number,
+                           merge: request.state == .open && WorkspaceAction.next(git) == .merge)
+        }
+    }
+
     struct Item: Equatable {
         let kind: ComposerSlash
         let label: String
@@ -51,33 +74,31 @@ extension ChatController {
               state.startSteps == nil, state.sessionState == .idle || state.sessionState == .exited
         else { return nil }
 
-        let review = fileReview?.chatPageReview(for: selected)
+        let facts = fileReview?.chatPageReview(for: selected)
+        let review = facts?.connection == ObjectIdentifier(link) ? facts : nil
         let plus = owner.dock.plusSource
         let machines = plus?.machines()?.filter { $0.id == chat.hostID && $0.isConnected } ?? []
         let canStart = plus?.agents()?.contains { !$0.isBlocked } == true
         let menu = slot.pane.composer.model
-        let git = review?.connection == ObjectIdentifier(link) ? fileReview?.git : nil
-        let request = git.flatMap { $0.hasPullRequest && $0.prError.isEmpty ? $0.pullRequest : nil }
-        let checked = request.flatMap { ChiefLinks.pullRequest($0.url) }
+        let available = fileReview?.canReview(selected) == true ? review?.command : nil
         let itemList = choices.map { command -> ComposerSlash.Item in
             func item(_ label: String, enabled: Bool = true) -> ComposerSlash.Item {
                 .init(kind: command, label: label, enabled: enabled)
             }
             switch command {
             case .pr:
-                if let request, let checked, request.number > 0, review?.checks != nil,
-                   checked.label == "PR #\(request.number)" {
-                    return item("View \(checked.label) in Checks")
+                if case .checks(_, let number, _) = available, review?.checks != nil {
+                    return item("View PR #\(number) in Checks")
                 }
-                guard let git, !git.hasPullRequest, !git.noOrigin, git.prError.isEmpty, !git.branch.isEmpty,
-                      git.branch.utf8.elementsEqual(selected.workspace.branch.utf8), fileReview?.canReview(selected) == true
-                else { return item("No pull request available", enabled: false) }
+                guard available == .draft else { return item("No pull request available", enabled: false) }
                 return item("Draft a pull request prompt")
             case .merge:
-                guard let request, review?.checks != nil, request.state == .open, git.flatMap({ WorkspaceAction.next($0) }) == .merge
-                else { return item(request == nil ? "Open a pull request first" : "Not ready to merge", enabled: false) }
+                guard case .checks(_, let number, let merge) = available else {
+                    return item("Open a pull request first", enabled: false)
+                }
+                guard merge, review?.checks != nil else { return item("Not ready to merge", enabled: false) }
                 guard review?.pending != true else { return item(WorkspaceAction.checksRunning, enabled: false) }
-                return item("Review merge checks for #\(request.number)")
+                return item("Review merge checks for #\(number)")
             case .changes: return review != nil ? item("Show changes") : item("Changes unavailable", enabled: false)
             case .terminal:
                 return machines.count == 1 ? item("Open a workspace terminal") : item("Terminal unavailable", enabled: false)
@@ -96,8 +117,8 @@ extension ChatController {
               fresh.items.contains(where: { $0.kind == command && $0.enabled }),
               let owner = slot.pane.window?.windowController as? DockWindowController else { return }
         let composer = slot.pane.composer
-        if command == .pr, target.review?.checks == nil {
-            guard let draft = WorkspaceAction.createPullRequest.prompt(base: target.base, number: 0) else { return }
+        if command == .pr, target.review?.command == .draft {
+            guard let draft = WorkspaceAction.createPullRequest.prompt(base: target.base.isEmpty ? "main" : target.base, number: 0) else { return }
             composer.replaceSlash(text, with: draft)
             return
         }
