@@ -327,6 +327,15 @@ public final class EditorView: NSView {
     /// Card A916: the web's icon button.
     private let closeButton: NSButton = EditorCloseButton()
     private let saveButton = NSButton()
+    private let keepButton = EditorKeepOpenButton()
+    var onKeepOpen: (@MainActor () -> Void)? {
+        didSet {
+            if (oldValue == nil) != (onKeepOpen == nil) {
+                keepButton.isHidden = onKeepOpen == nil
+                needsLayout = true
+            }
+        }
+    }
 
     private let noticeView = NSView()
     private let noticeLabel = NSTextField(labelWithString: "")
@@ -457,6 +466,10 @@ public final class EditorView: NSView {
         closeButton.action = #selector(closePressed)
 
         configureChipButton(saveButton, id: EditorID.save, action: #selector(savePressed))
+        configureChipButton(keepButton, id: "editor.keepOpen", action: #selector(keepOpenPressed))
+        keepButton.isHidden = true
+        keepButton.toolTip = "Keep this file open when opening another file"
+        keepButton.setAccessibilityLabel("Keep Open")
 
         noticeView.wantsLayer = true
         noticeLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.notice)
@@ -515,18 +528,21 @@ public final class EditorView: NSView {
         noticeView.addSubview(noticeRule)
 
         // The web's path line has no glyph and no line under it; its foot no line above.
-        for view in [pathLabel, hintLabel, backButton, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
+        for view in [pathLabel, hintLabel, backButton, closeButton, saveButton, keepButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
             addSubview(view)
         }
         conflictView.isHidden = true
         noticeView.isHidden = true
         saveButton.layer?.cornerRadius = Theme.Code.saveRadius
+        keepButton.layer?.cornerRadius = Theme.Code.saveRadius
         paint()
     }
 
     /// The colors of the parts that `updateViews` does not draw again.
     private func paint() {
         layer?.backgroundColor = Theme.Color.bg.cgColor
+        keepButton.layer?.backgroundColor = Theme.Color.raised.cgColor
+        setTitle(keepButton, "Keep Open", font: Theme.Font.ui(Theme.Code.pathSize, .medium), color: Theme.Color.soft)
         for rule in [noticeRule, conflictRule, divider] {
             rule.layer?.backgroundColor = Theme.Color.line.cgColor
         }
@@ -795,6 +811,15 @@ public final class EditorView: NSView {
                 height: look.saveHeight)
             pathMaxX = saveButton.frame.minX - look.saveGap
         }
+        if onKeepOpen != nil {
+            let size = chipWidth(keepButton.attributedTitle.string, font: Theme.Font.ui(look.pathSize, .medium), padding: look.savePaddingX)
+            keepButton.isHidden = pathMaxX < look.headPaddingX + side + size
+            if !keepButton.isHidden {
+                keepButton.frame = NSRect(x: pathMaxX - size, y: height - (headHeight + look.saveHeight) / 2,
+                                          width: size, height: look.saveHeight)
+                pathMaxX = keepButton.frame.minX - look.saveGap
+            }
+        }
         // Card A936. The hint at the right of the path line, while the editor is wide enough for it.
         updateHint()
         if !hintLabel.isHidden, width >= CodeLook.hintMinWidth {
@@ -906,6 +931,12 @@ public final class EditorView: NSView {
         if backEnabled { onBack?() }
     }
 
+    @objc private func keepOpenPressed() {
+        let focused = window?.firstResponder === keepButton
+        onKeepOpen?()
+        if focused, keepButton.isHidden { _ = takeKeyboard() }
+    }
+
     @objc private func closePressed() {
         onAction?(.close)
     }
@@ -928,6 +959,19 @@ public final class EditorView: NSView {
 
     @objc private func takeTheirsPressed() {
         onAction?(.takeTheirs)
+    }
+}
+
+private final class EditorKeepOpenButton: NSButton {
+    override var acceptsFirstResponder: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
+
+    override func keyDown(with event: NSEvent) {
+        guard window?.firstResponder === self, window?.attachedSheet == nil, acceptsFirstResponder,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              let key = event.charactersIgnoringModifiers, [" ", "\r", "\u{3}"].contains(key) else {
+            return super.keyDown(with: event)
+        }
+        if !event.isARepeat { performClick(nil) }
     }
 }
 

@@ -636,6 +636,18 @@ final class DockGroupView: NSView {
     /// Card A919. The menu of a tab: "Rename…" on a chat's, which shows
     /// the field over its title. `nil` for a tab that has none.
     func tabMenu(for panel: String) -> NSMenu? {
+        if let dock, let file = dock.panel(panel), let path = file.filePath, let editor = file.view as? EditorView,
+           let keep = editor.onKeepOpen, file.id.utf8.elementsEqual(panel.utf8) {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.addItem(DockMenuAction.item("Keep Open") { [weak dock, weak editor] in
+                guard let dock, let editor, let current = dock.panel(panel), current.view === editor,
+                      current.filePath?.utf8.elementsEqual(path.utf8) == true,
+                      dock.model.group(holding: panel) != nil else { return }
+                keep()
+            })
+            return menu
+        }
         guard let dock, dock.canRename(panel) else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false

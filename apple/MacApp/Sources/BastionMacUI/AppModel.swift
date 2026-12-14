@@ -707,6 +707,7 @@ public final class AppModel {
             guard confirmQuitMoved(files, !rest.isEmpty) == .discard else {
                 quitLeaves = []
                 work.show(workspaceID: asked[0].item.key.workspaceID, onHost: asked[0].item.key.hostID)
+                review.revealUnsaved(asked[0].item)
                 return false
             }
             quitLeaves.formUnion(asked.map { identity($0.item) })
@@ -734,6 +735,7 @@ public final class AppModel {
                 quitLeaves = []
                 notice("Bastion did not quit: \((left.path as NSString).lastPathComponent) was not saved")
                 work.show(workspaceID: left.key.workspaceID, onHost: left.key.hostID)
+                review.revealUnsaved(left)
             }
             return false
         }

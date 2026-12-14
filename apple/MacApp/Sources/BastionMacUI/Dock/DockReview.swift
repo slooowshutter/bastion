@@ -34,8 +34,9 @@ final class DockReviewHost: ReviewHost {
     private weak var dock: DockView?
     private weak var root: DockRootView?
     private weak var review: ReviewController?
-    /// The editor on the screen and the path of its file: its tab is `file:<path>`.
-    private var cover: (view: NSView, path: String)?
+    private typealias Cover = (view: NSView, path: String)
+    private var covers: [Cover] = []
+    private var syncing = false
     /// Card A1301. The `.env` view of the open file's tab, around its editor, when the file is an env file.
     private var envTab: EnvTab?
     /// The drawers whose tab was in front at the last placing of the groups.
@@ -77,6 +78,12 @@ final class DockReviewHost: ReviewHost {
         self.root = root
         self.review = review
         dock.onPlace.append { [weak self] in self?.placed() }
+        dock.onUse.append { [weak self] panel in
+            guard let self, let active = self.covers.first(where: { Self.filePanelID($0.path).utf8.elementsEqual(panel.utf8) }),
+                  self.dock?.model.group(holding: panel)?.active == panel else { return }
+            self.review?.activateEditor(active.view)
+            self.onShowFile?(active.path)
+        }
         front = shownDrawers
         review.changed()
     }
@@ -103,7 +110,7 @@ final class DockReviewHost: ReviewHost {
     /// every body of a drawer and for the editor of the file's tab (card
     /// A916).
     func applyColors() {
-        (cover?.view as? EditorView)?.applyColors()
+        for cover in covers { (cover.view as? EditorView)?.applyColors() }
         for view in views.values { view.needsLayout = true }
         for body in bodies.allObjects {
             switch body {
@@ -121,17 +128,23 @@ final class DockReviewHost: ReviewHost {
     /// when that workspace comes back (the review gives it again then). The
     /// next layout has no tab for it, which must not close the editor.
     func leaveWorkspace() {
-        guard let cover else { return }
-        self.cover = nil
-        dock?.forget(Self.filePanelID(cover.path))
+        for cover in covers { dock?.forget(Self.filePanelID(cover.path)) }
+        covers.removeAll()
+        envTab = nil
     }
 
     /// After each placing of the groups. A file whose tab the person closed
     /// closes its editor, and a drawer whose tab came in front is drawn.
     private func placed() {
-        guard let dock, let review else { return }
-        if let cover, dock.model.group(holding: Self.filePanelID(cover.path)) == nil {
+        guard !syncing, let dock, let review else { return }
+        for cover in covers where dock.model.group(holding: Self.filePanelID(cover.path)) == nil {
             close(cover)
+        }
+        if let active = covers.first(where: { cover in
+            let id = Self.filePanelID(cover.path)
+            return dock.model.group(holding: id)?.active == id
+        }) {
+            review.activateEditor(active.view)
         }
         let now = shownDrawers
         guard now != front else { return }
@@ -144,8 +157,8 @@ final class DockReviewHost: ReviewHost {
     /// first, and on "Keep editing" the editor and its tab stay.
     private func close(_ open: (view: NSView, path: String)) {
         (open.view as? EditorView)?.onAction?(.close)
-        guard let cover, cover.view === open.view else { return }
-        bringForward(cover.path)
+        guard covers.contains(where: { $0.view === open.view }) else { return }
+        bringForward(open.path)
     }
 
     /// The tab of the open file comes in front, with the chats when it was closed.
@@ -202,7 +215,7 @@ final class DockReviewHost: ReviewHost {
     /// was closed. (Card A920: the review gives the line of a click on the
     /// diff to the editor itself, card A917's rule.)
     func showCover() {
-        guard let cover else { return }
+        guard let cover = covers.first else { return }
         bringForward(cover.path)
         onShowFile?(cover.path)
     }
@@ -212,29 +225,50 @@ final class DockReviewHost: ReviewHost {
     /// it was. `nil`: the editor closed, and its tab goes.
     func setCover(_ view: NSView?, path: String?) {
         onRender?()
-        guard let dock else { return }
-        if let cover, cover.view === view { return }
-        // Forgotten first: the placing that closes the old tab must not close this editor.
-        let old = cover
-        cover = nil
-        let group = old.flatMap { dock.model.group(holding: Self.filePanelID($0.path))?.id }
-        if let old { dock.remove(Self.filePanelID(old.path)) }
-        guard let view, let path else { return }
-        // An editor that waited with another workspace may have the colors of a theme before.
-        (view as? EditorView)?.applyColors()
-        cover = (view, path)
-        var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: tabView(view, path: path))
-        panel.glyph = .file
-        panel.filePath = path
-        dock.open(panel, in: group ?? home())
-        onShowFile?(path)
+        guard let dock, !syncing else { return }
+        let sessions = review?.editorTabs ?? []
+        let next: [Cover]
+        if let view, let path {
+            next = sessions.first?.view === view ? sessions.map { ($0.view, $0.path) } : [(view, path)]
+        } else {
+            next = []
+        }
+        for session in sessions where session.kept {
+            dock.setAside("Kept", of: Self.filePanelID(session.path))
+        }
+        guard !covers.elementsEqual(next, by: { $0.view === $1.view }) else { return }
+        // A tab placed during reconciliation is not an owner close. Register
+        // all the retained views before bringing the current one forward.
+        syncing = true
+        defer { syncing = false }
+        let old = covers
+        covers = next
+        let retained = Set(next.map { ObjectIdentifier($0.view) })
+        let previous = Set(old.map { ObjectIdentifier($0.view) })
+        var group: String?
+        for prior in old where !retained.contains(ObjectIdentifier(prior.view)) {
+            let id = Self.filePanelID(prior.path)
+            group = dock.model.group(holding: id)?.id
+            if envTab?.editor === prior.view { envTab = nil }
+            dock.remove(id)
+        }
+        for file in next.reversed() where !previous.contains(ObjectIdentifier(file.view)) {
+            let path = file.path
+            (file.view as? EditorView)?.applyColors()
+            let kept = sessions.first(where: { $0.view === file.view })?.kept == true
+            var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent,
+                                  aside: kept ? "Kept" : nil, isWork: true, view: tabView(file.view, path: path))
+            panel.glyph = .file
+            panel.filePath = path
+            dock.open(panel, in: group ?? home())
+            if view === file.view { onShowFile?(path) }
+        }
     }
 
     /// Card A1301. What a file's tab shows: an env file (`EnvFile.isEnvFile`) its `.env` view around the editor,
     /// which shows the editor alone for a binary file; every other file its editor.
     private func tabView(_ view: NSView, path: String) -> NSView {
         guard let editor = view as? EditorView, EnvFile.isEnvFile(path) else {
-            envTab = nil
             return view
         }
         if let envTab, envTab.editor === editor, envTab.path == path { return envTab }
