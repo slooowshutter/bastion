@@ -1045,7 +1045,7 @@ struct PhoneLiveRoot: View {
                                         showing = sheet
                                     },
                                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
-                                    openSettings: { showing = .settings }, interacted: { opening.cancel() }),
+                                    openSettings: { showing = .settings(recordID: usageMachineID) }, interacted: { opening.cancel() }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
                                 approvalSource: loaded ? notifier : nil,
@@ -1204,7 +1204,7 @@ struct PhoneLiveRoot: View {
                         }))
             case .archive(let target):
                 archiveSheet(target)
-            case .settings:
+            case .settings(let recordID):
                 PhoneSettingsSheet(
                     machines: values.machines, actions: actions,
                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model) },
@@ -1214,7 +1214,7 @@ struct PhoneLiveRoot: View {
                     toolsModel: model,
                     alerts: notifier.alerts,
                     accountPicker: PhoneAccountPicker(model),
-                    shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
+                    shown: scenePhase == .active, selectedID: recordID
                 ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
                 }
@@ -1479,8 +1479,9 @@ struct PhoneLiveRoot: View {
                 }
             },
             openSettings: {
+                guard let destination = contents.settings(on: model.hosts) else { return }
                 drawerOpen = false
-                showing = .settings
+                showing = destination
             },
             openMachines: {
                 drawerOpen = false
@@ -1688,7 +1689,8 @@ struct PhoneLiveRoot: View {
 
 /// The sheets the drawer opens over every place.
 enum PhoneRootSheet: Hashable, Identifiable {
-    case newWorkspace, homeStart, machines, settings
+    case newWorkspace, homeStart, machines
+    case settings(recordID: String?)
     case archive(PhoneArchiveTarget?)
     /// The Ship sheet of a workspace, from a row of Ready to ship.
     case ship(PhoneGitKey)

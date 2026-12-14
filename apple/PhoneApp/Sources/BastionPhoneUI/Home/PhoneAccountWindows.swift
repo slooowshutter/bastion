@@ -18,6 +18,16 @@ extension EnvironmentValues {
 }
 
 extension PhoneUsageSource {
+    /// Connections supply an epoch and a session generation. An offline picture has neither.
+    @MainActor func currentLimits(on recordID: String) -> Bool {
+        guard now.timeIntervalSince1970 > 0, now < .distantFuture else { return false }
+        guard let connectionID else { return homeLimits == nil }
+        guard let verified = homeLimits, let epoch = verified.id.epoch else { return false }
+        let machine = verified.id.machine
+        return machine.recordID == recordID && machine.connection == connectionID && !machine.hostID.isEmpty
+            && machine.epoch == epoch && verified.current()
+    }
+
     /// Agent IDs name registry entries. The limit history instead keys each alias by agent kind,
     /// without its organization. An alias shared by two Claude accounts is ambiguous.
     static func activeClaude(in work: WorkState, chatID: String) -> String? {
@@ -52,30 +62,23 @@ enum PhoneAccountWindow: String, CaseIterable {
 extension PhoneHomeUsageAccount {
     /// Configured accounts remain visible even if the Mac has never reported either window.
     /// A vendor-specific weekly window never stands in for the all-model week.
-    static func claudeRows(_ report: PhoneUsageReport, organizations: [BNOrganization]) -> [Self] {
+    static func claudeRows(_ report: PhoneUsageReport, organizations: [BNOrganization], source: PhoneUsageSource? = nil) -> [Self] {
         let kind = AgentKinds.claude.id
-        let reported = rows(report, organizations: organizations).filter { $0.id.kind == kind }
-        let configured = organizations.flatMap { org in
-            org.accounts.filter { AgentKinds.orClaude($0.agent) == kind }.map { ($0.name, org.name) }
-        }
-        let ownership = Dictionary(grouping: configured, by: { $0.0.lowercased() })
-        var seen = Set<String>()
-        let names = configured.map(\.0) + reported.map(\.id.name)
+        let accounts = PhoneUsageWarning.checkedAccounts(report, organizations: organizations, source: source)
+            .filter { $0.id.kind == kind }
+        var rows = Dictionary(grouping: accounts, by: \.id.name)
+        let configured = organizations.flatMap(\.accounts).filter { AgentKinds.orClaude($0.agent) == kind }
+        let names = configured.map(\.name) + accounts.map(\.id.name)
         return names.compactMap { name in
-            guard seen.insert(name).inserted else { return nil }
-            let owners = ownership[name.lowercased()] ?? []
-            let row = reported.first { $0.id.name.utf8.elementsEqual(name.utf8) }
-            guard row != nil || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let verified = owners.count == 1 && owners.first?.0 == name
-            let readings = !report.limitsCut && report.limitsError == nil && (verified || owners.isEmpty)
-                ? row?.windows ?? [] : []
+            guard let row = rows.removeValue(forKey: name)?.first else { return nil }
+            let readings = row.organization == nil ? [] : row.windows
             let windows = PhoneAccountWindow.allCases.map { window in
                 readings.first { $0.id.name == window.rawValue } ??
                     PhoneUsageReport.Limit(
                         id: .init(kind: kind, account: name, name: window.rawValue), percent: nil, reset: nil, expired: false)
             }
-            return Self(id: .init(kind: kind, name: name), title: name.isEmpty ? row?.title ?? "" : name,
-                        organization: verified ? owners.first?.1 : nil, windows: windows)
+            return Self(id: row.id, title: row.organization == nil ? row.title : name,
+                        organization: row.organization, windows: windows, usageNote: row.usageNote)
         }
     }
 
@@ -269,8 +272,10 @@ struct PhoneAccountWindows: View {
 
     @ViewBuilder private func title(_ account: PhoneHomeUsageAccount) -> some View {
         Text(verbatim: account.title).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
-        if account.id.kind == AgentKinds.claude.id && account.id.name == host.activeClaude,
-           account.usageNote == nil, !showAllowances || account.organization != nil {
+        // The current chat still owns this account after a priority change,
+        // even while its old limit readings are withheld.
+        if account.id.kind == AgentKinds.claude.id, account.organization != nil,
+           host.activeClaude?.utf8.elementsEqual(account.id.name.utf8) == true {
             Text("In use").phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
                 .padding(.horizontal, H.gap / 2)
                 .background(Capsule().fill(C.accent.opacity(0.12)))

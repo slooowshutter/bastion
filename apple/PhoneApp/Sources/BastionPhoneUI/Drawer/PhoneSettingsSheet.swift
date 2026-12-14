@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 // Settings, from the account at the foot of the drawer (d1-claude.tsx `SettingsSheet`): the account, then the
@@ -37,6 +38,14 @@ struct PhoneSettingsSheet<Voice: View>: View {
     }
 
     private var machineCount: String { machines.count == 1 ? "1 Mac" : "\(machines.count) Macs" }
+
+    private var organization: String? {
+        guard shown, showing == nil, alertTarget == nil, let machine = selected, machine.link == .connected,
+              machines.count(where: { $0.id == machine.id }) == 1, let host = limitsSource(machine.id),
+              host.homeLimits != nil, host.currentLimits(on: machine.id), host.organizations.count == 1,
+              let owner = host.organizations.first, !owner.organizationID.isEmpty else { return nil }
+        return OrganizationAccounts.display(owner.name)
+    }
 
     private var networkCount: String? {
         guard let machine = selected, machine.link == .connected, let entry = actions.network?.entry(machine.id),
@@ -124,6 +133,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
 
     private var profile: some View {
         let name = selected?.machine.name ?? "Bastion"
+        let detail = [organization, machineCount, "this iPhone"].compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
             Text(verbatim: String(name.prefix(1)).uppercased())
                 .phoneFont(20, .semibold)
@@ -133,10 +143,13 @@ struct PhoneSettingsSheet<Voice: View>: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: name).phoneFont(17, .semibold).foregroundStyle(C.text)
-                Text(verbatim: machineCount + " · this iPhone").phoneFont(13.5).foregroundStyle(C.soft)
+                Text(verbatim: detail).phoneFont(13.5).foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(name), \(detail)"))
+        .accessibilityIdentifier("settings.profile")
     }
 
     private var opening: some View {
