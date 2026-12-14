@@ -100,6 +100,15 @@ private struct NeedsYouPageBody: View {
     @State private var reveal: NeedsYouDetail?
     @State private var detailVisible = false
 
+    /// A reply can arrive after a click but before SwiftUI draws the new filter.
+    private var kindSelection: Binding<HomeNeedKind?> {
+        Binding(get: { kind }, set: { next in
+            guard next != kind else { return }
+            model.needsYou.cancelAdvance()
+            kind = next
+        })
+    }
+
     private func showDetail() {
         guard model.page == .needsYou, !model.needsYou.windowHidden, !model.needsYou.cover.covered else { return }
         reader.scrollTo(NeedsYouDetail.Anchor.top, anchor: .top)
@@ -109,6 +118,13 @@ private struct NeedsYouPageBody: View {
         guard case .agent(let item) = front, item.approval != nil, let key = item.frontKey,
               let next = NeedsYouEntry.next(after: item.id, in: rows) else { return nil }
         return .init(id: item.id, request: key, next: next)
+    }
+
+    private func workPosition(of front: NeedsYouEntry?, in rows: [NeedsYouEntry]) -> NeedsYouModel.WorkPosition? {
+        guard let front else { return nil }
+        if case .agent = front { return nil }
+        guard let id = NeedsYouEntry.next(after: front.id, in: rows), let next = rows.first(where: { $0.id == id }) else { return nil }
+        return .init(id: front.id, next: next, kind: kind, project: model.needsYou.projectID)
     }
 
     var body: some View {
@@ -126,7 +142,7 @@ private struct NeedsYouPageBody: View {
                         // Card A1712: "Workspaces by stage" under the list, in its pane.
                         ScrollView(.vertical) {
                             VStack(alignment: .leading, spacing: 0) {
-                                NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: $kind, reader: reader)
+                                NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: kindSelection, reader: reader)
                                 NeedsYouStages(model: model, work: work)
                                     .overlay(alignment: .top) { Rectangle().fill(model.look.line).frame(height: 0.5) }
                             }
@@ -137,10 +153,10 @@ private struct NeedsYouPageBody: View {
                         .needsYouSurface(model.look)
                         Group {
                             if front == nil {
-                                NeedsYouPane(model: model, work: work, front: front, kind: $kind)
+                                NeedsYouPane(model: model, work: work, front: front, kind: kindSelection)
                             } else {
                                 NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
-                                    NeedsYouPane(model: model, work: work, front: front, kind: $kind)
+                                    NeedsYouPane(model: model, work: work, front: front, kind: kindSelection)
                                         .id(NeedsYouDetail.Anchor.top)
                                 }
                                 .onChange(of: detail) { showDetail() }
@@ -156,14 +172,14 @@ private struct NeedsYouPageBody: View {
                 } else {
                     // A narrow tab: the item under the list, the page scrolling; the stages under the item.
                     let advance = NeedsYouAdvance(detail: detail, answered: model.needsYou.advancedTag,
-                                                  done: work.done.first?.id, later: model.needsYou.later.last,
+                                                  done: model.needsYou.advancedWork, later: model.needsYou.later.last,
                                                   kind: kind, project: model.needsYou.projectID)
                     NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                         VStack(spacing: NeedsYouMetrics.gap) {
-                            NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: $kind, reader: reader,
+                            NeedsYouList(model: model, work: work, projects: projects.choices, filter: filter, front: front, kind: kindSelection, reader: reader,
                                          activate: { reveal = $0 })
                                 .needsYouSurface(model.look)
-                            NeedsYouPane(model: model, work: work, front: front, kind: $kind).needsYouSurface(model.look)
+                            NeedsYouPane(model: model, work: work, front: front, kind: kindSelection).needsYouSurface(model.look)
                                 .background(GeometryReader { pane in
                                     let frame = pane.frame(in: .named(NeedsYouScroll<EmptyView>.viewport))
                                     Color.clear.onChange(of: frame.maxY > 0 && frame.minY < proxy.size.height, initial: true) {
@@ -201,7 +217,10 @@ private struct NeedsYouPageBody: View {
                 }
             }
         }
-        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model] in model?.needsYou.pendingQuestion = nil }))
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model] in model?.needsYou.cancelAdvance() }))
+        .onChange(of: workPosition(of: front, in: rows), initial: true) { _, position in
+            model.needsYou.workPosition = position
+        }
         .onChange(of: position(of: front, in: rows), initial: true) { _, position in
             model.needsYou.position = position
             if let pending = model.needsYou.pendingQuestion, !pending.removed {
@@ -212,7 +231,6 @@ private struct NeedsYouPageBody: View {
                 }
             }
         }
-        .onChange(of: kind) { model.needsYou.pendingQuestion = nil }
         // Pin only what is drawn. An empty filter must also release the previous pin.
         .onChange(of: front?.id, initial: true) { _, id in model.pinNeedsYou(id) }
         .onChange(of: projects.choices) { _, _ in model.syncNeedsYouProject(projects) }
@@ -221,7 +239,8 @@ private struct NeedsYouPageBody: View {
         .onAppear { work.watch(true) }
         .onDisappear {
             model.needsYou.position = nil
-            model.needsYou.pendingQuestion = nil
+            model.needsYou.workPosition = nil
+            model.needsYou.cancelAdvance()
             work.watch(false)
         }
         // Card A3003: each part a container, so the IDs of its rows and buttons stay theirs (an ID on a plain stack

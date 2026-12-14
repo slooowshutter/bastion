@@ -209,6 +209,21 @@ enum NeedsYouEntry: Equatable, Identifiable {
         if at + 1 < entries.count { return entries[at + 1].id }
         return at > 0 ? entries[at - 1].id : nil
     }
+
+    /// Answering a sibling can move a test in its file and refresh the workspace's progress.
+    /// Only selection survives that change. Answering still requires the new card and its delay.
+    fileprivate func stillShows(_ drawn: NeedsYouEntry) -> Bool {
+        guard case .test(let test) = self, case .test(let before) = drawn else { return self == drawn }
+        guard test.id == before.id, test.item == before.item, test.project == before.project,
+              test.workspace == before.workspace, test.hostName == before.hostName else { return false }
+        guard let current = test.current, let old = before.current else { return test.current == before.current }
+        guard old.machine == current.machine, old.welcomeGeneration == current.welcomeGeneration,
+              old.epoch == current.epoch, old.projectCreated == current.projectCreated,
+              current.request.progressUpdatedMs >= old.request.progressUpdatedMs else { return false }
+        var check = current.request
+        check.progressUpdatedMs = old.request.progressUpdatedMs
+        return old.matches(check)
+    }
 }
 
 /// The page's own state for the test items and the to-dos.
@@ -351,7 +366,7 @@ final class NeedsYouWork: ObservableObject {
 
     /// Reads the hosts: true when what the page shows changed.
     @discardableResult
-    private func read() -> Bool {
+    private func read(hosts: [WorkHost]? = nil) -> Bool {
         var ports: [String: PortsState] = [:]
         if let app = source.testApp?(), model?.registeredApp() === app {
             for (id, host) in app.hosts where !host.ports.byWorkspace.isEmpty {
@@ -362,7 +377,7 @@ final class NeedsYouWork: ObservableObject {
         }
         if running != ports { running = ports }
         var next = NeedsYouWorkState.make(
-            hosts: source.hosts(), machines: source.machines(), ports: source.ports, canReview: source.canReview,
+            hosts: hosts ?? source.hosts(), machines: source.machines(), ports: source.ports, canReview: source.canReview,
             testApp: source.testApp?())
         answered = answered.filter { key, mark in
             if let target = mark.target { return next.tests.contains { $0.id == key && $0.current == target } }
@@ -518,6 +533,11 @@ final class NeedsYouWork: ObservableObject {
         sending[key] = Sending(entry: entry, place: place(of: entry), how: how, at: model.clock(), tag: mine)
         failed[key] = nil
         model.needsYou.refusal = nil
+        model.needsYou.pendingWork = nil
+        if model.needsYou.picked == key, let position = model.needsYou.workPosition, position.id == key,
+           let placement = answerPlacement(in: model) {
+            model.needsYou.pendingWork = (position, mine, placement, hostID, model.registeredApp()?.dashboardGeneration(hostID))
+        }
         model.needsYou.picked = key
         model.objectWillChange.send()
         let source = source
@@ -540,7 +560,11 @@ final class NeedsYouWork: ObservableObject {
     /// an error puts its card back with the error, waiting its delay again. The reply of an older send is dropped.
     private func finish(_ key: String, tag: Int, error: String?, receipt: (@MainActor () -> Void)?) {
         guard let sent = sending[key], sent.tag == tag, let model else { return }
-        let next = NeedsYouEntry.next(after: key, in: NeedsYouEntry.all(model: model, work: self))
+        defer {
+            if model.needsYou.pendingWork?.tag == tag, model.needsYou.pendingWork?.position.id == key {
+                model.needsYou.pendingWork = nil
+            }
+        }
         if let error {
             sending[key] = nil
             // Card A3003: an item of Chief that the host no longer lists was answered elsewhere: the host refused this
@@ -549,7 +573,7 @@ final class NeedsYouWork: ObservableObject {
                 read()
                 if !state.chief.contains(where: { $0.id == key }) {
                     notes[key] = nil
-                    if model.needsYou.picked == key { model.needsYou.picked = next }
+                    if model.needsYou.picked == key { model.needsYou.picked = nil }
                     model.objectWillChange.send()
                     return
                 }
@@ -567,10 +591,35 @@ final class NeedsYouWork: ObservableObject {
             if case .chief = sent.entry { answeredChief.insert(key) }
             // One line for each answer: an item answered twice today ("Does not work", then "Works") has two.
             done.insert(NeedsYouDone(id: "\(key)#\(sent.tag)", title: sent.entry.title, how: sent.how, at: sent.at), at: 0)
-            if model.needsYou.picked == key { model.needsYou.picked = next }
         }
-        read()
+        let hosts = source.hosts()
+        read(hosts: hosts)
+        if error == nil { advance(sent, in: model, hosts: hosts) }
         model.objectWillChange.send()
+    }
+
+    private func answerPlacement(in model: DashboardModel) -> UUID? {
+        guard model.page == .needsYou, !model.needsYou.windowHidden, !model.needsYou.cover.covered,
+              let owner = model.owner, !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
+              let dashboard = owner.dashboard, dashboard.isInHome || dashboard.isInFront, dashboard.allowsPresentationAction,
+              let window = dashboard.presentationWindow, window.attachedSheet == nil,
+              !dashboard.view.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(dashboard.view) else { return nil }
+        return dashboard.placement
+    }
+
+    private func advance(_ sent: Sending, in model: DashboardModel, hosts: [WorkHost]) {
+        guard let pending = model.needsYou.pendingWork, pending.tag == sent.tag,
+              pending.position.id == sent.entry.id, model.needsYou.picked == sent.entry.id,
+              pending.position.project == model.needsYou.projectID, answerPlacement(in: model) == pending.placement,
+              model.registeredApp()?.dashboardGeneration(pending.host) == pending.generation,
+              Self.kept[ObjectIdentifier(model)]?.work === self else { return }
+        let position = pending.position
+        let projects = NeedsYouProjects(hosts)
+        if let scope = position.project, !projects.choices.contains(where: { $0.id == scope }) { return }
+        let rows = projects.filter(NeedsYouEntry.all(model: model, work: self), projectID: position.project, kind: position.kind).rows
+        guard rows.contains(where: { $0.stillShows(position.next) }) else { return }
+        model.needsYou.picked = position.next.id
+        model.needsYou.advancedWork = done.first?.id
     }
 
     /// The fixture's picture of an answer on its way: `entry` is pinned in front with "Sending…", and no host answers.
