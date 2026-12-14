@@ -119,7 +119,7 @@ public final class GetStartedController {
 
     public init(defaults: UserDefaults?) {
         self.defaults = defaults
-        view.sleepOwner = self
+        view.owner = self
         view.onAction = { [weak self] action in self?.send(action) }
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: nil)
     }
