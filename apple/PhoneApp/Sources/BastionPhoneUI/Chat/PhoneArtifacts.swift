@@ -47,8 +47,12 @@ struct PhoneArtifacts {
     }
 
     func ready() async -> Bool {
+        await Self.ready(connection, on: target.machine)
+    }
+
+    static func ready(_ connection: Connection, on machine: PhoneMachineLink.ID) async -> Bool {
         guard await connection.connectionVersion == Limits.protocolVersion,
-              await connection.chatActionGeneration == target.machine.commandGeneration else { return false }
+              await connection.chatActionGeneration == machine.commandGeneration else { return false }
         return !Task.isCancelled
     }
 
@@ -67,6 +71,12 @@ struct PhoneArtifacts {
             }
             return target.machine.commandGeneration
         })
+    }
+
+    @MainActor static func window(in environment: EnvironmentValues) -> RGB {
+        let color = PhoneTheme.Color.bg.resolve(in: environment)
+        func byte(_ value: Float) -> UInt8 { UInt8(clamping: Int((value * Float(UInt8.max)).rounded())) }
+        return RGB(red: byte(color.red), green: byte(color.green), blue: byte(color.blue))
     }
 
     static func savedWorkspace(_ id: String, in work: WorkState) -> BNWorkspace? {
@@ -113,18 +123,12 @@ struct PhoneArtifactsSheet: View {
         if selection?.id == visit.id { selection = nil }
     }
 
-    private var window: RGB {
-        let color = PhoneTheme.Color.bg.resolve(in: environment)
-        func byte(_ value: Float) -> UInt8 { UInt8(clamping: Int((value * Float(UInt8.max)).rounded())) }
-        return RGB(red: byte(color.red), green: byte(color.green), blue: byte(color.blue))
-    }
-
     var body: some View {
         let valid = current
         Group {
             if valid && confirmed {
                 WorkspaceArtifactsView(
-                    workspaceName: visit.source.workspace.name, window: window,
+                    workspaceName: visit.source.workspace.name, window: PhoneArtifacts.window(in: environment),
                     saved: visit.source.saved {
                         environment.scenePhase == .active && selection?.id == visit.id ? latest() : nil
                     },

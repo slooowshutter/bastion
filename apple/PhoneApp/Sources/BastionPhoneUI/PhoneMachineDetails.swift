@@ -45,6 +45,7 @@ struct PhoneMachineDetails: View {
     let storage: String?
     let home: PhoneHomeValues
     var inspect: (@MainActor (Activity) -> Void)?
+    var artifacts: (@MainActor () -> Void)?
 
     init?(_ mac: PhoneMachineRow, selection: Selection, store: PhoneMachineHealth, controls: PhoneAgentControls? = nil) {
         guard let live = store.detailsLink(mac), selection.link == live.id,
@@ -126,6 +127,23 @@ struct PhoneMachineDetails: View {
                         .accessibilityLabel(label)
                         .accessibilityIdentifier(id)
                 }
+            }
+            if let artifacts {
+                Button(action: artifacts) {
+                    HStack {
+                        Label("Artifacts", systemImage: "doc.richtext")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }
+                    .foregroundStyle(C.accent)
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel(Text(verbatim: "Artifacts on " + name))
+                .accessibilityHint("Browse saved copies and archived pages")
+                .accessibilityIdentifier("machines.details.\(recordID).artifacts")
             }
             if let storage {
                 Text(verbatim: storage)
