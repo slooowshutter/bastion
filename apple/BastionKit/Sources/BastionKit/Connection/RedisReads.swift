@@ -161,6 +161,48 @@ extension BNRedisEntries {
     }
 }
 
+extension BNReadRedisStream {
+    var validRedisRequest: Bool {
+        guard unknownFields.data.isEmpty, hasSource, source.validRedisRequest else { return false }
+        return !hasBefore || before.validMessageID
+    }
+}
+
+private extension BNRedisStreamId {
+    var validMessageID: Bool {
+        unknownFields.data.isEmpty && (milliseconds != 0 || sequence != 0)
+    }
+}
+
+extension BNRedisStreamPage {
+    func confirms(_ sent: BNReadRedisStream) throws -> Bool {
+        guard unknownFields.data.isEmpty, hasRequest, request == sent, sent.validRedisRequest,
+              !sent.hasBefore || groups.isEmpty, groups.count <= Limits.dataSchemaObjectsMax,
+              entries.count <= Limits.dataPageRows, try serializedData().count <= Limits.dataResultBytes else { return false }
+        var names = Set<Data>()
+        for group in groups {
+            // A group with no delivered messages has the explicit ID 0-0.
+            guard group.unknownFields.data.isEmpty, names.insert(group.name).inserted,
+                  group.hasLastDelivered, group.lastDelivered.unknownFields.data.isEmpty,
+                  group.consumers <= UInt64(Int64.max), group.pending <= UInt64(Int64.max),
+                  !group.hasLag || group.lag <= UInt64(Int64.max) else { return false }
+        }
+        var before = sent.hasBefore ? sent.before : nil
+        var remaining = Limits.dataSchemaObjectsMax
+        for entry in entries {
+            guard entry.unknownFields.data.isEmpty, entry.hasID, entry.id.validMessageID,
+                  !entry.fields.isEmpty, entry.fields.count <= remaining,
+                  entry.fields.allSatisfy({ $0.unknownFields.data.isEmpty }) else { return false }
+            if let bound = before, (entry.id.milliseconds, entry.id.sequence) >= (bound.milliseconds, bound.sequence) {
+                return false
+            }
+            before = entry.id
+            remaining -= entry.fields.count
+        }
+        return true
+    }
+}
+
 extension BNRedisKey {
     public enum JSONToken: Sendable { case open, close, field, colon, comma, value }
 
