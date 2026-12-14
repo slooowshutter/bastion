@@ -44,18 +44,7 @@ struct DataStructureView: View {
 
     /// format_type can qualify a type and quote either identifier.
     static func enumLabels(in schema: BNDataSchema?, namespace: String) -> [String: [String]] {
-        var labels: [String: [String]] = [:]
-        for space in schema?.namespaces ?? [] {
-            for item in space.enums {
-                for name in [item.name, Connection.quotedDataName(item.name)] {
-                    for prefix in [space.name, Connection.quotedDataName(space.name)] {
-                        labels["\(prefix).\(name)"] = item.labels
-                    }
-                    if space.name == namespace || labels[name] == nil { labels[name] = item.labels }
-                }
-            }
-        }
-        return labels
+        DataEnumCatalog(schema?.namespaces ?? []).labels(in: namespace)
     }
 
     static func policyRoles(_ policy: BNDataPolicy) -> String? {
@@ -87,6 +76,9 @@ private struct DataStructureDocument: View {
     let writeDefinition: @MainActor (String) -> Bool
     @State private var current: DataStructureSection?
     @State private var lastHeight: CGFloat = 0
+    @State private var activeEnum: DataEnumSelection?
+
+    private struct ColumnAnchor: Hashable { let index: Int }
 
     var body: some View {
         GeometryReader { box in
@@ -147,7 +139,11 @@ private struct DataStructureDocument: View {
                         guard let target else { return }
                         await Task.yield()
                         guard !Task.isCancelled, model.structureTarget == target else { return }
-                        reader.scrollTo(target.part, anchor: .topLeading)
+                        if let index = target.column {
+                            reader.scrollTo(ColumnAnchor(index: index), anchor: .topLeading)
+                        } else {
+                            reader.scrollTo(target.part, anchor: .topLeading)
+                        }
                     }
                     VStack(spacing: 2) {
                         ForEach(DataStructureSection.allCases, id: \.self) { part in
@@ -326,7 +322,7 @@ private struct DataStructureDocument: View {
     }
 
     private func columns(width: CGFloat) -> some View {
-        let labels = DataStructureView.enumLabels(in: model.schema, namespace: model.namespace)
+        let catalog = DataEnumCatalog(model.selected?.kind == .postgres ? model.browserNamespaces : [])
         let nameWidth = width * 0.36
         let typeWidth = width * 0.24
         let nullWidth = max(90, width * 0.125)
@@ -364,17 +360,44 @@ private struct DataStructureDocument: View {
                         }
                     }
                     .padding(.trailing, 10).frame(width: nameWidth, alignment: .leading)
-                    DataColumnType(type: column.type, labels: labels[column.type])
+                    columnType(column.type, index: i, catalog: catalog)
                         .padding(.trailing, 10).frame(width: typeWidth, alignment: .leading)
                     Text(column.nullable ? "Yes" : "No")
                         .foregroundStyle(column.nullable ? DataLook.soft : DataLook.faint)
                         .frame(width: nullWidth, alignment: .leading)
-                    Text(DataDefinition.highlighted(column.defaultValue))
+                    Text(DataDefinition.highlighted(DataEnumCatalog.displayedDefault(column)))
                         .font(DataLook.mono()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(width: width, alignment: .leading)
                 .padding(.vertical, 12)
+                .background(target?.column == i ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .id(ColumnAnchor(index: i))
+                if let selection = activeEnum, selection.column == i, selection.grid == model.gridID,
+                   selection.picker == model.pickerID, model.currentNavigation(grid: selection.grid, revision: selection.revision) {
+                    DataEnumDetails(selection: selection) { index in
+                        guard activeEnum?.id == selection.id, model.showEnumUse(index, in: selection) else { return }
+                        activeEnum = nil
+                    }
+                }
             }
+        }
+    }
+
+    @ViewBuilder private func columnType(_ type: String, index: Int, catalog: DataEnumCatalog) -> some View {
+        let title = Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft)
+        if catalog.resolve(type, in: model.namespace) != nil {
+            let open = activeEnum?.column == index && activeEnum?.picker == model.pickerID
+            Button { [grid = model.gridID, revision = model.structureID, picker = model.pickerID] in
+                guard grid == model.gridID, revision == model.structureID, picker == model.pickerID else { return }
+                activeEnum = open ? nil : model.enumSelection(column: index, grid: grid, revision: revision, picker: picker)
+            } label: {
+                title.underline(color: DataLook.faint)
+            }
+            .disabled(model.busy || model.failures[model.selectedID] != nil)
+            .accessibilityLabel(Text(verbatim: "\(open ? "Hide" : "Show") enum \(type)"))
+            .accessibilityIdentifier("data.structure.enum")
+        } else {
+            title
         }
     }
 
@@ -450,36 +473,6 @@ private struct DataStructureDocument: View {
                 Text("Indexes   \(bytes(table.indexBytes))")
             }
             .foregroundStyle(DataLook.soft)
-        }
-    }
-}
-
-private struct DataColumnType: View {
-    let type: String
-    let labels: [String]?
-    @State private var open = false
-
-    var body: some View {
-        if let labels {
-            Button { open.toggle() } label: {
-                Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft).underline(color: DataLook.faint)
-            }
-            .popover(isPresented: $open) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(verbatim: type).font(DataLook.mono(13))
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(labels.indices, id: \.self) { i in
-                                Text(verbatim: labels[i]).font(DataLook.mono()).textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 260)
-                }
-                .padding(16).frame(width: 250)
-            }
-        } else {
-            Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft)
         }
     }
 }

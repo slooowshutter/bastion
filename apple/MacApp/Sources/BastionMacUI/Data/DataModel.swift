@@ -111,6 +111,7 @@ final class DataModel: ObservableObject {
     }
     struct StructureTarget: Equatable {
         let part: DataStructureSection
+        var column: Int? = nil
         let id = UUID()
     }
 
@@ -127,7 +128,7 @@ final class DataModel: ObservableObject {
         guard structureReplyID == structureID, let structure, structure.hasObject, structure.object == object else { return nil }
         return structure
     }
-    private var readingStructure: (page: DataPage, part: DataStructureSection?)?
+    private var readingStructure: (page: DataPage, target: StructureTarget?)?
     private(set) var exportID = UUID()
     @Published var sql = "" { didSet { if page == .console { exportID = UUID() } } }
     @Published var console: BNDataResult? {
@@ -411,6 +412,36 @@ final class DataModel: ObservableObject {
         structureTarget = StructureTarget(part: part)
     }
 
+    func enumSelection(column: Int, grid: UUID, revision: UUID, picker: UUID) -> DataEnumSelection? {
+        guard !busy, page == .structure, pickerID == picker,
+              currentNavigation(grid: grid, revision: revision), selected?.kind == .postgres, failures[selectedID] == nil,
+              let table = currentStructure?.object, table.columns.indices.contains(column),
+              catalogTable(namespace: namespace, name: table.name, in: browserNamespaces) == table else { return nil }
+        let catalog = DataEnumCatalog(browserNamespaces)
+        guard let item = catalog.resolve(table.columns[column].type, in: namespace) else { return nil }
+        let uses = catalog.uses(of: item)
+        guard uses.contains(where: { $0.namespace == namespace && $0.object == table.name && $0.index == column }) else {
+            return nil
+        }
+        return DataEnumSelection(grid: grid, revision: revision, picker: picker, column: column, item: item, uses: uses)
+    }
+
+    @discardableResult
+    func showEnumUse(_ index: Int, in selection: DataEnumSelection) -> Bool {
+        guard selection.uses.indices.contains(index), !busy, page == .structure, pickerID == selection.picker,
+              currentNavigation(grid: selection.grid, revision: selection.revision), currentStructure != nil,
+              selected?.kind == .postgres, failures[selectedID] == nil else { return false }
+        let use = selection.uses[index]
+        guard let table = catalogTable(namespace: use.namespace, name: use.object, in: browserNamespaces),
+              table.columns.indices.contains(use.index),
+              table.columns[use.index].name.utf8.elementsEqual(use.column.utf8),
+              DataEnumCatalog(browserNamespaces).resolve(table.columns[use.index].type, in: use.namespace) == selection.item
+        else { return false }
+        switchTable(to: table, in: use.namespace)
+        readStructure(table, destination: .structure, target: .columns, column: use.index)
+        return true
+    }
+
     var browserNamespaces: [BNDataNamespace] {
         guard let schema else { return [] }
         switch selected?.kind {
@@ -496,17 +527,18 @@ final class DataModel: ObservableObject {
         if next == .rows, rows == nil { readRows() }
     }
 
-    private func readStructure(_ table: BNDataObject, destination: DataPage, target: DataStructureSection?) {
+    private func readStructure(_ table: BNDataObject, destination: DataPage, target: DataStructureSection?, column: Int? = nil) {
+        let jump = target.map { StructureTarget(part: $0, column: column) }
         // A switch during a read changes its destination, never the request.
         if let pending = readingStructure {
-            readingStructure = (destination, target ?? pending.part)
+            readingStructure = (destination, jump ?? pending.target)
             return
         }
         if currentStructure?.object == table {
             if busy { stop() }
             error = nil
             page = destination
-            if let target { structureTarget = StructureTarget(part: target) }
+            if let jump { structureTarget = jump }
             return
         }
         if destination == .structure { page = .structure }
@@ -527,9 +559,9 @@ final class DataModel: ObservableObject {
             }
             model.structure = details
             model.page = pending.page
-            if let target = pending.part { model.structureTarget = StructureTarget(part: target) }
+            if let target = pending.target { model.structureTarget = target }
         }
-        readingStructure = (destination, target)
+        readingStructure = (destination, jump)
     }
 
     func sort(_ column: String) {
