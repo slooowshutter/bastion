@@ -292,6 +292,9 @@ private struct IdeasTop: View {
                     DashboardIdeasSearch(ideas: ideas, look: look)
                 }
             }
+            if ideas.kind != .x {
+                DashboardQuickIdea(ideas: ideas, draft: ideas.quickIdea, visit: model.forward, look: look)
+            }
             if ideas.kind == .x {
                 ForEach(x.order, id: \.self) { host in
                     if let account = x.hosts[host]?.account, let words = DashboardXWords.bookmarks(account, in: model) {
