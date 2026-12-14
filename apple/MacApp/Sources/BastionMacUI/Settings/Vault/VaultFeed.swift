@@ -287,6 +287,8 @@ final class VaultFeed: ObservableObject {
     private var reading: Int?
     private var vault: BNVault?
     private var sawPoolSupport = false
+    private var sawActivePools = false
+    private var legacyVoiceSetup: BNVaultKey?
     private var sawCheckedProviderEdits = false
     private var sawCheckedOrder = false
     private var sawCheckedOriginalEdits = false
@@ -383,9 +385,9 @@ final class VaultFeed: ObservableObject {
         let ready = hosts.first { $0.id == wanted }?.isReady ?? false
         if !ready { clearOriginals() }
         let local = hosts.first { $0.id == wanted }?.localConnection
-        if wanted != hostID || local != facts.host?.localConnection || source.live?.changed(wanted) == true {
+        if wanted != hostID || local != facts.host?.localConnection || source.live?.changed(wanted) == true || (ready && !hostReady) {
             switchTo(wanted)
-        } else if ready, !hostReady || (vault == nil && reading == nil && listError == nil) {
+        } else if ready, vault == nil && reading == nil && listError == nil {
             listError = nil
             read()
         }
@@ -443,6 +445,8 @@ final class VaultFeed: ObservableObject {
         hostID = id
         vault = nil
         sawPoolSupport = false
+        sawActivePools = false
+        legacyVoiceSetup = nil
         sawCheckedProviderEdits = false
         sawCheckedOrder = false
         sawCheckedOriginalEdits = false
@@ -579,6 +583,13 @@ final class VaultFeed: ObservableObject {
             guard let self else { return }
             self.busy[id] = nil
             self.poolBusy = nil
+            // A legacy setup can consume a dormant list and acknowledge just the newly configured original.
+            if taken, setup.inactive != nil, setup.visit == self.visit, !self.sawActivePools,
+               !self.sawCheckedProviderEdits, !self.sawCheckedOrder, !self.sawCheckedOriginalEdits,
+               let vault = self.vault, vault.pools.isEmpty, vault.inactivePools.isEmpty,
+               let host = self.facts.host, host.localConnection == setup.connection {
+                self.legacyVoiceSetup = VaultOriginalEdit(id, host: host, visit: self.visit, listing: self.applied, vault: vault)?.row
+            }
             if self.refreshAfterPool || !taken {
                 self.refreshAfterPool = false
                 self.read()
@@ -605,8 +616,9 @@ final class VaultFeed: ObservableObject {
               source.hosts().filter({ $0.id == hostID }) == [host],
               source.live?.accepts(hostID) != false, let vault,
               !sawCheckedOriginalEdits || vault.checkedOriginalEdits,
-              !sawPoolSupport || !vault.pools.isEmpty else { return nil }
-        return VaultOriginalEdit(row, host: host, visit: visit, listing: applied, vault: vault)
+              let edit = VaultOriginalEdit(row, host: host, visit: visit, listing: applied, vault: vault),
+              !sawPoolSupport || edit.pool != nil || edit.row == legacyVoiceSetup else { return nil }
+        return edit
     }
 
     private func currentOriginal(_ row: String, on hostID: String) -> Bool {
@@ -723,9 +735,20 @@ final class VaultFeed: ObservableObject {
     /// Only a complete, current list can tell us that a host uses single keys.
     func canRemove(_ row: String, hostID: String) -> Bool {
         guard hostID == self.hostID, facts.poolEnabled, facts.row(row)?.isSet == true, let vault else { return false }
-        if row == VaultX.keyID || (vault.pools.isEmpty && vault.inactivePools.isEmpty) { return true }
-        let matches = vault.pools.filter { $0.providerID == row }
-        return matches.count == 1 && facts.pools.contains(where: { $0.providerID == row })
+        if row == VaultX.keyID { return true }
+        if vault.checkedOriginalEdits || sawCheckedOriginalEdits {
+            return original(row, on: hostID)?.pool != nil
+        }
+        let rows = vault.keys.filter { $0.keyID == row }
+        guard rows.count == 1, let key = rows.first, key.keyID.utf8.elementsEqual(row.utf8),
+              key.builtin == (row == VaultX.elevenLabsID) else { return false }
+        if vault.pools.isEmpty && vault.inactivePools.isEmpty { return !sawPoolSupport }
+        // Older lists can lack revision times and primary flags. They still identify the original by ID and mask.
+        guard let pool = facts.pools.first(where: { $0.providerID == row }),
+              pool.providerID.utf8.elementsEqual(row.utf8), pool.endpoint.isEmpty, vault.matchesActive(pool),
+              let primary = pool.keys.first(where: { $0.keyID == "primary" }),
+              primary.masked.utf8.elementsEqual(key.masked.utf8) else { return false }
+        return key.setMs == 0 || primary.setMs == key.setMs
     }
 
     func providerSave(_ row: BNVoiceProvider, hostID: String) -> VaultProviderSave? {
@@ -1322,9 +1345,15 @@ final class VaultFeed: ObservableObject {
                 }
                 self.applied = number
                 self.vault = vault
+                if !vault.pools.isEmpty { self.sawActivePools = true }
+                if let original = self.legacyVoiceSetup,
+                   !vault.keys.contains(original) || !vault.pools.isEmpty || !vault.inactivePools.isEmpty ||
+                    vault.checkedOrder || vault.checkedProviderEdits || vault.checkedOriginalEdits {
+                    self.legacyVoiceSetup = nil
+                }
                 if vault.checkedProviderEdits { self.sawCheckedProviderEdits = true }
                 if vault.checkedOrder { self.sawCheckedOrder = true }
-                if vault.checkedProviderEdits || !vault.pools.isEmpty || !vault.inactivePools.isEmpty {
+                if vault.checkedProviderEdits || vault.checkedOrder || vault.checkedOriginalEdits || !vault.pools.isEmpty || !vault.inactivePools.isEmpty {
                     self.sawPoolSupport = true
                 }
                 self.listError = nil
