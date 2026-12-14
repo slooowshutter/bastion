@@ -233,6 +233,8 @@ final class NeedsYouWork: ObservableObject {
     private weak var model: DashboardModel?
     /// The hosts' progress as last read.
     @Published private(set) var state = NeedsYouWorkState()
+    // A listener or just its process tree can change without altering a single test or to-do.
+    @Published private var running: [String: PortsState] = [:]
     /// When this app first saw each test item, in ms of the Mac's clock: the order "oldest first".
     private(set) var firstSeen: [String: UInt64] = [:]
     /// The answers on their way, by key.
@@ -323,6 +325,19 @@ final class NeedsYouWork: ObservableObject {
         state.progress[NeedsYouStageRow.key(hostID, workspaceID)]
     }
 
+    func runningPorts(for row: HomeWorkspace) -> PortsState? {
+        guard let app = source.testApp?(), model?.registeredApp() === app,
+              let report = running[row.hostID], let host = app.hosts[row.hostID],
+              host.record.id.utf8.elementsEqual(row.hostID.utf8), host.record.name == row.hostName,
+              host.work.workspaces.count(where: { $0.workspaceID == row.workspaceID }) == 1,
+              let space = host.work.workspaces.first(where: { $0.workspaceID.utf8.elementsEqual(row.workspaceID.utf8) }),
+              space.projectID.utf8.elementsEqual(row.projectID.utf8), NeedsYouWorkState.counts(space),
+              space.branch.utf8.elementsEqual(row.branch.utf8), space.label == row.name,
+              host.ports == report, LiveMachineTarget.resolve(row.hostID, in: app) != nil
+        else { return nil }
+        return report
+    }
+
     /// A page shows it, or stops showing it. Shown, it reads the app again.
     func watch(_ on: Bool) {
         if on { refresh() }
@@ -337,6 +352,15 @@ final class NeedsYouWork: ObservableObject {
     /// Reads the hosts: true when what the page shows changed.
     @discardableResult
     private func read() -> Bool {
+        var ports: [String: PortsState] = [:]
+        if let app = source.testApp?(), model?.registeredApp() === app {
+            for (id, host) in app.hosts where !host.ports.byWorkspace.isEmpty {
+                guard host.state.epoch != nil, let live = LiveMachineTarget.resolve(id, in: app),
+                      !live.welcome.isEmpty else { continue }
+                ports[id] = host.ports
+            }
+        }
+        if running != ports { running = ports }
         var next = NeedsYouWorkState.make(
             hosts: source.hosts(), machines: source.machines(), ports: source.ports, canReview: source.canReview,
             testApp: source.testApp?())

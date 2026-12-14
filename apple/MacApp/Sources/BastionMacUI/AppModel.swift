@@ -1057,6 +1057,8 @@ public final class AppModel {
                 host.failure = nil
                 host.updateRetry?.cancel()
                 host.updateRetry = nil
+            } else {
+                host.ports.clearTreeLabels()
             }
             hosts[hostID] = host
             if state == .ready {
@@ -1111,6 +1113,12 @@ public final class AppModel {
             }
             WorkStore.reduce(&host.work, message)
             PortsStore.reduce(&host.ports, message)
+            if effect == .subscribeAgain {
+                host.ports.clearTreeLabels()
+            } else if case .hostEvent(let event)? = message.body, case .workspacePorts = event.event, host.state.seq == previous {
+                // Never attach process metadata from an event the host cursor rejected.
+                host.ports.clearTreeLabels()
+            }
             hosts[hostID] = host
             // A snapshot after a start or a reconnect: what changed while
             // the app did not look notifies nothing (CONTRACTS-6.md section 8).
