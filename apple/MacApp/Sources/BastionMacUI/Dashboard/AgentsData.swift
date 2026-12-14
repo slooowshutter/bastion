@@ -39,7 +39,14 @@ struct AgentsRequest: Equatable, Sendable {
         let target: AgentsAccessTarget
     }
 
+    struct Direct: Equatable, Sendable {
+        let visit: UUID
+        let source: AgentsFollow
+        let generation: Int
+    }
+
     let live: Follow?
+    fileprivate var direct: Direct?
     /// Only background watches replace the pane's steps with the machine label.
     var follow: Follow? { live?.source.inPane == false ? live : nil }
     fileprivate var placement: UUID?
@@ -385,9 +392,20 @@ enum AgentsData {
 @MainActor
 final class AgentsLink: ObservableObject {
     private weak var dashboard: DashboardModel?
+    // Only the link created by the chat itself has this owner. Losing a Dashboard
+    // must never turn a Dashboard review into a direct approval.
+    private weak var directChat: ChatController?
+    private var reading: AgentsFollow?
+    private var reviewed: AgentsRequest.Direct?
     /// Found or given: the page draws again with it.
     weak var chat: ChatController? {
-        willSet { objectWillChange.send() }
+        willSet {
+            if chat !== newValue, directChat != nil {
+                accessVisit = UUID()
+                front = nil
+            }
+            objectWillChange.send()
+        }
     }
     /// When the block of the request in front takes a click.
     let arming = ArmedWhileStill()
@@ -414,7 +432,12 @@ final class AgentsLink: ObservableObject {
     /// Also used by At work when the Agents page is already visible.
     @Published var runToReveal: ShownChat?
     /// Dropping and returning to the same selection must invalidate a pending access report.
-    private(set) var accessVisit = UUID()
+    private(set) var accessVisit = UUID() {
+        didSet {
+            reading = nil
+            reviewed = nil
+        }
+    }
     private var requestPlacement: UUID?
     /// Only the current Agents page owns the cover used by its tool detail.
     weak var accessCover: PageCover?
@@ -448,6 +471,7 @@ final class AgentsLink: ObservableObject {
     private var kept: (agent: String, stamp: Stamp, detail: AgentsDetail)?
 
     init(chat: ChatController? = nil) {
+        directChat = chat
         self.chat = chat
         arming.changed = { [weak self] in
             guard let self else { return }
@@ -715,7 +739,32 @@ final class AgentsLink: ObservableObject {
         let locale: Locale
     }
 
+    private func selectedRequest(_ agent: DashboardAgent, in chat: ChatController, atMs: UInt64?) -> AgentsRequest? {
+        guard directChat === chat, dashboard == nil, arming.onScreen,
+              let source = AgentsFollow(selected: agent, in: chat),
+              let connection = chat.connection(agent.hostID) else { return nil }
+        guard let reviewed, reviewed.source == source else {
+            if reading != source {
+                reading = source
+                Task { [weak self, weak chat, accessVisit] in
+                    let generation = await connection.chatActionGeneration
+                    guard let self, self.accessVisit == accessVisit, reading == source else { return }
+                    reading = nil
+                    guard let chat, self.chat === chat, directChat === chat, let generation, arming.onScreen,
+                          AgentsFollow(selected: agent, in: chat) == source else { return }
+                    self.reviewed = .init(visit: accessVisit, source: source, generation: generation)
+                    objectWillChange.send()
+                }
+            }
+            return nil
+        }
+        var request = AgentsRequest(row: source.row, moved: nil, atMs: atMs)
+        request.direct = reviewed
+        return request
+    }
+
     private func liveRequest(_ agent: DashboardAgent, in chat: ChatController, pane: Bool, atMs: UInt64?) -> AgentsRequest? {
+        if pane, directChat === chat { return selectedRequest(agent, in: chat, atMs: atMs) }
         guard let dashboard, let source = AgentsFollow(agent, in: chat, pane: pane),
               let target = AgentsAccessTarget(agent, in: dashboard, link: self),
               target.displayedConnection(in: dashboard, link: self) != nil else { return nil }
@@ -819,20 +868,34 @@ final class AgentsLink: ObservableObject {
         guard isArmed(drawn, of: agent) else { return refuse(key, "Not answered: it came into view just now. Click again in a moment.") }
         let shown = Self.shown(agent)
         if let moved = chat.movedReason(of: shown) { return refuse(key, "Not answered: \(moved).") }
-        if let follow = drawn.live {
-            guard let generation, let dashboard else { return false }
+        if let source = drawn.live?.source ?? drawn.direct?.source {
+            let bound: Int
+            if let direct = drawn.direct {
+                guard directChat === chat, dashboard == nil, reviewed == direct,
+                      generation == nil || generation == direct.generation else { return false }
+                bound = direct.generation
+            } else {
+                guard let generation, dashboard != nil else { return false }
+                bound = generation
+            }
             let answer: ApprovalAnswer
             switch button.answer {
             case .decision(let option): answer = .decision(option)
             case .choice(let value): answer = value
             }
             let visit = projectVisit
-            let call = follow.source.enqueue(answer, generation: generation, for: agent, in: chat) { [weak self, weak dashboard] in
-                guard let self, let dashboard, self.projectVisit == visit else { return false }
-                return follow.target.current(in: dashboard, link: self) != nil && self.isArmed(drawn, of: agent)
+            let call = source.enqueue(answer, generation: bound, for: agent, in: chat) { [weak self, weak chat] in
+                guard let self, let chat, self.chat === chat, self.projectVisit == visit,
+                      self.isArmed(drawn, of: agent) else { return false }
+                if let direct = drawn.direct {
+                    return self.directChat === chat && self.dashboard == nil
+                        && self.accessVisit == direct.visit && self.reviewed == direct
+                }
+                guard let dashboard = self.dashboard, let follow = drawn.live else { return false }
+                return follow.target.current(in: dashboard, link: self) != nil
             }
             guard let call else { return refuse(key, "Not answered: the chat changed. Read it again.") }
-            let ticket = dashboard.announcements.begin(agent, in: dashboard)
+            let ticket = dashboard.flatMap { $0.announcements.begin(agent, in: $0) }
             sending.insert(key)
             failure = nil
             refusal = nil

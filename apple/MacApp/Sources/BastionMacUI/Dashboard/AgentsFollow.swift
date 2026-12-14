@@ -6,6 +6,8 @@ struct AgentsFollow: Equatable, Sendable {
     let row: ApprovalRow
     let route: DashboardAgentTarget
     private let pane: ObjectIdentifier?
+    private let direct: Bool
+    private let selection: UUID?
     private let modelID: ObjectIdentifier
     private let visit: UUID
     private let seq: UInt64
@@ -18,7 +20,24 @@ struct AgentsFollow: Equatable, Sendable {
     }
 
     @MainActor init?(_ agent: DashboardAgent, in chat: ChatController, pane: Bool) {
+        self.init(agent, in: chat, pane: pane, direct: false)
+    }
+
+    @MainActor init?(selected agent: DashboardAgent, in chat: ChatController) {
+        self.init(agent, in: chat, pane: true, direct: true)
+    }
+
+    @MainActor private init?(_ agent: DashboardAgent, in chat: ChatController, pane: Bool, direct: Bool) {
         let shown = AgentsLink.shown(agent)
+        self.direct = direct
+        selection = direct ? chat.chatChoices[shown.workspaceID] : nil
+        if direct {
+            guard chat.shown == shown, let current = chat.selection(), current.hostID == shown.hostID,
+                  current.workspace.workspaceID == shown.workspaceID, chat.shell.frontChats.contains(shown.chatID),
+                  let window = chat.shell.window, window.attachedSheet == nil,
+                  let owner = window.windowController as? DockWindowController, owner.chat === chat,
+                  !owner.root.hasSheet else { return nil }
+        }
         let key = ChatKey(hostID: shown.hostID, chatID: shown.chatID)
         guard agent.status == .needsYou, chat.sampleState(agent.id) == nil, let connection = chat.connection(agent.hostID),
               !chat.isBehind(ofChat: agent.id, onHost: agent.hostID), chat.movedReason(of: shown) == nil else { return nil }
@@ -41,9 +60,15 @@ struct AgentsFollow: Equatable, Sendable {
 
         let hosts = chat.hosts()
         let state = model.state
+        // A selected chat receives its own stream before the host list catches up.
+        func singleRequest(_ record: BNChat) -> Bool {
+            record.pendingApprovals == 1 || (direct && record.pendingApprovals == 0
+                && record.lastSeq < state.lastSeq && record.state == .requiresAction)
+        }
         guard let route = DashboardAgentTarget.targets(hosts, chat: chat, fixture: false)[agent.id],
               route.connection == ObjectIdentifier(connection),
-              route.shown == shown, route.parent == (agent.parentID ?? ""), route.project == agent.project?.id,
+              route.shown == shown, route.parent == (agent.parentID ?? ""),
+              route.project == agent.project?.id || (direct && agent.project == nil),
               route.matches(state.chat), let host = hosts.first(where: { $0.chip.id == agent.hostID }),
               let record = host.work.chats.first(where: { $0.chatID == agent.id }),
               record.chatID.utf8.elementsEqual(shown.chatID.utf8), record.workspaceID.utf8.elementsEqual(shown.workspaceID.utf8),
@@ -52,7 +77,8 @@ struct AgentsFollow: Equatable, Sendable {
               record.agent.utf8.elementsEqual(state.chat.agent.utf8),
               record.parentChatID.utf8.elementsEqual(state.chat.parentChatID.utf8),
               record.nativeSessionID.utf8.elementsEqual(state.chat.nativeSessionID.utf8),
-              record.pendingApprovals == 1, record.state == state.sessionState,
+              singleRequest(record), !direct || singleRequest(state.chat),
+              record.state == state.sessionState,
               record.state == .requiresAction || record.state == .running,
               state.lastSeq > 0, state.lastSeq >= record.lastSeq, state.lastSeq >= state.chat.lastSeq,
               state.approvals.count == 1, let approval = state.approvals.first,
@@ -94,7 +120,8 @@ struct AgentsFollow: Equatable, Sendable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         let a = lhs.question, b = rhs.question
         // Swift's canonical equivalence is too broad for a path, command or choice ID.
-        return lhs.pane == rhs.pane && lhs.modelID == rhs.modelID && lhs.visit == rhs.visit
+        return lhs.direct == rhs.direct && lhs.selection == rhs.selection
+            && lhs.pane == rhs.pane && lhs.modelID == rhs.modelID && lhs.visit == rhs.visit
             && lhs.seq == rhs.seq && lhs.route == rhs.route && lhs.row == rhs.row && a == b
             && lhs.route.session.utf8.elementsEqual(rhs.route.session.utf8)
             && lhs.row.itemID.utf8.elementsEqual(rhs.row.itemID.utf8)
@@ -110,7 +137,7 @@ struct AgentsFollow: Equatable, Sendable {
         _ answer: ApprovalAnswer, generation: Int, for agent: DashboardAgent, in chat: ChatController,
         checking current: @escaping @MainActor () -> Bool
     ) -> Task<Void, any Error>? {
-        guard current(), Self(agent, in: chat, pane: inPane) == self,
+        guard current(), Self(agent, in: chat, pane: inPane, direct: direct) == self,
               let connection = chat.connection(agent.hostID), route.connection == ObjectIdentifier(connection),
               ChatController.offeredAnswers(question).contains(where: { $0.isOn && $0.answer == answer })
         else { return nil }
@@ -127,7 +154,7 @@ struct AgentsFollow: Equatable, Sendable {
         let sequence = seq
         return chat.enqueue(on: connection, ofHost: agent.hostID, checking: { [weak chat] in
             guard let chat else { return false }
-            return current() && Self(agent, in: chat, pane: inPane) == self
+            return current() && Self(agent, in: chat, pane: inPane, direct: direct) == self
         }) { connection in
             guard connection.chatActionGeneration == generation else { throw ChatController.Unsent() }
             try await connection.answerApproval(requestID, in: chatID, decision: decision, choiceID: choice,
