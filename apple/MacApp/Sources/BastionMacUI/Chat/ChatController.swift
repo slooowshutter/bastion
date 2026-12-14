@@ -572,6 +572,7 @@ public final class ChatController {
         let host = chip(ofHost: shown.hostID)
 
         let list = pane.list
+        if list.host?.id != host?.id { slot.rowsAreStale = true }
         if list.host != host { list.host = host }
         if list.chatID != shown.chatID { list.chatID = shown.chatID }
         let fileKey = ReviewController.Key(hostID: shown.hostID, workspaceID: shown.workspaceID)
@@ -617,10 +618,9 @@ public final class ChatController {
         if !replaying, slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
-            list.setRows(
-                ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID),
-                              fileReferences: true),
-                hasOlder: state.hasOlder && slot.model != nil)
+            let rows = ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID),
+                                     fileReferences: true)
+            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown)
         }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the

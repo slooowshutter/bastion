@@ -356,6 +356,7 @@ public final class ChatListView: NSView {
         get { currentHost }
         set {
             guard newValue != currentHost else { return }
+            if newValue?.id != currentHost?.id { pendingDecisions = [:] }
             currentHost = newValue
             hostDirty = true
             // Card A945d: on the screen, only a frame applies it.
@@ -371,6 +372,7 @@ public final class ChatListView: NSView {
         get { currentChatID }
         set {
             guard newValue != currentChatID else { return }
+            pendingDecisions = [:]
             currentChatID = newValue
             chatChanged = true
             if tableRows.isEmpty { needsLayout = true }
@@ -545,8 +547,10 @@ public final class ChatListView: NSView {
 
     /// The rows of the last `setRows`: not in the table yet.
     private var pendingRows: [ChatRow] = []
+    private var pendingDecisions = ChatApprovalOutcome.Groups()
     /// The rows that the table shows.
     private var tableRows: [ChatRow] = []
+    private var tableDecisions = ChatApprovalOutcome.Groups()
     private var pendingHasOlder = false
     private var loadOlderSent = false
     private var didReload = false
@@ -732,12 +736,22 @@ public final class ChatListView: NSView {
     ///   list sends `.loadOlder`. It sends it one time, and again only after
     ///   an `applyPending` that inserted or removed a row.
     public func setRows(_ rows: [ChatRow], hasOlder: Bool) {
+        queueRows(rows, hasOlder: hasOlder, decisions: [:])
+    }
+
+    func setRows(_ rows: [ChatRow], hasOlder: Bool, state: ChatState, chat: ShownChat) {
+        let matches = currentChatID == chat.chatID && (currentHost == nil || currentHost?.id == chat.hostID)
+        queueRows(rows, hasOlder: hasOlder, decisions: matches ? ChatApprovalOutcome.groups(rows, state: state, chat: chat) : [:])
+    }
+
+    private func queueRows(_ rows: [ChatRow], hasOlder: Bool, decisions: ChatApprovalOutcome.Groups) {
         pendingRows = rows
+        pendingDecisions = decisions
         pendingHasOlder = hasOlder
         // Card A945d: also a row that keeps its ID and changes (a streamed
         // answer, a tool that ends): on the screen, only a frame applies it.
         // A frame already asked for applies them all: no need to compare.
-        if displayLink == nil, shown(rows) != tableRows {
+        if displayLink == nil, pendingDecisions != tableDecisions || shown(rows) != tableRows {
             scheduleFrame()
         }
     }
@@ -788,6 +802,8 @@ public final class ChatListView: NSView {
         let newRows = shown(pendingRows)
         let wasAtBottom = isAtBottom
         let anchor = currentAnchor()
+        let oldDecisions = tableDecisions
+        tableDecisions = pendingDecisions
 
         var change = ChatListChange()
         /// The rows of a part that the owner opened or closed in this pass.
@@ -815,6 +831,13 @@ public final class ChatListView: NSView {
             var inserted = IndexSet()
             for (i, row) in newRows.enumerated() where oldIndex[row.id] == nil { inserted.insert(i) }
 
+            // A pending request can replace a group, then return its ID with a different height.
+            for i in removed where oldDecisions[oldRows[i].id] != nil {
+                heightCache.removeValue(forKey: cacheKey(oldRows[i].id))
+            }
+            for i in inserted where tableDecisions[newRows[i].id] != nil {
+                heightCache.removeValue(forKey: cacheKey(newRows[i].id))
+            }
             tableRows = newRows
             if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
             if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
@@ -827,6 +850,7 @@ public final class ChatListView: NSView {
             for key in expandDirty { toggleIDs.formUnion(affectedIDs(for: key, in: newRows).filter { oldIndex[$0] != nil }) }
             reloadIDs.formUnion(toggleIDs)
             if hostDirty {
+                reloadIDs.formUnion(tableDecisions.keys)
                 for row in newRows {
                     switch row {
                     case .approval(let a): reloadIDs.insert(a.id)
@@ -860,7 +884,7 @@ public final class ChatListView: NSView {
             }
             var valueChanged = Set<String>()
             for row in newRows {
-                if let oldI = oldIndex[row.id], oldRows[oldI] != row {
+                if let oldI = oldIndex[row.id], oldRows[oldI] != row || oldDecisions[row.id] != tableDecisions[row.id] {
                     reloadIDs.insert(row.id)
                     valueChanged.insert(row.id)
                 }
@@ -1120,7 +1144,8 @@ public final class ChatListView: NSView {
 
     /// True when the next `applyPending` has something to do.
     private var hasPendingWork: Bool {
-        lookDirty || startDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty || shown(pendingRows) != tableRows
+        lookDirty || startDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty
+            || pendingDecisions != tableDecisions || shown(pendingRows) != tableRows
     }
 
     @objc private func frameTick() {
@@ -1490,6 +1515,7 @@ public final class ChatListView: NSView {
         case .text(let text): return textBlockHeight(text.block, spec: agentSpec, width: width)
         case .reasoning, .tools, .approval:
             return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row), chatSize: look.chatSize)
+                + CGFloat(tableDecisions[row.id]?.count ?? 0) * Theme.Chat.toolLineHeight
         case .turnEnd: return scaled(Theme.Chat.turnEndLineHeight)
         case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
         case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
@@ -1549,7 +1575,8 @@ public final class ChatListView: NSView {
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
         case .tools(let tools):
             return ChatBlockViews.makeTools(
-                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, notion: look.notion, fileView: stepFileView
+                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, notion: look.notion,
+                fileView: stepFileView, decisions: tableDecisions[row.id], host: currentHost
             ) { [weak self] action in
                 self?.send(action)
             }

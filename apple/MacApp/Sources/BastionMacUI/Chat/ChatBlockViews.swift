@@ -13,6 +13,7 @@ public enum ChatBlockID {
     public static func toolsToggle(_ id: String) -> String { "chat.toolsToggle.\(id)" }
     /// One line of an open group (the ID of the `ToolLine`).
     public static func toolLine(_ id: String) -> String { "chat.toolLine.\(id)" }
+    static func decision(_ id: String) -> String { "chat.decision.\(id)" }
     /// The text under an open line: its command and its output.
     public static func toolOutput(_ id: String) -> String { "chat.toolOutput.\(id)" }
     /// "Show all <n> lines" under an output.
@@ -356,7 +357,8 @@ public enum ChatBlockViews {
 
     static func makeTools(
         _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, notion: Bool = false,
-        fileView: ((String, NSTextField) -> NSView)? = nil, onAction: @escaping @MainActor (ChatListAction) -> Void
+        fileView: ((String, NSTextField) -> NSView)? = nil, decisions: [String: ChatCommandApproval]? = nil, host: HostChip? = nil,
+        onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
         let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
         let open = expanded.contains(tools.id)
@@ -372,6 +374,13 @@ public enum ChatBlockViews {
         layoutHead(head, tools: tools, open: open, scale: scale, notion: notion)
         view.addSubview(head)
 
+        defer {
+            if let decisions {
+                for line in tools.lines {
+                    if let decision = decisions[line.id] { appendDecision(decision, line: line, host: host, to: view) }
+                }
+            }
+        }
         guard open else { return view }
 
         // The web's open group: its lines in a soft box (470).
@@ -408,6 +417,27 @@ public enum ChatBlockViews {
             }
         }
         return view
+    }
+
+    private static func appendDecision(_ decision: ChatCommandApproval, line: ToolLine, host: HostChip?, to view: NSView) {
+        let label = ChatCommandApproval.label(decision.outcome, by: decision.by)
+        let title = [label, ChatApprovalOutcome.hostName(host)].compactMap { $0 }.joined(separator: " · ")
+        let font = Theme.Font.ui(Theme.Chat.toolMetaSize)
+        let text = NSMutableAttributedString(string: title + "   ", attributes: [.font: font, .foregroundColor: Theme.Color.soft])
+        text.append(NSAttributedString(string: line.name, attributes: [
+            .font: Theme.Font.mono(Theme.Chat.toolNameSize), .foregroundColor: Theme.Color.mute
+        ]))
+        let field = oneLineLabel("", font: font, color: Theme.Color.soft, truncating: true, tooltip: text.string)
+        field.attributedStringValue = text
+        field.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.decision(line.id))
+        field.setAccessibilityLabel(text.string)
+        let height = Theme.Chat.toolLineHeight
+        let inset = Theme.Chat.toolBoxPaddingX
+        let y = view.frame.height
+        view.frame.size.height += height
+        field.frame = NSRect(x: inset, y: y + (height - field.fittingSize.height) / 2,
+                             width: max(0, view.frame.width - 2 * inset), height: field.fittingSize.height)
+        view.addSubview(field)
     }
 
     private static func disclosure(open: Bool, notion: Bool, inset: CGFloat, height: CGFloat) -> NSImageView {
