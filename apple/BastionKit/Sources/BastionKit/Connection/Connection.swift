@@ -1453,6 +1453,52 @@ public actor Connection {
         return reply
     }
 
+    /// Discovery only reads the workspace's env files. Redis is contacted
+    /// separately, on an explicit scan or key selection.
+    public func listRedisSources(_ request: BNListRedisSources, generation: Int, expectedHostID: String) async throws -> BNRedisSources {
+        let reply = try await redisRead(.listRedisSources(request), generation, expectedHostID)
+        guard case .redisSources(let list) = reply, try list.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return list
+    }
+
+    public func scanRedis(_ request: BNScanRedis, generation: Int, expectedHostID: String) async throws -> BNRedisBatch {
+        let reply = try await redisRead(.scanRedis(request), generation, expectedHostID)
+        guard case .redisBatch(let batch) = reply, try batch.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return batch
+    }
+
+    public func readRedisKey(_ request: BNReadRedisKey, generation: Int, expectedHostID: String) async throws -> BNRedisKey {
+        let reply = try await redisRead(.readRedisKey(request), generation, expectedHostID)
+        guard case .redisKey(let key) = reply, try key.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return key
+    }
+
+    private func redisRead(_ command: BNCommand.OneOf_Body, _ generation: Int, _ hostID: String) async throws -> BNCommandResult.OneOf_Result {
+        try Task.checkCancellation()
+        guard BastionID.isValid(hostID) else { throw ConnectionError.stopped }
+        try checkTarget(generation, hostID)
+        let valid = switch command {
+        case .listRedisSources(let request): request.validRedisRequest
+        case .scanRedis(let request): request.validRedisRequest
+        case .readRedisKey(let request): request.validRedisRequest
+        default: false
+        }
+        guard valid else { throw CommandError(code: .invalidArgument, message: "Check the Redis selection and filters.") }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, hostID)
+        guard reply.unknownFields.data.isEmpty, let result = reply.result else { throw Self.otherKind }
+        if case .error(let error) = result {
+            guard error.unknownFields.data.isEmpty else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: "The Mac could not complete this Redis read. Check the connection.")
+        }
+        return result
+    }
+
     /// One receipt lookup. A reconnect must never resume a tap from an earlier visit.
     public func listAsks(generation: Int, expectedHostID: String) async throws -> [BNAsk] {
         try Task.checkCancellation()
@@ -1842,6 +1888,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
         switch command {
+        case .listRedisSources, .scanRedis, .readRedisKey:
+            throw CommandError(code: .failedPrecondition, message: "A Redis read requires the current Mac connection.")
         case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
              .listArchivedArtifacts, .readArchivedArtifact, .saveArchivedArtifact:
             throw CommandError(code: .failedPrecondition, message: "Opening a page requires its current connection.")
