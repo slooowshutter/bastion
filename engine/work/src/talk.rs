@@ -257,6 +257,21 @@ impl End {
         }
     }
 
+    fn lost(local: bool, cause: &str) -> End {
+        // Never forward the socket's reason to the phone.
+        if local && cause == crate::voice_local::OUTPUT_FAILED {
+            End {
+                reason: TalkEndReason::Failed,
+                tell: Tell::Ended(crate::voice_local::OUTPUT_FAILED.into()),
+            }
+        } else {
+            End {
+                reason: TalkEndReason::ElevenlabsLost,
+                tell: Tell::Ended(LOST.into()),
+            }
+        }
+    }
+
     fn refused(error: EngineError) -> End {
         End {
             reason: TalkEndReason::Failed,
@@ -646,11 +661,8 @@ impl Engine {
                         };
                     }
                     Received::Lost(cause) => {
-                        tracing::warn!(talk_id = part.talk_id, part = part.part, %cause, "the socket of ElevenLabs was lost");
-                        break End {
-                            reason: TalkEndReason::ElevenlabsLost,
-                            tell: Tell::Ended(LOST.to_string()),
-                        };
+                        tracing::warn!(talk_id = part.talk_id, part = part.part, %cause, "voice connection stopped");
+                        break End::lost(matches!(agent, Socket::Local(_)), &cause);
                     }
                 },
                 Some(done) = apart.join_next(), if !apart.is_empty() => {
@@ -1269,5 +1281,22 @@ mod tests {
         live.said("agent", "Change section 1. Right?");
         live.said("owner", "Oui, vas-y.");
         assert_eq!(live.reply_for("change_todo").as_deref(), Some("Oui, vas-y."));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn e4044_only_the_local_voice_failure_reaches_the_phone() {
+    use crate::voice_local::OUTPUT_FAILED;
+    let end = End::lost(true, OUTPUT_FAILED);
+    assert_eq!(end.reason, TalkEndReason::Failed);
+    assert!(matches!(end.tell, Tell::Ended(message) if message == OUTPUT_FAILED));
+    for end in [
+        End::lost(false, OUTPUT_FAILED),
+        End::lost(true, "detail"),
+        End::lost(false, "detail"),
+    ] {
+        assert_eq!(end.reason, TalkEndReason::ElevenlabsLost);
+        assert!(matches!(end.tell, Tell::Ended(message) if message == LOST));
     }
 }
