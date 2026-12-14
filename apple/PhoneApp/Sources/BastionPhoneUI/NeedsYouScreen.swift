@@ -267,13 +267,14 @@ struct NeedsYouValues: Equatable, Sendable {
     var setups: [NeedsYouSetup] = []
     var merges: [NeedsYouMerge] = []
     var proposals: [NeedsYouShipping] = []
+    var reviews: [NeedsYouShipping] = []
     var projects: [PhoneGitKey: PhoneProject] = [:]
 
     /// The red count of the tab: Chief's items (CONTRACTS-30.md 10.4 rule
     /// 1) and the items that stop an agent.
     var count: Int { chief.count + asks.count }
     var shippingCount: Int { merges.count + proposals.count }
-    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && shippingCount == 0 }
+    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && shippingCount == 0 && reviews.isEmpty }
 
     /// The line under the title: "2 things from Chief · 1 agent is stopped
     /// on you · 3 more things can wait".
@@ -376,15 +377,17 @@ struct NeedsYouValues: Equatable, Sendable {
         let proposals = shipping.map { targets in
             targets.values.filter { $0.row.stage == .readyForPr }.sorted { $0.row.id < $1.row.id }
         } ?? proposals
+        let reviews = shipping?.values.filter { $0.review != nil }.sorted { $0.row.id < $1.row.id } ?? []
         let first = hosts.first
         let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs)
         let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
             .union(merges.map(\.id.recordID)).union(proposals.map(\.id.recordID))
+            .union(reviews.map(\.id.recordID))
         return NeedsYouValues(
             host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
             hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
             chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup),
-            merges: merges, proposals: proposals, projects: assignments)
+            merges: merges, proposals: proposals, reviews: reviews, projects: assignments)
     }
 
     /// The agent of `chat` waits on the owner: the "needs you" of its dot
@@ -526,6 +529,7 @@ struct NeedsYouActions: Sendable {
 
     var showShip: (@MainActor @Sendable (NeedsYouMerge) -> Void)?
     var showProposal: (@MainActor @Sendable (NeedsYouShipping) -> Void)?
+    var showReview: (@MainActor @Sendable (NeedsYouShipping) -> Void)?
 
     static let none = NeedsYouActions(openChat: { _ in }, openSetup: { _ in }, answer: { _, _, _ in })
 }
@@ -758,6 +762,22 @@ struct NeedsYouScreen: View {
                 .disabled(actions.showProposal == nil)
                 .accessibilityHint("Opens Ship to review before creating a pull request")
                 .accessibilityIdentifier("needsYou.proposal.\(item.id.recordID).\(item.id.workspaceID)")
+            }
+        }
+        if !values.reviews.isEmpty {
+            WorkspaceGroupHead(title: "Waiting on review", count: values.reviews.count,
+                               first: !chief && !heads.contains(true) && values.shippingCount == 0)
+            ForEach(Array(values.reviews.enumerated()), id: \.element.id) { index, item in
+                if let review = item.review {
+                    Button {
+                        guard noting == nil else { return }
+                        actions.showReview?(item)
+                    } label: { NeedsYouReviewRow(item: item, review: review) }
+                    .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == values.reviews.count - 1))
+                    .disabled(actions.showReview == nil)
+                    .accessibilityHint("Opens the review in Ship")
+                    .accessibilityIdentifier("needsYou.review.\(item.id.recordID).\(item.id.workspaceID)")
+                }
             }
         }
     }

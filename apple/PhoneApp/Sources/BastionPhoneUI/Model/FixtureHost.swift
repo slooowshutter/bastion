@@ -1420,6 +1420,17 @@ enum FixtureContent {
             for step in progress.left.indices where ["pr_open", "merge"].contains(progress.left[step].id) {
                 progress.left[step].url = "\(PhoneShipSample.repository)/pull/\(number)"
             }
+            let pull = PhoneShipSample.git(of: "ws-admin").pullRequest
+            if pull.number == number, pull.reviewDecision == "REVIEW_REQUIRED",
+               let position = progress.left.firstIndex(where: { $0.id == "up_to_date" }) {
+                var review = BNLeftRow()
+                review.id = "reviews"
+                review.state = .notDone
+                review.who = .github
+                review.text = "Waits for a review"
+                review.url = pull.url
+                progress.left.insert(review, at: position)
+            }
             snapshot.workspaceProgress.append(progress)
         }
         if waits {

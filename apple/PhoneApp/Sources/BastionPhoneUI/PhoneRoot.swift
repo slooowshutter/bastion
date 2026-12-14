@@ -1504,6 +1504,10 @@ struct PhoneLiveRoot: View {
     /// opens one; a workspace whose setup failed opens its screen; an answer
     /// goes to the item's Mac.
     private func needsActions(_ shipping: [PhoneGitKey: NeedsYouShipping]) -> NeedsYouActions {
+        let inspect: @MainActor @Sendable (NeedsYouShipping) -> Void = { item in
+            guard tab == .needsYou, needsPath.isEmpty, shipping[item.id] == item else { return }
+            showShipping(item)
+        }
         let permits: @MainActor @Sendable (NeedsYouTest) -> Bool = { test in
             tab == .needsYou && loaded && scenePhase == .active && needsPath.isEmpty && !drawerOpen && showing == nil
                 && ideaFlow.sheet == nil && ideaFlow.viewing == nil && answers.canAnswer(test, model: model)
@@ -1540,10 +1544,7 @@ struct PhoneLiveRoot: View {
                       target.row.archive == row.target, target.row.review?.number == row.number else { return }
                 showShipping(target)
             },
-            showProposal: { item in
-                guard tab == .needsYou, needsPath.isEmpty, shipping[item.id] == item else { return }
-                showShipping(item)
-            })
+            showProposal: inspect, showReview: inspect)
     }
 
     @ViewBuilder private func ideasDestination(_ route: IdeasRoute) -> some View {

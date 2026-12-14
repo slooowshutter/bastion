@@ -17,12 +17,18 @@ struct PhoneHomeReview {
 
     var available: Bool { row.stageAction?.stage == .inReview }
 
-    @MainActor func sheet(on host: PhoneHost) -> PhoneRootSheet? {
+    @MainActor static func currentNumber(_ row: PhoneDrawerRow, on host: PhoneHost) -> UInt32? {
         // A changed URL can still end in the same number. Revalidate its repository too.
-        guard available, host.id == source.recordID, host.record.firstHostID == source.hostID,
-              let menu = row.menu, let project = host.work.projects.first(where: { $0.projectID == row.projectID }),
+        guard row.stage == .inReview, let review = row.review, let menu = row.menu,
+              let project = host.work.projects.first(where: { $0.projectID == row.projectID }),
               PhoneDrawerReview(host.work.progress[row.workspace.id], menu: menu, project: project,
-                                epoch: host.host.epoch) == row.review else { return nil }
+                                epoch: host.host.epoch) == review else { return nil }
+        return review.number
+    }
+
+    @MainActor func sheet(on host: PhoneHost) -> PhoneRootSheet? {
+        guard available, host.id == source.recordID, host.record.firstHostID == source.hostID,
+              Self.currentNumber(row, on: host) == number else { return nil }
         return row.shipSheet(on: host)
     }
 }
