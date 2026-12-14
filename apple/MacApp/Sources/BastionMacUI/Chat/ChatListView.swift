@@ -1576,7 +1576,7 @@ public final class ChatListView: NSView {
         case .tools(let tools):
             return ChatBlockViews.makeTools(
                 tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, notion: look.notion,
-                fileView: stepFileView, decisions: tableDecisions[row.id], host: currentHost
+                fileView: stepFileView, decisions: tableDecisions[row.id], host: currentHost, showsTimes: look.showsTimes
             ) { [weak self] action in
                 self?.send(action)
             }

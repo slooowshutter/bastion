@@ -358,6 +358,7 @@ public enum ChatBlockViews {
     static func makeTools(
         _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, notion: Bool = false,
         fileView: ((String, NSTextField) -> NSView)? = nil, decisions: [String: ChatCommandApproval]? = nil, host: HostChip? = nil,
+        showsTimes: Bool = false,
         onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
         let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
@@ -397,7 +398,7 @@ public enum ChatBlockViews {
         let column = verbColumn(tools.lines)
         var y = linesTop
         for line in tools.lines {
-            let (row, name) = makeToolLine(line, column: column, width: lineWidth, notion: notion, onAction: onAction)
+            let (row, name) = makeToolLine(line, column: column, width: lineWidth, notion: notion, showsTimes: showsTimes, onAction: onAction)
             row.frame.origin = NSPoint(x: lineX, y: y)
             view.addSubview(row)
             // The name is a sibling of the disclosure button so it works even
@@ -538,7 +539,9 @@ public enum ChatBlockViews {
         return max(Theme.Chat.toolVerbWidth, widest)
     }
 
-    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, notion: Bool, onAction: @escaping @MainActor (ChatListAction) -> Void) -> (NSView, NSTextField) {
+    private static func makeToolLine(
+        _ line: ToolLine, column: CGFloat, width: CGFloat, notion: Bool, showsTimes: Bool, onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> (NSView, NSTextField) {
         let height = Theme.Chat.toolLineHeight
         let control = BlockControl(id: ChatBlockID.toolLine(line.id))
         control.isEnabled = hasDetail(line)
@@ -593,12 +596,28 @@ public enum ChatBlockViews {
         } else {
             name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.text, truncating: true)
         }
-        let nameWidth = max(0, width - nameX - statusWidth - Theme.Chat.toolLineGap)
+        var right = width
+        if showsTimes, let duration = line.recordedDuration {
+            let description = "Duration \(duration)"
+            control.setAccessibilityHelp(description)
+            let field = oneLineLabel(duration, font: Theme.Font.mono(Theme.Chat.toolMetaSize), color: lineColor(line.status))
+            let space = field.frame.width + (status == nil ? 0 : Theme.Chat.toolLineGap)
+            // Give up the duration before taking space from the outcome, file link or edit counts.
+            if width - nameX - statusWidth - space - Theme.Chat.toolLineGap >= Theme.Chat.toolVerbWidth {
+                field.frame.origin = NSPoint(x: width - field.frame.width, y: (height - field.frame.height) / 2)
+                field.setAccessibilityElement(false)
+                control.addSubview(field)
+                right -= space
+            } else {
+                control.toolTip = [control.toolTip, description].compactMap { $0 }.joined(separator: " · ")
+            }
+        }
+        let nameWidth = max(0, right - nameX - statusWidth - Theme.Chat.toolLineGap)
         name.frame = NSRect(x: nameX, y: (height - name.fittingSize.height) / 2, width: nameWidth, height: name.fittingSize.height)
         control.addSubview(name)
 
         if let status {
-            status.frame.origin = NSPoint(x: width - status.frame.width, y: (height - status.frame.height) / 2)
+            status.frame.origin = NSPoint(x: right - status.frame.width, y: (height - status.frame.height) / 2)
             control.addSubview(status)
         }
         return (control, name)
