@@ -977,6 +977,59 @@ public actor Connection {
         }
     }
 
+    /// An existing process can still be stopping. Its reply may precede the
+    /// account change, so the caller must also see the matching host event.
+    public func updateChat(_ expected: BNChat, account: String, generation: Int, expectedHostID: String) async throws -> BNChat {
+        guard OrganizationAccounts.display(account) == account, account != expected.account else {
+            throw CommandError(code: .invalidArgument, message: "Choose another verified account for this chat.")
+        }
+        var update = BNUpdateChat()
+        update.chatID = expected.chatID
+        update.account = account
+        let reply = try await waitingChat(.updateChat(update), expected: expected,
+                                          generation: generation, host: expectedHostID)
+        guard case .chat(let chat) = reply.result else { throw Self.otherKind }
+        if chat == expected, chat.account.utf8.elementsEqual(expected.account.utf8) { return chat }
+        guard chat.chatID == expected.chatID, chat.workspaceID == expected.workspaceID,
+              chat.createdMs == expected.createdMs, chat.parentChatID.isEmpty,
+              chat.agent.utf8.elementsEqual(expected.agent.utf8), chat.state == .limitWait,
+              chat.lastSeq > expected.lastSeq, chat.account.utf8.elementsEqual(account.utf8) else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested chat and account.")
+        }
+        return chat
+    }
+
+    /// Only after a fresh check of the updated chat on the host stream.
+    public func retryChat(_ expected: BNChat, generation: Int, expectedHostID: String) async throws {
+        guard expected.resetsAtMs == 0 else {
+            throw CommandError(code: .failedPrecondition, message: "This chat is still waiting for a reset.")
+        }
+        var retry = BNRetryChat()
+        retry.chatID = expected.chatID
+        let reply = try await waitingChat(.retryChat(retry), expected: expected,
+                                          generation: generation, host: expectedHostID)
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
+    private func waitingChat(_ command: BNCommand.OneOf_Body, expected: BNChat, generation: Int,
+                             host: String) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard BastionID.isValid(expected.chatID), BastionID.isValid(expected.workspaceID),
+              expected.parentChatID.isEmpty, expected.state == .limitWait, expected.lastSeq > 0,
+              expected.pendingApprovals == 0, !expected.hasRetry, expected.continuesAtMs == 0,
+              OrganizationAccounts.display(expected.account) == expected.account else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest waiting chat on this Mac.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the change. Check the waiting chat.")
+        }
+        return reply
+    }
+
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
     public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
