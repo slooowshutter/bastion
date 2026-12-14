@@ -150,6 +150,8 @@ final class PhoneAgentControls {
             try await connection.agentTurns(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
         }, callQuery: { request in
             try await connection.agentTurnCalls(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, previewQuery: { request in
+            try await connection.agentTurnPreview(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
         })
     }
 

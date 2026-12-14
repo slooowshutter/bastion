@@ -1789,6 +1789,7 @@ actor FixtureTransport: Transport {
     private var closeAfterAnswer = false
     private var streams: [UInt32: String] = [:]
     private var archiveReviews: [String: FixtureArchive] = [:]
+    private var recordedTurn: BNReadTurnPreview?
 
     /// `maxPayload` is the largest payload of one frame of terminal output:
     /// a test gives a small one to split a small snapshot.
@@ -2155,6 +2156,20 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
+        case .readTurnPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+            guard let recordedTurn, request == recordedTurn else {
+                return failed(command, .failedPrecondition, "The fixture turn changed.")
+            }
+            var preview = BNTurnPreview()
+            preview.target = recordedTurn
+            if recordedTurn.outcome == .completed {
+                preview.prompt = "Check the activity chart labels."
+                preview.response = "The chart labels match the recorded dates."
+            } else {
+                preview.prompt = "Compare the dates."
+            }
+            reply.commandResult.turnPreview = preview
+            return [.message(reply)]
         case .usageQuery(let query) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
             && (query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported] ||
                 query.groupBy == [.workspace, .chat, .toolTurn, .toolItem, .tool, .toolStatus, .toolApproval, .toolDurationReported]):
@@ -2197,6 +2212,14 @@ actor FixtureTransport: Transport {
                          lead ? "completed" : "interrupted", lead ? "reported" : "missing", "reported"]
             if lead { turn.costReportedUsd = 1.25 }
             turn.durationMs = lead ? 12_500 : 0
+            var target = BNReadTurnPreview()
+            target.workspaceID = chat.workspaceID
+            target.chatID = chat.chatID
+            target.chatCreatedMs = chat.createdMs
+            target.turnID = turn.turnID
+            target.usageMs = turn.tsMs
+            target.outcome = lead ? .completed : .interrupted
+            recordedTurn = target
             reply.commandResult.usageReport.rows = [turn]
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
