@@ -13,10 +13,16 @@ struct PhoneDrawerGroups: Equatable, Sendable {
     let duplicateGroups: Set<String>
     let current: Bool
     let connectionID: ObjectIdentifier?
+    let deviceID: String
+    let commandGeneration: Int
+    let recordGeneration: Int?
 
-    init(_ host: PhoneHost, machine: String, connection: Connection?) {
+    init(_ host: PhoneHost, machine: String, connection: Connection?, recordGeneration: Int? = nil) {
         recordID = host.id
         hostID = host.record.firstHostID
+        deviceID = host.record.deviceID
+        commandGeneration = host.commandGeneration
+        self.recordGeneration = recordGeneration
         epoch = host.host.epoch
         self.machine = machine
         var known = Set<String>()
@@ -35,7 +41,8 @@ struct PhoneDrawerGroups: Equatable, Sendable {
     @MainActor static func live(_ model: PhoneModel) -> [Self] {
         let names = PhoneArchiveActions.live(model)
         return model.hosts.map { host in
-            Self(host, machine: names.machine(host.id, named: host.record.name), connection: model.connection(ofRecord: host.id))
+            Self(host, machine: names.machine(host.id, named: host.record.name), connection: model.connection(ofRecord: host.id),
+                 recordGeneration: model.modelListsConnection[host.id, default: 0])
         }
     }
 
@@ -116,46 +123,59 @@ struct PhoneDrawerGroupMove: Sendable {
     }
 
     @MainActor func perform(on model: PhoneModel) async throws {
+        try Task.checkCancellation()
+        let connection = try verifiedConnection(in: model, afterSend: false)
+        var request = BNSetWorkspaceGroup()
+        request.workspaceID = workspaceID
+        request.groupID = destination
+        let reply: Result<BNCommandResult.OneOf_Result, any Error>
+        do {
+            reply = .success(try await connection.runWorkspaceGroup(.setWorkspaceGroup(request), generation: source.commandGeneration))
+        } catch ConnectionError.stopped {
+            throw Self.disconnected
+        } catch {
+            reply = .failure(error)
+        }
+        try Task.checkCancellation()
+        guard try verifiedConnection(in: model, afterSend: true) === connection else { throw Self.disconnected }
+        guard case .workspace(let space) = try reply.get(), space.workspaceID.utf8.elementsEqual(workspaceID.utf8),
+              space.projectID.utf8.elementsEqual(projectID.utf8), space.createdMs == createdMs,
+              space.groupID.utf8.elementsEqual(destination.utf8) else {
+            throw PhoneCreateError(message: "\(source.machine) did not confirm the requested group.")
+        }
+    }
+
+    @MainActor private func verifiedConnection(in model: PhoneModel, afterSend: Bool) throws -> Connection {
         guard model.hosts.count(where: { $0.id == source.recordID }) == 1,
               let host = model.hosts.first(where: { $0.id == source.recordID }),
-              let connection = model.connection(ofRecord: source.recordID),
-              source.isLive(on: host, connection: connection) else {
+              let connection = model.connection(ofRecord: source.recordID), source.current else {
+            if afterSend { throw Self.disconnected }
             throw PhoneCreateError(message: "Wait for \(source.machine) to reconnect and finish syncing, then try again.")
         }
+        // A reconnect can keep the same actor and host epoch. Replacing the
+        // actor starts its command generation over, but advances the record.
+        guard source.isLive(on: host, connection: connection), source.epoch != nil,
+              let hostID = source.hostID, !hostID.isEmpty, host.record.firstHostID?.utf8.elementsEqual(hostID.utf8) == true,
+              !source.deviceID.isEmpty, host.record.deviceID.utf8.elementsEqual(source.deviceID.utf8),
+              source.commandGeneration > 0, host.commandGeneration == source.commandGeneration,
+              source.recordGeneration == nil || model.modelListsConnection[source.recordID] == source.recordGeneration
+        else { throw Self.disconnected }
         let currentGroups = PhoneDrawerGroups(host, machine: source.machine, connection: connection)
+        let spaces = host.work.workspaces.filter { $0.workspaceID == workspaceID }
+        // The stream alone updates the drawer. Its event may precede the
+        // command reply, but a third assignment invalidates this choice.
         guard currentGroups.groups == source.groups, currentGroups.duplicateGroups == source.duplicateGroups,
               destination.isEmpty || currentGroups.groups.contains(where: { $0.groupID.utf8.elementsEqual(destination.utf8) }),
-              let space = host.work.workspaces.first(where: { $0.workspaceID == workspaceID }),
-              space.projectID == projectID, space.createdMs == createdMs, space.groupID.utf8.elementsEqual(previous.utf8),
+              spaces.count == 1, let space = spaces.first, space.workspaceID.utf8.elementsEqual(workspaceID.utf8),
+              space.projectID.utf8.elementsEqual(projectID.utf8), space.createdMs == createdMs,
+              space.groupID.utf8.elementsEqual(previous.utf8) || (afterSend && space.groupID.utf8.elementsEqual(destination.utf8)),
               PhoneRoot.isListed(space), !host.work.isChiefWorkspace(workspaceID) else {
             throw PhoneCreateError(message: "The workspace or groups changed. Choose a group again.")
         }
-        try await connection.changeGroup(self)
-        guard model.connection(ofRecord: source.recordID) === connection,
-              let current = model.hosts.first(where: { $0.id == source.recordID }),
-              source.isLive(on: current, connection: connection) else { throw Self.disconnected }
+        return connection
     }
 
     static let disconnected = PhoneCreateError(message: "The connection changed. Check the workspace’s group and try again.")
-}
-
-private extension Connection {
-    func changeGroup(_ move: PhoneDrawerGroupMove) async throws {
-        guard connectionVersion != nil else { throw PhoneDrawerGroupMove.disconnected }
-        var request = BNSetWorkspaceGroup()
-        request.workspaceID = move.workspaceID
-        request.groupID = move.destination
-        let result = try await run(.setWorkspaceGroup(request))
-        // The host stream owns the drawer. A late reply must not overwrite
-        // a newer assignment already received on that stream.
-        switch result.result {
-        case .workspace(let space) where space.workspaceID == move.workspaceID && space.projectID == move.projectID
-            && space.createdMs == move.createdMs && space.groupID.utf8.elementsEqual(move.destination.utf8):
-            return
-        case .error(let error): throw CommandError(code: error.code, message: error.message)
-        default: throw PhoneCreateError(message: "\(move.source.machine) did not confirm the requested group.")
-        }
-    }
 }
 
 @MainActor @Observable
@@ -188,11 +208,13 @@ final class PhoneDrawerGroupMover {
         }
     }
 
-    /// Connection.run otherwise resends a pending change on reconnect.
+    /// Cancel promptly when the menu's connection disappears.
     func follow(_ hosts: [PhoneDrawerGroups]) {
         guard let pending else { return }
         let current = hosts.first { $0.recordID == pending.recordID }
-        if current?.hostID != pending.hostID || current?.epoch != pending.epoch || current?.connectionID != pending.connectionID {
+        if current?.hostID != pending.hostID || current?.deviceID != pending.deviceID || current?.epoch != pending.epoch
+            || current?.connectionID != pending.connectionID || current?.commandGeneration != pending.commandGeneration
+            || current?.recordGeneration != pending.recordGeneration {
             task?.cancel()
         }
     }
