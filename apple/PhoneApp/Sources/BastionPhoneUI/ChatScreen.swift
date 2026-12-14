@@ -459,6 +459,9 @@ extension ChatScreen {
 @MainActor
 struct ChatComposer {
     private var drafts: [String: String] = [:]
+    // A disappearing strip can leave its text in the field. Only a later
+    // ordinary edit makes that text eligible for navigation recovery.
+    private var chiefText: Set<String> = []
     private var failed: Set<String> = []
     private var refusals: [String: String] = [:]
     private var sending: Set<String> = []
@@ -478,6 +481,11 @@ struct ChatComposer {
     func showsError(chat: String) -> Bool { failed.contains(chat) }
     func refusal(chat: String) -> String? { refusals[chat] }
     func isSending(chat: String) -> Bool { sending.contains(chat) }
+    func ordinaryText(chat: String, hasFiles: Bool) -> String? {
+        guard !hasFiles, !isSending(chat: chat), !showsError(chat: chat), dictationFailure(chat: chat) == nil,
+              editingDraft(chat: chat) == nil, !chiefText.contains(chat) else { return nil }
+        return text(of: chat)
+    }
     func stopWasAsked(chat: String) -> Bool { stopAsked.contains(chat) }
     /// Stop was tapped while the host was not connected: `stopFailedLine` shows.
     func showsStopError(chat: String) -> Bool { stopFailed.contains(chat) }
@@ -485,6 +493,7 @@ struct ChatComposer {
     /// The field of `chat` was edited: the line of its failed send goes,
     /// and so does the line of a dictation that failed.
     mutating func edit(_ text: String, chat: String) {
+        if edits[chat] == nil { chiefText.remove(chat) }
         drafts[chat] = text.isEmpty ? nil : text
         failed.remove(chat)
         refusals[chat] = nil
@@ -583,6 +592,7 @@ struct ChatComposer {
     /// Edit: the draft's text takes the field of `chat`, which is now bound
     /// to that draft until it is sent, the edit is closed, or the chat changes.
     mutating func beginEdit(_ row: ChiefStripRow, chat: String) {
+        chiefText.insert(chat)
         edits[chat] = DraftEdit(actionID: row.id, original: row.text)
         drafts[chat] = row.text.isEmpty ? nil : row.text
         failed.remove(chat)
@@ -1261,6 +1271,9 @@ struct PhoneSplitLayout: Layout {
 // MARK: The composer
 
 private struct Composer: View {
+    @Environment(PhoneChatDrafts.self) private var savedDrafts: PhoneChatDrafts?
+    @State private var draftVisit: PhoneChatDrafts.Visit?
+    @State private var draftOrigins: [String: PhoneChatDrafts.Target] = [:]
     var model: String
     var effort: String
     /// Nil in the sample: Send and the field do nothing else than show.
@@ -1336,6 +1349,34 @@ private struct Composer: View {
 
     private var chat: String { live?.values.chatID ?? "" }
     private var target: PhoneAttachmentTarget? { live?.actions.attachmentTarget }
+    private var draftTarget: PhoneChatDrafts.Target? {
+        guard let live, let target else { return nil }
+        return savedDrafts?.target(live.values, files: target)
+    }
+
+    private func leaveEditor() {
+        guard let visit = draftVisit else { return }
+        draftVisit = nil
+        let id = visit.files.route.chatID
+        let hasFiles = !attachments.chips(for: visit.files).isEmpty
+        let value = composer.ordinaryText(chat: id, hasFiles: hasFiles)
+        draftOrigins[id] = composer.text(of: id).isEmpty ? nil : visit.target
+        savedDrafts?.leave(visit, text: value)
+    }
+
+    private func enterEditor(_ next: PhoneChatDrafts.Target?) {
+        guard draftVisit?.target != next else { return }
+        leaveEditor()
+        guard let next, let target, let savedDrafts else { return }
+        // The composer may itself have survived a tab switch. Never copy
+        // its older words to a replacement chat with a reused identifier.
+        if let origin = draftOrigins[chat], origin != next, !text.isEmpty { return }
+        let visit = PhoneChatDrafts.Visit(target: next, files: target)
+        draftVisit = visit
+        guard let saved = savedDrafts.open(visit),
+              composer.ordinaryText(chat: chat, hasFiles: !attachments.chips(for: target).isEmpty) == "" else { return }
+        composer.edit(saved, chat: chat)
+    }
     private var files: [BNAttachment]? { attachments.ready(for: target) }
     private var text: String { composer.text(of: chat) }
     private var empty: Bool { text.isEmpty }
@@ -1558,6 +1599,7 @@ private struct Composer: View {
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
         .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
         .onChange(of: focusRequests) { focused = true }
+        .onChange(of: draftTarget, initial: true) { _, next in enterEditor(next) }
         // The host's efforts are those of the model the chat has now: asked again when it changes.
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
         // A draft is bound to the chat where its edit began: another chat ends the edit, and the draft stays (10.3 rule 2).
@@ -1574,7 +1616,10 @@ private struct Composer: View {
             if phase == .idle, let failure = dictation?.failure { composer.dictationFailed(chat: failure.key, failure.text) }
         }
         // The composer gone (the terminal over it, or the way back): done.
-        .onDisappear { if dictation?.key == chat { dictation?.finish() } }
+        .onDisappear {
+            leaveEditor()
+            if dictation?.key == chat { dictation?.finish() }
+        }
         .onChange(of: strip.map(\.id)) { _, ids in composer.stripChanged(Set(ids)) }
         .sheet(isPresented: $showingSettings) {
             PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,

@@ -641,6 +641,7 @@ struct PhoneLiveRoot: View {
     ) {
         _homeStart = State(initialValue: PhoneWorkspaceStart(model: model))
         _agentControls = State(initialValue: PhoneAgentControls(model))
+        _chatDrafts = State(initialValue: PhoneChatDrafts(model))
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         _hubRetry = State(initialValue: PhoneHubRetry(model))
         _network = State(initialValue: PhoneNetwork.live(model))
@@ -692,6 +693,7 @@ struct PhoneLiveRoot: View {
     @State private var railDraft = PhoneRailIdeaDraft()
     @State private var usageMachineID: String?
     @State private var agentControls: PhoneAgentControls
+    @State private var chatDrafts: PhoneChatDrafts
     @State private var pins = PhonePins()
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
     @AppStorage("phone.lastChat") private var lastChat = ""
@@ -1125,6 +1127,10 @@ struct PhoneLiveRoot: View {
             }
             // Any screen of any place asks for Chief, a thread or a plan through this.
             .environment(\.phoneChief, chiefActions)
+            .environment(chatDrafts)
+            .onChange(of: chatDrafts.expired) { _, expired in
+                if !expired.isEmpty { chatDrafts.removeExpired() }
+            }
             .environment(\.phoneCommandOpen, {
                 guard !drawerOpen, atRoot, showing == nil, scenePhase == .active else { return }
                 drawer = .commands
