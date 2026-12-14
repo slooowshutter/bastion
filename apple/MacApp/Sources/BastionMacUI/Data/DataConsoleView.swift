@@ -616,6 +616,7 @@ private struct DataCode: NSViewRepresentable {
 struct DataConsoleView: View {
     @ObservedObject var model: DataModel
     @StateObject private var editor = DataSQLEditor()
+    @State private var sideBySide = false
     @State private var showingPlan = false
     @State private var selection: NSRange?
 
@@ -626,6 +627,12 @@ struct DataConsoleView: View {
     }
 
     private var showingHistory: Bool { visibleHistory != nil }
+
+    private var hasPlanTab: Bool { model.consolePlan != nil || DataExplainRequest.target(model) != nil }
+
+    private var showingEmptyPlan: Bool {
+        showingPlan && !showingHistory && !model.busy && model.consolePlan == nil && hasPlanTab
+    }
 
     private var suggestionSource: DataSQLSuggestion.Source? {
         guard editor.preview == nil, !showingHistory, editor.focused, editor.checking == nil, editor.explanation == nil else { return nil }
@@ -663,25 +670,22 @@ struct DataConsoleView: View {
                     .padding(.horizontal, 20).padding(.bottom, 8)
                     .accessibilityIdentifier("data.console.format.message")
             }
-            VSplitView {
+            DataConsoleLayout(sideBySide: sideBySide) {
                 DataCode(editor: editor, model: model)
-                    .frame(minHeight: 100, maxHeight: .infinity)
                     .overlay {
                         if let run = model.consoleRun,
                            let marker = DataConsoleRunningMark(editor, statement: run.statement, document: model.sql) {
                             marker.id(run.id)
                         }
                     }
-                Group {
-                    if let review = editor.explanation {
-                        DataExplainConfirmation(request: review, editor: editor)
-                    } else if let menu = editor.completion, menu.source == suggestionSource {
-                        DataSQLCompletionMenu(menu: menu, editor: editor).id(menu.id)
-                    } else {
-                        output
-                    }
+            } answer: {
+                if let review = editor.explanation {
+                    DataExplainConfirmation(request: review, editor: editor)
+                } else if let menu = editor.completion, menu.source == suggestionSource {
+                    DataSQLCompletionMenu(menu: menu, editor: editor).id(menu.id)
+                } else {
+                    output
                 }
-                .frame(minHeight: 100, maxHeight: .infinity, alignment: .top)
             }
         }
         .onAppear { editor.restoreSelection() }
@@ -708,8 +712,8 @@ struct DataConsoleView: View {
             selection = editor.textView?.selectedRanges.count == 1 ? editor.textView?.selectedRange() : nil
             if selection != editor.history?.selection { editor.closeHistory() }
         }
-        .onChange(of: model.structureID) { editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
-        .onChange(of: model.gridID) { editor.closeHistory(); editor.cancelExplanation() }
+        .onChange(of: model.structureID) { showingPlan = false; editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
+        .onChange(of: model.gridID) { showingPlan = false; editor.closeHistory(); editor.cancelExplanation() }
         .onChange(of: editor.explanation?.id) { _, id in if id != nil { editor.closeHistory() } }
         .onChange(of: model.busy) { _, busy in
             editor.closeHistory()
@@ -730,6 +734,11 @@ struct DataConsoleView: View {
         .onChange(of: model.consolePlan?.id) { _, id in
             showingPlan = id != nil
             if id != nil { editor.closeHistory() }
+        }
+        .onChange(of: model.historyEntries.first?.run?.id) {
+            // A fast reply can finish between two renders. Show its result
+            // or error even if the empty Plan tab was open during Run.
+            if model.consolePlan == nil { showingPlan = false }
         }
         .onDisappear { editor.clearDialects(); editor.closeHistory(); editor.cancelExplanation() }
         .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { editor.closeHistory() } }
@@ -756,6 +765,13 @@ struct DataConsoleView: View {
                 DataSourceLabel(connection: connection)
             }
             Spacer(minLength: 0)
+            Button { sideBySide.toggle() } label: {
+                Image(systemName: sideBySide ? "rectangle.split.1x2" : "rectangle.split.2x1")
+                    .frame(width: DataLook.row, height: DataLook.row).contentShape(Rectangle())
+            }
+            .help(sideBySide ? "Stack query above answer" : "Show query and answer side by side when space allows")
+            .accessibilityLabel(sideBySide ? "Stacked" : "Side by side")
+            .accessibilityIdentifier("data.console.layout")
             if let source = DataDialectSource(model) {
                 DataDialectMenu(source: source, selected: source.active) { [controls = editor.controls] dialect in
                     editor.choose(dialect, on: source, controls: controls)
@@ -813,15 +829,17 @@ struct DataConsoleView: View {
 
     private var outputTabs: some View {
         HStack(spacing: 2) {
-            DataSegment(title: "Results", selected: !showingHistory && !showingPlan) {
+            DataSegment(title: "Results", selected: !showingHistory && !(showingPlan && hasPlanTab)) {
                 editor.closeHistory()
                 showingPlan = false
             }
-            if model.consolePlan != nil {
+            if hasPlanTab {
                 DataSegment(title: "Plan", selected: showingPlan) {
                     editor.closeHistory()
                     showingPlan = true
                 }
+                .disabled(model.busy || editor.checking != nil)
+                .accessibilityIdentifier("data.console.plan")
             }
             DataSegment(title: "History", selected: showingHistory) { [grid = model.gridID, revision = model.structureID] in
                 editor.openHistory(model, grid: grid, revision: revision)
@@ -843,13 +861,37 @@ struct DataConsoleView: View {
             }
         } else if let list = visibleHistory {
             Text("\(list.entries.count) queries")
-        } else if let result = model.console {
+        } else if !showingEmptyPlan, let result = model.console {
             let summary = Self.summary(result)
             if !summary.isEmpty {
                 Text(verbatim: summary).monospacedDigit().textSelection(.enabled)
                     .accessibilityIdentifier("data.console.summary")
             }
         }
+    }
+
+    private var emptyPlan: some View {
+        let unavailable = explainUnavailable
+        return VStack(spacing: 8) {
+            Text("No plan yet").font(DataLook.ui(14, .medium))
+                .accessibilityIdentifier("data.console.plan.empty")
+            Text("Explain runs the selected statement with EXPLAIN ANALYZE. Review it before it runs.")
+                .foregroundStyle(DataLook.soft).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Explain this statement") { [grid = model.gridID, source = model.structureID,
+                                                document = model.exportID, controls = editor.controls, selection] in
+                guard showingEmptyPlan, editor.model === model, controls == editor.controls,
+                      model.gridID == grid, model.structureID == source, model.exportID == document,
+                      let selection, editor.textView?.selectedRange() == selection else { return }
+                editor.explain()
+            }
+            .buttonStyle(.bordered)
+            .disabled(unavailable != nil)
+            .help(unavailable ?? "Review the current statement before running Explain")
+            .accessibilityIdentifier("data.console.plan.explain")
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var output: some View {
@@ -865,11 +907,13 @@ struct DataConsoleView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let list = visibleHistory {
                 history(list).id(list.id)
+            } else if showingEmptyPlan {
+                emptyPlan
             } else if let stopped = model.stoppedQuery {
                 DataConsoleStopped(stopped: stopped, editor: editor, sql: model.sql,
                                    hasPrevious: model.console != nil)
             }
-            if !showingHistory, let result = model.console, !model.isRunning {
+            if !showingHistory, !showingEmptyPlan, let result = model.console, !model.isRunning {
                 if !result.notice.isEmpty {
                     Text(verbatim: result.notice).foregroundStyle(DataLook.mute)
                         .accessibilityIdentifier("data.console.notice")
@@ -884,7 +928,7 @@ struct DataConsoleView: View {
                     if model.consolePlan == nil { DataAgentBar(model: model, result: result) }
                     else { DataExportBar(model: model, result: result) }
                 }
-            } else if !showingHistory, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
+            } else if !showingHistory, !showingEmptyPlan, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
                 Text("Nothing has run yet")
                     .foregroundStyle(DataLook.mute)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
