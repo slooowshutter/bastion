@@ -201,7 +201,7 @@ private struct AgentsSections: View {
             if found == nil {
                 // Card A1202: Bastion's servers are the first group of what each agent loads.
                 AgentLoadsSection(tokens: tokens, loads: feed.loads, bastionCount: feed.servers.rows.count) {
-                    ServersSection(tokens: tokens, facts: facts, state: feed.servers, found: nil)
+                    ServersSection(tokens: tokens, facts: facts, feed: feed, state: feed.servers, found: nil)
                 }
                 .background(alignment: .top) { AgentsAnchorView(anchor: feed.serversAnchor).frame(height: 1) }
                 .onAppear { feed.loads.appeared() }
@@ -210,9 +210,15 @@ private struct AgentsSections: View {
                 if found?.contains(AgentsPageRows.loads) == true {
                     AgentsFormRow(label: "What each agent loads", note: AgentsPageRows.loadsNote, tokens: tokens) { EmptyView() }
                 }
-                ServersSection(tokens: tokens, facts: facts, state: feed.servers, found: found)
+                ServersSection(tokens: tokens, facts: facts, feed: feed, state: feed.servers, found: found)
             }
         }
+        .sheet(item: Binding(get: { feed.headerSession }, set: { if $0 == nil { feed.closeHeaderKeys() } })) { session in
+            McpHeaderKeySheet(session: session) {
+                if feed.headerSession === session { feed.closeHeaderKeys() }
+            }
+        }
+        .onDisappear { feed.closeHeaderKeys() }
     }
 }
 
@@ -499,6 +505,7 @@ private struct SubAgentRow: View {
 private struct ServersSection: View {
     let tokens: StyleTokens
     let facts: AgentsPageFacts
+    let feed: AgentsFeed
     @ObservedObject var state: McpServersState
     let found: Set<String>?
 
@@ -520,7 +527,8 @@ private struct ServersSection: View {
                     if let form = state.form, !form.isNew, form.serverID == row.serverID {
                         McpServerFormView(state: state, tokens: tokens)
                     } else {
-                        ServerRow(row: row, state: state, tokens: tokens)
+                        let item = facts.servers.servers.first { $0.serverID == row.serverID && $0.auth == .header && $0.transport == .http }
+                        ServerRow(row: row, state: state, tokens: tokens, feed: feed, hostID: facts.hostID, header: item)
                     }
                 }
                 if let form = state.form, form.isNew {
@@ -544,6 +552,9 @@ private struct ServerRow: View {
     let row: McpServerRow
     @ObservedObject var state: McpServersState
     let tokens: StyleTokens
+    let feed: AgentsFeed
+    let hostID: String?
+    let header: BNMcpServer?
 
     private var dot: Color {
         switch row.dot {
@@ -589,6 +600,15 @@ private struct ServerRow: View {
                 }
                 AgentsMoreMenu(label: "Actions for \(row.name)", tokens: tokens) {
                     Button("Edit…") { state.edit(row.serverID) }.disabled(state.form != nil)
+                    if let header, let hostID {
+                        if feed.app?.hosts[hostID]?.record.isLocal == true {
+                            Button("Manage header keys…") { feed.openHeaderKeys(header, on: hostID) }
+                                .disabled(state.form != nil)
+                                .accessibilityIdentifier("mcp.keys.manage")
+                        } else {
+                            Text("Manage header keys on the host Mac")
+                        }
+                    }
                     Button("Reconnect") { state.reconnect(row.serverID) }
                     if row.canLogIn {
                         Button("Log in") { state.logIn(row.serverID) }

@@ -96,6 +96,18 @@ final class AgentsFeed: ObservableObject {
     /// The MCP servers and the sub-agents as the page draws them: the lists, the confirmation, the form that
     /// is open with what was typed. One for the page, so its window's close reaches them (card A948b).
     let servers: McpServersState
+    @Published private(set) var headerSession: McpHeaderSession?
+
+    func openHeaderKeys(_ server: BNMcpServer, on hostID: String) {
+        guard headerSession == nil else { return }
+        headerSession = McpHeaderSession(feed: self, hostID: hostID, server: server)
+    }
+
+    func closeHeaderKeys() {
+        guard let session = headerSession else { return }
+        session.close()
+        headerSession = nil
+    }
     let subAgents: SubAgentsState
     /// Card A1202. What each agent loads, for the host the page shows.
     let loads: AgentLoadsState
@@ -154,6 +166,7 @@ final class AgentsFeed: ObservableObject {
         }
         if now != facts { facts = now }
         servers.take(now.servers)
+        if let headerSession, !headerSession.current { closeHeaderKeys() }
         subAgents.take(now.subAgents ?? SubAgentsModel(organizationID: ""))
         loads.follow(hostID: now.hostID)
         if app.serversFocus != serversFocus { serversFocus = app.serversFocus }
@@ -354,6 +367,7 @@ final class AgentsFeed: ObservableObject {
     /// The Settings window closes (card A948b): every form of the page closes, and no typed secret stays.
     /// What was typed in a row's command is saved, as when it loses the keyboard.
     func windowWillClose() {
+        closeHeaderKeys()
         commitTypedCommands()
         servers.discard()
         // Card A1202: a sign-in stops, and the address pasted for it goes.
