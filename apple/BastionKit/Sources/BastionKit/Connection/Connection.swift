@@ -495,6 +495,7 @@ public actor Connection {
     /// `Welcome.host_id` and the clock of the host minus the clock of this
     /// Mac, both from the `welcome` of this connection.
     private var welcomeHostID = ""
+    private var welcomeBuild: String?
     private var hostOffset: TimeInterval = 0
     private var unansweredPings = 0
     private var pongCount = 0
@@ -753,6 +754,22 @@ public actor Connection {
             throw Self.otherKind
         }
         return snapshot
+    }
+
+    /// One explicit read on the Mac that supplied this welcome.
+    public func machineFacts(generation: Int, expectedHostID: String) async throws -> MachineFacts {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readMachineFacts(BNReadMachineFacts()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not report its details.")
+        }
+        guard case .machineFacts(let report) = reply.result, let facts = MachineFacts(report, engine: welcomeBuild) else {
+            throw Self.otherKind
+        }
+        return facts
     }
 
     /// A manual load read is for this exact paired machine and cannot follow a reconnect.
@@ -1409,6 +1426,7 @@ public actor Connection {
         // Measured once for each connect (CONTRACTS-4.md 14.4 rule 10). A
         // host that sends no time gives no offset.
         welcomeHostID = welcome.hostID
+        welcomeBuild = MachineFacts.build(welcome.build)
         hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - Date().timeIntervalSince1970
         deviceHave = nil
 
