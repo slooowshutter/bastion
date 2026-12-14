@@ -706,6 +706,20 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// A manual load read is for this exact paired machine and cannot follow a reconnect.
+    public func machineLoad(generation: Int, expectedHostID: String) async throws -> MachineLoadSeries {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readMachineLoad(BNReadMachineLoad()), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This host could not report its load.")
+        }
+        guard case .machineLoad(let report) = reply.result, let series = MachineLoadSeries(report) else {
+            throw Self.otherKind
+        }
+        return series
+    }
+
     /// Settings has no workspace. Return only the safe projection for this built-in agent and default account.
     public func checkAgent(_ agent: BNAgent, generation: Int, expectedHostID: String) async throws -> DashboardAgentCheck {
         guard let kind = AgentKinds.all.first(where: { !$0.builtInID.isEmpty && $0.builtInID == agent.agentID }),
