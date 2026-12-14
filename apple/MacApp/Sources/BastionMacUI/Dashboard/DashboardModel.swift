@@ -58,7 +58,9 @@ final class DashboardModel: ObservableObject {
     private var pendingTalk: TalkDestination?
     @Published private(set) var look: DashboardLook
     /// The project opened from the workspace title is local to this visit to Home.
-    @Published var titleProject: AgentsProject.ID?
+    @Published var titleProject: AgentsProject.ID? {
+        didSet { if oldValue != titleProject { overviewVisit = UUID() } }
+    }
     @Published var page: DashboardPageID {
         didSet {
             if oldValue != page {
@@ -80,7 +82,10 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var chief = AgentsChief()
     weak var activeAtWorkMenu: NSMenu?
     @Published private(set) var now = Date()
-    @Published var filter = DashboardFilter.all
+    @Published var filter = DashboardFilter.all {
+        didSet { if oldValue != filter { overviewVisit = UUID() } }
+    }
+    @Published private(set) var inboxStarts: [ChatKey: AgentsAction] = [:]
     /// The lead whose sub-agents show at its right; `nil`: the first that has some (the web's choice).
     @Published var chosenLead: String?
 
@@ -190,6 +195,7 @@ final class DashboardModel: ObservableObject {
         let threads = AgentsChief.read(next, in: self)
         if threads != chief { chief = threads }
         if next != state { state = next }
+        refreshInboxStarts()
         announcements.refresh(self)
         // An empty project can disappear without changing any entry in the queue.
         if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
@@ -279,6 +285,26 @@ final class DashboardModel: ObservableObject {
     /// "Needs you": the agents that wait and those that failed, in the order of the agents.
     var inbox: [DashboardAgent] {
         state.needsYou.filter { filter.matches($0.status) }
+    }
+
+    var missedStarts: [DashboardAgent] {
+        guard !inboxStarts.isEmpty else { return [] }
+        return state.leads.filter { !$0.status.needsOwner && inboxStarts[$0.chatKey] != nil }
+    }
+
+    // A failed start can leave the last completed turn and the rail dot unchanged.
+    func refreshInboxStarts() {
+        var starts: [ChatKey: AgentsAction] = [:]
+        if page == .overview, layout() == .classic, titleProject == nil, !isFixture,
+           filter.matches(.failed), let chat = owner?.chat {
+            let link = AgentsLink.of(self)
+            if link.chat !== chat { link.chat = chat }
+            let rows = Dictionary(grouping: state.all, by: \.id)
+            for agent in state.leads where agent.status != .needsYou && agent.status != .running && rows[agent.id]?.count == 1 {
+                starts[agent.chatKey] = link.inboxRetry(for: agent, in: self)
+            }
+        }
+        if starts != inboxStarts { inboxStarts = starts }
     }
 
     /// Card A955c. How many agents need you, as the status bar counts them: the page list, the pill and every block.

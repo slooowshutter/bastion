@@ -1,6 +1,10 @@
 import BastionKit
 import SwiftUI
 
+extension DashboardAgent {
+    var chatKey: ChatKey { ChatKey(hostID: hostID, chatID: id) }
+}
+
 /// The host checks this exact chat against the running turn or failed start while holding its lock.
 struct AgentsAction: Equatable {
     let host: String
@@ -10,6 +14,15 @@ struct AgentsAction: Equatable {
     let connection: ObjectIdentifier
     let expected: BNChat
     let failure: Failure?
+    var inbox: Inbox?
+
+    struct Inbox: Equatable {
+        let visit: UUID
+        let target: DashboardAgentTarget
+        let placement: UUID
+        let home: Bool
+        let prompt: ChatQueuedPrompt
+    }
 
     struct Failure: Equatable {
         let promptID: String
@@ -141,6 +154,24 @@ extension AgentsLink {
         return nil
     }
 
+    func inboxRetry(for agent: DashboardAgent, in model: DashboardModel) -> AgentsAction? {
+        guard model.page == .overview, model.layout() == .classic, model.titleProject == nil,
+              model.filter.matches(.failed), !model.isFixture, !agent.isChief,
+              let chat, let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID),
+              held.sessionState == .exited, let prompt = held.queue.first,
+              let target = model.destination(for: agent), target.matches(held.chat), model.allowsDashboardAction,
+              let owner = model.owner, let board = owner.dashboard, owner.chat === chat,
+              let app = model.registeredApp(), app.chat === chat, app.work === owner.work,
+              let mac = LiveMachineTarget.resolve(agent.hostID, in: app), !mac.welcome.isEmpty,
+              app.dashboardGeneration(agent.hostID) != nil,
+              var action = self.action(for: agent), action.failure?.promptID == prompt.id,
+              action.connection == ObjectIdentifier(mac.connection)
+        else { return nil }
+        action.inbox = .init(visit: model.overviewVisit, target: target, placement: board.placement,
+                             home: board.isInHome, prompt: prompt)
+        return action
+    }
+
     func call(for action: AgentsAction) -> AgentsCall? {
         guard let call = turnCalls[action.key], call.action == action else { return nil }
         return call
@@ -155,14 +186,23 @@ extension AgentsLink {
     func feedback(for action: AgentsAction, generation: Int?, in model: DashboardModel) -> AgentsCall? {
         guard let call = call(for: action), generation == call.generation,
               call.visit == AgentsCall.Visit(action, link: self, in: model),
-              arming.onScreen, model.page == .agents, model.allowsDashboardAction,
-              let agent = model.state.leads.first(where: { $0.id == action.expected.chatID && $0.hostID == action.host }),
-              self.action(for: agent) == action
+              model.allowsDashboardAction,
+              let agent = model.state.leads.first(where: { $0.chatKey == action.key })
         else { return nil }
-        return call
+        if action.inbox != nil { return inboxRetry(for: agent, in: model) == action ? call : nil }
+        return arming.onScreen && model.page == .agents && self.action(for: agent) == action ? call : nil
     }
 
     private func stillShowing(_ action: AgentsAction, in model: DashboardModel) -> Bool {
+        if let inbox = action.inbox {
+            guard self === AgentsLink.of(model), model.allowsDashboardAction, model.inboxStarts[action.key] == action,
+                  let board = model.owner?.dashboard, board.presentationWindow != nil, board.canOpenWindow,
+                  !board.view.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(board.view),
+                  let agent = model.state.leads.first(where: { $0.chatKey == action.key }),
+                  let (_, drawn, live, _) = model.currentAgent(agent, target: inbox.target), drawn == live
+            else { return false }
+            return inboxRetry(for: live, in: model) == action
+        }
         guard arming.onScreen, model.page == .agents, model.allowsDashboardAction,
               let agent = front(in: visible(in: model.state)) else { return false }
         return self.action(for: agent) == action
@@ -227,7 +267,9 @@ struct AgentsActionButton: View {
             }
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.5)
-            .accessibilityIdentifier(action.failure == nil ? "dashboard.agents.stop" : "dashboard.agents.retry")
+            .accessibilityIdentifier(action.inbox == nil
+                ? (action.failure == nil ? "dashboard.agents.stop" : "dashboard.agents.retry")
+                : "dashboard.needs.\(action.host).\(action.expected.chatID).retry")
             .help(action.failure == nil ? "Stop this turn and keep queued messages" : "Retry the first queued message")
             if let call = link.feedback(for: action, generation: generation, in: model) {
                 Text(call.status)

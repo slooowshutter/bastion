@@ -690,9 +690,10 @@ private struct Inbox: View {
         // that failed.
         let waiting = items.filter { $0.status == .needsYou }
         let failed = items.filter { $0.status == .failed }
+        let missed = model.missedStarts
         VStack(alignment: .leading, spacing: 0) {
             head("Needs you", waiting.count, look)
-            if items.isEmpty {
+            if items.isEmpty && missed.isEmpty {
                 HStack(spacing: 8) {
                     DashboardGlyph(icon: .check, size: 14, color: look.muted)
                     Text("Nothing needs you right now").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
@@ -709,6 +710,12 @@ private struct Inbox: View {
                         ForEach(failed) { agent in InboxItem(model: model, agent: agent) }
                     }
                 }
+                if !missed.isEmpty {
+                    head("Couldn’t start", missed.count, look)
+                    VStack(spacing: 4) {
+                        ForEach(missed) { agent in InboxItem(model: model, agent: agent) }
+                    }
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -716,6 +723,7 @@ private struct Inbox: View {
         .background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(look.well))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.inbox")
+        .onChange(of: model.overviewVisit, initial: true) { model.refreshInboxStarts() }
     }
 
     private func head(_ title: String, _ count: Int, _ look: DashboardLook) -> some View {
@@ -765,6 +773,11 @@ private struct InboxItem: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             openChat
+            if let action = model.inboxStarts[agent.chatKey] {
+                AgentsActionButton(model: model, link: AgentsLink.of(model), action: action)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
             if let item = model.inboxApproval(for: agent), let visit = item.follow?.visit, let key = item.frontKey {
                 let expanded = review == visit
                 Button {
@@ -801,7 +814,10 @@ private struct InboxItem: View {
 
     private var openChat: some View {
         let look = model.look
-        let failed = agent.status == .failed
+        let start = model.inboxStarts[agent.chatKey] != nil
+        let failed = agent.status == .failed || start
+        let ask = failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)"
+        let detail = start ? (agent.taskIsCode ? "Open the chat" : agent.name) : ask
         return Button {
             model.openChat(agent)
         } label: {
@@ -811,13 +827,13 @@ private struct InboxItem: View {
                     Text(agent.taskIsCode ? agent.name : agent.task)
                         .font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)")
+                    Text(detail)
                         .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.body)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber, mark: look.onStatus)
                         if failed {
-                            Text("Failed")
+                            Text(start ? "Couldn’t start" : "Failed")
                         } else if let at = agent.waitsSinceMs {
                             // Card A955c: only when the app knows when the wait began.
                             Text("Waiting for you · \(DashboardModel.span(Double(model.nowMs) / 1000 - Double(at) / 1000))")
