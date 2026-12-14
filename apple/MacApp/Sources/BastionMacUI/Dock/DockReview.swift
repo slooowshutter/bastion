@@ -37,6 +37,9 @@ final class DockReviewHost: ReviewHost {
     private typealias Cover = (view: NSView, path: String)
     private var covers: [Cover] = []
     private var syncing = false
+    private(set) var keptOwner: ReviewController.Key?
+    private var restoring = false
+    private weak var previewBehind: EditorView?
     /// Card A1301. The `.env` view of the open file's tab, around its editor, when the file is an env file.
     private var envTab: EnvTab?
     /// The drawers whose tab was in front at the last placing of the groups.
@@ -131,12 +134,47 @@ final class DockReviewHost: ReviewHost {
         for cover in covers { dock?.forget(Self.filePanelID(cover.path)) }
         covers.removeAll()
         envTab = nil
+        keptOwner = nil
+        restoring = false
+        previewBehind = nil
+    }
+
+    /// Only live views that belonged to this layout may fill its file slots.
+    /// In particular a path in a saved layout never opens a file.
+    func restoreKept(_ layout: DockLayout, for owner: ReviewController.Key, explicitChat: Bool) -> Bool {
+        guard let dock, let review, review.key == owner, covers.isEmpty else { return false }
+        let sessions = review.editorTabs
+        for session in sessions where review.canRestore(session, for: owner) {
+            let id = Self.filePanelID(session.path)
+            guard layout.panels.contains(where: { $0.utf8.elementsEqual(id.utf8) }) else { continue }
+            let file: Cover = (session.view, session.path)
+            covers.append(file)
+            dock.register(filePanel(file, kept: true))
+        }
+        guard !covers.isEmpty else { return false }
+        keptOwner = owner
+        restoring = true
+        if let preview = sessions.first(where: { !$0.kept }) {
+            let id = Self.filePanelID(preview.path)
+            if explicitChat || layout.group(holding: id)?.active != id { previewBehind = preview.view }
+        }
+        return true
+    }
+
+    /// A click inside a second visible editor does not use its tab.
+    func editorFocused(_ panel: DockPanel) {
+        guard !syncing, !restoring, let dock, let path = panel.filePath,
+              let group = dock.model.group(holding: panel.id), group.active == panel.id,
+              dock.placement.rect(of: group.id) != nil,
+              let file = covers.first(where: { $0.path.utf8.elementsEqual(path.utf8) }),
+              file.view === panel.view || file.view === (panel.view as? EnvTab)?.editor else { return }
+        review?.activateEditor(file.view)
     }
 
     /// After each placing of the groups. A file whose tab the person closed
     /// closes its editor, and a drawer whose tab came in front is drawn.
     private func placed() {
-        guard !syncing, let dock, let review else { return }
+        guard !syncing, !restoring, let dock, let review else { return }
         for cover in covers where dock.model.group(holding: Self.filePanelID(cover.path)) == nil {
             close(cover)
         }
@@ -226,6 +264,14 @@ final class DockReviewHost: ReviewHost {
     func setCover(_ view: NSView?, path: String?) {
         onRender?()
         guard let dock, !syncing else { return }
+        // The layout is first placed without the replaceable preview.
+        // Its temporary front file must not enter history or trigger a poll.
+        defer {
+            if restoring {
+                restoring = false
+                placed()
+            }
+        }
         let sessions = review?.editorTabs ?? []
         let next: [Cover]
         if let view, let path {
@@ -236,6 +282,7 @@ final class DockReviewHost: ReviewHost {
         for session in sessions where session.kept {
             dock.setAside("Kept", of: Self.filePanelID(session.path))
         }
+        keptOwner = sessions.first(where: { $0.kept })?.key
         guard !covers.elementsEqual(next, by: { $0.view === $1.view }) else { return }
         // A tab placed during reconciliation is not an owner close. Register
         // all the retained views before bringing the current one forward.
@@ -253,16 +300,30 @@ final class DockReviewHost: ReviewHost {
             dock.remove(id)
         }
         for file in next.reversed() where !previous.contains(ObjectIdentifier(file.view)) {
-            let path = file.path
-            (file.view as? EditorView)?.applyColors()
             let kept = sessions.first(where: { $0.view === file.view })?.kept == true
-            var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent,
-                                  aside: kept ? "Kept" : nil, isWork: true, view: tabView(file.view, path: path))
-            panel.glyph = .file
-            panel.filePath = path
+            let panel = filePanel(file, kept: kept)
+            if file.view === previewBehind, let target = home(), let front = dock.model.group(target)?.active {
+                dock.register(panel)
+                dock.change {
+                    $0.add(panel.id, to: target)
+                    $0.activate(front)
+                }
+                continue
+            }
             dock.open(panel, in: group ?? home())
-            if view === file.view { onShowFile?(path) }
+            if view === file.view { onShowFile?(file.path) }
         }
+        previewBehind = nil
+    }
+
+    private func filePanel(_ file: Cover, kept: Bool) -> DockPanel {
+        let path = file.path
+        (file.view as? EditorView)?.applyColors()
+        var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent,
+                              aside: kept ? "Kept" : nil, isWork: true, view: tabView(file.view, path: path))
+        panel.glyph = .file
+        panel.filePath = path
+        return panel
     }
 
     /// Card A1301. What a file's tab shows: an env file (`EnvFile.isEnvFile`) its `.env` view around the editor,

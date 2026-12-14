@@ -558,6 +558,11 @@ final class DockGroupView: NSView {
             holder.dock === dock
         {
             dock.strips.front = holder.group.id
+            if holder === self, let panel = dock.panel(group.active), panel.filePath != nil,
+               responder.isDescendant(of: panel.view), let owner = window?.windowController as? DockWindowController,
+               owner.dock === dock {
+                owner.reviewHost?.editorFocused(panel)
+            }
         }
         if drawnInFront != isInFront { needsDisplay = true }
     }

@@ -1016,6 +1016,11 @@ public final class ReviewController {
         return sample != nil || (isReady(session.key.hostID) && session.host != nil && session.host === connection(session.key.hostID))
     }
 
+    func canRestore(_ session: EditorSession, for owner: Key) -> Bool {
+        session.kept && session.key == owner && ownerIsCurrent(session) && !EnvFile.isEnvFile(session.path)
+            && session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true
+    }
+
     private func configurePin(_ session: EditorSession) {
         let model = session.model
         guard ownerIsCurrent(session), !session.kept, !EnvFile.isEnvFile(session.path),

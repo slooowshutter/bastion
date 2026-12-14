@@ -118,6 +118,9 @@ public final class ChatController {
     public var model: ChatModel? { frontSlot?.model }
     /// The selected chat of each workspace.
     private var selected: [String: String] = [:]
+    /// An explicit choice, even of the same chat, takes precedence over a
+    /// file that was in front when the owner left this workspace.
+    private(set) var chatChoices: [String: UUID] = [:]
     /// A chat that this app just made, until its host lists it.
     private var made: [BNChat] = []
     private var expanded: [String: Set<String>] = [:]
@@ -1046,6 +1049,7 @@ public final class ChatController {
 
     private func forgetSelected(ofWorkspace workspaceID: String) {
         selected[workspaceID] = nil
+        chatChoices[workspaceID] = nil
         defaults?.removeObject(forKey: Self.selectedKey(workspaceID))
     }
 
@@ -1103,6 +1107,7 @@ public final class ChatController {
 
     func select(_ chatID: String, inWorkspace workspaceID: String) {
         selected[workspaceID] = chatID
+        chatChoices[workspaceID] = UUID()
         defaults?.set(chatID, forKey: Self.selectedKey(workspaceID))
     }
 

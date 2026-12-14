@@ -78,6 +78,10 @@ public final class DockAppHost: AppHost {
     private var closing: Set<String> = []
     /// The workspace whose layout the dock shows, "" for none; `nil` before the first.
     private var layoutKey: String?
+    private var layoutHost: String?
+    /// Layouts on disk are shared by workspace ID. A kept editor belongs
+    /// only to this window, its host and its workspace.
+    private var keptLayouts: [ReviewController.Key: (layout: DockLayout, choice: UUID?, terminal: String?)] = [:]
     /// The selected terminal and the drawer of the model last shown.
     private var selectedTab: String?
     private var drawer: DrawerKind?
@@ -217,8 +221,8 @@ public final class DockAppHost: AppHost {
         let terms = updateTerminals()
         let added = chats.added + terms.added
         let removed = chats.removed + terms.removed
-        if key != layoutKey {
-            enter(key, added: added, removed: removed)
+        if key != layoutKey || selection?.hostID != layoutHost {
+            enter(key, host: selection?.hostID, added: added, removed: removed)
         } else if !added.isEmpty || !removed.isEmpty {
             change(added: added, removed: removed)
         }
@@ -270,10 +274,13 @@ public final class DockAppHost: AppHost {
     /// Another workspace: its chats and terminals take the place of the old
     /// one's, in the layout saved for it, else the standard one, and each
     /// change of the layout is saved for it from now on.
-    private func enter(_ key: String, added: [DockPanel], removed: [String]) {
+    private func enter(_ key: String, host: String?, added: [DockPanel], removed: [String]) {
         // Card A955c. An open Dashboard follows across workspaces, as the Search tab is always there: where it is now.
         let dashboard = controller.dashboard.flatMap { _ in DashboardController.place(in: dock.model) }
         dock.onChange = nil
+        if let prior = reviewHost.keptOwner, prior.workspaceID == layoutKey, prior.hostID == layoutHost {
+            keptLayouts[prior] = (dock.model, chat?.chatChoices[prior.workspaceID], selectedTab)
+        }
         reviewHost.leaveWorkspace()
         for id in removed { dock.forget(id) }
         for panel in added { dock.register(panel) }
@@ -281,10 +288,31 @@ public final class DockAppHost: AppHost {
         // Card A940: the tab "Get started" is a panel of its own layout only,
         // so the "+" of a workspace does not list it as a closed tab.
         layoutKey = key
+        layoutHost = host
         if let panel = getStarted {
             if key == getStartedKey { dock.register(panel) } else { dock.forget(panel.id) }
         }
-        let stored = store?.load(workspace: key)
+        var stored: DockLayout?
+        if let host {
+            let owner = ReviewController.Key(hostID: host, workspaceID: key)
+            if let kept = keptLayouts.removeValue(forKey: owner),
+               reviewHost.restoreKept(kept.layout, for: owner, explicitChat: kept.choice != chat?.chatChoices[key]) {
+                stored = kept.layout
+                // AppModel also remembers the selected terminal when its tab
+                // is behind a file. Only a fresh selection should raise it.
+                if let terminal = shown.selectedTabID, kept.terminal == terminal, shown.drawer != .terminal,
+                   let active = kept.layout.group(holding: Self.terminalPanelID(terminal))?.active,
+                   dock.panel(active)?.filePath != nil {
+                    selectedTab = terminal
+                }
+                if let shown = chat?.shown, shown.hostID == host, shown.workspaceID == key,
+                   let active = kept.layout.group(holding: DockChatHost.panelID(shown.chatID))?.active,
+                   dock.panel(active)?.filePath != nil {
+                    chatHost.restoreBehindEditor(shown, choice: kept.choice)
+                }
+            }
+        }
+        if stored == nil { stored = store?.load(workspace: key) }
         controller.projectTab?.enter(saved: stored)
         // Card A955: the Dashboard's tab, when this workspace's layout holds it.
         controller.dashboard?.keep(for: stored)
