@@ -310,6 +310,7 @@ extension PaletteController {
         let actions = owner.paletteActions
         let plus = owner.dock.plusSource
         var list: [PaletteCommand] = []
+        if let forgetAllowedCommand { list.append(forgetAllowedCommand) }
         if owner.review?.key != nil {
             list.append(PaletteCommand(id: "go.file", title: "Go to file", keys: ["⌘", "P"], keepOpen: true) { [weak self] in self?.setText("") })
         }
