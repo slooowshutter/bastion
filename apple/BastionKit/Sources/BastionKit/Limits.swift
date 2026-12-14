@@ -540,6 +540,9 @@ public enum Limits {
     /// Starts in one `chat_starts` (`CHAT_STARTS_LIST_MAX`).
     public static let chatStartsListMax = 500
 
+    /// Maximum rows per agent inventory list (INVENTORY_ITEMS_MAX).
+    public static let inventoryItemsMax = 1_000
+
     /// The inventory session waits this long for no pending server, in seconds (`INVENTORY_WAIT`).
     public static let inventoryWait: TimeInterval = 30
     /// A sign-in flow of an agent's server lives this long, in seconds (`AGENT_SIGN_IN_WAIT`).

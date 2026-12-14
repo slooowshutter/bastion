@@ -1030,6 +1030,26 @@ public actor Connection {
         return .read(kind, in: [agent], statuses: [check.agentID: status])
     }
 
+    /// One explicit home-folder check. A reconnect must never restart an agent.
+    public func listAgentServers(
+        _ keys: AgentInventoryKeys, generation: Int, expectedHostID: String
+    ) async throws -> [BNAgentServer] {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard BastionID.isValid(expectedHostID), let request = keys.homeServerRequest else { throw Self.otherKind }
+        let reply = try await enqueue(.listAgentInventory(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "The Mac could not read this agent’s servers.")
+        }
+        guard case .agentInventory(let inventory) = reply.result, let servers = keys.servers(from: inventory) else {
+            throw Self.otherKind
+        }
+        return servers
+    }
+
     public func habits(generation: Int, expectedHostID: String?) async throws -> BNHabitBook {
         try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
