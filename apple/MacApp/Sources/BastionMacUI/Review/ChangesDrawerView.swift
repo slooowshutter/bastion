@@ -430,8 +430,7 @@ public final class ChangesDrawerView: NSView {
     }
 
     @objc private func diffLayoutChanged() {
-        fileNote.show(storedModel.fileNote)
-        needsLayout = true
+        applyColors()
     }
 
     /// Card A915. The web's `ChangesPanel` and `Diff`: the notes in its
@@ -581,7 +580,8 @@ public final class ChangesDrawerView: NSView {
         }
         for (index, file) in storedModel.files.enumerated() {
             let button = ChangeRowButton(frame: NSRect(x: 0, y: CGFloat(index) * Theme.Review.changeRowHeight, width: listContent.bounds.width, height: Theme.Review.changeRowHeight))
-            button.configure(file: file, selected: storedModel.selectedPath?.utf8.elementsEqual(file.path.utf8) == true)
+            button.configure(file: file, selected: storedModel.selectedPath?.utf8.elementsEqual(file.path.utf8) == true,
+                             separated: AppearanceSettings.current.layout == .notion && index < storedModel.files.count - 1)
             button.onClick = { [weak self] in self?.onAction?(.select(file.path)) }
             listContent.addSubview(button)
         }
@@ -678,6 +678,7 @@ private final class ChangeRowButton: ShellButton {
     private let binaryField = shellLabel("", font: Theme.Review.metaFont, color: Theme.Color.mute)
     private var countsView: DiffCountView?
     private var countsHost: NSView?
+    private var separator: NSView?
     private var isSelected = false
     private var isHovered = false
     private var tracking: NSTrackingArea?
@@ -692,10 +693,17 @@ private final class ChangeRowButton: ShellButton {
         addSubview(dirField)
     }
 
-    func configure(file: ChangedFile, selected: Bool) {
+    func configure(file: ChangedFile, selected: Bool, separated: Bool) {
         identifier = NSUserInterfaceItemIdentifier(ChangesID.file(file.path))
         isSelected = selected
         configureTheWebsWay(file)
+        separator?.removeFromSuperview()
+        separator = separated ? shellLine() : nil
+        if let separator {
+            separator.identifier = .init("changes.separator")
+            separator.setAccessibilityElement(false)
+            addSubview(separator)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -773,6 +781,7 @@ private final class ChangeRowButton: ShellButton {
         let width = bounds.width
         let height = bounds.height
         var x = look.rowPaddingX
+        separator?.frame = NSRect(x: 0, y: height - Theme.Bar.rule, width: width, height: Theme.Bar.rule)
         glyphView.frame = NSRect(x: x, y: ((height - look.glyph) / 2).rounded(), width: look.glyph, height: look.glyph)
         x += look.glyph + look.rowGap
 
@@ -840,13 +849,20 @@ private final class DiffRowView: FlippedView {
     /// an added line on the green wash, a removed one on the red.
     func configure(_ row: DiffRow, language: CodeLanguage? = nil) {
         let look = Theme.Review.self
+        textField.font = font
         switch row {
         case .hunk(let header, let newStart):
             isHunk = true
             newField.stringValue = ""
             signField.stringValue = ""
-            textField.stringValue = Self.place(header, newStart: newStart)
-            textField.textColor = look.mute
+            let place = Self.place(header, newStart: newStart)
+            if AppearanceSettings.current.layout == .notion, header.hasPrefix("@@ -"),
+               let location = WorkspaceDiffHeading.location(place) {
+                textField.attributedStringValue = location
+            } else {
+                textField.stringValue = place
+                textField.textColor = look.mute
+            }
             layer?.backgroundColor = nil
             toolTip = "Open at line \(newStart)"
         case .line(let line, let target):
