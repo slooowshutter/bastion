@@ -2512,6 +2512,13 @@ actor FixtureTransport: Transport {
                 row("ws-admin", cost: 4.25, input: 600, output: 250, time: 23_000),
                 row(PhoneSample.chatWorkspace.id, cost: 1.25, input: 1_840, output: 912, time: 48_000),
             ]
+            if ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"),
+               let task = await world.hostState().snapshot.chats.first(where: {
+                   $0.parentChatID.isEmpty && BastionID.isValid($0.workspaceID) && BastionID.isValid($0.chatID)
+               }) {
+                reply.commandResult.usageReport.rows.append(
+                    row(task.workspaceID, cost: 6.50, input: 3_000, output: 1_000, time: 52_000))
+            }
             return [.message(reply)]
         case .usageQuery(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
