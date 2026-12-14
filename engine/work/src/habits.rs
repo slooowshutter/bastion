@@ -13,7 +13,7 @@ use bastion_core::{
 };
 use bastion_protocol::{
     ids::{is_valid_id, new_id},
-    pb::{ChangeHabit, Habit, HabitBook, HabitDraft, HabitRun, change_habit::Action},
+    pb::{ChangeHabit, Habit, HabitActivity, HabitBook, HabitDraft, HabitRun, change_habit::Action},
 };
 use bastion_store::{Result as StoreResult, Store, StoreError};
 use prost::Message;
@@ -66,6 +66,22 @@ impl Engine {
             let mut book = read(store)?;
             book.checked_ms = now_ms();
             Ok(book)
+        })
+    }
+
+    pub(crate) fn read_habit_activity(&self, expected_revision: &str) -> Result<HabitActivity, EngineError> {
+        self.store(|store| {
+            let revision = read(store)?.revision;
+            if revision != expected_revision {
+                return Err(stale());
+            }
+            let checked_ms = now_ms();
+            let calls = store.habit_activity(checked_ms)?;
+            Ok(HabitActivity {
+                revision,
+                checked_ms,
+                calls,
+            })
         })
     }
 

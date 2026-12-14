@@ -761,6 +761,7 @@ message Command {
     ListHabits list_habits = 383;
     ChangeHabit change_habit = 384;
     ReadRedisMetadata read_redis_metadata = 385;
+    ReadHabitActivity read_habit_activity = 386;
   }
 }
 
@@ -957,6 +958,7 @@ message CommandResult {
     RedisServerFacts redis_server_facts = 236;
     HabitBook habit_book = 237;
     RedisMetadata redis_metadata = 238;
+    HabitActivity habit_activity = 239;
   }
 }
 
@@ -6441,6 +6443,18 @@ message Habit {
   repeated HabitRun history = 5;
   // Retained even while paused, after history eviction and on clock rollback.
   uint64 last_slot_ms = 6;
+}
+
+message ReadHabitActivity {
+  string expected_revision = 1;
+}
+
+// A read-time snapshot only. Never saved in a HabitBook.
+message HabitActivity {
+  string revision = 1;
+  uint64 checked_ms = 2;
+  // Counts of completed tool calls by interval, oldest first.
+  repeated uint64 calls = 3;
 }
 
 message HabitBook {

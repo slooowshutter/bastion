@@ -1456,6 +1456,10 @@ impl Engine {
                     .map(|_| done(()))
             }
             Body::ListHabits(_) => self.store_blocking(Engine::list_habits).await.map(Outcome::HabitBook),
+            Body::ReadHabitActivity(read) => self
+                .store_blocking(move |engine| engine.read_habit_activity(&read.expected_revision))
+                .await
+                .map(Outcome::HabitActivity),
             Body::ChangeHabit(change) => self.store_blocking(move |engine| engine.change_habit(change)).await.map(done),
             Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
             Body::ChangeOwnerMemory(change) => self

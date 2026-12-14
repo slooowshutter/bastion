@@ -126,6 +126,7 @@ impl Body {
             Body::SetAccountChange(_) => v2("set_account_change").stored().app_only(),
             Body::SetResetDefault(_) => v2("set_reset_default").stored().app_only(),
             Body::ListHabits(_) => v2("list_habits").app_only(),
+            Body::ReadHabitActivity(_) => v2("read_habit_activity").app_only(),
             Body::ChangeHabit(_) => v2("change_habit").stored().app_only(),
             Body::ListOwnerMemories(_) => v2("list_owner_memories").app_only(),
             Body::ChangeOwnerMemory(_) => v2("change_owner_memory").stored().app_only(),
