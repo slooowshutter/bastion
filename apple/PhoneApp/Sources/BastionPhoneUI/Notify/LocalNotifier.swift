@@ -78,6 +78,7 @@ public final class LocalNotifier {
     @ObservationIgnored public var push: PushHandler?
     @ObservationIgnored let model: PhoneModel
     @ObservationIgnored let watch: ApprovalWatch
+    let alerts: PhoneAlertPreferences
     @ObservationIgnored private let identifier: String?
     @ObservationIgnored private let makeCenter: @MainActor () -> (any PhoneNotificationCenter)?
     @ObservationIgnored let approvalWait: TimeInterval
@@ -105,6 +106,15 @@ public final class LocalNotifier {
     /// app holds no connection, they stop again.
     @ObservationIgnored private var startedForAction = false
     @ObservationIgnored private var dueTimer: Task<Void, Never>?
+    private struct Pending {
+        let pair: PhoneAlertPreferences.Pair
+        let ref: PhoneChatRef
+        let kind: ChatNotification.Kind
+        let at: Date
+        let task: Task<Void, Never>
+    }
+    @ObservationIgnored private var pairs: [String: PhoneAlertPreferences.Pair] = [:]
+    @ObservationIgnored private var pending: [UUID: Pending] = [:]
 
     /// - `bundleIdentifier`: `Bundle.main.bundleIdentifier`. Nil or empty:
     ///   `makeCenter` is never called, nothing is posted, nothing is asked.
@@ -121,6 +131,7 @@ public final class LocalNotifier {
     ) {
         self.model = model
         self.watch = ApprovalWatch(model: model)
+        self.alerts = PhoneAlertPreferences(model: model)
         self.identifier = bundleIdentifier
         self.makeCenter = makeCenter
         self.approvalWait = approvalWait
@@ -160,6 +171,7 @@ extension LocalNotifier {
         model.notifyChanged = { [weak self] in self?.update() }
         model.notifyChatEvent = { [weak self] recordID, event in self?.watch.received(recordID: recordID, event) }
         watch.changed = { [weak self] in self?.update() }
+        alerts.changed = { [weak self] in self?.update() }
         guard isOn, let made = makeCenter() else { return }
         center = made
         made.begin { [weak self] response in await self?.respond(response) }
@@ -202,11 +214,30 @@ extension LocalNotifier {
     /// connections stopped, and the first state after a reconnect gives
     /// nothing. Each notification goes to `deliver`.
     func update() {
+        alerts.follow()
+        let old = pairs
+        pairs.removeAll(keepingCapacity: true)
+        for host in model.hosts {
+            if let pair = PhoneAlertPreferences.Pair(host.record),
+               model.hosts.count(where: { $0.record.firstHostID == pair.host }) == 1,
+               model.hosts.count(where: { $0.id == host.id }) == 1 {
+                pairs[host.id] = pair
+            }
+        }
+        for (id, item) in pending where !wanted(item) {
+            item.task.cancel()
+            pending[id] = nil
+            if var memory = memories[item.ref.recordID] {
+                PhoneNotifyRule.notShown(&memory, chatID: item.ref.chatID, at: item.at)
+                memories[item.ref.recordID] = memory
+            }
+        }
         let at = now()
         let holding = model.presence.active
         var kept: [String: PhoneNotifyMemory] = [:]
         for host in model.hosts {
-            var memory = memories[host.id] ?? PhoneNotifyMemory()
+            guard let pair = pairs[host.id] else { continue }
+            var memory = old[host.id] == pair ? memories[host.id] ?? PhoneNotifyMemory() : PhoneNotifyMemory()
             guard holding, host.state == .ready, !host.catchingUp, let hostID = host.record.firstHostID else {
                 memory.forgetBefore()
                 kept[host.id] = memory
@@ -214,7 +245,9 @@ extension LocalNotifier {
             }
             let onScreen = model.chatRecordID == host.id ? model.chat?.chatID : nil
             let chats = host.work.chats.map { input($0, on: host) }
-            let notes = PhoneNotifyRule.step(&memory, chats: chats, onScreenChatID: onScreen, appActive: sceneActive, now: at)
+            let notes = PhoneNotifyRule.step(&memory, chats: chats, onScreenChatID: onScreen, appActive: sceneActive, now: at) {
+                alerts.allows($0, for: pair)
+            }
             kept[host.id] = memory
             for note in notes { deliver(note, recordID: host.id, hostID: hostID, at: at) }
         }
@@ -272,18 +305,31 @@ extension LocalNotifier {
 // MARK: Posting (7.2)
 
 extension LocalNotifier {
+    private func wanted(_ item: Pending) -> Bool {
+        guard pairs[item.ref.recordID] == item.pair,
+              let host = model.hosts.first(where: { $0.id == item.ref.recordID }),
+              PhoneAlertPreferences.Pair(host.record) == item.pair else { return false }
+        return alerts.allows(item.kind, for: item.pair)
+    }
+
     /// One notification of the rule. A "needs you" first learns the oldest
     /// approval that waits (`ApprovalWatch`, at most `approvalWait`); the
     /// others show at once. What is not shown starts no gap (`notShown`).
     func deliver(_ note: ChatNotification, recordID: String, hostID: String, at: Date) {
+        guard let pair = pairs[recordID], pair.host == hostID, alerts.allows(note.kind, for: pair) else { return }
         let ref = PhoneChatRef(recordID: recordID, chatID: note.chatID)
-        Task {
+        let id = UUID()
+        let task = Task {
+            defer { pending[id] = nil }
+            guard !Task.isCancelled else { return }
             var approval: BNApprovalRequested?
             if note.kind == .needsYou {
                 approval = await self.watch.approvals(of: ref, wait: self.approvalWait)?.first
             }
-            await self.show(note, ref: ref, hostID: hostID, approval: approval, at: at)
+            guard !Task.isCancelled else { return }
+            await self.show(note, ref: ref, hostID: hostID, approval: approval, at: at, id: id)
         }
+        pending[id] = Pending(pair: pair, ref: ref, kind: note.kind, at: at, task: task)
     }
 
     /// Posts `note` when it is still wanted, as `local` makes it. When the
@@ -291,19 +337,26 @@ extension LocalNotifier {
     /// host will not push this change (the presence was active when it came,
     /// 7.3 rule 3): it is posted at once, plain, with no command and no
     /// button, when the last state seen still needs the owner.
-    private func show(_ note: ChatNotification, ref: PhoneChatRef, hostID: String, approval: BNApprovalRequested?, at: Date) async {
+    private func show(_ note: ChatNotification, ref: PhoneChatRef, hostID: String, approval: BNApprovalRequested?, at: Date, id: UUID) async {
+        guard let item = pending[id], wanted(item) else { return notShown(ref, at: at) }
         let stopped = connectionsStopped(ref)
         guard stopped ? lastSeenWants(note, ref) : stillWanted(note, ref) else { return notShown(ref, at: at) }
         let local = Self.local(note, hostID: hostID, approval: stopped ? nil : approval)
         var offered: PhoneApprovalRef?
-        if local.category == .approval, let approval {
-            // Known before the post: an "Allow" may come at once.
-            let key = PhoneApprovalRef(recordID: ref.recordID, chatID: ref.chatID, requestID: approval.requestID)
-            allowable[key] = approval
-            offered = key
+        let posted = await post(local) {
+            // Permission may have suspended us. A muted alert can never be
+            // revived by a later unmute, even when its approval is unchanged.
+            guard let pendingNote = pending.removeValue(forKey: id), wanted(pendingNote) else { return false }
+            if local.category == .approval, let approval {
+                let key = PhoneApprovalRef(recordID: ref.recordID, chatID: ref.chatID, requestID: approval.requestID)
+                allowable[key] = approval
+                offered = key
+            }
+            return true
         }
-        guard await post(local) else {
+        guard posted else {
             if let offered { allowable[offered] = nil }
+            if Task.isCancelled { return }
             return notShown(ref, at: at)
         }
     }
@@ -389,8 +442,12 @@ extension LocalNotifier {
     /// permission when it was never asked (7.2); refused or not allowed: not
     /// shown, row 25, and nothing asks again. An error of the center is logged.
     func post(_ notification: PhoneLocalNotification) async -> Bool {
+        await post(notification) { true }
+    }
+
+    private func post(_ notification: PhoneLocalNotification, permitting: () -> Bool) async -> Bool {
         guard isOn, let center else { return false }
-        guard await askOnce(center) == .allowed else { return false }
+        guard await askOnce(center) == .allowed, permitting() else { return false }
         do {
             try await center.post(notification)
             return true
