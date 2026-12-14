@@ -276,14 +276,8 @@ struct AgentsMonitor: View {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
                     Text(callout ? agent.model : role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
                     if let project = agent.project {
-                        HStack(spacing: 5) {
-                            project.mark
-                            Text(project.name).lineLimit(1).truncationMode(.middle)
-                        }
-                        .font(look.ui(DashboardMetrics.smallFont))
-                        .foregroundStyle(look.body)
-                        .help(callout ? project.name : project.title)
-                        .accessibilityIdentifier("\(AgentsID.monitor).project")
+                        AgentsProjectLink(model: model, link: link, agent: agent, project: project,
+                                          callout: callout, viewport: visible)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
