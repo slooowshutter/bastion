@@ -24,6 +24,16 @@ final class MacTalkSession {
 
     private(set) var startedAt: ContinuousClock.Instant?
 
+    struct Receipt: Equatable {
+        fileprivate let target: LiveMachineTarget
+        fileprivate let generation: Int
+        fileprivate let talk: String
+        fileprivate let idea: String
+    }
+
+    @ObservationIgnored private var pendingIdea: Receipt?
+    private(set) var receipt: Receipt?
+
     struct MicrophoneAction: Equatable {
         fileprivate let talk: String
         fileprivate let tap: Int
@@ -70,7 +80,7 @@ final class MacTalkSession {
     isolated deinit { close() }
 
     func toggle(on target: LiveMachineTarget, current: @escaping @MainActor () -> Bool) {
-        guard phase == .idle else { close(); return }
+        guard phase == .idle else { stopAction(); return }
         start(on: target, current: current, conversation: true)
     }
 
@@ -133,7 +143,34 @@ final class MacTalkSession {
         }
     }
 
+    var stopAction: @MainActor () -> Void {
+        { [weak self, talkID] in
+            if let talkID { self?.finish(talkID) }
+        }
+    }
+
+    // Unsubscribing is final. No further save or end event is owed to this client.
+    private func finish(_ id: String) {
+        guard valid(id) else { return }
+        let saved = pendingIdea
+        close()
+        receipt = saved
+        message = "Talk ended."
+    }
+
+    func openIdea(_ shown: Receipt, on target: LiveMachineTarget,
+                  current: () -> Bool, reveal: (DashboardRowKey) -> Void) async {
+        guard !Task.isCancelled, receipt == shown, shown.target == target, current() else { return }
+        let live = await target.connection.chatActionGeneration
+        guard !Task.isCancelled, receipt == shown, current() else { return }
+        receipt = nil
+        guard live == shown.generation else { message = Self.unavailable; return }
+        reveal(DashboardRowKey(hostID: target.record.id, id: shown.idea))
+    }
+
     func close() {
+        pendingIdea = nil
+        receipt = nil
         startedAt = nil
         talkID = nil
         target = nil
@@ -169,6 +206,7 @@ final class MacTalkSession {
     }
 
     private func start(on target: LiveMachineTarget, current: @escaping @MainActor () -> Bool, conversation: Bool) {
+        receipt = nil
         message = nil
         guard current() else { return }
         let id = BastionID.make()
@@ -251,11 +289,14 @@ final class MacTalkSession {
                 } else {
                     lines.insert(line, at: lines.firstIndex { $0.seq > line.seq } ?? lines.endIndex)
                 }
-            case .ideaSaved:
-                break
+            case .ideaSaved(let idea):
+                guard let target, let generation, idea.source == "voice", BastionID.isValid(idea.ideaID),
+                      idea.talkID.utf8.elementsEqual(id.utf8), idea.title.utf8.count <= Limits.ideaTitleMaxBytes,
+                      !idea.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                pendingIdea = Receipt(target: target, generation: generation, talk: id, idea: idea.ideaID)
             case .ended(let ended):
                 switch ended.reason {
-                case .agent, .stopped: end(id, "Talk ended.")
+                case .agent, .stopped: finish(id)
                 case .replaced: end(id, "Another Talk started on this Mac.")
                 case .failed: end(id, "Talk failed. Check Voice and Vault on the selected Mac.")
                 default: end(id, Self.unavailable)

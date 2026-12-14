@@ -109,6 +109,15 @@ final class MacTalkRoom {
         else { session.toggle(on: visit.target, current: valid) }
     }
 
+    func openIdea(_ receipt: MacTalkSession.Receipt, from session: MacTalkSession) async {
+        guard let visit, let model else { return }
+        await session.openIdea(receipt, on: visit.target, current: {
+            self.session === session && self.model === model && self.current(visit)
+        }) { key in
+            DashboardTalks.of(model).openIdea(key)
+        }
+    }
+
     func resign(_ sender: Any?) {
         if sender as? NSWindow === window { session.close() }
     }

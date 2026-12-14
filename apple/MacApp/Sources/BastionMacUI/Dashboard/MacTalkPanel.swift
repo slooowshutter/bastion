@@ -36,7 +36,7 @@ struct MacTalkPanel: View {
                 MacTalkControls(phase: session.phase, reduceMotion: reduceMotion, start: {
                     guard session.phase == .idle else { return }
                     room.start(session, held: false)
-                }, stop: { session.close() })
+                }, stop: session.stopAction)
                 let muted = session.microphoneAction?.mute == false
                 if let started = session.startedAt {
                     MacTalkMicrophone(started: started, action: session.microphoneAction, perform: session.perform)
@@ -89,7 +89,17 @@ struct MacTalkPanel: View {
     }
 
     @ViewBuilder private func transcript(_ session: MacTalkSession) -> some View {
-        if session.lines.isEmpty {
+        if let receipt = session.receipt {
+            VStack(spacing: 12) {
+                Label("Saved to Ideas", systemImage: "checkmark.circle.fill")
+                    .font(.headline)
+                Button("Open the idea") {
+                    Task { await room.openIdea(receipt, from: session) }
+                }
+                .accessibilityIdentifier("talk.openSaved")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if session.lines.isEmpty {
             ContentUnavailableView("Talk on this Mac", systemImage: "waveform",
                 description: Text("Your words and the agent’s replies will appear here."))
         } else {
