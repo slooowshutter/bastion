@@ -4,6 +4,10 @@ import Foundation
 /// writes one of these numbers a second time. The Rust copy is
 /// `engine/core/src/limits.rs`.
 public enum Limits {
+    /// Machine load reuses the hot process check of CONTRACTS-8 §19.
+    public static let hotSampleEvery: TimeInterval = 180
+    public static let machineLoadHistory: TimeInterval = 30 * 86_400
+
     /// Length of the terminal header.
     public static let headerLength = 16
     /// Largest terminal frame, header included (64 KiB).

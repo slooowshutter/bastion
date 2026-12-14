@@ -1497,6 +1497,9 @@ pub const SYSTEM_UID_BELOW: u32 = 500;
 /// rule. The rule keeps only the last sample and the start of each hot run.
 pub const HOT_SAMPLE_EVERY: Duration = Duration::from_secs(180);
 
+/// The Month range of machine load, retained only while this engine runs.
+pub const MACHINE_LOAD_HISTORY: Duration = Duration::from_secs(30 * 86_400);
+
 /// A start of the agent this long or longer is a warning: a start fails at
 /// `AGENT_INIT_WAIT` (79.2).
 pub const START_NEAR_LIMIT: Duration = Duration::from_secs(30);

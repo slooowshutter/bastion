@@ -1444,6 +1444,7 @@ impl Engine {
             Body::ListAsks(_) => self.list_asks().await.map(Outcome::Asks),
             // Part 19 (CONTRACTS-8.md section 19), card E1903: `machine.rs`.
             Body::ReadMachineHealth(_) => self.read_machine_health().await.map(Outcome::MachineHealth),
+            Body::ReadMachineLoad(_) => self.read_machine_load().await.map(Outcome::MachineLoad),
             Body::SetKeepAwake(set) => self.set_keep_awake(set).await.map(Outcome::MachineHealth),
             Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
             Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),

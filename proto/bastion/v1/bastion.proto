@@ -721,6 +721,8 @@ message Command {
     // change returning done. CONTRACTS-memory.md.
     ListOwnerMemories list_owner_memories = 354;
     ChangeOwnerMemory change_owner_memory = 355;
+    // Protocol 2, app only. Aggregate samples, scoped to this engine run.
+    ReadMachineLoad read_machine_load = 356;
   }
 }
 
@@ -899,6 +901,7 @@ message CommandResult {
     ProjectIconFile project_icon_file = 211;
     // The complete collection on this Mac, never a partial list.
     OwnerMemories owner_memories = 220;
+    MachineLoad machine_load = 221;
   }
 }
 
@@ -6033,4 +6036,20 @@ message ChangeOwnerMemory {
     OwnerMemory revise = 4;
     string forget_id = 5;
   }
+}
+
+// CONTRACTS-load.md. The first request starts sampling on this engine.
+message ReadMachineLoad {}
+
+message MachineLoad {
+  uint64 measured_ms = 1; // Host clock at the time of this read.
+  repeated MachineLoadSample samples = 2; // Oldest first.
+}
+
+message MachineLoadSample {
+  uint64 at_ms = 1;
+  uint32 processes = 2;
+  optional uint32 agents = 3; // Turns in progress, if available.
+  optional uint32 memory_percent = 4;
+  optional uint32 processor_percent = 5; // Estimate from changes in process CPU time.
 }
