@@ -383,8 +383,9 @@ extension PaletteController {
                 owner.dock.toggleGroup(holding: panel)
             })
         }
+        lazy var menuShortcuts = Shortcut.all(in: NSApp?.mainMenu)
         if owner.terminalPanel != nil {
-            let keys = Shortcut.all(in: NSApp?.mainMenu).first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
+            let keys = menuShortcuts.first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
             list.append(PaletteCommand(id: "view.terminal", title: "View: Show or hide the terminal", keys: keys) { [weak owner] in
                 guard let owner, let panel = owner.terminalPanel else { return }
                 owner.dock.toggleGroup(holding: panel)
@@ -438,7 +439,9 @@ extension PaletteController {
             list.append(PaletteCommand(id: "agents.open", title: "Agents: Show the agents…", run: agents.run))
         }
         if let next = actions.nextUnread, next.isOn() {
-            list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: ["⌘", "J"], run: next.run))
+            let keys = menuShortcuts.first { $0.menuTitle == "Next Unread" }?.keys
+                ?? Shortcut.caps(of: NextUnreadMenu.makeItem(target: nil, action: nil))
+            list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: keys, run: next.run))
         }
         // Card A926. Part 8's sheets: "Add a machine…" always, and the move
         // while one can start; with more than one place, they are a second step.
