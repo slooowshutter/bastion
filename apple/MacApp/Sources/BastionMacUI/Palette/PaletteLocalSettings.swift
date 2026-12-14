@@ -40,10 +40,13 @@ extension PaletteController {
             return self.isOpen && self.rowGeneration == rowGeneration && self.pageModel === model
         }
         @MainActor func toggle(_ get: @escaping @MainActor () -> Bool, _ set: @escaping @MainActor (Bool) -> Void) {
-            item.aside = .toggle(get())
+            let shown = get()
+            item.aside = .toggle(shown)
             item.run = { [weak self] in
                 guard let self, current() else { return }
-                let next = !get()
+                // Another window may already have made the change the owner requested.
+                guard get() == shown else { self.update(); return }
+                let next = !shown
                 set(next)
                 self.settingConfirmed(key, title, next ? "On" : "Off")
             }
@@ -65,6 +68,14 @@ extension PaletteController {
             }
         }
         switch page.id {
+        case .chat:
+            guard let store = page.store(model) as? ChatSettings,
+                  let field = ChatSetting.all.first(where: { $0.id == row.id && $0.control == .toggle }) else { return }
+            toggle({ store.value(of: field) == "true" }) { store.set(field, to: String($0)) }
+        case .notifications:
+            guard let store = page.store(model) as? NotificationSettings,
+                  let field = NotificationRow.all.first(where: { $0.id == row.id && $0.control == .toggle }) else { return }
+            toggle({ store.isOn(field.key) }) { store.set(field.key, to: $0) }
         case .appearance:
             guard let store = page.store(model) as? AppearanceSettings,
                   let field = AppearanceRow.all.first(where: { $0.id == row.id })?.key else { return }
