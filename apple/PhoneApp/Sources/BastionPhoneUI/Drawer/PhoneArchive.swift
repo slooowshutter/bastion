@@ -258,7 +258,8 @@ final class PhoneArchiveFlow {
         }
     }
 
-    func restore(_ target: PhoneArchiveTarget, actions: PhoneArchiveActions, connectionID: ObjectIdentifier? = nil) async {
+    func restore(_ target: PhoneArchiveTarget, actions: PhoneArchiveActions, connectionID: ObjectIdentifier? = nil,
+                 checked: (@MainActor () async throws -> BNWorkspace)? = nil) async {
         switch step {
         case .idle: break
         case .archived(let last) where last == target: break
@@ -274,7 +275,9 @@ final class PhoneArchiveFlow {
             if let connectionID, source.id != connectionID {
                 throw PhoneCreateError(message: "The connection changed. Check Archived before restoring.")
             }
-            let reply = try await source.restore()
+            let reply: BNWorkspace
+            if let checked { reply = try await checked() }
+            else { reply = try await source.restore() }
             _ = try target.confirmed(reply, state: .ready)
             step = .restored(target)
         } catch {

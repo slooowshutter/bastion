@@ -1136,10 +1136,16 @@ struct PhoneLiveRoot: View {
                 drawer = .commands
             })
         } drawer: {
+            let actions = drawerActions(for: contents, project: project)
             PhoneDrawer(
-                values: project?.scoped(contents) ?? contents, actions: drawerActions(for: contents, project: project),
+                values: project?.scoped(contents) ?? contents, actions: actions,
                 usage: drawer == .menu ? usage : nil,
-                rail: rail, project: project)
+                rail: rail, project: project, archive: { query in
+                    PhoneDrawerArchive(model: model, undo: archiveUndo, restoring: $railRestoring, active: {
+                        drawer == .menu && contents.place == drawerPlace && showing == nil && atRoot &&
+                            scenePhase == .active && query.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }, openAll: actions.openArchived)
+                })
         }
         .onChange(of: rail?.place) {
             if drawer == .rail || drawer == .needsPanel || drawer == .ideasPanel || project != nil { drawer = nil }

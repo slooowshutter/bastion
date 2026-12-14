@@ -188,6 +188,7 @@ struct PhoneDrawer: View {
     var cancelCommand: (@MainActor () -> Void)?
     var rail: PhoneRail?
     var project: PhoneRailProject?
+    var archive: (@MainActor (Binding<String>) -> PhoneDrawerArchive)?
 
     @State private var query = ""
     @State private var selection: PhoneDrawerSelection?
@@ -301,6 +302,8 @@ struct PhoneDrawer: View {
                                 .accessibilityIdentifier("rail.project.empty")
                         }
                         if let archive = rail?.archive { archive.id(project.id) }
+                    } else if visible, cancelCommand == nil, project == nil, results.term.isEmpty, let archive {
+                        archive($query)
                     } else if cancelCommand == nil, project == nil, let count = values.archivedCount {
                         place("Archived", symbol: "archivebox", on: false, id: "archived", note: String(count), action: actions.openArchived)
                             .padding(.horizontal, D.rowInset)
