@@ -133,6 +133,29 @@ final class WorkspaceArtifactsSheet {
         return page
     }
 
+    private func resolve(_ id: String) -> BNWorkspace? {
+        guard current, let work = app?.hosts[target.machine.record.id]?.work,
+              BastionID.isValid(id) else { return nil }
+        let matches = work.workspaces.filter { $0.workspaceID == id }
+        guard matches.count == 1, let space = matches.first, space.createdMs > 0,
+              BastionID.isValid(space.projectID) else { return nil }
+        let projects = work.projects.filter { $0.projectID == space.projectID }
+        guard projects.count == 1, let project = projects.first, project.createdMs > 0,
+              !project.chief else { return nil }
+        return space
+    }
+
+    private var library: SavedArtifactAccess {
+        SavedArtifactAccess(
+            workspace: target.workspace, connection: target.machine.connection, host: target.machine.welcome,
+            resolve: { [weak self] in self?.resolve($0) },
+            ready: { [weak self] in
+                guard let self else { throw ConnectionError.stopped }
+                return try await self.ready()
+            }
+        )
+    }
+
     private struct Viewer: View {
         let sheet: WorkspaceArtifactsSheet
         let style: StyleModel
@@ -142,6 +165,7 @@ final class WorkspaceArtifactsSheet {
             WorkspaceArtifactsView(
                 workspaceName: PairSheetModel.shown(sheet.target.workspace.name),
                 window: window ?? style.tokens.window,
+                saved: sheet.library,
                 list: { try await sheet.list() },
                 read: { try await sheet.read($0) },
                 current: { sheet.current },
