@@ -100,6 +100,16 @@ final class PhoneAgentControls {
                                  generations: model.modelListsConnection, retries: retries)
     }
 
+    func toolAccess(_ id: PhoneAgentFamily.ID, in home: PhoneHomeValues,
+                    selected: @escaping @MainActor () -> Bool) -> PhoneToolAccess.Source? {
+        guard id.target.start == nil, let connection = model.connection(ofRecord: id.target.id.recordID),
+              ObjectIdentifier(connection) == id.target.connection else { return nil }
+        return PhoneToolAccess.Source(agent: id, connection: connection) { [weak self] in
+            guard selected(), let self else { return false }
+            return PhoneAgentFamily(id.target, in: details(in: home))?.id == id
+        }
+    }
+
     func modelLabel(_ agent: PhoneAgentDetails.Agent) -> String {
         let label = model.modelLists.name(of: agent.modelID, agent: agent.target.chat.agent, host: agent.id.recordID)
         guard !ToolCallText.sensitive(label), !label.unicodeScalars.contains(where: {

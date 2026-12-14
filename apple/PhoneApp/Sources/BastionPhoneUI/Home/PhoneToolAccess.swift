@@ -9,16 +9,47 @@ private typealias M = PhoneTheme.Metric
 /// A separate snapshot of the tool profile, read only on the owner's tap.
 struct PhoneToolAccess: View {
     struct Source {
-        let id: PhoneAgentCalls.ID
+        enum ID: Hashable {
+            case watched(PhoneAgentCalls.ID)
+            case agent(PhoneAgentFamily.ID)
+
+            var chatID: String {
+                switch self {
+                case .watched(let watch): watch.ref.chatID
+                case .agent(let agent): agent.target.id.chatID
+                }
+            }
+
+            var connection: ObjectIdentifier {
+                switch self {
+                case .watched(let watch): watch.connection
+                case .agent(let agent): agent.target.connection
+                }
+            }
+        }
+
+        let id: ID
         let connection: Connection
         let current: @MainActor () -> Bool
+
+        init(id: PhoneAgentCalls.ID, connection: Connection, current: @escaping @MainActor () -> Bool) {
+            self.id = .watched(id)
+            self.connection = connection
+            self.current = current
+        }
+
+        init(agent: PhoneAgentFamily.ID, connection: Connection, current: @escaping @MainActor () -> Bool) {
+            id = .agent(agent)
+            self.connection = connection
+            self.current = current
+        }
 
         @MainActor func read() async -> Result<ChatToolAccess, PhoneCreateError>? {
             guard !Task.isCancelled, ObjectIdentifier(connection) == id.connection, current() else { return nil }
             do {
                 guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
                 guard !Task.isCancelled, current() else { return nil }
-                let result = try await ChatToolAccess.read(chatID: id.ref.chatID, on: connection, generation: generation)
+                let result = try await ChatToolAccess.read(chatID: id.chatID, on: connection, generation: generation)
                 guard !Task.isCancelled, current() else { return nil }
                 return .success(result)
             } catch {
@@ -35,12 +66,18 @@ struct PhoneToolAccess: View {
     @State private var response: Result<ChatToolAccess, PhoneCreateError>?
     @State private var task: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
+    @State private var visible = false
+
+    private var agent: Bool {
+        if case .agent = source.id { return true }
+        return false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: H.gap) {
             if showing {
                 HStack {
-                    Button("Back to calls") { close() }
+                    Button(agent ? "Back to agent" : "Back to calls") { close() }
                         .frame(minHeight: M.tap)
                         .accessibilityIdentifier("access.back")
                     Spacer(minLength: 0)
@@ -70,16 +107,17 @@ struct PhoneToolAccess: View {
                         .phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
                         .frame(minHeight: M.tap)
                 }
-                .accessibilityIdentifier("calls.access")
+                .accessibilityIdentifier(agent ? "inspect.access" : "calls.access")
             }
         }
         .onChange(of: source.id) { close() }
         .onChange(of: phase) { if phase != .active { close() } }
-        .onDisappear { close() }
+        .onAppear { visible = true }
+        .onDisappear { visible = false; close() }
     }
 
     private func request() {
-        guard task == nil, phase != .background else { return }
+        guard task == nil, phase != .background, !agent || (visible && phase == .active) else { return }
         showing = true
         response = nil
         task = Task {
