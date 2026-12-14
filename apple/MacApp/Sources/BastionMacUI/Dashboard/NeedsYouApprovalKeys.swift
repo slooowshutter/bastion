@@ -3,15 +3,20 @@ import BastionKit
 import Combine
 import SwiftUI
 
+extension ApprovalRow {
+    var isPlainCommand: Bool {
+        isFirst && engineQuestion == nil && buttons.isEmpty && summary.boxIsCommand
+            && !summary.box.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !summary.hasHiddenSpace && !summary.needsNewerApp && !summary.inputCut
+    }
+}
+
 extension NeedsYouItem {
     /// Only the plain command card. Engine questions and agent-defined choices
     /// retain their own buttons even if a label happens to say "Allow".
     @MainActor var commandKeys: (once: NeedsYouAction, deny: NeedsYouAction)? {
         guard waits, offReason == nil, case .asks(let rows) = kind, rows.count == 1,
-              let row = rows.first, row.isFirst, follow?.source.row == row,
-              row.engineQuestion == nil, row.buttons.isEmpty, row.summary.boxIsCommand,
-              !row.summary.box.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !row.summary.hasHiddenSpace, !row.summary.needsNewerApp else { return nil }
+              let row = rows.first, row.isPlainCommand, follow?.source.row == row else { return nil }
         // The displayed buttons already check for cut and oversized inputs.
         let offered = buttons
         guard offered.count == 2, offered.allSatisfy(\.isOn),
@@ -26,32 +31,24 @@ extension NeedsYouItem {
 }
 
 /// The agent mark alone can receive these keystrokes, never the card or page.
-struct NeedsYouApprovalKeys: NSViewRepresentable {
+struct NeedsYouApprovalKeys: ApprovalKeyCard {
     let model: DashboardModel
     let item: NeedsYouItem
     let token: UUID
 
-    func makeNSView(context: Context) -> Target {
-        let view = Target()
-        view.identifier = NSUserInterfaceItemIdentifier(NeedsYouID.field("approval.keys"))
-        view.focusRingType = .exterior
-        view.toolTip = "Focus this command. Return allows once. Escape denies."
-        view.setAccessibilityElement(true)
-        view.setAccessibilityRole(.group)
-        view.setAccessibilityLabel("Command approval shortcuts")
-        view.setAccessibilityHelp(view.toolTip)
-        return view
+    var page: DashboardPageID { .needsYou }
+    var keyID: String { NeedsYouID.field("approval.keys") }
+
+    func sameCommand(as other: Self) -> Bool {
+        token == other.token && item.follow == other.item.follow
     }
 
-    func updateNSView(_ view: Target, context: Context) {
-        view.card = self
+    func answer(allow: Bool) -> Bool {
+        guard let actions = item.commandKeys else { return false }
+        return model.perform(allow ? actions.once : actions.deny, for: item)
     }
 
-    static func dismantleNSView(_ view: Target, coordinator: ()) {
-        view.card = nil
-    }
-
-    private func visit(in window: NSWindow) -> NeedsYouWork.TestKeyVisit? {
+    func visit(in window: NSWindow) -> NeedsYouWork.TestKeyVisit? {
         guard model.page == .needsYou, model.needsYou.picked == item.id, model.activeAtWorkMenu == nil,
               let key = item.frontKey, let follow = item.follow, model.needsYouFront?.follow == follow,
               let shown = model.needsYou.shown[key], shown.token == token, shown.card == item.frontCard,
@@ -64,17 +61,58 @@ struct NeedsYouApprovalKeys: NSViewRepresentable {
         return .init(shown: shown, placement: dashboard.placement, forward: model.forward,
                      appGeneration: model.appGeneration, project: model.needsYou.projectID, layout: model.layout())
     }
+}
+
+/// A key press is bound to the reviewed command at the time its mark gained focus.
+@MainActor
+protocol ApprovalKeyCard: View {
+    associatedtype Visit: Equatable
+    var model: DashboardModel { get }
+    var page: DashboardPageID { get }
+    var keyID: String { get }
+    func sameCommand(as other: Self) -> Bool
+    func visit(in window: NSWindow) -> Visit?
+    func answer(allow: Bool) -> Bool
+}
+
+extension ApprovalKeyCard {
+    var body: some View { ApprovalKeyControl(card: self) }
+}
+
+private struct ApprovalKeyControl<Card: ApprovalKeyCard>: NSViewRepresentable {
+    let card: Card
+
+    func makeNSView(context: Context) -> Target {
+        let view = Target()
+        view.identifier = NSUserInterfaceItemIdentifier(card.keyID)
+        view.focusRingType = .exterior
+        view.toolTip = "Focus this command. Return allows once. Escape denies."
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.group)
+        view.setAccessibilityLabel("Command approval shortcuts")
+        view.setAccessibilityHelp(view.toolTip)
+        return view
+    }
+
+    func updateNSView(_ view: Target, context: Context) {
+        view.card = card
+    }
+
+    static func dismantleNSView(_ view: Target, coordinator: ()) {
+        view.card = nil
+    }
 
     final class Target: NSView {
-        fileprivate var card: NeedsYouApprovalKeys? {
+        var card: Card? {
             didSet {
-                if oldValue?.model !== card?.model || oldValue?.token != card?.token || oldValue?.item.follow != card?.item.follow {
+                guard let oldValue, let card, oldValue.model === card.model, card.sameCommand(as: oldValue) else {
                     visit = nil
                     page = nil
+                    return
                 }
             }
         }
-        private var visit: NeedsYouWork.TestKeyVisit?
+        private var visit: Card.Visit?
         private var page: AnyCancellable?
 
         override var acceptsFirstResponder: Bool { card != nil }
@@ -96,8 +134,9 @@ struct NeedsYouApprovalKeys: NSViewRepresentable {
             guard let card, let window else { return }
             visit = card.visit(in: window)
             // A page departure and return can precede the next SwiftUI draw.
+            let expected = card.page
             page = card.model.$page.sink { [weak self] value in
-                if value != .needsYou { self?.visit = nil }
+                if value != expected { self?.visit = nil }
             }
         }
 
@@ -123,9 +162,8 @@ struct NeedsYouApprovalKeys: NSViewRepresentable {
                   let window, event.window === window, window.firstResponder === self,
                   NSApp.keyWindow == nil || window.isKeyWindow, let card, let visit else { return false }
             self.visit = nil
-            guard !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, card.visit(in: window) == visit,
-                  let actions = card.item.commandKeys else { return false }
-            return card.model.perform(key == "\r" ? actions.once : actions.deny, for: card.item)
+            guard !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, card.visit(in: window) == visit else { return false }
+            return card.answer(allow: key == "\r")
         }
     }
 }

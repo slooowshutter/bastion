@@ -286,6 +286,15 @@ struct AgentsMonitor: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: agent.id, look: look)
+                    .overlay {
+                        if let request = detail.request, let displayed, displayed.follow == request.live,
+                           request.commandKeys != nil, !link.arming.tooTall,
+                           !link.isSending(request.requestID, of: agent) {
+                            AgentsApprovalKeys(model: model, link: link, agent: agent, request: request,
+                                               generation: displayed.generation)
+                                .frame(width: DashboardMetrics.tile, height: DashboardMetrics.tile)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
                     Text(callout ? agent.model : role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
