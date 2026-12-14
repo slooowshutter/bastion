@@ -1050,6 +1050,25 @@ public actor Connection {
         return servers
     }
 
+    public func mcpHeaderKeys(
+        _ request: BNMcpHeaderKeys, generation: Int, expectedHostID: String
+    ) async throws -> BNMcpHeaderList {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard !expectedHostID.isEmpty, request.validAction else {
+            throw CommandError(code: .invalidArgument, message: "Check this server and the header keys.")
+        }
+        let reply = try await enqueue(.mcpHeaderKeys(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "Couldn’t confirm the header keys. Reopen this server and check its settings.")
+        }
+        guard case .mcpHeaderList(let list) = reply.result, request.accepts(list) else { throw Self.otherKind }
+        return list
+    }
+
     public func habitActivity(
         _ revision: String, generation: Int, expectedHostID: String?
     ) async throws -> BNHabitActivity {
@@ -2008,6 +2027,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
         switch command {
+        case .mcpHeaderKeys:
+            throw CommandError(code: .failedPrecondition, message: "Header keys require the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:
