@@ -7,6 +7,7 @@ private typealias M = PhoneTheme.Metric
 struct PhoneAgentCallsSheet: View {
     let calls: [PhoneAgentCalls.Call]
     var access: PhoneToolAccess.Source? = nil
+    var tool: String?
     @Environment(\.dismiss) private var dismiss
     @State private var category: String?
     @State private var expanded: String?
@@ -16,20 +17,27 @@ struct PhoneAgentCallsSheet: View {
         let groups = Dictionary(grouping: calls, by: \.category)
         let shown = category.flatMap { groups[$0] } ?? calls
         VStack(alignment: .leading, spacing: H.gap) {
-            HStack {
-                Text(showingAccess ? "Tool access" : "Tool calls").phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Button("Done") { dismiss() }
-                    .frame(minHeight: M.tap)
-                    .foregroundStyle(C.accent)
-                    .accessibilityIdentifier("calls.done")
+            if let tool {
+                Text(verbatim: tool)
+                    .phoneFont(H.sectionSize, .semibold)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("access.calls.title")
+            } else {
+                HStack {
+                    Text(showingAccess ? "Tool access" : "Tool calls").phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button("Done") { dismiss() }
+                        .frame(minHeight: M.tap)
+                        .foregroundStyle(C.accent)
+                        .accessibilityIdentifier("calls.done")
+                }
             }
             if let access {
                 PhoneToolAccess(source: access, showing: $showingAccess)
             }
             if !showingAccess {
                 if calls.isEmpty {
-                    Text("No tool calls in the loaded history.")
+                    Text(tool == nil ? "No tool calls in the loaded history." : "No loaded calls for this tool.")
                         .phoneFont(H.detailSize).foregroundStyle(C.soft)
                         .accessibilityIdentifier("calls.empty")
                     Spacer(minLength: 0)

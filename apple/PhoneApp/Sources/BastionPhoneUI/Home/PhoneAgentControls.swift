@@ -104,7 +104,13 @@ final class PhoneAgentControls {
                     selected: @escaping @MainActor () -> Bool) -> PhoneToolAccess.Source? {
         guard id.target.start == nil, let connection = model.connection(ofRecord: id.target.id.recordID),
               ObjectIdentifier(connection) == id.target.connection else { return nil }
-        return PhoneToolAccess.Source(agent: id, connection: connection) { [weak self] in
+        return PhoneToolAccess.Source(agent: id, connection: connection, history: { [weak model] in
+            let chat = id.target.id
+            guard let model, model.chatRecordID == chat.recordID, model.chat?.chatID == chat.chatID,
+                  let values = PhoneRoot.chatValues(of: model, recordID: chat.recordID, workspaceID: chat.workspaceID)
+            else { return nil }
+            return PhoneAgentCalls(model, values: values)
+        }) { [weak self] in
             guard selected(), let self else { return false }
             return PhoneAgentFamily(id.target, in: details(in: home))?.id == id
         }

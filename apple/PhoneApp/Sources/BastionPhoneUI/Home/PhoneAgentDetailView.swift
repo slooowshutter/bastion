@@ -59,7 +59,7 @@ struct PhoneAgentDetailView: View {
                     set: { presented in
                         if presented { showing = access.id }
                         else if showing == access.id { showing = nil }
-                    }))
+                    }), agentName: agent.chat.agent, detail: controls?.modelLabel(agent) ?? agent.state)
                     .id(access.id)
                     .padding(.horizontal, PhoneTheme.Home.gap)
             }

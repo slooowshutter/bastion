@@ -13,12 +13,14 @@ struct PhoneAgentCalls {
         let epoch: UInt32?
         let watch: ObjectIdentifier
         let project: String
+        let projectCreated: UInt64
         let workspace: String
         let created: UInt64
         let branch: String
         let parent: String
         let agent: String
         let agentKind: Int?
+        let agentRevision: Int?
         let model: String
         let organization: String
         let session: String
@@ -28,8 +30,28 @@ struct PhoneAgentCalls {
     let id: ID
     let connection: Connection
     private let state: ChatState
+    private let agents: [BNAgent]
+    let agentName: String
+    let modelName: String
     // Rechecking the watch before and after a read needs only its identity.
     var calls: [Call] { Self.loaded(in: state) }
+
+    func map(_ access: ChatToolAccess) -> AgentToolMap {
+        AgentToolMap(access: access, state: state, agents: agents)
+    }
+
+    func matches(_ family: PhoneAgentFamily.ID) -> Bool {
+        let target = family.target
+        return id.ref.recordID == target.id.recordID && id.ref.chatID.utf8.elementsEqual(target.id.chatID.utf8)
+            && id.host == target.pairing && id.connection == target.connection
+            && id.generation == target.generation && id.epoch == target.epoch
+            && id.project.utf8.elementsEqual(target.id.projectID.utf8) && id.projectCreated == target.projectCreated
+            && id.organization == target.organization && id.workspace.utf8.elementsEqual(target.id.workspaceID.utf8)
+            && id.created == target.workspaceCreated && id.branch == target.branch
+            && id.parent.utf8.elementsEqual(target.chat.parent.utf8) && id.chatCreated == target.chat.created
+            && id.agent.utf8.elementsEqual(target.chat.agent.utf8) && id.agentKind == target.chat.kind
+            && id.model.utf8.elementsEqual(family.model) && id.session.utf8.elementsEqual(target.chat.native.utf8)
+    }
 
     @MainActor init?(_ model: PhoneModel, values: ChatValues) {
         guard values.connected, !values.thread, !values.catchingUp, values.hostRow == nil,
@@ -71,11 +93,15 @@ struct PhoneAgentCalls {
         }
         self.state = state
         self.connection = connection
+        self.agents = host.work.agents
+        agentName = AgentKinds.name(ofAgent: row.agent, in: host.work.agents)
+        modelName = values.model
         id = ID(ref: PhoneChatRef(recordID: record, chatID: row.chatID), host: pairing,
                 connection: ObjectIdentifier(connection), generation: model.modelListsConnection[record, default: 0],
-                epoch: host.host.epoch, watch: ObjectIdentifier(chat), project: space.projectID,
+                epoch: host.host.epoch, watch: ObjectIdentifier(chat), project: space.projectID, projectCreated: project.createdMs,
                 workspace: space.workspaceID, created: space.createdMs, branch: space.branch,
-                parent: row.parentChatID, agent: row.agent, agentKind: agents.first?.kind.rawValue, model: row.model,
+                parent: row.parentChatID, agent: row.agent, agentKind: agents.first?.kind.rawValue,
+                agentRevision: agents.first?.hashValue, model: row.model,
                 organization: project.organizationID, session: row.nativeSessionID, chatCreated: row.createdMs)
     }
 

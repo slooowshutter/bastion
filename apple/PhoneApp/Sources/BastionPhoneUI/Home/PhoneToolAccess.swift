@@ -30,18 +30,32 @@ struct PhoneToolAccess: View {
 
         let id: ID
         let connection: Connection
+        let history: @MainActor () -> PhoneAgentCalls?
         let current: @MainActor () -> Bool
 
-        init(id: PhoneAgentCalls.ID, connection: Connection, current: @escaping @MainActor () -> Bool) {
+        init(id: PhoneAgentCalls.ID, connection: Connection, history: @escaping @MainActor () -> PhoneAgentCalls? = { nil },
+             current: @escaping @MainActor () -> Bool) {
             self.id = .watched(id)
             self.connection = connection
+            self.history = history
             self.current = current
         }
 
-        init(agent: PhoneAgentFamily.ID, connection: Connection, current: @escaping @MainActor () -> Bool) {
+        init(agent: PhoneAgentFamily.ID, connection: Connection, history: @escaping @MainActor () -> PhoneAgentCalls? = { nil },
+             current: @escaping @MainActor () -> Bool) {
             id = .agent(agent)
             self.connection = connection
+            self.history = history
             self.current = current
+        }
+
+        /// A checked profile can be viewed without a watch. Only an exact current one supplies activity.
+        @MainActor func loaded() -> PhoneAgentCalls? {
+            guard current(), let watch = history(), connection === watch.connection else { return nil }
+            switch id {
+            case .watched(let owner): return owner == watch.id ? watch : nil
+            case .agent(let family): return watch.matches(family) ? watch : nil
+            }
         }
 
         @MainActor func read() async -> Result<ChatToolAccess, PhoneCreateError>? {
@@ -63,6 +77,13 @@ struct PhoneToolAccess: View {
 
     let source: Source
     @Binding var showing: Bool
+    var agentName = "Agent"
+    var detail = "Selected chat"
+    private struct Selection: Equatable {
+        let watch: PhoneAgentCalls.ID
+        let tool: Int
+    }
+    @State private var selection: Selection?
     @State private var response: Result<ChatToolAccess, PhoneCreateError>?
     @State private var task: Task<Void, Never>?
     @Environment(\.scenePhase) private var phase
@@ -77,19 +98,29 @@ struct PhoneToolAccess: View {
         VStack(alignment: .leading, spacing: H.gap) {
             if showing {
                 HStack {
-                    Button(agent ? "Back to agent" : "Back to calls") { close() }
-                        .frame(minHeight: M.tap)
-                        .accessibilityIdentifier("access.back")
-                    Spacer(minLength: 0)
-                    Button("Refresh") { request() }
-                        .frame(minHeight: M.tap)
-                        .disabled(task != nil)
-                        .accessibilityIdentifier("access.refresh")
+                    if selection != nil {
+                        Button("Back to access") { selection = nil }
+                            .frame(minHeight: M.tap)
+                            .accessibilityIdentifier("access.calls.back")
+                    } else {
+                        Button(agent ? "Back to agent" : "Back to calls") { close() }
+                            .frame(minHeight: M.tap)
+                            .accessibilityIdentifier("access.back")
+                        Spacer(minLength: 0)
+                        Button("Refresh") { request() }
+                            .frame(minHeight: M.tap)
+                            .disabled(task != nil)
+                            .accessibilityIdentifier("access.refresh")
+                    }
                 }
                 .phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
                 switch response {
                 case .success(let report):
-                    listing(report)
+                    if visible, phase == .active, source.current() {
+                        listing(report)
+                    } else {
+                        Text("This tool check is no longer available.")
+                    }
                 case .failure(let issue):
                     Text(verbatim: issue.message)
                         .phoneFont(H.rowSize).foregroundStyle(C.del)
@@ -117,8 +148,9 @@ struct PhoneToolAccess: View {
     }
 
     private func request() {
-        guard task == nil, phase != .background, !agent || (visible && phase == .active) else { return }
+        guard task == nil, visible, phase == .active, source.current() else { return }
         showing = true
+        selection = nil
         response = nil
         task = Task {
             let result = await source.read()
@@ -133,35 +165,48 @@ struct PhoneToolAccess: View {
         task?.cancel()
         task = nil
         response = nil
+        selection = nil
         showing = false
     }
 
     private func listing(_ report: ChatToolAccess) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: H.gap) {
-                Text("Snapshot reported by this Mac")
-                    .phoneFont(H.detailSize).foregroundStyle(C.soft)
-                Text(verbatim: report.summary)
-                    .phoneFont(H.rowSize, .medium)
-                    .foregroundStyle(report.incomplete ? C.amber : C.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("access.summary")
-                ForEach(report.rows) { row in
+        let watch = source.loaded()
+        let map = watch?.map(report) ?? AgentToolMap(access: report, state: nil)
+        let selected = selection.flatMap { key in
+            map.rows.first { $0.id == key.tool && $0.access.available && $0.calls != nil && key.watch == watch?.id }
+        }
+        return Group {
+            if let selected, let calls = selected.calls {
+                PhoneAgentCallsSheet(calls: calls, tool: selected.access.name)
+            } else {
+                ScrollView {
                     VStack(alignment: .leading, spacing: H.gap) {
-                        Text(verbatim: row.name).phoneFont(H.rowSize, .medium)
-                        Text(verbatim: row.source).phoneFont(H.detailSize).foregroundStyle(C.soft)
-                        Text(verbatim: row.status)
-                            .phoneFont(H.detailSize, .medium)
-                            .foregroundStyle(row.available ? C.add : C.soft)
+                        Text("Snapshot reported by this Mac")
+                            .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                        Text(verbatim: report.summary)
+                            .phoneFont(H.rowSize, .medium)
+                            .foregroundStyle(report.incomplete ? C.amber : C.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("access.summary")
+                        AgentToolDiagram(
+                            map: map, agentName: safe(watch?.agentName ?? agentName, fallback: "Agent"),
+                            detail: safe(watch?.modelName ?? detail, fallback: "Selected chat"),
+                            accent: C.accent, rowPrefix: "access.row"
+                        ) { [id = watch?.id] tool in
+                            guard visible, showing, phase == .active, task == nil, case .success(let current) = response,
+                                  current == report, tool.access.available, tool.calls != nil,
+                                  let id, source.loaded()?.id == id else { return }
+                            selection = Selection(watch: id, tool: tool.id)
+                        }
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(M.cardInside)
-                    .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("access.row.\(row.id)")
                 }
             }
         }
+        .onChange(of: selected?.id) { if selected == nil { selection = nil } }
+    }
+
+    private func safe(_ value: String, fallback: String) -> String {
+        guard !value.isEmpty, !ToolCallText.sensitive(value), DeviceRequests.escaped(value) == value else { return fallback }
+        return value
     }
 }

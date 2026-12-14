@@ -1895,6 +1895,23 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.done = BNDone()
             return [.message(reply)]
+        case .listChatTools(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-tool-map"):
+            guard await world.record(chat: request.chatID)?.agent == "claude" else {
+                return failed(command, .notFound, "No such fixture agent.")
+            }
+            reply.commandResult.chatTools.chatID = request.chatID
+            reply.commandResult.chatTools.builtinKnown = true
+            reply.commandResult.chatTools.tools = ["Read", "Edit"].map { name in
+                var tool = BNToolEntry()
+                tool.key = "builtin:claude:\(name)"
+                tool.name = name
+                tool.origin = .builtIn
+                tool.scope = .workspace
+                tool.state = .on
+                tool.offered = true
+                return tool
+            }
+            return [.message(reply)]
         case .listChatTools(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-tool-access"):
             guard await world.record(chat: request.chatID) != nil else {
                 return failed(command, .notFound, "No such fixture chat.")

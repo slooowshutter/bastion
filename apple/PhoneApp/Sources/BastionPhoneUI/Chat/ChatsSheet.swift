@@ -219,6 +219,10 @@ struct ChatsSheet: View {
 
     var body: some View {
         let history = agentCalls?()
+        // The presented view also reads the selection while rendering. Capture the current
+        // binding here so its snapshot follows presentation as well as action callbacks.
+        let selection = $showingCalls
+        let presented = showingCalls
         ScrollView { content(history?.id) }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -233,10 +237,11 @@ struct ChatsSheet: View {
             .sheet(item: $showingChanges) { entry in
                 PhoneChangesSheet(entry: entry.id == changes?.id ? entry : nil)
             }
-            .sheet(item: $showingCalls) { id in
-                if let current = agentCalls?(), current.id == id {
-                    PhoneAgentCallsSheet(calls: current.calls, access: .init(id: id, connection: current.connection) {
-                        showingCalls == id && agentCalls?()?.id == id
+            .sheet(item: selection) { id in
+                if presented == id, let current = agentCalls?(), current.id == id {
+                    PhoneAgentCallsSheet(calls: current.calls, access: .init(id: id, connection: current.connection,
+                                                                          history: { agentCalls?() }) {
+                        selection.wrappedValue == id && agentCalls?()?.id == id
                     })
                     .id(id)
                 }
