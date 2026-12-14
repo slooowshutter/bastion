@@ -148,7 +148,7 @@ struct PhoneModelSpendRows: View {
         let selected = report.parts.first { $0.id == selectedID }
         VStack(alignment: .leading, spacing: H.gap) {
             if let amount = selected?.amount ?? report.total {
-                Text(verbatim: WorkspaceSpend.dollars(amount) + " reported")
+                Text(verbatim: WorkspaceSpend.reportedDollars(amount) + " reported")
                     .phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text).monospacedDigit()
                     .accessibilityIdentifier("usage.models.amount")
                 if selectedID == nil, phase == .active, let source, let visit,
@@ -169,7 +169,7 @@ struct PhoneModelSpendRows: View {
                 Text(verbatim: [period.rawValue, selected?.title ?? "All models", percent(selected)]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
                     .accessibilityIdentifier("usage.models.selection")
-                if !report.cut {
+                if !report.cut, let total = report.total, total > 0 {
                     Canvas { context, size in
                         var left: CGFloat = 0
                         for (index, part) in report.parts.enumerated() {
@@ -193,8 +193,8 @@ struct PhoneModelSpendRows: View {
             }
             if report.cut {
                 Text("Only part of this report is available. Model shares are unavailable.")
-            } else if report.partial && report.total != nil {
-                Text("Some costs are missing. Shares use reported prices only.")
+            } else if report.partial, let total = report.total {
+                Text(total > 0 ? "Some costs are missing. Shares use reported prices only." : "Some costs are missing. Model shares are unavailable.")
             } else if report.total != nil {
                 Text("Includes only prices reported by agents.")
             }
@@ -216,7 +216,7 @@ struct PhoneModelSpendRows: View {
 
     private func model(_ part: ModelSpend.Part, index: Int) -> some View {
         let selected = part.id == selectedID
-        let amount = [WorkspaceSpend.dollars(part.amount), percent(part)].filter { !$0.isEmpty }.joined(separator: " · ")
+        let amount = [WorkspaceSpend.reportedDollars(part.amount), percent(part)].filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
             selectedID = selected ? nil : part.id
         } label: {

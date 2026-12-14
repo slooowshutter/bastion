@@ -38,7 +38,7 @@ struct PhoneSpendRequest: Equatable {
             let spend = WorkspaceSpend(try await source.tokens(range))
             guard !Task.isCancelled else { return nil }
             result.current = spend
-            if !spend.partial, spend.total != nil,
+            if !spend.partial, let total = spend.total, total > 0,
                let prior = WorkspaceSpend.previous(from..<range.toMs, relativeTo: period == .today ? .previousDay : .previousWeek, in: zone) {
                 let report = try await source.tokens(PhoneUsageRange(previous: prior, timeZone: zone))
                 result.delta = spend.change(from: WorkspaceSpend(report))
@@ -106,7 +106,7 @@ struct PhoneWorkspaceSpend: View {
     private func content(_ reading: PhoneSpendRequest.Result) -> some View {
         VStack(alignment: .leading, spacing: H.gap) {
             if let current = reading.current, let total = current.total {
-                Text(verbatim: "\(WorkspaceSpend.dollars(total)) reported")
+                Text(verbatim: "\(WorkspaceSpend.reportedDollars(total)) reported")
                     .phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text)
                 if let fraction = reading.delta {
                     let change = fraction.formatted(.percent.precision(.fractionLength(1)).sign(strategy: .always(includingZero: false)))
@@ -120,7 +120,7 @@ struct PhoneWorkspaceSpend: View {
                     HStack(spacing: 0) {
                         ForEach(parts, id: \.offset) { index, part in
                             Rectangle().fill(tone(index, count: parts.count))
-                                .frame(width: proxy.size.width * (part.amount / total))
+                                .frame(width: total > 0 ? proxy.size.width * (part.amount / total) : 0)
                         }
                     }
                     .clipShape(Capsule())
@@ -133,7 +133,7 @@ struct PhoneWorkspaceSpend: View {
                             .frame(width: PhoneTheme.Workspaces.rowDot, height: PhoneTheme.Workspaces.rowDot)
                         Text(verbatim: Self.title(part, names: names)).foregroundStyle(C.text)
                         Spacer(minLength: 0)
-                        Text(verbatim: WorkspaceSpend.dollars(part.amount)).monospacedDigit().layoutPriority(1)
+                        Text(verbatim: WorkspaceSpend.reportedDollars(part.amount)).monospacedDigit().layoutPriority(1)
                     }
                     .accessibilityElement(children: .combine)
                 }

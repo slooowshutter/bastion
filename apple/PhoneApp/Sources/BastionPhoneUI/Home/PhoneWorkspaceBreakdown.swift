@@ -132,7 +132,7 @@ struct PhoneWorkspaceBreakdown: View {
             .accessibilityIdentifier("usage.workspace.row.\(index)")
             .accessibilityFocused($focused, equals: row.id)
             if open {
-                let price = row.cost.map { "USD \($0)" } ?? "Not reported"
+                let price = row.cost.map { $0 == 0 ? WorkspaceSpend.reportedDollars($0) : "USD \($0)" } ?? "Not reported"
                 let time = row.durationMs == 0 ? "Not reported" : "\(ChatRows.duration(row.durationMs)) (\(row.durationMs.formatted()) ms)"
                 Text(verbatim: "Reported cost \(price)\nTokens \(exact(row.tokens))\n\(split(row.input, row.output))\nTurn time \(time)")
                     .phoneFont(H.detailSize).foregroundStyle(C.body)
@@ -191,7 +191,7 @@ struct PhoneWorkspaceBreakdown: View {
     }
 
     private func cost(_ amount: Double?) -> String {
-        amount.map { WorkspaceSpend.dollars($0) } ?? "Not reported"
+        amount.map { WorkspaceSpend.reportedDollars($0) } ?? "Not reported"
     }
 
     private func exact(_ tokens: UInt64?) -> String {

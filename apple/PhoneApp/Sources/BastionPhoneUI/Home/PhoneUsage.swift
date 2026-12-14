@@ -222,7 +222,7 @@ struct PhoneUsageReport: Sendable {
 
     mutating func read(_ report: BNUsageReport, workspaces known: [BNWorkspace]) {
         tokensCut = report.cut
-        let rows = report.rows.map(UsageRowValue.init)
+        let rows = UsageRowValue.pricedRows(in: report)
         breakdown = WorkspaceBreakdown(rows: rows, cut: report.cut, partial: WorkspaceBreakdown.partialTokens(report))
         tokensError = breakdown == nil ? "The workspace report was invalid." : nil
         let groups = Dictionary(grouping: known, by: \.workspaceID)
