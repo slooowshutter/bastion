@@ -311,6 +311,16 @@ final class RedisBrowserModel: ObservableObject {
         self.revision = UUID()
     }
 
+    func keyUpload(_ expected: UUID, workspaceID: String, connection link: Connection) -> Int? {
+        guard active, !busy, error == nil, entryHalt == nil, revision == expected, connection === link,
+              workspace.workspaceID == workspaceID, let selected, let detail, let detailReadAt,
+              detail.request.target == target(selected), seen.contains(detail.request.key),
+              detail.hasTtlMs, detail.kind != "none" else { return nil }
+        let elapsed = Date().timeIntervalSince(detailReadAt)
+        guard detail.ttlMs == -1 || (elapsed >= 0 && elapsed < Double(detail.ttlMs) / 1_000) else { return nil }
+        return generation
+    }
+
     private var collection: BNRedisKey? {
         guard !closed, let detail, let selected, ["hash", "set", "list", "zset"].contains(detail.kind),
               detail.request.target == target(selected), seen.contains(detail.request.key) else { return nil }

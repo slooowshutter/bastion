@@ -4,13 +4,15 @@ import SwiftUI
 struct DataAgentBar: View {
     @ObservedObject var model: DataModel
     let result: BNDataResult?
+    var redis: (browser: RedisBrowserModel, revision: UUID)?
     @State private var proposal: DataAgentProposal?
     @State private var approved: DataAgentProposal?
     @State private var work: Task<Void, Never>?
     @State private var message: String?
 
     private var title: String {
-        switch model.page {
+        if redis != nil { return "Attach key label…" }
+        return switch model.page {
         case .rows: "Attach selection…"
         case .console: "Attach result…"
         case .structure, .sql: "Attach definition…"
@@ -18,6 +20,37 @@ struct DataAgentBar: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if redis != nil {
+                controls
+                if let proposal {
+                    ScrollView {
+                        DataAgentPreview(proposal: proposal, confirm: {
+                            guard self.proposal === proposal, work == nil else { return }
+                            approved = proposal
+                            self.proposal = nil
+                            confirm()
+                        }, cancel: clear, inline: true)
+                    }
+                    .onExitCommand(perform: clear)
+                }
+            } else {
+                controls.sheet(item: $proposal, onDismiss: confirm) { preview in
+                    DataAgentPreview(proposal: preview, confirm: {
+                        guard proposal === preview else { return }
+                        approved = preview
+                        proposal = nil
+                    }, cancel: clear)
+                }
+            }
+        }
+        .onChange(of: redis?.revision) { clear() }
+        .onChange(of: model.exportID) { clear() }
+        .onChange(of: model.selectedRows) { clear() }
+        .onDisappear(perform: clear)
+    }
+
+    private var controls: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 0) {
                 if let result { DataExportBar(model: model, result: result) }
@@ -26,9 +59,9 @@ struct DataAgentBar: View {
                         Label(title, systemImage: "paperclip")
                     }
                     .buttonStyle(.borderless).fixedSize().padding(.trailing, 12)
-                    .accessibilityIdentifier("data.agent.preview")
+                    .accessibilityIdentifier(redis == nil ? "data.agent.preview" : "data.redis.attach")
                     .help("Preview what will be attached to this workspace’s chat.")
-                    .disabled(model.busy || work != nil || (model.page == .rows && model.selectedRows.isEmpty))
+                    .disabled(model.busy || work != nil || (redis?.browser.busy ?? (model.page == .rows && model.selectedRows.isEmpty)))
                 }
             }
             if let message {
@@ -38,16 +71,6 @@ struct DataAgentBar: View {
             }
         }
         .font(DataLook.ui(12))
-        .sheet(item: $proposal, onDismiss: confirm) { preview in
-            DataAgentPreview(proposal: preview, confirm: {
-                guard proposal === preview else { return }
-                approved = preview
-                proposal = nil
-            }, cancel: clear)
-        }
-        .onChange(of: model.exportID) { clear() }
-        .onChange(of: model.selectedRows) { clear() }
-        .onDisappear(perform: clear)
     }
 
     private func preview() {
@@ -55,7 +78,12 @@ struct DataAgentBar: View {
         message = nil
         work = Task {
             do {
-                let ready = try await DataAgentProposal.prepare(model)
+                let ready: DataAgentProposal
+                if let redis {
+                    ready = try await DataAgentProposal.prepare(model, redis: redis.browser, revision: redis.revision)
+                } else {
+                    ready = try await DataAgentProposal.prepare(model)
+                }
                 guard !Task.isCancelled else { return }
                 proposal = ready
             } catch {
@@ -96,6 +124,7 @@ struct DataAgentPreview: View {
     let proposal: DataAgentProposal
     let confirm: () -> Void
     let cancel: () -> Void
+    var inline = false
 
     var body: some View {
         let target = proposal.target, file = proposal.file
@@ -125,6 +154,6 @@ struct DataAgentPreview: View {
         .buttonStyle(.automatic)
         .padding(12)
         .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
-        .padding(16).frame(width: 520)
+        .padding(16).frame(width: inline ? nil : 520)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RedisBrowserView: View {
     @ObservedObject var model: RedisBrowserModel
+    var data: DataModel?
     let close: @MainActor () -> Void
     @State private var folders: [Data] = []
     @FocusState private var searching: Bool
@@ -35,6 +36,9 @@ struct RedisBrowserView: View {
                 } label: { Label("Keys", systemImage: "chevron.left") }
                     .padding(12)
                     .accessibilityIdentifier("data.redis.keys")
+                if let data, key.kind != "none" {
+                    DataAgentBar(model: data, result: nil, redis: (model, revision))
+                }
                 RedisKeyDetail(key: key, readAt: readAt, browser: model)
                     .id(readAt)
             } else {

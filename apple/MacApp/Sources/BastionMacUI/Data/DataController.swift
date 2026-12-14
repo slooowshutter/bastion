@@ -218,7 +218,7 @@ final class DataController {
             self.openRedis()
         }
         let page = redis.map { browser in
-            RedisBrowserView(model: browser) { [weak self, weak browser] in
+            RedisBrowserView(model: browser, data: model) { [weak self, weak browser] in
                 guard let self, let browser, self.redis === browser else { return }
                 self.leaveRedis()
                 self.applyColors()
