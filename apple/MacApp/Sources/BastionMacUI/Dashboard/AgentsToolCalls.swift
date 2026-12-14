@@ -94,15 +94,32 @@ struct AgentsToolCalls: View {
                 .accessibilityIdentifier("dashboard.agents.calls.back")
                 .focusable()
                 .focused($focus, equals: "")
-                Text(verbatim: AgentsToolCall.name(kind)).font(look.ui(14, .medium)).lineLimit(1)
-                Spacer(minLength: 4)
-                Text(recorded ? "Recorded only" : "Loaded history only").foregroundStyle(look.muted)
+                let name = AgentsToolCall.name(kind)
+                let scope = recorded ? "Recorded only" : "Loaded history only"
+                let count = "\(calls.count) \(calls.count == 1 ? "call" : "calls")"
+                let title = Text(verbatim: name).font(look.ui(14, .medium))
+                let summary = Text(verbatim: "\(count) · \(scope)").foregroundStyle(look.muted)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        title.fixedSize()
+                        Spacer(minLength: 4)
+                        summary.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        title.lineLimit(1).truncationMode(.middle)
+                        summary.fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: "\(name), \(count), \(scope)"))
+                .accessibilityIdentifier("dashboard.agents.calls.heading")
             }
             if let call {
                 list(selected: call.id)
                 AgentsCallBlocks(model: model, call: call, prefix: "dashboard.agents.calls")
             } else {
-                Text("No calls for this tool in the loaded history.").foregroundStyle(look.muted)
+                Text(recorded ? "No recorded calls in this history." : "No calls for this tool in the loaded history.")
+                    .foregroundStyle(look.muted)
             }
         }
         .font(look.ui(12.5))
