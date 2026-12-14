@@ -23,6 +23,7 @@ public struct HabitBoard: View {
 
     @State private var selected: String?
     @State private var creation: Creation?
+    @State private var activity: HabitBoardActivityVisit?
     @State private var removal: Removal?
     @State private var operation: Task<Void, Never>?
     @FocusState private var listFocused: Bool
@@ -37,7 +38,7 @@ public struct HabitBoard: View {
         self.current = current
     }
 
-    private var busy: Bool { book.loading || book.saving || operation != nil }
+    private var busy: Bool { book.loading || book.saving || operation != nil || activity != nil }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -61,6 +62,22 @@ public struct HabitBoard: View {
                 ProgressView("Reading habits…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 refresh
+            }
+        }
+        .sheet(item: $activity, onDismiss: { if activity == nil { book.hideActivity() } }) { visit in
+            HabitBoardActivity(book: book, visit: visit, projects: projects) {
+                guard activity?.id == visit.id else { return }
+                activity = nil
+                book.hideActivity()
+            } choose: { id, token in
+                guard visit.accepts(id, visit: activity?.id, current: current(), book: book, chart: token) else { return }
+                selected = id
+                activity = nil
+                book.hideActivity()
+            }
+            .task(id: visit.id) {
+                guard activity?.id == visit.id, book.snapshot == visit.snapshot, current() == visit.target else { return }
+                await book.readActivity(revision: visit.snapshot.revision, on: visit.target, current: current)
             }
         }
         .sheet(item: $creation) { form in
@@ -90,7 +107,15 @@ public struct HabitBoard: View {
         } message: { item in
             Text("This removes “\(item.row.name)” and its saved reports from \(machine).")
         }
+        .onChange(of: book.snapshot) { _, snapshot in
+            if let activity, activity.snapshot != snapshot {
+                self.activity = nil
+                book.hideActivity()
+            }
+        }
         .onDisappear {
+            activity = nil
+            book.hideActivity()
             operation?.cancel()
             operation = nil
             creation = nil
@@ -117,7 +142,19 @@ public struct HabitBoard: View {
             Text(rows.total).monospacedDigit().foregroundStyle(.secondary)
                 .accessibilityLabel("Scheduled habits, \(rows.total)")
             Spacer()
-            if busy { ProgressView().controlSize(.small) }
+            if busy && activity == nil { ProgressView().controlSize(.small) }
+            let visit = book.activityVisit
+            Button {
+                guard !busy, book.activityVisit == visit, book.snapshot == snapshot,
+                      current() == target, creation == nil, removal == nil else { return }
+                activity = HabitBoardActivityVisit(target: target, snapshot: snapshot)
+            } label: {
+                Label("Around now", systemImage: "chart.xyaxis.line")
+                    .labelStyle(.iconOnly)
+            }
+            .help("Around now")
+            .accessibilityIdentifier("habits.aroundNow")
+            .disabled(busy)
             refresh
             Button {
                 guard !busy, current() == target, snapshot.revision == book.snapshot?.revision else { return }
