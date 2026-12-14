@@ -238,6 +238,30 @@ enum AgentsData {
         let branches: [Bool]
     }
 
+    static func leadKey(_ lead: DashboardAgent) -> DashboardRowKey {
+        DashboardRowKey(hostID: lead.hostID, id: lead.id)
+    }
+
+    /// Cards already on screen keep their places while answers arrive. New arrivals
+    /// start at the end in urgency order, retaining the rail order within a tier.
+    static func forTree(_ state: DashboardState, keeping order: [DashboardRowKey]) -> DashboardState {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        func position(_ agent: DashboardAgent) -> (Int, Int) {
+            if let slot = rank[leadKey(agent)] { return (slot, 0) }
+            let urgency = switch agent.status {
+            case .needsYou: 0
+            case .failed: 1
+            case .running: 2
+            case .done: 3
+            case .idle: 4
+            }
+            return (order.count, urgency)
+        }
+        var result = state
+        result.leads.sort { position($0) < position($1) }
+        return result
+    }
+
     static func tree(_ state: DashboardState, folded: Set<String>) -> [TreeRow] {
         var rows: [TreeRow] = []
         for lead in state.leads {

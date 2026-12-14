@@ -56,6 +56,7 @@ struct DashboardAgentsPage: View {
     /// Each click that puts an agent in front: a narrow tab scrolls to it.
     @State private var clicks = 0
     @State private var folded: Set<String>?
+    @State private var leadOrder: [DashboardRowKey] = []
 
     init(model: DashboardModel) {
         _model = ObservedObject(wrappedValue: model)
@@ -112,12 +113,19 @@ struct DashboardAgentsPage: View {
                 shows: { [link] shows in if shows { link.cameBack() } else { link.disappeared() } })
         )
         .onAppear { link.appeared() }
+        .onChange(of: model.state.leads.map(AgentsData.leadKey), initial: true) {
+            // Remember every project, including leads temporarily hidden by the sidebar filter.
+            leadOrder = AgentsData.forTree(model.state, keeping: leadOrder).leads.map(AgentsData.leadKey)
+        }
         .onChange(of: link.runToReveal, initial: true) { _, run in
             guard let run else { return }
             link.runToReveal = nil
             if let front, AgentsLink.shown(front) == run { reveal(front) }
         }
-        .onDisappear { link.disappeared() }
+        .onDisappear {
+            leadOrder = []
+            link.disappeared()
+        }
         .accessibilityIdentifier(AgentsID.page)
     }
 
@@ -136,7 +144,7 @@ struct DashboardAgentsPage: View {
 
     private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
         AgentsTree(
-            model: model, state: state, front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
+            model: model, state: AgentsData.forTree(state, keeping: leadOrder), front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
             select: { choose($0) },
             fold: { id in
                 var next = folded ?? AgentsData.foldedAtFirst(model.state)
