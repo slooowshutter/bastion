@@ -147,7 +147,10 @@ impl Engine {
         if scan.pattern.is_empty()
             || scan.pattern.len() > DATA_FILTER_VALUE_MAX_BYTES
             || scan.pattern.chars().any(char::is_control)
-            || !matches!(scan.kind.as_str(), "" | "string" | "hash" | "set" | "zset" | "list" | "stream")
+            || !matches!(
+                scan.kind.as_str(),
+                "" | "string" | "hash" | "set" | "zset" | "list" | "stream" | "ReJSON-RL"
+            )
         {
             return Err(EngineError::invalid("Choose a valid Redis pattern and type."));
         }
@@ -321,11 +324,15 @@ async fn kind(client: &mut Client, name: &[u8]) -> Result<String, EngineError> {
 
 async fn key(source: &Source, name: &[u8]) -> Result<pb::RedisKey, EngineError> {
     let mut client = open(source).await?;
-    let kind = kind(&mut client, name).await?;
+    inspect(&mut client, name).await
+}
+
+async fn inspect(client: &mut Client, name: &[u8]) -> Result<pb::RedisKey, EngineError> {
+    let kind = kind(client, name).await?;
     if kind == "none" {
         return Ok(gone());
     }
-    let memory_bytes = statistic(&mut client, &[b"MEMORY", b"USAGE", name]).await?;
+    let memory_bytes = statistic(client, &[b"MEMORY", b"USAGE", name]).await?;
     let mut result = pb::RedisKey {
         kind,
         memory_bytes,
@@ -334,7 +341,7 @@ async fn key(source: &Source, name: &[u8]) -> Result<pb::RedisKey, EngineError> 
     if result.kind == "string" {
         // GETRANGE has an inclusive upper bound.
         let end = DATA_CELL_FULL_MAX_BYTES.to_string();
-        let mut bytes = match request(&mut client, &[b"GETRANGE", name, b"0", end.as_bytes()]).await? {
+        let mut bytes = match request(client, &[b"GETRANGE", name, b"0", end.as_bytes()]).await? {
             Reply::Bulk(Some(bytes)) if bytes.len() <= DATA_CELL_FULL_MAX_BYTES + 1 => bytes,
             Reply::Error => return Err(problem("Redis refused the string read or the key changed type.")),
             _ => return Err(unexpected()),
@@ -342,12 +349,116 @@ async fn key(source: &Source, name: &[u8]) -> Result<pb::RedisKey, EngineError> 
         result.cut = bytes.len() > DATA_CELL_FULL_MAX_BYTES;
         bytes.truncate(DATA_CELL_FULL_MAX_BYTES);
         result.value = Some(bytes);
+    } else if result.kind == "ReJSON-RL" {
+        let bytes = match request(client, &[b"JSON.GET", name]).await? {
+            Reply::Bulk(None) => return Ok(gone()),
+            Reply::Bulk(Some(bytes)) if bytes.len() <= DATA_CELL_FULL_MAX_BYTES => bytes,
+            Reply::Bulk(Some(_)) => {
+                return Err(failed(
+                    ErrorCode::LimitExceeded,
+                    "The RedisJSON document exceeds the Data value limit.",
+                ));
+            }
+            Reply::Error => return Err(problem("Redis refused the JSON read or the key changed type.")),
+            _ => return Err(unexpected()),
+        };
+        result.value = Some(
+            crate::helpers::blocking(move || {
+                // Validate off the async runtime. Never reserialize the value: order,
+                // duplicate keys and the exact spelling of numbers are meaningful.
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map_err(|_| problem("Redis returned an invalid or unsupported JSON document."))?;
+                Ok(bytes)
+            })
+            .await?,
+        );
     }
-    result.ttl_ms = Some(match request(&mut client, &[b"PTTL", name]).await? {
+    result.ttl_ms = Some(match request(client, &[b"PTTL", name]).await? {
         Reply::Integer(-2) => return Ok(gone()),
         Reply::Integer(n) if n >= -1 => n,
         Reply::Error => return Err(problem("Redis refused to read the key lifetime.")),
         _ => return Err(unexpected()),
     });
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn read(reply: &[u8], expected: &[&[&[u8]]]) -> Result<Result<pb::RedisKey, EngineError>, Box<dyn std::error::Error>> {
+        let (reader, mut peer) = tokio::io::duplex(DATA_RESULT_BYTES);
+        let mut client: Client = BufReader::new(Box::new(reader));
+        peer.write_all(reply).await?;
+        peer.shutdown().await?;
+        let answer = timeout(DATA_QUERY_TIMEOUT, inspect(&mut client, NAME)).await?;
+        drop(client);
+        let mut commands = Vec::new();
+        peer.read_to_end(&mut commands).await?;
+        let mut script = Vec::new();
+        for args in expected {
+            script.extend(format!("*{}\r\n", args.len()).as_bytes());
+            for arg in *args {
+                script.push(b'$');
+                script.extend(format!("{}\r\n", arg.len()).as_bytes());
+                script.extend(*arg);
+                script.extend(b"\r\n");
+            }
+        }
+        assert_eq!(commands, script);
+        Ok(answer)
+    }
+
+    const NAME: &[u8] = b"\xff\0:";
+    const TYPE: &[&[u8]] = &[b"TYPE", NAME];
+    const MEMORY: &[&[u8]] = &[b"MEMORY", b"USAGE", NAME];
+    const GET: &[&[u8]] = &[b"JSON.GET", NAME];
+    const TTL: &[&[u8]] = &[b"PTTL", NAME];
+    const HEADER: &[u8] = b"+ReJSON-RL\r\n:431\r\n";
+
+    fn response(payload: &[u8], ttl: &[u8]) -> Vec<u8> {
+        let size = format!("{}\r\n", payload.len());
+        [HEADER, b"$", size.as_bytes(), payload, b"\r\n", ttl].concat()
+    }
+
+    #[tokio::test]
+    async fn e4000_preserve_raw_documents_and_recheck_lifetime() -> TestResult {
+        for payload in [
+            br#"{"n":9007199254740993,"n":1.230e-6}"#.as_slice(),
+            b"null",
+            br#"[0,[],{},"\u0020"]"#,
+        ] {
+            let item = read(&response(payload, b":987\r\n"), &[TYPE, MEMORY, GET, TTL]).await??;
+            assert_eq!(item.value.as_deref(), Some(payload));
+            assert_eq!(item.kind, "ReJSON-RL");
+            assert_eq!(item.memory_bytes, Some(431));
+            assert_eq!(item.ttl_ms, Some(987));
+            assert!(!item.cut);
+        }
+        let expired = read(&response(b"{}", b":-2\r\n"), &[TYPE, MEMORY, GET, TTL]).await??;
+        assert_eq!(expired, gone());
+        let lost = read(&[HEADER, b"$-1\r\n"].concat(), &[TYPE, MEMORY, GET]).await??;
+        assert_eq!(lost, gone());
+        let other = read(b"+unknown\r\n:9\r\n:-1\r\n", &[TYPE, MEMORY, TTL]).await??;
+        assert!(other.value.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4000_refuse_partial_malformed_oversized_and_denied_documents() -> TestResult {
+        let calls = &[TYPE, MEMORY, GET];
+        for payload in [b"".as_slice(), b"\xff", b"[] []", b"{bad", b"1e", b"NaN", br#""\uD800""#] {
+            let item = read(&response(payload, b""), calls).await?;
+            assert!(item.is_err());
+        }
+        let limit = vec![b' '; DATA_CELL_FULL_MAX_BYTES + 1];
+        let item = read(&response(&limit, b""), calls).await?;
+        assert!(matches!(item,Err(error) if error.code == ErrorCode::LimitExceeded));
+        let denied = read(&[HEADER, b"-ERR confidential detail\r\n"].concat(), calls).await?;
+        assert!(matches!(denied,Err(error) if error.code == ErrorCode::ToolFailed && !error.to_string().contains("confidential")));
+        Ok(())
+    }
 }
