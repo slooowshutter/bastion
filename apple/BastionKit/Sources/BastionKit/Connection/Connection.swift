@@ -1082,6 +1082,26 @@ public actor Connection {
         removeTerminalWatch(terminalID)
     }
 
+    /// A Dashboard answer belongs to the connection whose live watch showed the request.
+    public func answerApproval(
+        _ requestID: String, in chatID: String, decision: BNApprovalOption, choiceID: String = "", generation: Int
+    ) async throws {
+        try Task.checkCancellation()
+        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
+        guard !chatID.isEmpty, !requestID.isEmpty,
+              [.allowOnce, .allowSession, .allowAlways, .deny, .denyAndStop].contains(decision) else {
+            throw CommandError(code: .invalidArgument, message: "Review this request again before answering.")
+        }
+        let command = Self.approvalCommand(requestID, in: chatID, decision: decision, message: "", choiceID: choiceID)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not confirm the answer. Check the chat.")
+        }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
     /// The first-message flow opts out of replay for these commands.
     /// Each step depends on the state confirmed by the preceding one.
     public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
