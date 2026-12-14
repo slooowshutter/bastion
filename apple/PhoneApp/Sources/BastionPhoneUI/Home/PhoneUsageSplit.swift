@@ -125,6 +125,7 @@ struct PhoneUsageSplitRows: View {
     let costs: UsageSplitCosts
     let point: LimitPoint
     @State private var selected: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
         let sample = Date(timeIntervalSince1970: Double(point.tsMs) / 1000)
@@ -135,20 +136,17 @@ struct PhoneUsageSplitRows: View {
                 .accessibilityIdentifier("usage.split.total")
             Text("Through \(sample.formatted(date: .abbreviated, time: .shortened))")
                 .accessibilityIdentifier("usage.split.time")
-            Canvas { context, size in
-                for (index, part) in parts {
-                    let rect = CGRect(x: size.width * part.offset, y: 0, width: size.width * part.width, height: size.height)
-                    let faded = selected != nil && selected != part.id
-                    context.fill(Path(rect), with: .color(tone(index).opacity(faded ? 0.2 : 1)))
-                }
+            bar
+            if let part = costs.parts.first(where: { $0.id == selected }) {
+                Text(verbatim: part.readout)
+                    .phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("usage.split.readout")
             }
-            .frame(height: PhoneTheme.Workspaces.rowDot)
-            .clipShape(Capsule())
-            .accessibilityHidden(true)
             ForEach(parts, id: \.element.id) { index, part in
                 let focus = selected == part.id
                 Button {
-                    selected = focus ? nil : part.id
+                    toggle(part.id)
                 } label: {
                     HStack(spacing: H.gap) {
                         Circle().fill(tone(index)).frame(width: H.talkDot, height: H.talkDot)
@@ -169,6 +167,72 @@ struct PhoneUsageSplitRows: View {
         .phoneFont(H.detailSize)
         .foregroundStyle(C.soft)
         .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: costs) { selected = nil }
+        .onChange(of: point) { selected = nil }
+    }
+
+    // The shares are cumulative. A boundary belongs to the segment starting
+    // there, and the last positive share includes the bar's trailing edge.
+    static func segment(at x: CGFloat, width: CGFloat, parts: [UsageSplitCosts.Part]) -> String? {
+        guard width.isFinite, width > 0, x >= 0, x <= width else { return nil }
+        return parts.last { $0.width > 0 && width * $0.offset <= x }?.id
+    }
+
+    private var bar: some View {
+        let parts = costs.parts
+        let value = parts.first { $0.id == selected }?.readout ?? costs.summary
+        return GeometryReader { proxy in
+            Canvas { context, size in
+                for (index, part) in parts.enumerated() {
+                    let rect = CGRect(x: size.width * part.offset, y: 0, width: size.width * part.width, height: size.height)
+                    let faded = selected != nil && selected != part.id
+                    context.fill(Path(rect), with: .color(tone(index).opacity(faded ? 0.2 : 1)))
+                }
+            }
+            .frame(height: PhoneTheme.Workspaces.rowDot)
+            .clipShape(Capsule())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { location in
+                guard let id = Self.segment(at: location.x, width: proxy.size.width, parts: parts) else { return }
+                focused = true
+                toggle(id)
+            }
+        }
+        .frame(height: PhoneTheme.Metric.tap)
+        .focusable()
+        .focused($focused)
+        .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
+            guard focused, key.modifiers.intersection([.option, .shift, .command, .control]).isEmpty else { return .ignored }
+            move(forward: key.key == .rightArrow)
+            return .handled
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Reported cost by workspace")
+        .accessibilityValue(Text(verbatim: value))
+        .accessibilityHint("Swipe up or down to move between workspaces and the total.")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: move(forward: true)
+            case .decrement: move(forward: false)
+            @unknown default: break
+            }
+        }
+        .accessibilityIdentifier("usage.split.bar")
+    }
+
+    private func toggle(_ id: String) {
+        selected = selected == id ? nil : id
+    }
+
+    private func move(forward: Bool) {
+        let parts = costs.parts.filter { $0.width > 0 }
+        guard let index = parts.firstIndex(where: { $0.id == selected }) else {
+            selected = (forward ? parts.first : parts.last)?.id
+            return
+        }
+        let next = index + (forward ? 1 : -1)
+        selected = parts.indices.contains(next) ? parts[next].id : nil
     }
 
     private func tone(_ index: Int) -> Color {
