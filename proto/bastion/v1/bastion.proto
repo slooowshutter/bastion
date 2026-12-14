@@ -732,6 +732,7 @@ message Command {
     AnswerCurrentTest answer_current_test = 360;
     ReadReviewAlerts read_review_alerts = 361;
     ChangeReviewAlerts change_review_alerts = 362;
+    ReadBranchCommits read_branch_commits = 363;
   }
 }
 
@@ -914,6 +915,7 @@ message CommandResult {
     MachineFacts machine_facts = 222;
     PhoneAlerts phone_alerts = 223;
     ReviewAlerts review_alerts = 224;
+    BranchCommits branch_commits = 225;
   }
 }
 
@@ -6176,4 +6178,32 @@ message MachineFacts {
   string os_version = 6;
   optional bool on_battery = 7; // False means AC, absent means unknown.
   optional uint32 battery_percent = 8;
+}
+
+// CONTRACTS-feed.md. Local history of one ready workspace, on explicit request.
+message ReadBranchCommits {
+  string workspace_id = 1;
+  string project_id = 2;
+  uint64 workspace_created_ms = 3;
+  string branch = 4;
+  string base_branch = 5;
+}
+
+message BranchCommit {
+  string sha = 1;
+  uint64 committed_ms = 2;
+  string subject = 3;
+  uint32 files = 4;
+  uint64 lines_added = 5;
+  uint64 lines_removed = 6;
+  bool subject_cut = 7;
+}
+
+message BranchCommits {
+  ReadBranchCommits target = 1;
+  string head = 2;
+  string base = 3;
+  bool remote_base = 4;
+  repeated BranchCommit commits = 5;
+  bool cut = 6;
 }

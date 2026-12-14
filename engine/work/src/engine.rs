@@ -1300,6 +1300,7 @@ impl Engine {
             Body::ReadFile(read) => self.read_file(read).await.map(Outcome::File),
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
+            Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
