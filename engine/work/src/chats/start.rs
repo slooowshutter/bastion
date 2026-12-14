@@ -160,9 +160,16 @@ const UNFINISHED: &str = "The change to account";
 
 /// Numbers the stored events of one record, and keeps what the chat row and
 /// the next process need of them.
-fn count(events: Vec<pb::AgentEvent>, seq: &mut u64, row: &mut ChatRow, agent_version: &mut String) {
+fn count(
+    events: Vec<pb::AgentEvent>,
+    seq: &mut u64,
+    row: &mut ChatRow,
+    agent_version: &mut String,
+    last_turn: &mut Option<pb::ChatTurnOutcome>,
+) {
     for event in events.into_iter().filter(|event| event.raw_ref.is_some()) {
         *seq += 1;
+        super::observe_outcome(last_turn, &event, *seq);
         if let Some(EventBody::SessionStarted(started)) = event.body {
             row.native_session_id = started.native_session_id;
             *agent_version = started.agent_version;
@@ -175,6 +182,7 @@ struct Reread {
     decoder: AnyDecoder,
     /// The number of the last stored event.
     seq: u64,
+    last_turn: Option<pb::ChatTurnOutcome>,
     turn_no: u32,
     /// The journal ends inside a process.
     in_process: bool,
@@ -225,6 +233,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
     // A `turn` note is written to a process that runs.
     let mut in_process = known.is_some();
     let mut had_process = known.is_some();
+    let mut last_turn = None;
     let mut agent_version = String::new();
     let mut changed_to = None;
     // The owner asked for a new session (CONTRACTS-5.md 5.5): the process
@@ -296,12 +305,13 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         }
         row.active_ms = record.ts_ms;
         let events = decoder.push(record.source, record.ts_ms, &record.payload, Some(record.at));
-        count(events, &mut seq, row, &mut agent_version);
+        count(events, &mut seq, row, &mut agent_version, &mut last_turn);
         if forgotten {
             row.native_session_id.clear();
         }
     }
     Ok(Reread {
+        last_turn,
         decoder,
         seq,
         turn_no,
@@ -342,6 +352,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     }
     let rebuild = cut || read.rebuild;
     let Reread {
+        mut last_turn,
         mut decoder,
         mut seq,
         turn_no,
@@ -356,7 +367,13 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         let at = journal.append(Source::Engine, ts, note).map_err(journal_error)?;
         journal.sync().map_err(journal_error)?;
         row.active_ms = ts;
-        count(decoder.push(Source::Engine, ts, note, Some(at)), seq, row, agent_version);
+        count(
+            decoder.push(Source::Engine, ts, note, Some(at)),
+            seq,
+            row,
+            agent_version,
+            &mut last_turn,
+        );
         Ok::<(), EngineError>(())
     };
     // 4. The engine was killed while a process ran: the process is gone.
@@ -415,6 +432,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         store.set_chat_capabilities(&chat_id, &capabilities)?;
     }
     let mut state = State::new(row, journal, kind);
+    state.last_turn = last_turn;
     state.had_process = had_process;
     state.model_provider = model_provider;
     state.capabilities = capabilities;

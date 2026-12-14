@@ -340,6 +340,7 @@ pub(crate) struct State {
     /// How many processes this chat started.
     started: u64,
     turn: Option<Turn>,
+    last_turn: Option<pb::ChatTurnOutcome>,
     /// The stored events of the open turn, for the usage rows.
     // ponytail: in memory until the turn ends. A turn with hundreds of
     // large tool results holds them all here. The fold needs them as a list.
@@ -1096,6 +1097,23 @@ fn provider_model(agent: &pb::Agent, model: &str) -> Option<String> {
     }
 }
 
+/// Project only numbered journal events. The live and recovery decoders
+/// both pass through here, including a crash recorded during recovery.
+fn observe_outcome(outcome: &mut Option<pb::ChatTurnOutcome>, event: &pb::AgentEvent, seq: u64) {
+    match &event.body {
+        Some(EventBody::TurnStarted(_)) => *outcome = None,
+        Some(EventBody::TurnCompleted(turn)) => {
+            *outcome = Some(pb::ChatTurnOutcome {
+                status: turn.status,
+                seq,
+                completed_ms: event.ts_ms,
+                duration_ms: turn.duration_ms,
+            });
+        }
+        _ => {}
+    }
+}
+
 /// `Chat.retry` of a stored `api_retry`: `error` and `message` cut at
 /// `CHAT_RETRY_TEXT_MAX_BYTES`, at a character, because every
 /// `chat_upserted` and every list carries it. The stored event keeps its
@@ -1178,7 +1196,17 @@ impl State {
             continue_at_reset: self.continue_choice.clone(),
             retry: self.retry.clone(),
             turn_started_ms: self.running_turn().map(|turn| turn.started_ms).filter(|ms| *ms > 0),
+            last_turn: self.last_turn,
         }
+    }
+
+    fn chat_for_check(&self, expected: &pb::Chat) -> pb::Chat {
+        let mut current = self.chat();
+        // Clients built before Chat.last_turn may omit the display field.
+        if expected.last_turn.is_none() {
+            current.last_turn = None;
+        }
+        current
     }
 
     /// CONTRACTS-3.md 5.11: a stored `api_retry` is the retry of now, until
@@ -1556,6 +1584,7 @@ impl Engine {
             }
             st.row.last_seq += 1;
             event.seq = st.row.last_seq;
+            observe_outcome(&mut st.last_turn, &event, event.seq);
             match &event.body {
                 Some(EventBody::SessionState(state)) => st.session = state.state(),
                 Some(EventBody::SessionStarted(started)) => {
@@ -3880,7 +3909,7 @@ impl Engine {
                     engine.check_dashboard_chat(&chat, &st)?;
                     if st.session != pb::SessionState::LimitWait
                         || st.limit_wait() != Some(expected.resets_at_ms)
-                        || st.chat() != expected
+                        || st.chat_for_check(&expected) != expected
                         || st.turn.is_some()
                         || st.starting.is_some()
                         || st.start_prompt.as_ref().is_some_and(|start| start.retryable)
@@ -3966,7 +3995,7 @@ impl Engine {
 
         // The host stream omits sequence and timestamp changes alone. The
         // session stream may already have advanced within the running turn.
-        let mut actual = st.chat();
+        let mut actual = st.chat_for_check(expected);
         if st.published.as_ref().is_some_and(|last| last.active_ms == expected.active_ms) {
             actual.active_ms = expected.active_ms;
         }
@@ -4827,6 +4856,7 @@ impl State {
             run: None,
             started: 0,
             turn: None,
+            last_turn: None,
             turn_events: Vec::new(),
             agent_version: String::new(),
             open: Vec::new(),
@@ -6371,6 +6401,131 @@ mod e3976_tests {
             .wait_listed(&id, "stopped", |chat| chat.state() == pb::SessionState::Exited)
             .await;
         assert_eq!(world.listed(&id).turn_started_ms, None);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod e4132_tests {
+    use super::world::codex_world::CodexWorld;
+    use super::*;
+    use pb::checked_chat_action::Action;
+
+    async fn assert_outcome(world: &CodexWorld, id: &str, status: pb::TurnStatus) -> Result<pb::ChatTurnOutcome, EngineError> {
+        world
+            .wait_listed(id, "recorded turn outcome", |chat| {
+                chat.last_turn.is_some_and(|last| last.status() == status)
+            })
+            .await;
+        let listed = world.listed(id);
+        let last = listed.last_turn.ok_or_else(|| EngineError::internal("test", "no last turn"))?;
+        assert!(last.seq > 0 && last.seq <= listed.last_seq);
+        assert!(last.completed_ms > 0 && last.completed_ms <= listed.active_ms);
+        let events = world.events(id).await;
+        let stored = events.iter().rev().find_map(|event| match &event.body {
+            Some(EventBody::TurnCompleted(turn)) => Some((event.seq, event.ts_ms, turn.status(), turn.duration_ms)),
+            _ => None,
+        });
+        assert_eq!(stored, Some((last.seq, last.completed_ms, status, last.duration_ms)));
+        Ok(last)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4132_failed_then_interrupted_then_completed_matches_the_journal_even_after_restart() -> Result<(), EngineError> {
+        let mut world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "fail-turn");
+        let initial = world.chat().await;
+        assert!(initial.last_turn.is_none());
+        let id = initial.chat_id;
+        world.send(&id, "first").await;
+        let failed = assert_outcome(&world, &id, pb::TurnStatus::Failed).await?;
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(failed));
+
+        world.set("mode", "held-turn");
+        world.send(&id, "second").await;
+        world.wait_listed(&id, "running", |chat| chat.turn_started_ms.is_some()).await;
+        let current = world.listed(&id);
+        assert!(current.last_turn.is_none());
+        let interrupt = |last_turn| pb::CheckedChatAction {
+            action: Some(Action::Interrupt(pb::InterruptChat {
+                chat_id: id.clone(),
+                cancel_queued: false,
+            })),
+            expected: Some(pb::Chat {
+                last_turn,
+                ..current.clone()
+            }),
+        };
+        assert!(world.w.engine.checked_chat_action(interrupt(Some(failed))).await.is_err());
+        world.w.engine.checked_chat_action(interrupt(None)).await?;
+        world.set("release", "");
+        let interrupted = assert_outcome(&world, &id, pb::TurnStatus::Interrupted).await?;
+        assert!(interrupted.seq > failed.seq);
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(interrupted));
+
+        world.set("mode", "normal");
+        world.send(&id, "third").await;
+        let completed = assert_outcome(&world, &id, pb::TurnStatus::Completed).await?;
+        assert!(completed.seq > interrupted.seq);
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(completed));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4132_recovery_reports_a_recorded_crash_of_an_open_turn() -> Result<(), EngineError> {
+        let mut world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "no-turn-end");
+        let id = world.chat().await.chat_id;
+        world.send(&id, "held").await;
+        world.wait_listed(&id, "running", |chat| chat.turn_started_ms.is_some()).await;
+        world.w.restart(false).await;
+        let recorded = assert_outcome(&world, &id, pb::TurnStatus::Failed).await?;
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(recorded));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4132_omitting_an_outcome_does_not_weaken_cursor_or_conflict_checks() -> Result<(), EngineError> {
+        let world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "limit-reset");
+        world.set("limit", "");
+        let reset = now_ms() / 1_000 + LIMIT_RESET_GRACE.as_secs();
+        world.set("resets-at", &reset.to_string());
+        let id = world.chat().await.chat_id;
+        world.send(&id, "one").await;
+        world
+            .wait_listed(&id, "limit", |chat| {
+                chat.state() == pb::SessionState::LimitWait && chat.continues_at_ms > 0
+            })
+            .await;
+        let observed = world.listed(&id);
+        let request = |last_turn, last_seq| pb::CheckedChatAction {
+            expected: Some(pb::Chat {
+                last_turn,
+                last_seq,
+                ..observed.clone()
+            }),
+            action: Some(Action::ContinueAtReset(false)),
+        };
+        let mut conflict = observed
+            .last_turn
+            .ok_or_else(|| EngineError::internal("test", "no limit outcome"))?;
+        conflict.status = pb::TurnStatus::Completed as i32;
+        let engine = &world.w.engine;
+        assert!(
+            engine
+                .checked_chat_action(request(Some(conflict), observed.last_seq))
+                .await
+                .is_err()
+        );
+        assert!(engine.checked_chat_action(request(None, observed.last_seq - 1)).await.is_err());
+        engine.checked_chat_action(request(None, observed.last_seq)).await?;
+        assert_eq!(world.listed(&id).continues_at_ms, 0);
+        engine.stop_agents().await;
         Ok(())
     }
 }

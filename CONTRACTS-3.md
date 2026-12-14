@@ -88,11 +88,14 @@ The table `chat` (section 9) and the message `Chat` of the schema.
 | `queued` | How many accepted prompts wait in the queue |
 | `created_ms`, `active_ms` | `active_ms` is the time of the newest record |
 | `turn_started_ms` | Protocol 2 only. The positive `ts_ms` of the stored `turn_started` for the current turn. Absent unless the turn is running in a live process, uninterrupted and with no approval pending. |
+| `last_turn` | Protocol 2 only. The newest stored `turn_completed` until the next stored `turn_started`. Absent when unknown. |
 | `retry` | To-do 24: the newest `api_retry` of the model request that the agent retries now, unset when it retries nothing (5.11) |
 
-The `host` stream carries chats in `HostSnapshot.chats` and the events `chat_upserted` and `chat_removed`. The host sends `chat_upserted` when `state`, `title`, `model`, `effort`, `account`, `native_session_id`, `pending_approvals`, `queued`, `retry` or `turn_started_ms` changes. It includes the current `last_seq` and `active_ms` without publishing changes to those two fields alone.
+The `host` stream carries chats in `HostSnapshot.chats` and the events `chat_upserted` and `chat_removed`. The host sends `chat_upserted` when `state`, `title`, `model`, `effort`, `account`, `native_session_id`, `pending_approvals`, `queued`, `retry`, `turn_started_ms` or `last_turn` changes. It includes the current `last_seq` and `active_ms` without publishing changes to those two fields alone.
 
 The host keeps the turn start in memory for display only. Elapsed time since that start includes intervening waits and cannot measure CPU time or billed time. Hide the start while the turn waits and clear it when the turn ends, fails, is interrupted or loses its process. A resumed turn keeps its original start. A replacement turn has its own start. Older clients may omit the field from a checked action. A supplied value must match. Every existing identity and sequence check still applies.
+
+The display field `Chat.last_turn` (23) is a `ChatTurnOutcome`. Copy the recorded `TurnStatus status` (1), event `uint64 seq` (2), event time `uint64 completed_ms` (3) and `optional uint64 duration_ms` (4) exactly. Preserve zero versus unknown duration. Do this both live and during the existing journal reread, including a recorded crash. A start clears the outcome. Session exit alone does not. No text, error or prompt is included. This field cannot cause an action or a notification. In checked actions, accept omission by an older client and reject conflicting values. Keep all other checks.
 
 ### 3.2 The account of a chat
 

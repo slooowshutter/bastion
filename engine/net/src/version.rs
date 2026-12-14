@@ -332,6 +332,7 @@ fn old_chat(chat: &mut pb::Chat) {
     chat.continues_at_ms = 0;
     chat.continue_at_reset.clear();
     chat.turn_started_ms = None;
+    chat.last_turn = None;
 }
 
 fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {
@@ -890,6 +891,52 @@ mod e3976_tests {
             };
             rewrite_result(version, &mut result);
             assert_eq!(result.result, Some(Outcome::Chat(expected)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod e4132_tests {
+    use super::*;
+
+    #[test]
+    fn e4132_legacy_clients_receive_no_turn_outcome() {
+        let legacy = pb::Chat {
+            last_seq: 42,
+            state: pb::SessionState::Exited as i32,
+            ..Default::default()
+        };
+        let current = pb::Chat {
+            last_turn: Some(pb::ChatTurnOutcome {
+                status: pb::TurnStatus::Failed as i32,
+                seq: 40,
+                completed_ms: 85,
+                duration_ms: Some(0),
+            }),
+            ..legacy.clone()
+        };
+        for (version, expected) in [(1, &legacy), (2, &current)] {
+            let mut snapshot = pb::HostSnapshot {
+                chats: vec![current.clone()],
+                ..Default::default()
+            };
+            HostNumbers::start(version, 0, &mut snapshot);
+            assert_eq!(snapshot.chats, std::slice::from_ref(expected));
+            let mut event = Event::ChatUpserted(current.clone());
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event, Event::ChatUpserted(expected.clone()));
+            let mut reset = pb::SessionReset {
+                chat: Some(current.clone()),
+                ..Default::default()
+            };
+            rewrite_session_reset(version, &mut reset);
+            assert_eq!(reset.chat.as_ref(), Some(expected));
+            let mut result = pb::CommandResult {
+                result: Some(Outcome::Chat(current.clone())),
+                ..Default::default()
+            };
+            rewrite_result(version, &mut result);
+            assert_eq!(result.result, Some(Outcome::Chat(expected.clone())));
         }
     }
 }
