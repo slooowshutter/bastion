@@ -129,7 +129,7 @@ fn listed_len(event: &pb::AgentEvent) -> usize {
 /// many as fit in `READ_EVENTS_MAX_BYTES`, and at least one.
 // ponytail: a page inside a very long turn reads that turn from its start
 // each time. An index of places inside a turn when a chat shows it.
-fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
+pub(super) fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
     let mut window: VecDeque<pb::AgentEvent> = VecDeque::new();
     let mut size = 0;
     let mut upto = end;

@@ -322,6 +322,7 @@ impl Body {
             Body::ReadMachineFacts(_) => v2("read_machine_facts").beside().app_only(),
             Body::ReadBranchCommits(_) => v2("read_branch_commits").beside().app_only(),
             Body::ReadTurnPreview(_) => v2("read_turn_preview").beside().app_only(),
+            Body::ReadRecentTools(_) => v2("read_recent_tools").beside().app_only(),
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),

@@ -734,6 +734,7 @@ message Command {
     ChangeReviewAlerts change_review_alerts = 362;
     ReadBranchCommits read_branch_commits = 363;
     ReadTurnPreview read_turn_preview = 364;
+    ReadRecentTools read_recent_tools = 365;
   }
 }
 
@@ -918,6 +919,7 @@ message CommandResult {
     ReviewAlerts review_alerts = 224;
     BranchCommits branch_commits = 225;
     TurnPreview turn_preview = 226;
+    RecentTools recent_tools = 227;
   }
 }
 
@@ -6241,4 +6243,18 @@ message TurnPreview {
   bool response_cut = 5;
   string failure = 6;
   bool failure_cut = 7;
+}
+
+// CONTRACTS-recent-tools.md. A private, one-page snapshot, not a subscription.
+message ReadRecentTools {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  uint64 through_seq = 4;
+}
+
+message RecentTools {
+  ReadRecentTools target = 1;
+  uint64 first_seq = 2;
+  repeated AgentEvent events = 3;
 }
