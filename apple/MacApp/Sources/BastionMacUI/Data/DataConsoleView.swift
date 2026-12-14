@@ -67,7 +67,7 @@ struct DataStatement {
 /// Keep selection, find and undo in the app's editor. Both Run and ⌘↩
 /// read the selection at the time of the action, never on a text change.
 @MainActor
-final class DataSQLEditor: NSView, ObservableObject {
+final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
     let code = CodeView()
     var onRun: ((DataStatement) -> Void)?
     weak var model: DataModel?
@@ -81,6 +81,9 @@ final class DataSQLEditor: NSView, ObservableObject {
     @Published private(set) var suggestion: DataSQLSuggestion? {
         didSet { drawUnderlines() }
     }
+    @Published private(set) var completion: DataSQLCompletion?
+    private var lookup: UUID?
+    private var requested: DataSQLSuggestion.Source?
     private var catalog: DataSQLSuggestion.Catalog?
     private var keyboardWatch: NSKeyValueObservation?
 
@@ -93,6 +96,7 @@ final class DataSQLEditor: NSView, ObservableObject {
         code.language = .sql
         code.autoresizingMask = [.width, .height]
         addSubview(code)
+        if textView?.delegate == nil { textView?.delegate = self }
     }
 
     @available(*, unavailable)
@@ -119,16 +123,15 @@ final class DataSQLEditor: NSView, ObservableObject {
         return model.explainConnection()
     }
 
-    private func edit(_ source: DataSQLSuggestion.Source, model: DataModel) -> DataSQLSuggestion.Edit? {
+    private func advice(_ source: DataSQLSuggestion.Source, model: DataModel, explicit: Bool = false) -> DataSQLFormatter.Advice? {
         if catalog?.id != source.schema, let schema = model.schema {
             catalog = DataSQLSuggestion.Catalog(schema, id: source.schema, kind: source.database.kind)
         }
         guard let catalog, catalog.id == source.schema else { return nil }
         do {
-            guard let match = try DataSQLFormatter.suggestion(
-                model.sql, selection: source.selection, kind: source.database.kind, catalog: catalog
-            ), source.error == nil || source.error == match.range else { return nil }
-            return match
+            return try DataSQLFormatter.advice(
+                model.sql, selection: source.selection, kind: source.database.kind, catalog: catalog,
+                complete: source.error == nil, explicit: explicit)
         } catch is DataSQLFormatter.Failure {
             // Partial and unsupported statements are expected while typing.
             return nil
@@ -138,13 +141,63 @@ final class DataSQLEditor: NSView, ObservableObject {
         }
     }
 
-    func lookUpTable(_ source: DataSQLSuggestion.Source?) async {
+    func lookUpTable(_ source: DataSQLSuggestion.Source?, explicit: Bool = false) async {
         guard !Task.isCancelled else { return }
-        if suggestion != nil { suggestion = nil }
+        if explicit, requested != source { return }
+        let manually = requested != nil && requested == source
+        dismissAdvice()
+        if manually { requested = source }
+        let ticket = UUID()
+        lookup = ticket
+        defer { if lookup == ticket { lookup = nil } }
         guard let source, let link = live(source), let generation = await link.chatActionGeneration,
-              !Task.isCancelled, let model, live(source) === link,
-              let edit = edit(source, model: model) else { return }
-        suggestion = DataSQLSuggestion(source: source, edit: edit, link: link, generation: generation)
+              !Task.isCancelled, lookup == ticket, let model, live(source) === link,
+              let advice = advice(source, model: model, explicit: manually) else { return }
+        if let choices = advice.choices {
+            completion = DataSQLCompletion(source: source, link: link, generation: generation,
+                                           choices: choices, index: choices.items.startIndex)
+        } else if let edit = advice.correction, source.error == nil || source.error == edit.range {
+            suggestion = DataSQLSuggestion(source: source, edit: edit, link: link, generation: generation)
+        }
+    }
+
+    private func dismissAdvice() {
+        lookup = nil
+        requested = nil
+        if suggestion != nil { suggestion = nil }
+        if completion != nil { completion = nil }
+    }
+
+    func complete(_ menu: DataSQLCompletion, at index: Int) {
+        guard completion?.id == menu.id, menu.choices.items.indices.contains(index),
+              live(menu.source) === menu.link else { return }
+        Task { [weak self] in
+            let generation = await menu.link.chatActionGeneration
+            guard let self, completion?.id == menu.id else { return }
+            completion = nil
+            let name = menu.choices.items[index].name
+            let range = menu.choices.range
+            guard generation == menu.generation, live(menu.source) === menu.link, let textView,
+                  textView.string.utf8.count - range.length + name.utf8.count <= Limits.dataSqlMaxBytes else { return }
+            insert(name, replacing: range, selection: menu.source.selection, in: textView, action: "Complete SQL Name")
+        }
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard textView === self.textView, let menu = completion, live(menu.source) === menu.link else { return false }
+        let items = menu.choices.items
+        switch commandSelector {
+        case #selector(NSResponder.moveDown(_:)):
+            completion?.index = menu.index + 1 == items.endIndex ? items.startIndex : menu.index + 1
+        case #selector(NSResponder.moveUp(_:)):
+            completion?.index = menu.index == items.startIndex ? items.endIndex - 1 : menu.index - 1
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+            complete(menu, at: menu.index)
+        case #selector(NSResponder.cancelOperation(_:)):
+            dismissAdvice()
+        default: return false
+        }
+        return true
     }
 
     func use(_ proposed: DataSQLSuggestion) {
@@ -155,27 +208,30 @@ final class DataSQLEditor: NSView, ObservableObject {
             suggestion = nil
             let source = proposed.source
             guard generation == proposed.generation, live(source) === proposed.link, let model,
-                  let change = edit(source, model: model), change == proposed.edit, let textView else { return }
-            let old = source.selection
-            let length = change.name.utf16.count
-            let delta = length - change.range.length
-            let next: NSRange
-            if old.length > 0 {
-                next = NSRange(location: old.location, length: old.length + delta)
-            } else if old.location > NSMaxRange(change.range) {
-                next = NSRange(location: old.location + delta, length: 0)
-            } else if old.location >= change.range.location {
-                next = NSRange(location: change.range.location + length, length: 0)
-            } else {
-                next = old
-            }
-            textView.breakUndoCoalescing()
-            textView.insertText(change.name, replacementRange: change.range)
-            textView.breakUndoCoalescing()
-            textView.undoManager?.setActionName("Correct Table Name")
-            textView.setSelectedRange(next)
-            textView.scrollRangeToVisible(next)
+                  let change = advice(source, model: model)?.correction, change == proposed.edit, let textView else { return }
+            insert(change.name, replacing: change.range, selection: source.selection, in: textView, action: "Correct Table Name")
         }
+    }
+
+    private func insert(_ name: String, replacing range: NSRange, selection old: NSRange, in textView: NSTextView, action: String) {
+        let length = name.utf16.count
+        let delta = length - range.length
+        let next: NSRange
+        if old.length > 0 {
+            next = NSRange(location: old.location, length: old.length + delta)
+        } else if old.location > NSMaxRange(range) {
+            next = NSRange(location: old.location + delta, length: 0)
+        } else if old.location >= range.location {
+            next = NSRange(location: range.location + length, length: 0)
+        } else {
+            next = old
+        }
+        textView.breakUndoCoalescing()
+        textView.insertText(name, replacementRange: range)
+        textView.breakUndoCoalescing()
+        textView.undoManager?.setActionName(action)
+        textView.setSelectedRange(next)
+        textView.scrollRangeToVisible(next)
     }
 
     func submit() {
@@ -306,7 +362,7 @@ final class DataSQLEditor: NSView, ObservableObject {
     // Plain Escape reaches the responder chain after the editor's Find and Go to Line bars.
     override func cancelOperation(_ sender: Any?) {
         if explanation != nil || checking != nil { cancelExplanation(); return }
-        if suggestion != nil, available, window?.firstResponder === textView { suggestion = nil; return }
+        if completion != nil || suggestion != nil, available, window?.firstResponder === textView { dismissAdvice(); return }
         if !stopFocusedQuery() {
             _ = nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
         }
@@ -324,11 +380,19 @@ final class DataSQLEditor: NSView, ObservableObject {
         if PairOverlayKeys.isEscape(event), !event.isARepeat, code.handleKey(event) || stopFocusedQuery() {
             return true
         }
-        if PairOverlayKeys.isEscape(event), !event.isARepeat, suggestion != nil {
-            suggestion = nil
+        if PairOverlayKeys.isEscape(event), !event.isARepeat, completion != nil || suggestion != nil || lookup != nil || requested != nil {
+            dismissAdvice()
             return true
         }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if modifiers == .control, event.charactersIgnoringModifiers == " ", let model,
+           let source = DataSQLSuggestion.Source(model, selection: textView.selectedRange()), live(source) != nil {
+            if !event.isARepeat {
+                requested = source
+                Task { [weak self] in await self?.lookUpTable(source, explicit: true) }
+            }
+            return true
+        }
         if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "e",
            model?.selected?.kind == .postgres {
             if !event.isARepeat { explain() }
@@ -468,6 +532,8 @@ struct DataConsoleView: View {
                 Group {
                     if let review = editor.explanation {
                         DataExplainConfirmation(request: review, editor: editor)
+                    } else if let menu = editor.completion, menu.source == suggestionSource {
+                        DataSQLCompletionMenu(menu: menu, editor: editor).id(menu.id)
                     } else {
                         output
                     }

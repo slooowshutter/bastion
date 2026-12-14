@@ -58,12 +58,14 @@ struct DataSQLSuggestion: Identifiable {
             let folded: String
             let kind: BNDataObjectKind
         }
+        private(set) var completions = DataSQLCompletion.Index()
         private var known: [String: Set<String>] = [:]
         private var lengths: [Int: [Table]] = [:]
 
         init?(_ schema: BNDataSchema, id: UUID, kind: BNDataKind) {
             guard !schema.cut, kind == .postgres || kind == .sqlite else { return nil }
             self.id = id
+            let supportsCompletion = kind == .postgres ? schema.server.hasPrefix("PostgreSQL ") : schema.server.hasPrefix("SQLite ")
             var seen = Set<String>()
             var count = 0
             for namespace in schema.namespaces {
@@ -79,8 +81,10 @@ struct DataSQLSuggestion: Identifiable {
                           kind == .sqlite || (name == object.name && key == namespace.name) else { continue }
                     let table = Table(namespace: key, name: object.name, folded: name, kind: object.kind)
                     lengths[name.utf8.count, default: []].append(table)
+                    if supportsCompletion { completions.add(object, in: namespace.name, kind: kind) }
                 }
             }
+            completions.finish(known: known)
         }
 
         func contains(_ name: String, in namespace: String?) -> Bool {

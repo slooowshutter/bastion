@@ -258,6 +258,18 @@ struct DataSQLFormatter {
     static func suggestion(
         _ document: String, selection: NSRange, kind: BNDataKind, catalog: DataSQLSuggestion.Catalog
     ) throws -> DataSQLSuggestion.Edit? {
+        try advice(document, selection: selection, kind: kind, catalog: catalog, complete: false)?.correction
+    }
+
+    struct Advice {
+        let correction: DataSQLSuggestion.Edit?
+        let choices: DataSQLCompletion.Choices?
+    }
+
+    static func advice(
+        _ document: String, selection: NSRange, kind: BNDataKind, catalog: DataSQLSuggestion.Catalog,
+        complete: Bool = true, explicit: Bool = false
+    ) throws -> Advice? {
         guard kind == .postgres || kind == .sqlite, document.utf8.count <= Limits.dataSqlMaxBytes,
               !document.utf8.contains(0), !document.unicodeScalars.contains(where: { $0.properties.isBidiControl }),
               let statement = DataStatement(document, selection: selection), let range = Range(statement.range, in: document),
@@ -267,6 +279,92 @@ struct DataSQLFormatter {
         let start = scalars.distance(from: scalars.startIndex, to: range.lowerBound)
         var scanner = Self(text: Array(scalars), sqlite: kind == .sqlite)
         let tokens = try scanner.scan(start..<(start + statement.sql.unicodeScalars.count), raw: true)
+        var choices: DataSQLCompletion.Choices?
+        if complete, selection.length == 0, let cursor = Range(selection, in: document)?.lowerBound {
+            choices = scanner.completion(tokens, caret: scalars.distance(from: scalars.startIndex, to: cursor),
+                                         location: selection.location, explicit: explicit, index: catalog.completions)
+        }
+        let edit = choices == nil ? scanner.correction(tokens, document: document, catalog: catalog) : nil
+        return Advice(correction: edit, choices: choices)
+    }
+
+    /// One conservative SELECT. The caret must end a bare prefix or be
+    /// just after a dot. An explicit request also accepts FROM/JOIN + space.
+    private func completion(
+        _ tokens: [Token], caret: Int, location: Int, explicit: Bool, index: DataSQLCompletion.Index
+    ) -> DataSQLCompletion.Choices? {
+        guard tokens.first?.key == "SELECT", let previous = tokens.lastIndex(where: { $0.range.upperBound <= caret }) else { return nil }
+        let last = tokens[previous]
+        let gap = text[last.range.upperBound..<caret]
+        guard gap.allSatisfy({ $0.isASCII && $0.properties.isWhitespace }),
+              previous + 1 == tokens.count || tokens[previous + 1].range.lowerBound > caret else { return nil }
+        let typed = gap.isEmpty && Self.bareTableName(last.key)
+        guard typed || (gap.isEmpty && last.key == ".") || (explicit && !gap.isEmpty) else { return nil }
+        let prefix = typed ? last.key : ""
+        let slot = typed ? previous : previous + 1
+        var words = tokens.map(\.key)
+        if !typed { words.insert("", at: slot) }
+        func key(_ i: Int) -> String { words.indices.contains(i) ? words[i] : "" }
+        let dotted = key(slot - 1) == "."
+        let introducer = key(slot - (dotted ? 3 : 1))
+        let qualifier = dotted ? key(slot - 2) : nil
+        if let qualifier, !Self.bareTableName(qualifier) { return nil }
+        let table = introducer == "FROM" || introducer == "JOIN"
+        guard table || (dotted && ["SELECT", "DISTINCT", ",", "WHERE", "AND", "OR", "ON", "=", ">", "<", "BY", "HAVING"].contains(introducer))
+        else { return nil }
+        // Never reinterpret another scope, a CTE, a function or a compound
+        // statement. Quoted and parameter operands remain opaque tokens.
+        let boundaries: Set<String> = ["JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL",
+                                       "ON", "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT"]
+        var aliases: [String: String] = [:]
+        var from = false
+        var ended = false
+        for i in words.indices.dropFirst() {
+            switch key(i) {
+            case ";", "(", ")", "[", "]", "SELECT", "WITH", "UNION", "INTERSECT", "EXCEPT",
+                 "INTO", "INSERT", "DELETE", "UPDATE", "RETURNING", "VALUES", "LATERAL": return nil
+            case "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT": ended = true
+            case "," where from && !ended: return nil
+            case "FROM", "JOIN":
+                guard !ended, i > 1, key(i - 1) != "DISTINCT", key(i) == "FROM" ? !from : from else { return nil }
+                from = true
+                var name = i + 1
+                var space: String?
+                if key(name + 1) == "." {
+                    guard Self.bareTableName(key(name)) else { return nil }
+                    space = key(name)
+                    name += 2
+                }
+                if name == slot, table {
+                    guard name == words.count - 1 else { return nil }
+                    continue
+                }
+                guard Self.bareTableName(key(name)), let relation = index.relation(key(name), in: space) else { return nil }
+                var alias = key(name)
+                var next = name + 1
+                if key(next) == "AS" || Self.bareTableName(key(next)) {
+                    if key(next) == "AS" { next += 1 }
+                    guard Self.bareTableName(key(next)) else { return nil }
+                    alias = key(next)
+                    next += 1
+                }
+                guard aliases[alias] == nil, next == words.count || boundaries.contains(key(next)) else { return nil }
+                aliases[alias] = relation
+            default: break
+            }
+        }
+        guard from else { return nil }
+        let relation = qualifier.flatMap { aliases[$0] }
+        guard table || relation != nil else { return nil }
+        let length = prefix.utf16.count
+        return index.choices(namespace: table ? qualifier : nil, relation: table ? nil : relation,
+                             prefix: prefix, range: NSRange(location: location - length, length: length))
+    }
+
+    private func correction(
+        _ tokens: [Token], document: String, catalog: DataSQLSuggestion.Catalog
+    ) -> DataSQLSuggestion.Edit? {
+        let scalars = document.unicodeScalars
         func key(_ i: Int) -> String { tokens.indices.contains(i) ? tokens[i].key : "" }
         guard key(0) == "SELECT",
               !["WHERE", "JOIN", "ON", "GROUP", "ORDER", "HAVING", "AND", "OR", "AS", "LIMIT", "=", ",", "."]
@@ -290,19 +388,19 @@ struct DataSQLFormatter {
                 from = true
                 var nameIndex = i + 1
                 var space: String?
-                guard bareTableName(key(nameIndex)) else { return nil }
+                guard Self.bareTableName(key(nameIndex)) else { return nil }
                 if key(nameIndex + 1) == "." {
                     space = key(nameIndex)
                     nameIndex += 2
                 }
-                guard bareTableName(key(nameIndex)) else { return nil }
+                guard Self.bareTableName(key(nameIndex)) else { return nil }
                 if nameIndex + 1 < tokens.count {
                     let next = key(nameIndex + 1)
-                    guard bareTableName(next) || ["AS", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL",
+                    guard Self.bareTableName(next) || ["AS", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL",
                                                    "ON", "USING", "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT"].contains(next)
                     else { return nil }
                 }
-                let name = scanner.string(tokens[nameIndex].range)
+                let name = string(tokens[nameIndex].range)
                 guard !catalog.contains(name, in: space) else { continue }
                 guard unknown == nil else { return nil }
                 unknown = (name, space, tokens[nameIndex])
