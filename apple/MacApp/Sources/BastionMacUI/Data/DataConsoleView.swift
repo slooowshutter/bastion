@@ -79,6 +79,11 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
     @Published private(set) var checking: UUID?
     @Published private(set) var focused = false
     @Published private(set) var history: History?
+    @Published private(set) var preview: DataDialectVisit?
+    private(set) var controls = UUID()
+    private var draftSource: DataDialectSource?
+    private var drafts: [DataDialect: String] = [:]
+    private var returning: DataDialectVisit?
     @Published private(set) var suggestion: DataSQLSuggestion? {
         didSet { drawUnderlines() }
     }
@@ -235,8 +240,72 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
         textView.scrollRangeToVisible(next)
     }
 
+    func choose(_ dialect: DataDialect, on source: DataDialectSource, controls: UUID) {
+        guard self.controls == controls, let model, !model.busy, DataDialectSource(model) == source,
+              checking == nil, explanation == nil else { return }
+        let selection: NSRange
+        if let preview {
+            guard preview.source == source, preview.document == model.exportID,
+                  preview.dialect != dialect else { return }
+            if dialect == source.active {
+                returning = preview
+                self.controls = UUID()
+                self.preview = nil
+                return
+            }
+            selection = preview.selection
+        } else {
+            guard dialect != source.active, available, let textView, textView.selectedRanges.count == 1,
+                  textView.string.utf8.elementsEqual(model.sql.utf8),
+                  formatPage == source.grid, formatSource == source.revision else { return }
+            selection = textView.selectedRange()
+            dismissAdvice()
+            closeHistory()
+        }
+        if draftSource != source { drafts.removeAll() }
+        draftSource = source
+        self.controls = UUID()
+        preview = DataDialectVisit(source: source, dialect: dialect, selection: selection, document: model.exportID)
+    }
+
+    func current(_ visit: DataDialectVisit) -> Bool {
+        guard preview?.id == visit.id, let model, !model.busy, model.exportID == visit.document,
+              DataDialectSource(model) == visit.source else { return false }
+        return true
+    }
+
+    func draft(_ visit: DataDialectVisit) -> String {
+        guard current(visit) else { return "" }
+        return drafts[visit.dialect] ?? visit.dialect.info.sample
+    }
+
+    func edit(_ text: String, during visit: DataDialectVisit) {
+        guard current(visit) else { return }
+        drafts[visit.dialect] = text
+    }
+
+    func clearDialects() {
+        returning = nil
+        drafts.removeAll()
+        draftSource = nil
+        if preview != nil {
+            controls = UUID()
+            preview = nil
+        }
+    }
+
+    func restoreSelection() {
+        guard let visit = returning else { return }
+        returning = nil
+        guard available, let model, let textView, DataDialectSource(model) == visit.source,
+              visit.document == model.exportID, textView.string.utf8.elementsEqual(model.sql.utf8),
+              NSMaxRange(visit.selection) <= textView.string.utf16.count else { return }
+        textView.setSelectedRange(visit.selection)
+        _ = code.takeKeyboard()
+    }
+
     func submit() {
-        guard explanation == nil, checking == nil, let selection = textView?.selectedRange(),
+        guard preview == nil, explanation == nil, checking == nil, let selection = textView?.selectedRange(),
               let statement = DataStatement(code.text, selection: selection) else { return }
         onRun?(statement)
     }
@@ -383,7 +452,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
     /// Keep a draft intact. Selecting the recalled SQL also lets Run send
     /// a past selection containing blank lines exactly as it was.
     func recall(_ statement: String) {
-        guard let textView else { return }
+        guard preview == nil, let textView else { return }
         let draft = code.text
         let gap = draft.isEmpty || draft.hasSuffix("\n\n") ? "" : draft.hasSuffix("\n") ? "\n" : "\n\n"
         let end = draft.utf16.count
@@ -395,7 +464,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
     }
 
     private var available: Bool {
-        guard let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+        guard preview == nil, let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
               (window.contentView as? DockRootView)?.hasSheet != true,
               (window.windowController as? DockWindowController)?.palette.isOpen != true,
               let textView, !textView.hasMarkedText() else { return false }
@@ -460,7 +529,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate {
     }
 
     func canRepeat(_ stopped: DataConsoleRun.Stop) -> Bool {
-        guard let model, model.page == .console, !model.busy,
+        guard preview == nil, let model, model.page == .console, !model.busy,
               model.stoppedQuery?.run.id == stopped.run.id, model.stoppedQuery?.status == .requested,
               let statement = stopped.run.statement, let textView,
               model.sql.utf8.elementsEqual(textView.string.utf8) else { return false }
@@ -517,15 +586,18 @@ private struct DataCode: NSViewRepresentable {
         view.code.applyColors()
         view.code.text = model.sql
         view.code.onAction = { [weak model, weak view] action in
-            guard action == .textChanged, let view else { return }
+            guard action == .textChanged, let view, view.preview == nil else { return }
             if view.formatMessage != nil { view.formatMessage = nil }
             model?.sql = view.code.text
         }
-        view.onRun = { [weak model, weak view, id = model.selectedID] statement in
-            guard let model, model.selectedID == id, model.page == .console, !model.busy,
-                  let selection = view?.textView?.selectedRange(),
+        view.onRun = { [weak model, weak view, id = model.selectedID, controls = view.controls,
+                        grid = model.gridID, revision = model.structureID] statement in
+            guard let model, let view, view.controls == controls, view.preview == nil,
+                  model.gridID == grid, model.structureID == revision,
+                  model.selectedID == id, model.page == .console, !model.busy,
+                  let selection = view.textView?.selectedRange(),
                   statement.matches(model.sql, selection: selection) else { return }
-            view?.closeHistory()
+            view.closeHistory()
             model.run(statement.sql, source: statement)
         }
         let position = model.console?.error.position ?? 0
@@ -552,7 +624,7 @@ struct DataConsoleView: View {
     private var showingHistory: Bool { visibleHistory != nil }
 
     private var suggestionSource: DataSQLSuggestion.Source? {
-        guard !showingHistory, editor.focused, editor.checking == nil, editor.explanation == nil else { return nil }
+        guard editor.preview == nil, !showingHistory, editor.focused, editor.checking == nil, editor.explanation == nil else { return nil }
         return DataSQLSuggestion.Source(model, selection: selection)
     }
 
@@ -570,7 +642,7 @@ struct DataConsoleView: View {
         }
     }
 
-    var body: some View {
+    private var live: some View {
         VStack(spacing: 0) {
             header
             if let suggestion = editor.suggestion, suggestion.source == suggestionSource, suggestion.source.error == nil {
@@ -603,10 +675,24 @@ struct DataConsoleView: View {
                 .frame(minHeight: 100, maxHeight: .infinity, alignment: .top)
             }
         }
+        .onAppear { editor.restoreSelection() }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let visit = editor.preview {
+                if editor.model === model, editor.current(visit) {
+                    DataDialectPreview(editor: editor, visit: visit).id(visit.id)
+                }
+            } else {
+                live
+            }
+        }
         .font(DataLook.ui())
         .foregroundStyle(DataLook.text)
         .buttonStyle(.plain)
         .onChange(of: ObjectIdentifier(model)) { editor.closeHistory() }
+        .onChange(of: DataDialectSource(model)) { editor.clearDialects() }
         .task(id: suggestionSource) { await editor.lookUpTable(suggestionSource) }
         .onAppear { selection = editor.textView?.selectedRange() }
         .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification, object: editor.textView)) { _ in
@@ -620,7 +706,13 @@ struct DataConsoleView: View {
             editor.closeHistory()
             editor.formatMessage = nil
             // A new review can start as soon as the model goes idle, before this view catches up.
-            if busy && model.busy { editor.cancelExplanation() }
+            if busy && model.busy {
+                if editor.preview != nil { editor.clearDialects() }
+                editor.cancelExplanation()
+            }
+        }
+        .onChange(of: model.exportID) {
+            if let visit = editor.preview, !editor.current(visit) { editor.clearDialects() }
         }
         .onChange(of: model.sql) {
             if let list = editor.history, !model.sql.utf8.elementsEqual(list.draft.utf8) { editor.closeHistory() }
@@ -630,7 +722,7 @@ struct DataConsoleView: View {
             showingPlan = id != nil
             if id != nil { editor.closeHistory() }
         }
-        .onDisappear { editor.closeHistory(); editor.cancelExplanation() }
+        .onDisappear { editor.clearDialects(); editor.closeHistory(); editor.cancelExplanation() }
         .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { editor.closeHistory() } }
     }
 
@@ -655,7 +747,14 @@ struct DataConsoleView: View {
                 DataSourceLabel(connection: connection)
             }
             Spacer(minLength: 0)
-            Text(verbatim: model.schema?.server ?? "").foregroundStyle(DataLook.mute)
+            if let source = DataDialectSource(model) {
+                DataDialectMenu(source: source, selected: source.active) { [controls = editor.controls] dialect in
+                    editor.choose(dialect, on: source, controls: controls)
+                }
+                .disabled(model.busy || editor.checking != nil || editor.explanation != nil)
+            } else if model.currentDiscovery {
+                Text(verbatim: model.schema?.server ?? "").foregroundStyle(DataLook.mute)
+            }
             Button("Format") { [grid = model.gridID, source = model.structureID] in
                 if model.gridID == grid && model.structureID == source { editor.format() }
             }
@@ -681,7 +780,10 @@ struct DataConsoleView: View {
                 .fixedSize().help("Stop the query (⌘. or Escape in the editor)")
                 .accessibilityIdentifier("data.console.stop")
             } else {
-                Button(action: editor.submit) {
+                Button { [controls = editor.controls, grid = model.gridID, revision = model.structureID] in
+                    guard controls == editor.controls, model.gridID == grid, model.structureID == revision else { return }
+                    editor.submit()
+                } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "play").font(DataLook.ui(11))
                         Text("Run")
