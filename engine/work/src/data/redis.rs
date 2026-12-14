@@ -2,6 +2,7 @@
 //! neither discovery nor a Redis reply can choose a command or a new host.
 
 mod entries;
+mod metadata;
 mod server;
 mod sources;
 mod stream;

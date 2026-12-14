@@ -760,6 +760,7 @@ message Command {
     SetResetDefault set_reset_default = 382;
     ListHabits list_habits = 383;
     ChangeHabit change_habit = 384;
+    ReadRedisMetadata read_redis_metadata = 385;
   }
 }
 
@@ -955,6 +956,7 @@ message CommandResult {
     RedisStreamPage redis_stream_page = 235;
     RedisServerFacts redis_server_facts = 236;
     HabitBook habit_book = 237;
+    RedisMetadata redis_metadata = 238;
   }
 }
 
@@ -999,6 +1001,24 @@ message RedisBatch {
   uint64 next_cursor = 2;
   repeated bytes keys = 3;
   optional uint64 database_size = 4;
+}
+
+// An explicit measurement of already loaded keys, without reading their values.
+message ReadRedisMetadata {
+  RedisTarget target = 1;
+  repeated bytes keys = 2;
+}
+
+message RedisMeasurement {
+  string kind = 1;
+  optional int64 ttl_ms = 2;
+  optional uint64 memory_bytes = 3;
+}
+
+message RedisMetadata {
+  ReadRedisMetadata request = 1;
+  // Exactly one row for each key in request order.
+  repeated RedisMeasurement rows = 2;
 }
 
 message ReadRedisKey {

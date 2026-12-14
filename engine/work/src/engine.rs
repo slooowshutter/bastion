@@ -1342,6 +1342,7 @@ impl Engine {
             Body::ReadRedisKey(read) => self.read_redis_key(read).await.map(Outcome::RedisKey),
             Body::ReadRedisEntries(read) => self.read_redis_entries(read).await.map(Outcome::RedisEntries),
             Body::ReadRedisServer(read) => self.read_redis_server(read).await.map(Outcome::RedisServerFacts),
+            Body::ReadRedisMetadata(read) => self.read_redis_metadata(read).await.map(Outcome::RedisMetadata),
             Body::ReadRedisStream(read) => self.read_redis_stream(read).await.map(Outcome::RedisStreamPage),
             Body::SaveArchivedArtifact(save) => self
                 .store_blocking(move |engine| engine.save_archived_artifact(save))
@@ -2193,6 +2194,7 @@ impl Engine {
                 | Body::ReadRedisKey(_)
                 | Body::ReadRedisEntries(_)
                 | Body::ReadRedisServer(_)
+                | Body::ReadRedisMetadata(_)
                 | Body::ReadRedisStream(_)
         ) {
             return answer(self.run(body, caller, &command_id).await);

@@ -51,3 +51,13 @@ Return RedisServerFacts (236) with the same target. Project a nonempty, bounded 
 * Keyspace yields zero or more unique dbN lines sorted by numeric database index. Require keys and expires for each. Ignore unknown attributes. Require expires <= keys, and carry avg_ttl in ms when supplied and positive with at least one expiring key. At most DATA_SCHEMA_OBJECTS_MAX databases.
 
 The Mac shows only the verified snapshot corresponding to the selected source. No inference of freshness or identity from a version, no client details or unreported counters. Report failures and require another click to refresh.
+
+## 6. Measure loaded keys
+
+Protocol 2 app-only ReadRedisMetadata (385, read_redis_metadata) is a private beside read with no storage or replay. It contains RedisTarget target = 1 and repeated bytes keys = 2. Require the exact source of §1 before and after the batch. Accept 1 through DATA_PAGE_ROWS unique raw keys including empty and binary names, each at most DATA_CELL_MAX_BYTES. Reject oversized requests before opening any socket. Both the request and its complete response are bounded by DATA_RESULT_BYTES.
+
+RedisMetadata (238, redis_metadata) echoes the exact ReadRedisMetadata request = 1 with repeated RedisMeasurement rows = 2, one per key in the same order. RedisMeasurement contains string kind = 1 (the same validated Redis type as §2), optional int64 ttl_ms = 2 and optional uint64 memory_bytes = 3. Require a lifetime for each row. TYPE none or PTTL −2 returns kind none, lifetime −2 and no size. Other rows have lifetime −1 for persistent or nonnegative milliseconds at reading. A missing or refused memory statistic is unknown, not zero. Only nonnegative signed Redis integers are sizes.
+
+Use one new checked connection with the §2 timeouts, DATA_QUERY_TIMEOUT covering the whole batch. Per key ask TYPE, then unless gone MEMORY USAGE and PTTL, in that order. Never read a value, change a setting, retry, send arbitrary commands, publish diagnostic data or return an incomplete batch. Errors are fixed safe descriptions as in §2.
+
+Only explicit measurement of already loaded keys is offered in the app. No measurement on opening a page, selecting a filter or scrolling. Bind results to the exact walk and source, connection, generation and workspace. Discard replacements, changed selections, late results or invalid data. Measured lifetimes and sizes describe a past observation of live keys. Never infer absence or a complete database total. Indicate the measured subset and unknown sizes.
