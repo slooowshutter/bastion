@@ -114,6 +114,9 @@ extension BNRedisKey {
               !kind.isEmpty, kind.utf8.count <= Limits.dataCellMaxBytes,
               kind.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
               try serializedData().count <= Limits.dataResultBytes else { return false }
+        if hasElementCount {
+            guard elementCount <= UInt64(Int64.max), ["hash", "list", "set", "zset", "stream"].contains(kind) else { return false }
+        }
         if kind == "none" { return ttlMs == -2 && !hasMemoryBytes && !hasValue && !cut }
         guard ttlMs >= -1 else { return false }
         if kind == "ReJSON-RL" {

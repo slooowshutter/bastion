@@ -4,7 +4,8 @@ import SwiftUI
 extension BNRedisKey {
     func sizeLabel(count: UInt64?) -> String? {
         if hasValue, !cut { return "\(value.count) " + (value.count == 1 ? "byte" : "bytes") }
-        guard let count else { return nil }
+        guard let count = count ?? (hasElementCount ? elementCount : nil) else { return nil }
+        if kind == "stream" { return count == 1 ? "1 entry" : "\(count) entries" }
         let item = kind == "hash" ? "field" : "item"
         return "\(count) " + item + (count == 1 ? "" : "s")
     }
@@ -107,6 +108,8 @@ struct RedisKeyDetail: View {
                         }
                         Text(verbatim: key.hasMemoryBytes ? "\(key.memoryBytes) bytes in memory" : "Memory unavailable")
                             .accessibilityIdentifier("data.redis.memory")
+                        Text("Checked \(readAt.formatted(date: .abbreviated, time: .standard))")
+                            .accessibilityIdentifier("data.redis.checked")
                     }
                 }
                 if key.hasTtlMs && key.ttlMs > 0 && !missing {
