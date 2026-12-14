@@ -403,6 +403,37 @@ final class NeedsYouWork: ObservableObject {
         return test.current != nil && (notes[test.id] == nil || noteTargets[test.id] == test.current)
     }
 
+    struct TestKeyVisit: Equatable {
+        let shown: NeedsYouModel.Shown
+        let placement: UUID
+        let forward: Int
+        let appGeneration: Int
+        let project: AgentsProject.ID?
+        let layout: PageLayout
+    }
+
+    func testKeyVisit(_ test: NeedsYouTest, token: UUID) -> TestKeyVisit? {
+        guard let model, model.page == .needsYou, model.needsYou.picked == test.id,
+              let shown = model.needsYou.shown[test.id], shown.token == token, shown.card == .test(test.card),
+              let placement = model.owner?.dashboard?.placement else { return nil }
+        return TestKeyVisit(shown: shown, placement: placement, forward: model.forward,
+                            appGeneration: model.appGeneration, project: model.needsYou.projectID, layout: model.layout())
+    }
+
+    func testKey(_ test: NeedsYouTest, token: UUID, visit: TestKeyVisit, in window: NSWindow, works: Bool) -> Bool {
+        guard let model, testKeyVisit(test, token: token) == visit, Self.kept[ObjectIdentifier(model)]?.work === self,
+              model.owner?.dashboard?.presentationWindow === window, answerPlacement(in: model) == visit.placement,
+              model.activeAtWorkMenu == nil, !model.needsYou.tooTall.contains(test.id),
+              model.needsYouArmed(test.id, card: .test(test.card)), sending[test.id] == nil,
+              notes[test.id] == nil, canAnswer(test) else { return false }
+        if works { return answer(test, .works) }
+        // Works re-reads the live target in answer(). Check it before opening a note too.
+        refresh()
+        guard state.tests.contains(test) else { return false }
+        openNote(test)
+        return notes[test.id] != nil
+    }
+
     func openNote(_ test: NeedsYouTest) {
         guard sending[test.id] == nil, notes[test.id] == nil, canAnswer(test),
               model?.needsYouArmed(test.id, card: .test(test.card)) == true else { return }
