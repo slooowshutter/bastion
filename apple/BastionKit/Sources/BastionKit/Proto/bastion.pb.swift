@@ -15595,11 +15595,57 @@ public nonisolated struct BNDataStructure: @unchecked Sendable {
     set {_uniqueStorage()._definition = newValue}
   }
 
+  /// Postgres only. Match by exact index name in this structure.
+  public var indexActivity: [BNDataIndexActivity] {
+    get {_storage._indexActivity}
+    set {_uniqueStorage()._indexActivity = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct BNDataIndexActivity: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var name: String = String()
+
+  public var accessMethod: String = String()
+
+  /// Ordinary indexes only. Missing is not zero.
+  public var bytes: UInt64 {
+    get {_bytes ?? 0}
+    set {_bytes = newValue}
+  }
+  /// Returns true if `bytes` has been explicitly set.
+  public var hasBytes: Bool {self._bytes != nil}
+  /// Clears the value of `bytes`. Subsequent reads from it will return its default value.
+  public mutating func clearBytes() {self._bytes = nil}
+
+  /// Reported scans since statistics reset, when track_counts is enabled.
+  public var scans: UInt64 {
+    get {_scans ?? 0}
+    set {_scans = newValue}
+  }
+  /// Returns true if `scans` has been explicitly set.
+  public var hasScans: Bool {self._scans != nil}
+  /// Clears the value of `scans`. Subsequent reads from it will return its default value.
+  public mutating func clearScans() {self._scans = nil}
+
+  /// Ordered key expressions, excluding INCLUDE columns.
+  public var keys: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _bytes: UInt64? = nil
+  fileprivate var _scans: UInt64? = nil
 }
 
 public nonisolated struct BNDataForeignKey: Sendable {
@@ -40207,7 +40253,7 @@ nonisolated extension BNDataEnum: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension BNDataStructure: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DataStructure"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}object\0\u{3}primary_key_name\0\u{3}keys_out\0\u{3}keys_in\0\u{1}indexes\0\u{1}checks\0\u{1}triggers\0\u{3}row_security\0\u{3}row_security_forced\0\u{1}policies\0\u{3}has_size\0\u{3}total_bytes\0\u{3}table_bytes\0\u{3}index_bytes\0\u{1}definition\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}object\0\u{3}primary_key_name\0\u{3}keys_out\0\u{3}keys_in\0\u{1}indexes\0\u{1}checks\0\u{1}triggers\0\u{3}row_security\0\u{3}row_security_forced\0\u{1}policies\0\u{3}has_size\0\u{3}total_bytes\0\u{3}table_bytes\0\u{3}index_bytes\0\u{1}definition\0\u{3}index_activity\0")
 
   fileprivate class _StorageClass {
     var _object: BNDataObject? = nil
@@ -40225,6 +40271,7 @@ nonisolated extension BNDataStructure: SwiftProtobuf.Message, SwiftProtobuf._Mes
     var _tableBytes: UInt64 = 0
     var _indexBytes: UInt64 = 0
     var _definition: String = String()
+    var _indexActivity: [BNDataIndexActivity] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -40250,6 +40297,7 @@ nonisolated extension BNDataStructure: SwiftProtobuf.Message, SwiftProtobuf._Mes
       _tableBytes = source._tableBytes
       _indexBytes = source._indexBytes
       _definition = source._definition
+      _indexActivity = source._indexActivity
     }
   }
 
@@ -40283,6 +40331,7 @@ nonisolated extension BNDataStructure: SwiftProtobuf.Message, SwiftProtobuf._Mes
         case 13: try { try decoder.decodeSingularUInt64Field(value: &_storage._tableBytes) }()
         case 14: try { try decoder.decodeSingularUInt64Field(value: &_storage._indexBytes) }()
         case 15: try { try decoder.decodeSingularStringField(value: &_storage._definition) }()
+        case 16: try { try decoder.decodeRepeatedMessageField(value: &_storage._indexActivity) }()
         default: break
         }
       }
@@ -40340,6 +40389,9 @@ nonisolated extension BNDataStructure: SwiftProtobuf.Message, SwiftProtobuf._Mes
       if !_storage._definition.isEmpty {
         try visitor.visitSingularStringField(value: _storage._definition, fieldNumber: 15)
       }
+      if !_storage._indexActivity.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._indexActivity, fieldNumber: 16)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -40364,10 +40416,65 @@ nonisolated extension BNDataStructure: SwiftProtobuf.Message, SwiftProtobuf._Mes
         if _storage._tableBytes != rhs_storage._tableBytes {return false}
         if _storage._indexBytes != rhs_storage._indexBytes {return false}
         if _storage._definition != rhs_storage._definition {return false}
+        if _storage._indexActivity != rhs_storage._indexActivity {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNDataIndexActivity: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DataIndexActivity"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}access_method\0\u{1}bytes\0\u{1}scans\0\u{1}keys\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.accessMethod) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self._bytes) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._scans) }()
+      case 5: try { try decoder.decodeRepeatedStringField(value: &self.keys) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if !self.accessMethod.isEmpty {
+      try visitor.visitSingularStringField(value: self.accessMethod, fieldNumber: 2)
+    }
+    try { if let v = self._bytes {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._scans {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+    } }()
+    if !self.keys.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.keys, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNDataIndexActivity, rhs: BNDataIndexActivity) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.accessMethod != rhs.accessMethod {return false}
+    if lhs._bytes != rhs._bytes {return false}
+    if lhs._scans != rhs._scans {return false}
+    if lhs.keys != rhs.keys {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

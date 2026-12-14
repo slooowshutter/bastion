@@ -960,8 +960,14 @@ fn structure_sql(namespace: &str, name: &str) -> String {
          (SELECT p.conname FROM pg_catalog.pg_constraint p WHERE p.conrelid = c.oid AND p.contype = 'p') \
          FROM pg_catalog.pg_class c WHERE c.oid = {object}; \
          {out}; {into}; \
-         SELECT i.relname, pg_catalog.pg_get_indexdef(x.indexrelid), x.indisunique, x.indisprimary \
+         SELECT i.relname, pg_catalog.pg_get_indexdef(x.indexrelid), x.indisunique, x.indisprimary, a.amname, \
+         CASE WHEN i.relkind = 'i' THEN pg_catalog.pg_relation_size(i.oid) END, \
+         CASE WHEN i.relkind = 'i' AND pg_catalog.current_setting('track_counts') = 'on' THEN s.idx_scan END, \
+         pg_catalog.array_to_json(ARRAY(SELECT pg_catalog.pg_get_indexdef(i.oid, n, false) \
+         FROM pg_catalog.generate_series(1, x.indnkeyatts::integer) n ORDER BY n)) \
          FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid \
+         LEFT JOIN pg_catalog.pg_am a ON a.oid = i.relam \
+         LEFT JOIN pg_catalog.pg_stat_user_indexes s ON s.indexrelid = x.indexrelid AND s.relid = x.indrelid \
          WHERE x.indrelid = {object} ORDER BY i.relname; \
          SELECT k.conname, pg_catalog.pg_get_constraintdef(k.oid) FROM pg_catalog.pg_constraint k \
          WHERE k.contype = 'c' AND k.conrelid = {object} ORDER BY k.conname; \
@@ -1173,6 +1179,26 @@ fn object_of(row: &pb::DataRow) -> Result<pb::DataObject, EngineError> {
     })
 }
 
+fn index_activity(row: &pb::DataRow) -> Result<pb::DataIndexActivity, EngineError> {
+    let measured = |column: usize| {
+        let Some(cell) = row.cells.get(column) else { return Ok(None) };
+        if cell.is_null || cell.cut {
+            return Ok(None);
+        }
+        cell.text
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|error| EngineError::internal("the postgres index measurements", error))
+    };
+    Ok(pb::DataIndexActivity {
+        name: text(row, 0).to_string(),
+        access_method: text(row, 4).to_string(),
+        bytes: measured(5)?,
+        scans: measured(6)?,
+        keys: json(row, 7)?,
+    })
+}
+
 /// The structure of 3.6 from the seven results of `structure_sql`; `None`
 /// when the object is gone from the database.
 fn structure_of(object: pb::DataObject, results: Vec<Output>) -> Result<Option<pb::DataStructure>, EngineError> {
@@ -1209,6 +1235,7 @@ fn structure_of(object: pb::DataObject, results: Vec<Output>) -> Result<Option<p
         primary_key_name: text(row, 7).to_string(),
         keys_out: foreign_keys(&keys_out)?,
         keys_in: foreign_keys(&keys_in)?,
+        index_activity: indexes.rows.iter().map(index_activity).collect::<Result<_, _>>()?,
         indexes: indexes
             .rows
             .iter()
@@ -2187,5 +2214,82 @@ mod tests {
         }
         let read_again = sessions.read_data_rows(&target, &run, &read).await.expect_err("no kept schema");
         assert_eq!(read_again.message, "No table public.kept. Refresh the schema.");
+    }
+
+    #[test]
+    fn e3753_missing_index_counters_are_not_zero_and_partial_counters_are_not_numbers() -> Result<(), Box<dyn std::error::Error>> {
+        let mut row = pb::DataRow::default();
+        row.cells.resize(8, pb::DataCell::default());
+        row.cells[0].text = "by_name".into();
+        row.cells[5].is_null = true;
+        row.cells[6].text = "0".into();
+        let stats = index_activity(&row)?;
+        assert_eq!(stats.bytes, None);
+        assert_eq!(stats.scans, Some(0));
+        assert_eq!(pb::DataIndexActivity::decode(&*stats.encode_to_vec())?, stats);
+        row.cells[6].text = "-1".into();
+        assert!(index_activity(&row).is_err());
+        row.cells[6].text = "92".into();
+        row.cells[6].cut = true;
+        assert_eq!(index_activity(&row)?.scans, None);
+        row.cells[6].is_null = true;
+        row.cells[6].cut = false;
+        assert_eq!(index_activity(&row)?.scans, None);
+        row.cells[7].text = "invalid".into();
+        assert!(index_activity(&row).is_err());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3753_catalog_tracks_only_the_queried_indexes_and_excludes_included_columns() -> Result<(), Box<dyn std::error::Error>> {
+        let server = tokio::task::spawn_blocking(Server::start).await?;
+        let admin = server.admin().await;
+        admin
+            .batch_execute(
+                r#"CREATE TABLE artists (id int PRIMARY KEY, title text, "Sort, key" int, extra int);
+               CREATE INDEX "Posts today" ON artists ("Sort, key", lower(title)) INCLUDE (extra);
+               CREATE SCHEMA other;
+               CREATE TABLE other.artists (id int, extra int);
+               CREATE INDEX "Posts today" ON other.artists (extra);"#,
+            )
+            .await?;
+        let sessions = Sessions::default();
+        let url = address::parse(&format!(
+            "postgresql://postgres@/postgres?host={}&port={}",
+            server.dir.path().display(),
+            server.port
+        ))
+        .map_err(|_| "invalid test address")?;
+        let target = Target {
+            workspace_id: "w",
+            connection_id: "c",
+            address: "postgres://postgres@[socket]/postgres",
+            url: &url,
+        };
+        sessions.read_data_schema(&target, &pb::ReadDataSchema::default()).await?;
+        let read = pb::ReadDataStructure {
+            namespace: "public".into(),
+            name: "artists".into(),
+            ..Default::default()
+        };
+        let result = sessions.read_data_structure(&target, &read).await?;
+        assert_eq!(result.index_activity.len(), 2);
+        let primary = result
+            .index_activity
+            .iter()
+            .find(|index| index.name == "artists_pkey")
+            .ok_or("missing primary")?;
+        assert_eq!(primary.access_method, "btree");
+        assert_eq!(primary.keys, ["id"]);
+        assert!(primary.scans.is_some());
+        assert!(primary.bytes.is_some_and(|size| size > 0));
+        let other = result
+            .index_activity
+            .iter()
+            .find(|index| index.name == "Posts today")
+            .ok_or("missing expression index")?;
+        assert_eq!(other.keys, [r#""Sort, key""#, "lower(title)"]);
+        assert_eq!(pb::DataStructure::decode(&*result.encode_to_vec())?, result);
+        Ok(())
     }
 }

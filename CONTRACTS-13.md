@@ -182,6 +182,7 @@ The object must be in the kept schema, else `NOT_FOUND` "No table <namespace>.<n
 | `primary_key_name` | The constraint's name | Empty |
 | `keys_out`, `keys_in` | `pg_constraint` `f` from this table, and to it from any table: name, from and to (namespace, name, columns), `on_update`, `on_delete` as SQL words (`CASCADE`, `NO ACTION`…) | `pragma_foreign_key_list` of this table; to it: that of every table |
 | `indexes` | Name, `pg_get_indexdef`, unique, primary | `pragma_index_list` with the `sql` of `sqlite_schema` (empty for an automatic index) |
+| `index_activity` | Join the same indexes by OID to `pg_am` and `pg_stat_user_indexes`. Each has its exact index name, access method and ordered key expressions, without INCLUDE columns. For ordinary indexes report bytes and, with track_counts on and statistics available, scans. A missing measurement stays absent. Zero scans covers only the statistics period and says nothing about whether an index is needed. | None |
 | `checks` | `pg_constraint` `c`: name, `pg_get_constraintdef` | None (they are in `definition`) |
 | `triggers` | `pg_trigger`, not internal: name, `pg_get_triggerdef` | `sqlite_schema` `trigger` of this table: name, `sql` |
 | `row_security`, `row_security_forced`, `policies` | `relrowsecurity`, `relforcerowsecurity`, `pg_policy`: name, permissive, command, roles, `using`, `with_check` (`pg_get_expr`) | False, none |
@@ -284,7 +285,10 @@ message DataEnum { string name = 1; repeated string labels = 2; }
 message DataStructure { DataObject object = 1; string primary_key_name = 2; repeated DataForeignKey keys_out = 3;
   repeated DataForeignKey keys_in = 4; repeated DataIndex indexes = 5; repeated DataNamedText checks = 6;
   repeated DataNamedText triggers = 7; bool row_security = 8; bool row_security_forced = 9; repeated DataPolicy policies = 10;
-  bool has_size = 11; uint64 total_bytes = 12; uint64 table_bytes = 13; uint64 index_bytes = 14; string definition = 15; }
+  bool has_size = 11; uint64 total_bytes = 12; uint64 table_bytes = 13; uint64 index_bytes = 14; string definition = 15;
+  repeated DataIndexActivity index_activity = 16; }
+message DataIndexActivity { string name = 1; string access_method = 2; optional uint64 bytes = 3;
+  optional uint64 scans = 4; repeated string keys = 5; }
 message DataForeignKey { string name = 1; string from_namespace = 2; string from_name = 3; repeated string from_columns = 4;
   string to_namespace = 5; string to_name = 6; repeated string to_columns = 7; string on_update = 8; string on_delete = 9; }
 message DataIndex { string name = 1; string definition = 2; bool unique = 3; bool primary = 4; }

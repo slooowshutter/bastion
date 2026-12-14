@@ -4469,6 +4469,19 @@ message DataStructure {
   uint64 index_bytes = 14;
   // Postgres: a view's `pg_get_viewdef`. SQLite: the `CREATE` statement.
   string definition = 15;
+  // Postgres only. Match by exact index name in this structure.
+  repeated DataIndexActivity index_activity = 16;
+}
+
+message DataIndexActivity {
+  string name = 1;
+  string access_method = 2;
+  // Ordinary indexes only. Missing is not zero.
+  optional uint64 bytes = 3;
+  // Reported scans since statistics reset, when track_counts is enabled.
+  optional uint64 scans = 4;
+  // Ordered key expressions, excluding INCLUDE columns.
+  repeated string keys = 5;
 }
 
 message DataForeignKey {
