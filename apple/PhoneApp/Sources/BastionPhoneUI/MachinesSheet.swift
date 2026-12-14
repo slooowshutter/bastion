@@ -194,14 +194,39 @@ struct MachinesSheetList: View {
     var terminalModel: PhoneModel?
     var openTerminal: @MainActor (PhoneMachineRow, PhoneMachineHealth.LoadTarget) -> Void = { _, _ in }
 
+    @Environment(\.scenePhase) private var phase
+    @State private var selected: PhoneMachineDetails.Selection?
+
+    private func choice(_ mac: PhoneMachineRow) -> PhoneMachineDetails.Selection? {
+        guard phase == .active, machines.count(where: { $0.id == mac.id }) == 1,
+              let store = actions.machineHealth else { return nil }
+        return PhoneMachineDetails.Selection(mac, store: store)
+    }
+
+    private var current: PhoneMachineDetails.Selection? {
+        guard let selected, let mac = machines.first(where: { $0.id == selected.link.source.recordID }),
+              choice(mac) == selected else { return nil }
+        return selected
+    }
+
     var body: some View {
+        let current = self.current
         VStack(alignment: .leading, spacing: 0) {
             WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
             ForEach(machines) { mac in
                 // Card A1903: a Mac gone while it restarts says so, not "Not connected".
                 let track = actions.machineHealth?.entry(mac.recordID).track
                 let restarting = track?.leftAt != nil && track?.backHealth == nil
-                MachineHostRow(mac: mac, restarting: restarting, health: actions.machineHealth)
+                let target = choice(mac)
+                MachineHostRow(mac: mac, restarting: restarting, health: actions.machineHealth,
+                               expanded: target.map { $0 == current }) {
+                    guard let target, choice(mac) == target else { return }
+                    selected = selected == target ? nil : target
+                }
+                if let target, target == current, let store = actions.machineHealth,
+                   let details = PhoneMachineDetails(mac, selection: target, store: store) {
+                    details
+                }
                 // Card A1702: a Mac that needs an update can be tried again, in the place of the row of its problem.
                 // Card A1903: a Mac that went away while it restarts shows its restart, not "Can't reach".
                 if mac.needsUpdate {
@@ -213,7 +238,9 @@ struct MachinesSheetList: View {
                 if let health = actions.machineHealth {
                     PhoneMachineMeters(mac: mac, store: health)
                         .padding(.horizontal, PhoneTheme.Metric.side)
-                    MachineHealthPanel(store: health, mac: mac)
+                    if health.showsHealth(mac) {
+                        MachineHealthPanel(store: health, mac: mac)
+                    }
                     if let terminalModel, mac.link == .connected {
                         PhoneMachineTerminalButton(mac: mac, model: terminalModel, health: health, open: openTerminal)
                     }
@@ -258,6 +285,8 @@ struct MachinesSheetList: View {
                 .accessibilityIdentifier("machines.thisPhone")
             }
         }
+        .onChange(of: current) { _, visible in if visible == nil { selected = nil } }
+        .onDisappear { selected = nil }
     }
 }
 
@@ -265,6 +294,8 @@ private struct MachineHostRow: View {
     let mac: PhoneMachineRow
     let restarting: Bool
     let health: PhoneMachineHealth?
+    let expanded: Bool?
+    let toggle: @MainActor () -> Void
     @State private var measured: PhoneMachineLatency?
 
     private var current: PhoneMachineLatency? { restarting ? nil : health?.latency?(mac) }
@@ -273,12 +304,32 @@ private struct MachineHostRow: View {
         // The connection owns freshness. Never display a value merely because the view remembers it.
         let fresh = current
         let reading = fresh == measured ? fresh : nil
-        MachineRowView(
+        let row = MachineRowView(
             glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
             stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
-            workLine: mac.workLine, note: mac.updateLine ?? reading?.title
+            workLine: mac.workLine, note: mac.updateLine ?? reading?.title, expanded: expanded
         )
-        .accessibilityElement(children: .ignore)
+        Group {
+            if let expanded {
+                Button(action: toggle) {
+                    row.contentShape(Rectangle())
+                        .background {
+                            if expanded {
+                                let shape = RoundedRectangle(cornerRadius: M.glyphRadius, style: .continuous)
+                                shape.fill(C.accent.opacity(M.glyphWash))
+                                    .overlay(shape.strokeBorder(C.accent, lineWidth: PhoneTheme.Metric.hairline))
+                                    .padding(.horizontal, M.glyphGap)
+                            }
+                        }
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityAddTraits(expanded ? .isSelected : [])
+                .accessibilityHint(expanded ? "Hides activity and storage" : "Shows activity and available storage details")
+            } else {
+                row.accessibilityElement(children: .ignore)
+            }
+        }
         .accessibilityLabel(Text(verbatim: [mac.spoken, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityIdentifier("machines.row.\(mac.recordID)")
         .onAppear { measured = current }
@@ -305,6 +356,7 @@ private struct MachineRowView: View {
     var address: String
     var workLine: String?
     var note: String? = nil
+    var expanded: Bool? = nil
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -358,6 +410,11 @@ private struct MachineRowView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let expanded {
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .phoneFont(W.detailSize, .medium)
+                    .foregroundStyle(expanded ? C.accent : C.soft)
+            }
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, W.rowVertical)

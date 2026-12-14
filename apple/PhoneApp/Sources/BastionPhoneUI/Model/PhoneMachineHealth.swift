@@ -96,6 +96,22 @@ final class PhoneMachineHealth {
         let healthID: UUID
     }
 
+    /// The host stream can show active work even on a Mac without a health report.
+    func detailsLink(_ mac: PhoneMachineRow) -> PhoneMachineLink? {
+        guard let live = currentConnection?(mac.id), live.matches(mac), live.id.commandGeneration > 0,
+              !entry(mac.id).track.phase(name: mac.machine.name, at: clock()).isActive else { return nil }
+        return live
+    }
+
+    /// The restart tracker spans reconnects. A measurement belongs to exactly one connection.
+    func showsHealth(_ mac: PhoneMachineRow) -> Bool {
+        let shown = entry(mac.id)
+        guard currentConnection != nil, shown.health != nil,
+              !shown.track.phase(name: mac.machine.name, at: clock()).isActive else { return true }
+        guard let link = detailsLink(mac) else { return false }
+        return shown.link == link.id
+    }
+
     func loadTarget(_ mac: PhoneMachineRow) -> LoadTarget? {
         let shown = entry(mac.recordID)
         guard connected[mac.recordID] == true, let healthID = shown.healthID, shown.health?.os == "macos",
