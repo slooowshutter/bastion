@@ -47,6 +47,54 @@ struct PhoneAgentElapsed: View {
     }
 }
 
+/// Keep related facts together so the team and actions stay near the title.
+struct PhoneAgentContext: View {
+    let agent: PhoneAgentDetails.Agent
+    let model: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+            Text(verbatim: agent.chat.title).font(.headline)
+                .accessibilityIdentifier("inspect.title")
+            field("Agent", agent.chat.agent)
+            if let model {
+                field("Model", model).accessibilityIdentifier("inspect.model")
+            }
+            field("State", agent.state).accessibilityIdentifier("inspect.state")
+            if let start = agent.turnStarted {
+                PhoneAgentElapsed(start: start).accessibilityIdentifier("inspect.elapsed")
+            }
+            Divider()
+            field("Workspace", agent.row.workspace.name)
+            field("Project", agent.project)
+            field("Mac", agent.machine)
+            Text(verbatim: agent.pending)
+                .foregroundStyle(agent.approvals > 0 ? Color.accentColor : Color.secondary)
+                .accessibilityIdentifier("inspect.pending")
+        }
+        .font(.subheadline)
+        .lineLimit(nil)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func field(_ title: String, _ detail: String) -> some View {
+        let label = Text(verbatim: title).foregroundStyle(.secondary)
+        let value = Text(verbatim: detail)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                label
+                Spacer(minLength: PhoneTheme.Home.gap)
+                value
+            }
+            VStack(alignment: .leading, spacing: 0) { label; value }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(value)
+    }
+}
+
 struct PhoneAgentDetailView: View {
     let agent: PhoneAgentDetails.Agent
     let family: PhoneAgentFamily?
@@ -77,6 +125,9 @@ struct PhoneAgentDetailView: View {
             if showing == nil || showing != access?.id { information }
         }
         .navigationTitle("Agent details")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 
     private var information: some View {
@@ -85,31 +136,12 @@ struct PhoneAgentDetailView: View {
         let children = team.filter { $0.target.parent == agent.target.chat }
         return List {
             Section {
-                Text(verbatim: agent.chat.title).font(.headline)
-                    .accessibilityIdentifier("inspect.title")
-                field("Agent", agent.chat.agent)
-                if let controls {
-                    field("Model", controls.modelLabel(agent))
-                        .accessibilityIdentifier("inspect.model")
-                }
-                field("State", agent.state)
-                    .accessibilityIdentifier("inspect.state")
-                if let start = agent.turnStarted {
-                    PhoneAgentElapsed(start: start).accessibilityIdentifier("inspect.elapsed")
-                }
-                Text(verbatim: agent.pending)
-                    .font(.subheadline)
-                    .foregroundStyle(agent.approvals > 0 ? Color.accentColor : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("inspect.pending")
+                PhoneAgentContext(agent: agent, model: controls?.modelLabel(agent))
                 if agent.approvals == 1, let approvalRoute, let access,
                    let review = PhoneAgentApproval(approvalRoute, access: access), review.id.agent.target == agent.target {
                     PhoneAgentApprovalButton(review: review)
                         .id(agent.target)
                 }
-                field("Workspace", agent.row.workspace.name)
-                field("Project", agent.project)
-                field("Mac", agent.machine)
                 Button("Open chat", action: open)
                     .frame(minHeight: PhoneTheme.Metric.tap)
                     .accessibilityIdentifier("inspect.chat")
@@ -137,10 +169,6 @@ struct PhoneAgentDetailView: View {
                 }
             }
         }
-    }
-
-    private func field(_ title: String, _ detail: String) -> some View {
-        LabeledContent { Text(verbatim: detail) } label: { Text(verbatim: title) }
     }
 
     private func relative(_ member: PhoneAgentDetails.Agent, role: String) -> some View {
