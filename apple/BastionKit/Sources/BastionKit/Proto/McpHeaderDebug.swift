@@ -32,21 +32,22 @@ extension BNMcpHeaderList {
 }
 
 extension BNCommand {
-    fileprivate var containsMcpSecret: Bool {
+    fileprivate var containsSecret: Bool {
         switch body {
         case .mcpHeaderKeys?, .setMcpSecret?: true
+        case .setVaultKey?, .setVoiceKey?, .setVoiceProvider?, .changeVaultPool?: true
         default: false
         }
     }
 
     public var debugDescription: String {
-        containsMcpSecret ? "Command(<redacted>)" : protobufDebug(self)
+        containsSecret ? "Command(<redacted>)" : protobufDebug(self)
     }
 }
 
 extension BNClientMessage {
     public var debugDescription: String {
-        if case .command(let command)? = body, command.containsMcpSecret {
+        if case .command(let command)? = body, command.containsSecret {
             return "ClientMessage(<redacted>)"
         }
         return protobufDebug(self)
