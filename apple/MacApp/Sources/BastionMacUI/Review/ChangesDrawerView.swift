@@ -877,7 +877,13 @@ private final class DiffRowView: FlippedView {
         let string = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: Theme.Code.fg])
         let length = string.length
         let rules = SyntaxRules.spans(text, language: language)
-        for span in CodeKind.spans(in: text, language: language, rules: rules) where span.start >= 0 && span.start + span.length <= length {
+        let highlights = code.highlights(in: text, language: language, rules: rules)
+        if let color = code.custom[.functions]?.color() {
+            for call in highlights.functions {
+                string.addAttribute(.foregroundColor, value: color, range: NSRange(call))
+            }
+        }
+        for span in highlights.kinds where span.start >= 0 && span.start + span.length <= length {
             string.addAttribute(.foregroundColor, value: code[span.kind].color(), range: NSRange(location: span.start, length: span.length))
         }
         return string
