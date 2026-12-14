@@ -188,6 +188,11 @@ final class VoiceTalk {
         finish(part, nil)
     }
 
+    func takeLevel(part: Int) -> Float {
+        guard self.part == part, phase == .talking, !isMuted else { return 0 }
+        return input?.takeLevel() ?? 0
+    }
+
     func setMuted(_ muted: Bool, part: Int) {
         guard part == self.part, phase == .talking, isMuted != muted, let input, let sound else { return }
         if !muted {
@@ -283,7 +288,7 @@ final class VoiceTalk {
         guard phase == .connecting, let link else { return }
         let sound = makeSound?() ?? VoiceAudio(plan: .talk(settings.music))
         self.sound = sound
-        let input = TalkInput(send: link.send)
+        let input = TalkInput(send: link.send, metered: true)
         self.input = input
         do {
             try sound.start(

@@ -267,7 +267,7 @@ public final class Dictation {
     }
 
     /// The level of a piece of 16-bit PCM: its loudness from -50 dB (0) to 0 dB (1).
-    nonisolated static func level(of pcm: Data) -> Float {
+    public nonisolated static func level(of pcm: Data) -> Float {
         let count = pcm.count / 2
         guard count > 0 else { return 0 }
         var sum: Double = 0

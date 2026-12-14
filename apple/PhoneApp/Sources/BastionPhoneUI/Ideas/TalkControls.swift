@@ -4,6 +4,33 @@ import SwiftUI
 private typealias C = PhoneTheme.Color
 private typealias I = PhoneTheme.Ideas
 
+struct TalkLevelBars: View {
+    let talk: VoiceTalk
+    let part: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var active: Bool { talk.part == part && talk.phase == .talking && !talk.isMuted }
+
+    func animates(reduceMotion: Bool) -> Bool { active && !reduceMotion }
+
+    var body: some View {
+        Group {
+            if animates(reduceMotion: reduceMotion) {
+                DictationWave(level: 0, listening: true) { talk.takeLevel(part: part) }
+                    .id(part)
+            } else {
+                Image(systemName: active ? "mic.fill" : "mic.slash.fill")
+                    .phoneFont(I.saveButton, .medium)
+                    .foregroundStyle(active ? C.accent : C.mute)
+            }
+        }
+        .frame(height: I.talkHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(active ? "Microphone on" : "Microphone muted")
+        .accessibilityIdentifier("talk.level")
+    }
+}
+
 /// Keeping the part number, even after Stop, separates a receipt from a
 /// later Resume of the same talk. Each button carries its own part.
 @MainActor
@@ -189,17 +216,7 @@ struct TalkControlsScreen: View {
 
     private var status: some View {
         VStack(spacing: I.talkGap) {
-            let muted = talk.isMuted
-            ZStack {
-                PhoneDot(color: muted ? C.raised : C.accentSoft, size: I.talkHeight * 2, pulses: !muted)
-                Circle()
-                    .strokeBorder(muted ? C.lineStrong : C.accent, lineWidth: PhoneTheme.Metric.hairline)
-                    .frame(width: I.talkHeight + I.liveSide, height: I.talkHeight + I.liveSide)
-                Image(systemName: muted ? "mic.slash.fill" : "waveform")
-                    .phoneFont(I.saveButton, .medium)
-                    .foregroundStyle(muted ? C.mute : C.accent)
-            }
-            .accessibilityHidden(true)
+            TalkLevelBars(talk: talk, part: controls.part)
             Text("Talking with Bastion")
                 .phoneFont(I.talkSize, .semibold)
                 .foregroundStyle(C.text)
