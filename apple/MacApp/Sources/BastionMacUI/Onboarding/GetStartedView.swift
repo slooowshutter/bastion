@@ -44,6 +44,7 @@ public enum GetStartedID {
     public static func logIn(_ tool: GetStartedToolID) -> String { "getStarted.logIn.\(tool.rawValue)" }
     public static let checkAgain = "getStarted.checkAgain"
     public static let openFolder = "getStarted.openFolder"
+    static let firstWorkspace = "getStarted.firstWorkspace"
     public static let clone = "getStarted.clone"
     public static let tour = "getStarted.tour"
     public static let tourStart = "getStarted.tourStart"
@@ -93,6 +94,7 @@ public final class GetStartedView: NSView {
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { removeExpansion() }
+        if window != nil, owner?.firstWorkspace != nil { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
@@ -107,6 +109,7 @@ public final class GetStartedView: NSView {
 
     override public func viewDidUnhide() {
         super.viewDidUnhide()
+        if owner?.firstWorkspace != nil { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
@@ -350,8 +353,8 @@ public final class GetStartedView: NSView {
         case .welcome: return [GSMiniWindow()]
         case .machine: return [machines()]
         case .tools: return [GSStack(spacing: 12, [toolList(), never()])]
-        case .project: return [projectChoices()]
-        case nil: return model.facts.projects.last.map { [chosenProject($0)] } ?? [projectChoices()]
+        case .project: return firstWorkspaceChoice() + [projectChoices()]
+        case nil: return model.facts.projects.last.map { [chosenProject($0)] + firstWorkspaceChoice() } ?? [projectChoices()]
         }
     }
 
@@ -449,6 +452,22 @@ public final class GetStartedView: NSView {
 
     private func never() -> NSView {
         GSIconLine(.lock, GetStartedText.never(model.chosenName))
+    }
+
+    private func firstWorkspaceChoice() -> [NSView] {
+        guard let target = owner?.firstWorkspace else { return [] }
+        let title = "New workspace in \(target.project.name)…"
+        let detail = "Review the project on \(model.chosenName) in Home. Choose New workspace to confirm creation."
+        let choice = GSChoice(
+            lead: GSTile(.branch, size: 38), words: [gsLabel(title, 14.5, .medium, color: GS.text), gsParagraph(detail, 13, color: GS.soft, line: 19.5)],
+            trail: nil, selected: false)
+        choice.identifier = NSUserInterfaceItemIdentifier(GetStartedID.firstWorkspace)
+        choice.setAccessibilityLabel("\(title) \(detail)")
+        choice.onPress = { [weak self, weak choice] in
+            guard let choice else { return }
+            self?.owner?.reviewFirstWorkspace(target, from: choice)
+        }
+        return [choice]
     }
 
     private func projectChoices() -> NSView {
