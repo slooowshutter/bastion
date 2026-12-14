@@ -1629,6 +1629,22 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    public func setResetDefault(_ policy: ResetDefault, generation: Int) async throws -> BNOrganization {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "Update Bastion on the Mac to change automatic restarts.")
+        }
+        let reply = try await enqueue(.setResetDefault(policy.request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the change. Review the current restart setting.")
+        }
+        guard case .organization(let updated) = reply.result, policy.matches(updated) else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested restart setting.")
+        }
+        return updated
+    }
+
     public func setAccountChange(_ policy: AccountSwitch, generation: Int) async throws -> BNOrganization {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         guard connectionVersion == Limits.protocolVersion else {
