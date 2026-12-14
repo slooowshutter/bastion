@@ -490,6 +490,8 @@ public final class PhoneModel {
     /// Called after each message of a `host` stream is folded, after each new
     /// state of a connection, and after `stop()`. Card A710's notifier.
     @ObservationIgnored var notifyChanged: (@MainActor () -> Void)?
+    /// A snapshot can replace the baseline without changing the epoch.
+    @ObservationIgnored var notifyReviewReset: (@MainActor (_ recordID: String, _ progress: [BNWorkspaceProgress]?) -> Void)?
     /// Called with every event of a `session:` stream of a current
     /// connection, of the chat on screen or not, before the model reads it.
     @ObservationIgnored var notifyChatEvent: (@MainActor (_ recordID: String, _ event: ChatEvent) -> Void)?
@@ -1064,13 +1066,15 @@ extension PhoneModel {
         host.receiveTools(message, previousSequence: previousSequence, effect: effect)
         if effect == .subscribeAgain {
             // The connection subscribes again by itself after a gap.
+            notifyReviewReset?(recordID, nil)
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }
         WorkStore.reduce(&host.work, message)
         // An entry added, edited or removed: its list is asked again.
         if let agent = modelLists.apply(message, host: recordID) { modelListsAsked.remove("\(recordID)/\(agent)") }
         var gone = false
-        if case .resumeReset(let reset)? = message.body, case .host? = reset.state {
+        if case .resumeReset(let reset)? = message.body, case .host(let initial)? = reset.state {
+            notifyReviewReset?(recordID, initial.snapshot.workspaceProgress)
             host.catchingUp = false
             gone = true
         }

@@ -115,6 +115,7 @@ public final class LocalNotifier {
     }
     @ObservationIgnored private var pairs: [String: PhoneAlertPreferences.Pair] = [:]
     @ObservationIgnored private var pending: [UUID: Pending] = [:]
+    @ObservationIgnored private var reviews = PhoneReviewNotifications()
 
     /// - `bundleIdentifier`: `Bundle.main.bundleIdentifier`. Nil or empty:
     ///   `makeCenter` is never called, nothing is posted, nothing is asked.
@@ -169,9 +170,11 @@ extension LocalNotifier {
         guard !begun else { return }
         begun = true
         model.notifyChanged = { [weak self] in self?.update() }
+        model.notifyReviewReset = { [weak self] in self?.reviews.reset($0, progress: $1) }
         model.notifyChatEvent = { [weak self] recordID, event in self?.watch.received(recordID: recordID, event) }
         watch.changed = { [weak self] in self?.update() }
         alerts.changed = { [weak self] in self?.update() }
+        alerts.reviews.changed = { [weak self] in self?.update() }
         guard isOn, let made = makeCenter() else { return }
         center = made
         made.begin { [weak self] response in await self?.respond(response) }
@@ -254,6 +257,18 @@ extension LocalNotifier {
         memories = kept
         forgetGone()
         armTimer()
+        if center != nil {
+            for event in reviews.step(model, alerts: alerts, at: at) {
+                Task { [weak self] in
+                    guard let self, self.reviews.current(event, model: self.model, alerts: self.alerts) else { return }
+                    let shown = await self.post(event.notification) {
+                        self.reviews.current(event, model: self.model, alerts: self.alerts)
+                            && self.reviews.reserve(event, at: self.now())
+                    }
+                    self.reviews.finish(event, shown: shown)
+                }
+            }
+        }
     }
 
     /// One chat for the rule (7.1, the phone): its dot as the host has it,
