@@ -1031,6 +1031,36 @@ public actor Connection {
         return reply
     }
 
+    /// Restore the drawer selection only on the connection that showed it. The caller
+    /// rechecks the archive timestamp before dispatch since the wire takes just an ID.
+    public func restoreWorkspace(_ expected: BNWorkspace, generation: Int, expectedHostID: String) async throws -> BNWorkspace {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard !expected.workspaceID.isEmpty, !expected.projectID.isEmpty,
+              !expected.workspaceID.contains(where: \.isWhitespace), !expected.projectID.contains(where: \.isWhitespace),
+              expected.archivedMs > 0, !expected.branch.isEmpty,
+              expected.movedToHostID.isEmpty, expected.movedMs == 0, expected.moveID.isEmpty,
+              expected.state == .archived || (expected.state == .restoring && expected.hasError) else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest archive on this Mac.")
+        }
+        var request = BNRestoreWorkspace()
+        request.workspaceID = expected.workspaceID
+        let reply = try await enqueue(.restoreWorkspace(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not confirm the restore. Check the workspace.")
+        }
+        guard case .workspace(let workspace) = reply.result,
+              workspace.workspaceID.utf8.elementsEqual(expected.workspaceID.utf8),
+              workspace.projectID.utf8.elementsEqual(expected.projectID.utf8),
+              workspace.createdMs == expected.createdMs,
+              workspace.branch.utf8.elementsEqual(expected.branch.utf8),
+              workspace.state == .ready, !workspace.hasError, workspace.archivedMs == 0,
+              workspace.movedToHostID.isEmpty, workspace.movedMs == 0, workspace.moveID.isEmpty else { throw Self.otherKind }
+        return workspace
+    }
+
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
     public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
