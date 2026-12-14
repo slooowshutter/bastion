@@ -74,6 +74,12 @@ struct RedisBrowserView: View {
                             .accessibilityIdentifier("data.redis.error")
                     }
                     status(revision)
+                    if !model.keys.isEmpty && (model.measureCount > 0 || !model.measurements.isEmpty) {
+                        RedisMeasurementView(count: model.measureCount, measured: model.measurements.count,
+                                             loaded: model.keys.count) {
+                            model.measure(revision: revision)
+                        }
+                    }
                 }
                 .padding(12)
                 .fixedSize(horizontal: false, vertical: true)
@@ -142,6 +148,7 @@ struct RedisBrowserView: View {
 
     private func filters(_ revision: UUID) -> some View {
         let match = model.match
+        let counts = model.measurements.values.reduce(into: [String: Int]()) { $0[$1.kind, default: 0] += 1 }
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button { searching = true } label: { Image(systemName: "magnifyingglass") }
@@ -159,7 +166,7 @@ struct RedisBrowserView: View {
                     model.setKind($0, revision: revision)
                 })) {
                     ForEach(RedisBrowserModel.kinds, id: \.self) { kind in
-                        Text(verbatim: Self.typeTitle(kind)).tag(kind)
+                        Text(verbatim: RedisMeasurementView.typeTitle(kind, counts: counts)).tag(kind)
                     }
                 }
                 .labelsHidden()
@@ -238,13 +245,18 @@ struct RedisBrowserView: View {
                         case .key(let name):
                             let label = RedisKeyDetail.label(Data(name.dropFirst(prefix.count)))
                             let missing = model.missingKeys.contains(name)
+                            let measurement = model.measurements[name]
                             Button {
                                 guard (folders.last ?? Data()) == prefix else { return }
                                 model.open(name, revision: revision)
                             } label: {
-                                rowLabel(label, symbol: "key", note: missing ? "Missing at last read" :
-                                         name.count > Limits.dataCellMaxBytes ? "Too long to open" : "")
-                                    .foregroundStyle(missing ? DataLook.mute : DataLook.text)
+                                if let measurement {
+                                    measuredRow(label, measurement)
+                                } else {
+                                    rowLabel(label, symbol: "key", note: missing ? "Missing at last read" :
+                                             name.count > Limits.dataCellMaxBytes ? "Too long to open" : "")
+                                        .foregroundStyle(missing ? DataLook.mute : DataLook.text)
+                                }
                             }
                             .disabled(!model.canOpen(name))
                             .accessibilityIdentifier("data.redis.key")
@@ -254,6 +266,25 @@ struct RedisBrowserView: View {
             }
             .id(prefix)
         }
+    }
+
+    private func measuredRow(_ title: String, _ row: BNRedisMeasurement) -> some View {
+        let note = RedisMeasurementView.note(row)
+        return HStack(spacing: 8) {
+            Image(systemName: "key").frame(width: 16).foregroundStyle(DataLook.soft)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title).font(DataLook.mono()).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(row.kind == "none" ? DataLook.mute : DataLook.text)
+                Text(verbatim: note).foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").foregroundStyle(DataLook.mute)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: "\(title), \(note)"))
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private func rowLabel(_ title: String, symbol: String, note: String) -> some View {
