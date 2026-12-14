@@ -180,6 +180,7 @@ final class DashboardUsage: ObservableObject {
         if source == nil, switchingApp?.work.isConnected(data.hostID) != true { limitReport = nil }
         if limitOwners != owners { limitOwners = owners }
         if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
+        syncDaily()
     }
 
     private struct Source {
@@ -300,6 +301,7 @@ final class DashboardUsage: ObservableObject {
         let host = controller?.host()
         let changed = host?.id != data.hostID || connection !== host?.connection
         guard changed || !data.isLoading else { return }
+        clearDaily()
         closeSplit()
         asks += 1
         reportAsks += 1
@@ -380,6 +382,7 @@ final class DashboardUsage: ObservableObject {
 
     /// Both groupings use one time span and one connection. Publish both together or neither.
     private func loadRows(on connection: Connection, now: Date, timeZone: TimeZone) {
+        clearDaily()
         reportAsks += 1
         let mine = reportAsks
         var loading = data
@@ -395,6 +398,7 @@ final class DashboardUsage: ObservableObject {
         let offset = timeZone.secondsFromGMT(for: now) / 60
         Task {
             let reports: (BNUsageReport, BNUsageReport)
+            let loadedGeneration: Int
             do {
                 guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
                 guard mine == self.reportAsks else { return }
@@ -406,6 +410,7 @@ final class DashboardUsage: ObservableObject {
                 let chats = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.chat], utcOffsetMinutes: offset)
                 guard await connection.chatActionGeneration == generation else { throw ConnectionError.stopped }
                 reports = (workspaces, chats)
+                loadedGeneration = generation
             } catch {
                 guard mine == self.reportAsks else { return }
                 guard !self.hostChanged else { self.show(); return }
@@ -425,6 +430,8 @@ final class DashboardUsage: ObservableObject {
             result.chats = DashboardUsageBreakdown(reports.1)
             result.loadingRows = false
             self.data = result
+            self.dailyGeneration = loadedGeneration
+            self.syncDaily()
         }
     }
 
@@ -639,6 +646,93 @@ final class DashboardUsage: ObservableObject {
         guard let request = spendRequest, data.breakdown != nil else { return nil }
         if dashboard?.registeredApp() != nil, verifiedHost() == nil { return nil }
         return request
+    }
+
+    // MARK: Daily prices
+
+    @Published private(set) var daily: Daily?
+    private var dailyGeneration: Int?
+    private var dailyTask: Task<Void, Never>?
+
+    /// Use the loaded period's connection and the current verified account list.
+    /// No account lookup or report is requested from here.
+    private var dailyTarget: Daily.Target? {
+        guard let generation = dailyGeneration, let period = spendRequest,
+              let source = verifiedHost(), let dashboard, let app = switchingApp, !app.stopping,
+              app.usage.timeZone == period.timeZone, let controller = dashboard.owner?.dashboard,
+              controller.model === dashboard else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first, fact.id.utf8.elementsEqual(source.id.utf8),
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
+              let query = DailyAccountSpend.Request(interval: period.interval, timeZone: period.timeZone, work: host.work)
+        else { return nil }
+        return Daily.Target(spend: period, host: host.record, machine: source.machine, welcome: host.welcomeHostID,
+                            generation: generation, epoch: epoch, app: ObjectIdentifier(app), registration: dashboard.appGeneration,
+                            forward: dashboard.forward, home: controller.isInHome, query: query)
+    }
+
+    var displayedDaily: Daily? {
+        guard let daily, daily.target == dailyTarget else { return nil }
+        return daily
+    }
+
+    private func syncDaily() {
+        let target = dailyTarget
+        guard daily?.target != target else { return }
+        resetDaily(target)
+    }
+
+    private func resetDaily(_ target: Daily.Target?) {
+        dailyTask?.cancel()
+        dailyTask = nil
+        daily = target.map { Daily(target: $0, phase: .closed) }
+    }
+
+    private func clearDaily() {
+        dailyGeneration = nil
+        leaveDaily()
+    }
+
+    /// Dropping the view clears its chart. The paired workspace and chat
+    /// reports may still be current if a limits read is in progress.
+    func leaveDaily() {
+        if daily != nil { resetDaily(nil) }
+    }
+
+    func closeDaily(_ id: UUID) {
+        guard let daily = displayedDaily, daily.id == id else { return }
+        resetDaily(daily.target)
+    }
+
+    /// A click refreshes only this chart. Each button belongs to one reading,
+    /// including when two successive readings otherwise describe the same period.
+    func readDaily(_ id: UUID) {
+        guard dailyTask == nil, let shown = displayedDaily, shown.id == id, let connection else { return }
+        let target = shown.target
+        let reading = Daily(target: target, phase: .reading)
+        daily = reading
+        dailyTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.daily?.id == reading.id else { return }
+            guard self?.dailyTarget == target else { self?.syncDaily(); return }
+            let result: Daily.Phase
+            do {
+                result = .report(try await connection.dailyAccountSpend(
+                    target.query, generation: target.generation, expectedHostID: target.welcome))
+            } catch {
+                if (error as? CommandError)?.code == .failedPrecondition {
+                    result = .failed("The Mac couldn’t provide a complete daily report. Refresh to try again.")
+                } else {
+                    result = .failed("Couldn’t read daily costs. Check the Mac’s connection and try again.")
+                }
+            }
+            let generation = await connection.chatActionGeneration
+            guard let self, !Task.isCancelled, daily?.id == reading.id else { return }
+            guard generation == target.generation else { clearDaily(); return }
+            guard target == dailyTarget else { syncDaily(); return }
+            dailyTask = nil
+            daily = Daily(target: target, phase: result)
+        }
     }
 
     enum ModelReport: Equatable {

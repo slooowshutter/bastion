@@ -76,7 +76,7 @@ private struct DashboardUsageBody: View {
                 .onChange(of: usage.data.hostID) { measure = nil }
                 .onChange(of: model.forward) { usage.clearPreference(); usage.closeSplit(); usage.refreshSwitching() }
                 .onChange(of: model.needsYou.windowHidden) { usage.refreshSwitching() }
-                .onDisappear { usage.clearPreference(); usage.closeSplit() }
+                .onDisappear { usage.clearPreference(); usage.closeSplit(); usage.leaveDaily() }
         }
     }
 
@@ -158,6 +158,7 @@ private struct DashboardUsageBody: View {
         }
         DashboardModelSpend(usage: usage, look: look)
             .id(usage.data.hostID)
+        DashboardUsageDaily(usage: usage, look: look)
         if !besideThird { switching }
         let layout = columns > 1 ? AnyLayout(HStackLayout(alignment: .top, spacing: DashboardMetrics.gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: DashboardMetrics.gap))
