@@ -87,15 +87,19 @@ extension PaletteController {
         @MainActor func choices(_ values: [ThemeChoice], saved: @escaping @MainActor () -> String,
                      preview: LocalSettingPreview, notify: (@MainActor () -> Void)? = nil,
                      set: @escaping @MainActor (String) -> Void) {
+            let source = page.store(model)
+            let sameStore: @MainActor () -> Bool = { [weak self] in
+                self?.pageModel === model && page.store(model) === source
+            }
             let selected = saved()
             item.aside = .text(values.first { $0.value == selected }?.label ?? selected)
             item.run = { [weak self] in
-                guard let self, current() else { return }
+                guard let self, current(), sameStore() else { return }
                 let original = saved()
                 let id = preview.begin { notify?() }
                 let show: @MainActor (String?) -> Void = { preview.show($0 == original ? nil : $0, id: id) }
                 self.pickSetting(key, title: title, label: row.label, options: values, saved: original,
-                    current: { preview.id == id && saved() == original },
+                    current: { sameStore() && preview.id == id && saved() == original },
                     focus: notify == nil ? nil : show,
                     leave: { if preview.id == id { preview.end() } }, set: set)
             }
@@ -113,6 +117,10 @@ extension PaletteController {
             guard let store = page.store(model) as? AppearanceSettings,
                   let field = AppearanceRow.all.first(where: { $0.id == row.id })?.key else { return }
             switch field {
+            case .layout:
+                choices(AppearanceRow.layouts, saved: { store.layout.rawValue }, preview: store.palettePreview) {
+                    store.pickLayout($0)
+                }
             case .chatSize:
                 choices(AppearanceRow.chatSizes, saved: { AppearanceSettings.text(of: store.savedChatSize) },
                         preview: store.palettePreview, notify: { [weak store] in
