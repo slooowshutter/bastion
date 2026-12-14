@@ -124,6 +124,7 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
     var outputCut = false
     var status = ToolLineStatus.done
     var editCount: EditCount?
+    var recordedResult: String?
     private(set) var hubCall: HubCallName?
     var duration: String?
     var observed = false
@@ -157,12 +158,14 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
             input: line.command.isEmpty ? Self.printed(line.inputJSON) : line.command, output: line.output,
             outputCut: line.outputCut, status: line.status)
         editCount = line.editCount
+        recordedResult = line.recordedResult
         hubCall = line.hubCall
     }
 
     var spokenLabel: String {
         let name = hubCall.map { "Server \($0.server), tool \($0.tool)" } ?? preview
-        return [label, redacted ? "" : name, status.label, editCount?.accessibilityLabel ?? "", duration.map { "Duration \($0)" } ?? ""]
+        return [label, redacted ? "" : name, status.label, editCount?.accessibilityLabel ?? "",
+                redacted ? "" : recordedResult ?? "", duration.map { "Duration \($0)" } ?? ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -417,6 +420,17 @@ struct PhoneStepsView: View {
                         }
                         .padding(.vertical, S.previewVertical)
                     }
+                } else if let result = step.recordedResult, !step.redacted {
+                    ViewThatFits(in: .horizontal) {
+                        rowLine(step)
+                        VStack(alignment: .leading, spacing: S.listTop) {
+                            rowLine(step, below: true)
+                            resultLabel(result)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, S.iconWidth + S.gap)
+                        }
+                        .padding(.vertical, S.previewVertical)
+                    }
                 } else {
                     rowLine(step)
                 }
@@ -463,6 +477,9 @@ struct PhoneStepsView: View {
                     .phoneFont(S.markSize, mono: true)
                     .fixedSize()
                 }
+                if !below, !step.redacted, let result = step.recordedResult {
+                    resultLabel(result).fixedSize()
+                }
                 mark(step.status)
                 if let duration = step.duration {
                     Text(verbatim: duration)
@@ -471,6 +488,11 @@ struct PhoneStepsView: View {
                 }
             }
         }
+    }
+
+    private func resultLabel(_ result: String) -> some View {
+        Text(verbatim: result)
+            .phoneFont(S.markSize, mono: true).foregroundStyle(C.soft)
     }
 
     private func service(_ call: HubCallName) -> some View {

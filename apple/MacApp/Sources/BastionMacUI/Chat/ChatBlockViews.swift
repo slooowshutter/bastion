@@ -567,8 +567,8 @@ public enum ChatBlockViews {
         control.addSubview(verb)
 
         let nameX = verbX + column + Theme.Chat.toolLineGap
-        if line.status == .done, let count = line.editCount {
-            control.setAccessibilityLabel("\(line.verb) \(line.name), \(count.accessibilityLabel)")
+        if line.status == .done, let result = line.editCount?.accessibilityLabel ?? line.recordedResult {
+            control.setAccessibilityLabel("\(line.verb) \(line.name), \(result)")
             // Keep the file link usable when there is no room for both.
             if width - nameX - (status?.frame.width ?? 0) - Theme.Chat.toolLineGap < Theme.Chat.toolVerbWidth {
                 status = nil
@@ -626,8 +626,11 @@ public enum ChatBlockViews {
     private static func lineStatus(_ line: ToolLine) -> NSView? {
         if line.status == .running { return spinner(Theme.Chat.toolSpinner) }
         if line.status == .done {
-            guard let count = line.editCount else { return nil }
             let font = Theme.Font.mono(Theme.Chat.toolMetaSize)
+            if let result = line.recordedResult {
+                return oneLineLabel(result, font: font, color: Theme.Color.soft)
+            }
+            guard let count = line.editCount else { return nil }
             let field = oneLineLabel("", font: font, color: Theme.Color.add)
             let text = NSMutableAttributedString(string: count.addedText + " ", attributes: [.font: font, .foregroundColor: Theme.Color.add])
             text.append(NSAttributedString(string: count.removedText, attributes: [.font: font, .foregroundColor: Theme.Color.del]))
