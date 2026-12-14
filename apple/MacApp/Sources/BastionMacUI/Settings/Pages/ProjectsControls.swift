@@ -113,6 +113,9 @@ private struct ProjectsFieldView: NSViewRepresentable {
         let field = ProjectsNSTextField(string: value)
         let coordinator = context.coordinator
         field.identifier = NSUserInterfaceItemIdentifier(id)
+        // An unspecified field can offer verification codes while editing
+        // a branch, path or command. Give each literal value its own type.
+        if id != ProjectsRow.name.id { field.contentType = NSTextContentType(rawValue: id) }
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
