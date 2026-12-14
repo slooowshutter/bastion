@@ -14,7 +14,7 @@ final class RedisBrowserModel: ObservableObject {
     private let current: @MainActor () -> Bool
     private var generation: Int?
     private var closed = false
-    private enum Read { case sources, first, more, key, entries, stream, server }
+    private enum Read { case sources, first, more, metadata, key, entries, stream, server }
     private var reading: Read?
     private var pending: Task<Void, Never>?
 
@@ -31,6 +31,10 @@ final class RedisBrowserModel: ObservableObject {
     private(set) var keys: [Data] = []
     private(set) var firstSeen: [Data: Date] = [:]
     private(set) var missingKeys = Set<Data>()
+    private(set) var measurements: [Data: BNRedisMeasurement] = [:]
+    private var measurementSizes: [Data: Int] = [:]
+    private var measureRequest: BNReadRedisMetadata?
+    private var measurementHalt: String?
     private var bytes = 0
     private var cursors = Set<UInt64>()
     private var cursor: UInt64?
@@ -67,6 +71,13 @@ final class RedisBrowserModel: ObservableObject {
     var busy: Bool { reading != nil }
     var canRun: Bool { !closed && !showingServer && !busy && selected != nil && errorForFilter == nil }
     var canNext: Bool { canRun && halted == nil && (cursor ?? 0) != 0 }
+    var measureCount: Int {
+        // Resolving the current window here can re-enter SwiftUI layout.
+        // measure(revision:) verifies the active visit again before starting any read.
+        guard !closed, !busy, !showingServer, detail == nil, let measureRequest else { return 0 }
+        return measureRequest.keys.count
+    }
+
     func canOpen(_ key: Data) -> Bool {
         !closed && !showingServer && !busy && selected != nil && key.count <= Limits.dataCellMaxBytes && firstSeen[key] != nil
     }
@@ -94,6 +105,7 @@ final class RedisBrowserModel: ObservableObject {
         case .server: return "Reading server figures…"
         case .first: return "Reading the first batch…"
         case .more: return "Reading the next batch…"
+        case .metadata: return "Measuring loaded keys…"
         case .key: return "Reading the selected key…"
         case .entries: return "Reading entries…"
         case .stream: return "Reading stream…"
@@ -107,7 +119,7 @@ final class RedisBrowserModel: ObservableObject {
         let count = keys.count == 1 ? "1 unique key" : "\(keys.count.formatted()) unique keys"
         let size = databaseSize.map { " · About \($0.formatted()) in the database" } ?? ""
         let status = halted ?? (cursor == 0 ? "Scan complete." : "More batches available.")
-        return count + size + " · " + status
+        return count + size + " · " + status + (measurementHalt.map { " " + $0 } ?? "")
     }
 
     private var active: Bool {
@@ -157,6 +169,10 @@ final class RedisBrowserModel: ObservableObject {
         cursors.removeAll()
         firstSeen.removeAll()
         missingKeys.removeAll()
+        measurements.removeAll()
+        measurementSizes.removeAll()
+        measureRequest = nil
+        measurementHalt = nil
         keys.removeAll()
         bytes = 0
         databaseSize = nil
@@ -295,6 +311,55 @@ final class RedisBrowserModel: ObservableObject {
             if keys.count == Limits.dataSchemaObjectsMax { halted = countLimit }
             if bytes == Limits.dataResultBytes { halted = byteLimit }
         }
+        prepareMeasurement()
+    }
+
+    // The target and each repeated key contribute independently to the
+    // wire size. Prepare the next selection once, without contacting Redis.
+    private func prepareMeasurement() {
+        measureRequest = nil
+        guard measurementHalt == nil, let selected else { return }
+        var request = BNReadRedisMetadata.with { $0.target = target(selected) }
+        do {
+            var remaining = Limits.dataResultBytes - (try request.serializedData().count)
+            for key in keys where measurements[key] == nil && canOpen(key) {
+                let size = try BNReadRedisMetadata.with { $0.keys = [key] }.serializedData().count
+                guard size <= remaining else { break }
+                request.keys.append(key)
+                remaining -= size
+                if request.keys.count == Limits.dataPageRows { break }
+            }
+            if !request.keys.isEmpty { measureRequest = request }
+        } catch {
+            measurementHalt = "Couldn’t prepare this selection for measurement. Start a new scan."
+        }
+    }
+
+    func measure(revision: UUID) {
+        guard accepts(revision), measureCount > 0, let request = measureRequest else { return }
+        start(.metadata) { connection, generation, host in
+            let reply = try await connection.readRedisMetadata(request, generation: generation, expectedHostID: host)
+            // Count the repeated row framing too. Individual sizes let a newer
+            // key read release its old row without serializing the walk again.
+            let sizes = try reply.rows.map { row in
+                try BNRedisMetadata.with { $0.rows = [row] }.serializedData().count
+            }
+            return (reply.rows, sizes)
+        } receive: { model, result in
+            let (rows, sizes) = result
+            guard sizes.reduce(0, +) <= Limits.dataResultBytes - model.measurementSizes.values.reduce(0, +) else {
+                model.measureRequest = nil
+                model.measurementHalt = "Measurements stopped at the retained data limit. Narrow the filter."
+                return
+            }
+            for (index, key) in request.keys.enumerated() {
+                model.measurements[key] = rows[index]
+                model.measurementSizes[key] = sizes[index]
+                if rows[index].kind == "none" { model.missingKeys.insert(key) }
+                else { model.missingKeys.remove(key) }
+            }
+            model.prepareMeasurement()
+        }
     }
 
     func readServer(revision: UUID) {
@@ -330,6 +395,10 @@ final class RedisBrowserModel: ObservableObject {
         } receive: { model, reply in
             model.detail = reply
             model.detailReadAt = Date()
+            if model.measurements.removeValue(forKey: key) != nil {
+                model.measurementSizes.removeValue(forKey: key)
+                model.prepareMeasurement()
+            }
             if reply.kind == "none" || (reply.hasTtlMs && reply.ttlMs == -2) {
                 model.missingKeys.insert(key)
             } else {
@@ -349,7 +418,7 @@ final class RedisBrowserModel: ObservableObject {
 
     func stop(revision: UUID) {
         guard accepts(revision), busy else { return }
-        if reading == .server {
+        if reading == .server || reading == .metadata {
             cancelRead()
         } else if reading == .entries || reading == .stream {
             cancelRead()
@@ -669,6 +738,18 @@ final class RedisBrowserModel: ObservableObject {
                 guard stillReady == ready else { retire(); return }
                 if operation == .stream, !checkStreamTime() { return }
                 pending = nil
+                if operation == .metadata, let code = (error as? CommandError)?.code,
+                   code == .toolFailed || code == .limitExceeded {
+                    reading = nil
+                    if code == .limitExceeded {
+                        measureRequest = nil
+                        measurementHalt = "The measurement batch exceeded the data limit. Narrow the filter."
+                    } else {
+                        self.error = "Couldn’t measure these keys. Try again."
+                    }
+                    revision = UUID()
+                    return
+                }
                 if operation == .server, let code = (error as? CommandError)?.code,
                    code == .toolFailed || code == .limitExceeded {
                     reading = nil
