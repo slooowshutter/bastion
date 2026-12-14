@@ -194,7 +194,7 @@ private struct WorkspaceFeedView: View {
     var body: some View {
         Group {
             if let feed = panel.feed {
-                WorkspaceTimeline(feed: feed, show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
+                WorkspaceTimeline(feed: figures.includingRecords(in: feed), show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
                                   live: panel.visible, selection: $panel.layout, figures: figures.display)
                     .id(feed.key)
             } else {
@@ -279,7 +279,9 @@ struct WorkspaceTimeline: View {
                     FeedDay(day: day, layout: layout, look: look, show: show)
                 }
             }
-            Text("Shows chat starts and the latest reported activity for each chat, workspace and test.")
+            Text(figures?.report == nil
+                 ? "Shows chat starts and the latest reported activity for each chat, workspace and test."
+                 : "Recorded turns are shown at their end time for chats still in this workspace. Totals include all reported turns. Other activity shows the latest update.")
                 .foregroundStyle(look.soft).font(look.ui(11))
                 .fixedSize(horizontal: false, vertical: true)
         }
