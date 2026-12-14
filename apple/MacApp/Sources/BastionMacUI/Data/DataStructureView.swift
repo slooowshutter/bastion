@@ -77,6 +77,7 @@ private struct DataStructureDocument: View {
     @State private var current: DataStructureSection?
     @State private var lastHeight: CGFloat = 0
     @State private var activeEnum: DataEnumSelection?
+    @State private var touches: (source: DataColumnTouches.Source, details: DataColumnTouches?)?
 
     private struct ColumnAnchor: Hashable { let index: Int }
 
@@ -336,9 +337,11 @@ private struct DataStructureDocument: View {
             .font(DataLook.ui(12)).foregroundStyle(DataLook.mute).padding(.bottom, 8)
             ForEach(table.object.columns.indices, id: \.self) { i in
                 let column = table.object.columns[i]
+                let source = DataColumnTouches.Source(column: i, grid: model.gridID, revision: model.structureID, picker: model.pickerID)
                 HStack(alignment: .top, spacing: 0) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
+                            disclosure(source, name: column.name)
                             Text(verbatim: column.name).font(DataLook.mono(12.5)).textSelection(.enabled)
                             if column.keyPosition > 0 {
                                 Image(systemName: "key").font(DataLook.ui(11)).foregroundStyle(DataLook.soft)
@@ -372,6 +375,9 @@ private struct DataStructureDocument: View {
                 .padding(.vertical, 12)
                 .background(target?.column == i ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .id(ColumnAnchor(index: i))
+                if let touches, touches.source == source, source.current(in: model) {
+                    DataColumnTouchesView(details: touches.details)
+                }
                 if let selection = activeEnum, selection.column == i, selection.grid == model.gridID,
                    selection.picker == model.pickerID, model.currentNavigation(grid: selection.grid, revision: selection.revision) {
                     DataEnumDetails(selection: selection) { index in
@@ -383,12 +389,34 @@ private struct DataStructureDocument: View {
         }
     }
 
+    private func disclosure(_ source: DataColumnTouches.Source, name: String) -> some View {
+        let open = touches?.source == source
+        let toggle = {
+            guard source.current(in: model) else { return }
+            activeEnum = nil
+            touches = open ? nil : (source, source.inspect(in: model))
+        }
+        return Button(action: toggle) {
+            Image(systemName: open ? "chevron.down" : "chevron.right")
+                .font(DataLook.ui(11, .medium)).foregroundStyle(DataLook.mute)
+                .frame(width: 16, height: 16).contentShape(Rectangle())
+        }
+        .disabled(model.busy || model.failures[model.selectedID] != nil)
+        .focusable()
+        .onKeyPress(.return) { toggle(); return .handled }
+        .help("What touches it")
+        .accessibilityLabel(Text(verbatim: "What touches it, \(ToolCallText.safe(name))"))
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("data.structure.touches.\(source.column)")
+    }
+
     @ViewBuilder private func columnType(_ type: String, index: Int, catalog: DataEnumCatalog) -> some View {
         let title = Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft)
         if catalog.resolve(type, in: model.namespace) != nil {
             let open = activeEnum?.column == index && activeEnum?.picker == model.pickerID
             Button { [grid = model.gridID, revision = model.structureID, picker = model.pickerID] in
                 guard grid == model.gridID, revision == model.structureID, picker == model.pickerID else { return }
+                touches = nil
                 activeEnum = open ? nil : model.enumSelection(column: index, grid: grid, revision: revision, picker: picker)
             } label: {
                 title.underline(color: DataLook.faint)

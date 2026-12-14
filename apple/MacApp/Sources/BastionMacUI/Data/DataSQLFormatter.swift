@@ -237,6 +237,58 @@ struct DataSQLFormatter {
         return tokens
     }
 
+    /// A definition match is lexical only. Ignore declarations before an
+    /// index's column list and never guess a binding for a qualified name.
+    static func mentions(_ name: String, in sql: String, kind: BNDataKind, index: Bool = false) throws -> Bool {
+        guard kind == .postgres || kind == .sqlite, !name.isEmpty,
+              sql.utf8.count <= Limits.dataSqlMaxBytes, !sql.unicodeScalars.contains(where: {
+                  $0.properties.isBidiControl || ($0.properties.generalCategory == .control && !$0.properties.isWhitespace)
+              }) else { throw Failure.unsupported }
+        let sqlite = kind == .sqlite
+        var lexer = Self(text: Array(sql.unicodeScalars), sqlite: sqlite)
+        let tokens = try lexer.scan(0..<lexer.text.count, raw: true)
+        var start = 0
+        if index {
+            guard let first = tokens.firstIndex(where: { $0.key == "(" }) else { throw Failure.incomplete }
+            start = first
+        }
+        let quoted = Connection.quotedDataName(name)
+        func matches(_ text: String, _ expected: String) -> Bool {
+            if sqlite && text.unicodeScalars.allSatisfy(\.isASCII) && expected.unicodeScalars.allSatisfy(\.isASCII) {
+                return text.lowercased().utf8.elementsEqual(expected.lowercased().utf8)
+            }
+            return text.utf8.elementsEqual(expected.utf8)
+        }
+        var found = false
+        var brackets: [String] = []
+        for (i, token) in tokens.enumerated() {
+            switch token.key {
+            case ";", "SELECT", "WITH", "FROM": throw Failure.unsupported
+            case "(": brackets.append(")")
+            case "[": brackets.append("]")
+            case ")", "]": guard brackets.popLast() == token.key else { throw Failure.incomplete }
+            default: break
+            }
+            guard !found, i >= start else { continue }
+            let previous = i > 0 ? tokens[i - 1].key : ""
+            let next = i + 1 < tokens.count ? tokens[i + 1].key : ""
+            guard ![".", "::", "AS", "COLLATE"].contains(previous), next != ".", next != "(" else { continue }
+            let word = lexer.string(token.range)
+            if word.hasPrefix("\"") {
+                if previous == "&", i >= 2, tokens[i - 2].key == "U" { throw Failure.unsupported }
+                found = matches(word, quoted)
+            } else if sqlite, word.hasPrefix("[") {
+                found = matches(word, "[\(name)]")
+            } else if sqlite, word.hasPrefix("\u{60}") {
+                found = matches(word, "\u{60}" + name.replacingOccurrences(of: "\u{60}", with: "\u{60}\u{60}") + "\u{60}")
+            } else if bareTableName(word) {
+                found = matches(word.lowercased(), name)
+            }
+        }
+        guard brackets.isEmpty else { throw Failure.incomplete }
+        return found
+    }
+
     private static let words: Set<String> = [
         "SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL",
         "ON", "USING", "AND", "OR", "NOT", "IN", "IS", "NULL", "AS", "GROUP", "BY", "ORDER", "HAVING",
