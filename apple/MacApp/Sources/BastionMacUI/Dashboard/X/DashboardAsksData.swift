@@ -379,9 +379,21 @@ final class DashboardAsks: ObservableObject {
         case "failed": return .failed(PairSheetModel.shown(row.ask.problem).isEmpty ? "the host gave no cause" : PairSheetModel.shown(row.ask.problem))
         default: break
         }
-        let work = commands?.hosts().first { $0.chip.id == row.id.hostID }?.work
-        guard let workspace = work?.workspaces.first(where: { $0.workspaceID == row.ask.workspaceID }) else { return .gone }
-        let chat = dashboard?.state.all.first { $0.id == row.ask.chatID && $0.hostID == row.id.hostID }
+        let hostID = row.id.hostID
+        guard let work = work(on: hostID), !row.ask.workspaceID.isEmpty, !row.ask.projectID.isEmpty else { return .gone }
+        let spaces = work.workspaces.filter { $0.workspaceID == row.ask.workspaceID }
+        guard spaces.count == 1, let workspace = spaces.first, workspace.projectID == row.ask.projectID else { return .gone }
+        let matches = dashboard?.state.all.filter { $0.id == row.ask.chatID && $0.hostID == hostID } ?? []
+        let chat: DashboardAgent?
+        if row.ask.state == "started", !row.ask.chatID.isEmpty, workspace.state == .ready, workspace.archivedMs == 0,
+            workspace.moveID.isEmpty, workspace.movedToHostID.isEmpty, matches.count == 1,
+            let match = matches.first, match.workspaceID == workspace.workspaceID,
+            commands?.isReady(hostID) == true, !lists.waiting.contains(hostID), lists.errors[hostID] == nil
+        {
+            chat = match
+        } else {
+            chat = nil
+        }
         return .workspace(name: PairSheetModel.shown(workspace.label), stage: Self.stage(workspace, chat: chat), chat: chat)
     }
 
@@ -424,6 +436,26 @@ final class DashboardAsks: ObservableObject {
         case .post(let key): ideas.showPost(key)
         }
         dashboard.page = .ideas
+    }
+
+    /// A refresh or a new connection can replace the record behind an open row.
+    func openAction(for row: DashboardAskRow, chat: DashboardAgent?) -> (@MainActor () -> Void)? {
+        let host = row.id.hostID
+        guard let dashboard, let chat, let target = dashboard.destination(for: chat),
+              target.project.projectID == row.ask.projectID, target.parent.isEmpty,
+              !row.id.id.isEmpty, row.ask.askID == row.id.id,
+              lists.lists[host]?.filter({ $0.askID == row.id.id }) == [row.ask] else { return nil }
+        let forward = dashboard.forward
+        let generation = dashboard.appGeneration
+        let read = lists.read
+        return { [weak self, weak dashboard] in
+            guard let self, let dashboard, dashboard.page == .asks, dashboard.forward == forward,
+                  dashboard.appGeneration == generation,
+                  lists.read == read, lists.lists[host]?.filter({ $0.askID == row.id.id }) == [row.ask],
+                  case .workspace(_, _, let current?) = became(row), dashboard.destination(for: current) == target,
+                  let (_, _, live, _) = dashboard.currentAgent(current, target: target) else { return }
+            openChat(live)
+        }
     }
 
     /// Opens the chat of an ask in its workspace.

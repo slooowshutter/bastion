@@ -341,12 +341,11 @@ private struct AskBecame: View {
                     Text(DashboardAsksWords.startingWord).font(look.ui(13)).foregroundStyle(look.body)
                 }
             case .workspace(let name, let stage, let chat):
-                Button {
-                    if let chat { asks.openChat(chat) }
-                } label: {
+                let open = asks.openAction(for: row, chat: chat)
+                Button { open?() } label: {
                     HStack(spacing: 8) {
                         Text(name).font(look.ui(13, .medium)).foregroundStyle(look.strong).lineLimit(1)
-                            .underline(hovering && chat != nil, color: look.muted)
+                            .underline(hovering && open != nil, color: look.muted)
                         if let chat {
                             DashboardBadge(status: chat.status, look: look)
                         } else {
@@ -359,9 +358,9 @@ private struct AskBecame: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(chat == nil)
+                .disabled(open == nil)
                 .onHover { hovering = $0 }
-                .help(chat == nil ? "\(name): \(stage)" : "Open its chat in \(name)")
+                .help(open == nil ? "\(name): \(stage)" : "Open its chat in \(name)")
             case .gone:
                 Text(DashboardAsksWords.gone).font(look.ui(13)).foregroundStyle(look.muted).lineLimit(2)
             case .failed(let why):
