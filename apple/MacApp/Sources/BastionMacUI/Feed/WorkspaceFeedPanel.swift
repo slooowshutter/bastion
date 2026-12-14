@@ -7,6 +7,8 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     nonisolated static let id = "workspace.feed"
     nonisolated static let layoutKey = "workspace-feed.variant"
     private weak var owner: DockWindowController?
+    private weak var app: AppModel?
+    private weak var installedView: NSView?
     let figures = FeedFigures()
     private var windowVisible: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
     private var visit = UUID()
@@ -35,6 +37,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
             self.visibilityChanged()
             guard dock.model.group(holding: Self.id) == nil else { return }
             dock.forget(Self.id)
+            self.installedView = nil
             self.feed = nil
         }
     }
@@ -42,6 +45,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     func attach(_ app: AppModel, visibility: (@MainActor (NSWindow) -> Bool)? = nil) {
         guard let owner, owner.root.feed === self, (app.host as? DockAppHost)?.controller === owner else { return }
         if let visibility { windowVisible = visibility }
+        self.app = app
         figures.attach(app, owner: owner)
         visibilityChanged()
     }
@@ -76,7 +80,65 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         figures.follow()
     }
 
+    private struct MenuTarget: Equatable {
+        let host: LiveMachineTarget
+        let epoch: UInt32
+        let selection: WorkSelection
+        let destination: DockGroup
+        let existing: ObjectIdentifier?
+        let home: Bool
+    }
+
+    /// A menu can outlive its group, the active workspace, or the host that supplied it.
+    private func menuTarget(in group: DockGroupView) -> MenuTarget? {
+        guard let owner, owner.root.feed === self,
+              let app, (app.host as? DockAppHost)?.controller === owner,
+              owner.work === app.work, owner.chat === app.chat, owner.review === app.review,
+              let window = owner.window, window.windowController === owner, window.contentView === owner.root,
+              group.window === window, group.dock === owner.dock, group.superview === owner.dock,
+              owner.dock.groupView(group.group.id) === group, owner.dock.model.group(group.group.id) == group.group,
+              !group.isHiddenOrHasHiddenAncestor, owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
+              !owner.root.hasSheet, window.attachedSheet == nil, !app.anySheetOpen(), NSApp.modalWindow == nil,
+              owner.root.chiefHost == nil, app.work.chiefWorkspace == nil,
+              !owner.root.isHome || HomeStage.sidebarGroup(in: owner.dock) == group.group.id,
+              let selected = app.work.selected, selected.hostID == app.work.currentHostID,
+              app.work.isConnected(selected.hostID), app.review.isReady(selected.hostID), app.chat.isReady(selected.hostID),
+              selected.workspace.state == .ready, BastionID.isValid(selected.workspace.workspaceID),
+              let project = selected.project, !project.chief, BastionID.isValid(project.projectID),
+              project.projectID == selected.workspace.projectID, app.chat.selection() == selected,
+              let machine = LiveMachineTarget.resolve(selected.hostID, in: app),
+              let host = app.hosts[selected.hostID], let epoch = host.state.epoch,
+              !machine.welcome.isEmpty, !machine.welcome.contains(where: \.isWhitespace),
+              host.connection === app.review.connection(selected.hostID),
+              !host.work.isChiefWorkspace(selected.workspace.workspaceID),
+              host.work.workspaces.filter({ $0.workspaceID == selected.workspace.workspaceID }) == [selected.workspace],
+              host.work.projects.filter({ $0.projectID == project.projectID }) == [project] else { return nil }
+
+        let key = ReviewController.Key(hostID: selected.hostID, workspaceID: selected.workspace.workspaceID)
+        guard app.review.key == key, app.review.movedReason(key) == nil,
+              owner.dock.panel(Self.id)?.view === installedView else { return nil }
+        if let location = owner.dock.model.group(holding: Self.id) {
+            guard let installedView, installedView.window == nil || installedView.window === window,
+                  installedView.superview == nil || installedView.superview === owner.dock.groupView(location.id) else { return nil }
+        } else if installedView != nil { return nil }
+        return MenuTarget(host: machine, epoch: epoch, selection: selected, destination: group.group,
+                          existing: installedView.map(ObjectIdentifier.init), home: owner.root.isHome)
+    }
+
+    func menuAction(in group: DockGroupView) -> (@MainActor () -> Void)? {
+        guard let window = group.window, let target = menuTarget(in: group) else { return nil }
+        return { [weak self, weak group, weak window] in
+            guard let self, let group, let window, group.window === window, self.menuTarget(in: group) == target,
+                  let owner = self.owner, !owner.palette.isOpen, !owner.chief.isOn else { return }
+            self.open(in: target.destination.id)
+        }
+    }
+
     func open() {
+        open(in: nil)
+    }
+
+    private func open(in requested: String?) {
         guard let owner, !owner.root.hasSheet else { return }
         owner.home.leave()
         owner.chief.leave()
@@ -88,13 +150,17 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
                 $0.activate(Self.id)
             }
         } else {
+            if let requested, let maximized = dock.model.maximized, maximized != requested {
+                dock.change { $0.restore() }
+            }
             let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures))
+            installedView = view
             view.sizingOptions = []
             view.identifier = NSUserInterfaceItemIdentifier(Self.id)
             let panel = DockPanel(id: Self.id, title: "Feed", isWork: true, view: view)
             let tools = dock.model.group(holding: SearchController.panelID)?.id
             let chats = dock.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }?.id
-            dock.open(panel, in: dock.model.maximized ?? tools ?? chats)
+            dock.open(panel, in: requested ?? dock.model.maximized ?? tools ?? chats)
         }
         follow()
     }
