@@ -588,8 +588,30 @@ final class StatusBarItemView: NSView {
         identifier = NSUserInterfaceItemIdentifier("statusBar.\(item.id.rawValue)")
         setAccessibilityLabel(item.tooltip)
         setAccessibilityRole(item.isClickable ? .button : .staticText)
+        if item.id == .usage {
+            focusRingType = acceptsFirstResponder ? .exterior : .none
+            setAccessibilityHelp(acceptsFirstResponder ? "Press Space to see reset times. Press Return again to open Usage." : nil)
+        }
         if !item.isClickable { pressed = false }
         invalidateText()
+    }
+
+    override var acceptsFirstResponder: Bool { item.id == .usage && item.menu != nil }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { bounds.fill() }
+
+    override func keyDown(with event: NSEvent) {
+        guard acceptsFirstResponder, window?.firstResponder === self, window?.attachedSheet == nil,
+              !isHiddenOrHasHiddenAncestor,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              let key = event.charactersIgnoringModifiers, [" ", "\r", "\u{3}"].contains(key)
+        else { return super.keyDown(with: event) }
+        guard !event.isARepeat else { return }
+        // The footer is the only action. Take it from the current menu,
+        // since a new reading can arrive while the panel is open.
+        let run = isOpen ? item.menu?.footer?.run : nil
+        activate()
+        run?()
     }
 
     /// Card A2203. Where it stands and in what state, for its look.

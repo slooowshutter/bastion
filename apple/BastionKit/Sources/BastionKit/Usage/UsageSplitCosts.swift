@@ -6,6 +6,7 @@ public struct UsageSplitCosts: Equatable, Sendable {
     /// Compare a fresh request and the live connection with the originals
     /// before using a reply. Keep only the identities used to resolve rows.
     public struct Request: Equatable, Sendable {
+        public static let sessionHours = 5
         public let fromMs: UInt64
         public let toMs: UInt64
         public let groupBy: [UsageKeyName] = [.organization, .agent, .account, .model, .workspace]
@@ -29,7 +30,7 @@ public struct UsageSplitCosts: Equatable, Sendable {
             let hours: Int
             switch point.window {
             case "session":
-                hours = 5
+                hours = Self.sessionHours
                 period = "\(hours)-hour window"
             case "weekly_all":
                 let days = 7

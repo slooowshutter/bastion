@@ -20,21 +20,10 @@ struct StatusFable: Equatable {
     let reported: Date
     let timeZone: TimeZone
 
-    init?(account: String, points: [LimitPoint], interval: Range<UInt64>, now: Date, timeZone: TimeZone) {
-        let current = WorkspaceStages.ms(now)
-        guard !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, interval.upperBound <= current else { return nil }
-        // Validate after choosing the newest. A newer unknown or expired
-        // sample must never bring back an earlier percentage.
-        let samples = points.lazy.filter {
-            $0.window == UsageSummary.fable && AgentKinds.orClaude($0.kind) == AgentKinds.claude.id
-                && $0.account.utf8.elementsEqual(account.utf8)
-        }
-        guard let point = samples.max(by: { $0.tsMs < $1.tsMs }),
-              samples.count(where: { $0.tsMs == point.tsMs }) == 1,
-              point.tsMs > 0, interval.contains(point.tsMs), current - point.tsMs < UsageSummary.span,
-              let used = point.usedPercent, used.isFinite, (0...100).contains(used),
-              point.resetsAtMs == 0 || (point.resetsAtMs > current && point.resetsAtMs - point.tsMs <= UsageSummary.span)
-        else { return nil }
+    init?(account: String, points: [LimitPoint], interval: Range<UInt64>, now: Date, timeZone: TimeZone, held: ChatState? = nil) {
+        guard let point = AppStatusState.Usage.latest(UsageSummary.fable, account: account, points: points,
+                                                      interval: interval, now: now, held: held),
+              let used = point.usedPercent else { return nil }
         percent = Int(used.rounded())
         reset = point.resetsAtMs
         reported = Date(timeIntervalSince1970: Double(interval.upperBound) / 1000)
@@ -47,7 +36,7 @@ struct StatusFable: Equatable {
         let id = AgentKinds.orClaude(record.agent)
         let agents = work.agents.filter { $0.agentID == id }
         let projects = work.projects.filter { $0.projectID == workspace.projectID }
-        guard agents.isEmpty ? id == AgentKinds.claude.builtInID : agents.count == 1 && agents.first?.kind == .claude,
+        guard agents.isEmpty ? id == AgentKinds.claude.builtInID : agents.count == 1 && agents.first?.kind == .claude && agents.first?.hasModelProvider == false,
               record.capabilities.isEmpty || record.capabilities.contains("limits"),
               projects.count == 1, let project = projects.first, !project.organizationID.isEmpty else { return false }
         let owners = work.organizations.filter { $0.organizationID == project.organizationID }
@@ -55,7 +44,7 @@ struct StatusFable: Equatable {
               ChatAccounts.names(of: owner.accounts).contains(where: { $0.utf8.elementsEqual(record.account.utf8) }) else { return false }
         let matches: (BNAgentAccount) -> Bool = { AgentKinds.orClaude($0.agent) == AgentKinds.claude.id && $0.name == record.account }
         return owner.accounts.count(where: matches) <= 1 && !work.organizations.contains {
-            $0.organizationID != owner.organizationID && $0.accounts.contains(where: matches)
+            $0.organizationID != owner.organizationID && ChatAccounts.names(of: $0.accounts).contains(record.account)
         }
     }
 }
@@ -67,6 +56,7 @@ extension AppStatusState {
     ) {
         context = nil
         fable = nil
+        self.usage = nil
         guard !chat.hostID.isEmpty, !chat.workspaceID.isEmpty, !chat.chatID.isEmpty,
               hostID == chat.hostID, workspaceID == chat.workspaceID, frontChatID == chat.chatID,
               machines.count(where: { $0.id == hostID }) == 1, machines.first(where: { $0.id == hostID })?.state == .ready,
@@ -87,7 +77,10 @@ extension AppStatusState {
         // timestamp. Use only a complete history from this connection.
         guard let connection, let source = usage.verifiedSummary(for: chat.hostID, on: connection),
               source.limitsComplete, StatusFable.canRead(record, workspace: workspace, in: work) else { return }
-        fable = StatusFable(account: account, points: usage.summary.points, interval: source.interval, now: usage.now(), timeZone: usage.timeZone)
+        let now = usage.now()
+        fable = StatusFable(account: account, points: usage.summary.points, interval: source.interval, now: now, timeZone: usage.timeZone, held: held)
+        self.usage = .verified(account: account, points: usage.summary.points, interval: source.interval,
+                               now: now, timeZone: usage.timeZone, held: held, fable: fable)
     }
 }
 

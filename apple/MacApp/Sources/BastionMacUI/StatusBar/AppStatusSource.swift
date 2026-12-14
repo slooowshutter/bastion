@@ -96,6 +96,10 @@ struct AppStatusState: Equatable {
         var week: Double?
         /// 0: not known.
         var resetsAtMs: UInt64 = 0
+        var reported: Date?
+        var timeZone: TimeZone = .current
+        var weekReset: UInt64 = 0
+        var fable: StatusFable?
     }
 
     /// Card A2501. The update of the app that waits for a restart.
@@ -324,7 +328,7 @@ enum AppStatusWords {
     static func reset(_ state: AppStatusState) -> StatusBarItem? {
         guard let usage = state.usage, usage.resetsAtMs > 0 else { return nil }
         let time = Date(timeIntervalSince1970: TimeInterval(usage.resetsAtMs) / 1000).formatted(date: .omitted, time: .shortened)
-        let account = usage.account.isEmpty ? "this account" : "account \(usage.account)"
+        let account = usage.alias.map { "account \($0)" } ?? "this account"
         return StatusBarItem(.reset, text: time, detail: "next reset", tooltip: "The 5-hour window of \(account) starts again at \(time)")
     }
 
@@ -403,14 +407,17 @@ enum AppStatusWords {
     }
 
     static func usage(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
-        guard let usage = state.usage else { return nil }
+        guard let usage = state.usage, usage.fiveHour.isFinite, (0...100).contains(usage.fiveHour) else { return nil }
         let share = Int(usage.fiveHour.rounded())
         let tone: StatusBarItem.Tone = share >= 90 ? .error : share >= 75 ? .warn : .plain
-        var tooltip = "\(usage.account.isEmpty ? "This account" : "Account \(usage.account)"): \(share)% of the 5-hour window"
-        if let week = usage.week { tooltip += ", \(Int(week.rounded()))% of the week" }
+        var tooltip = "\(usage.title): \(share)% of the 5-hour window"
+        if let week = usage.week, week.isFinite, (0...100).contains(week) { tooltip += ", \(Int(week.rounded()))% of the week" }
         if usage.resetsAtMs > 0 {
             let reset = Date(timeIntervalSince1970: TimeInterval(usage.resetsAtMs) / 1000)
             tooltip += ". Resets at \(reset.formatted(date: .omitted, time: .shortened))"
+        }
+        if let menu = usage.menu(actions) {
+            return StatusBarItem(.usage, text: "\(share)%", detail: "5-hour window", tooltip: tooltip, tone: tone, menu: menu)
         }
         return StatusBarItem(.usage, text: "\(share)%", detail: "5-hour window", tooltip: tooltip, tone: tone, click: { _ in actions.openUsage() })
     }
@@ -616,7 +623,6 @@ final class AppStatusReader {
             var name = composer.modelLabel
             if case .loaded(let list)? = composer.modelList { name = ModelChoices.label(modelID: composer.modelID, list: list) }
             state.model = AppStatusState.Model(name: name, effort: composer.effort.isEmpty ? "" : ModelChoices.effortName(composer.effort))
-            state.usage = usage(of: app, in: slot.chat, account: composer.account)
             if let dock, !dock.controller.home.isOn, !dock.controller.chief.isOn,
                app.chat.shown == slot.chat, dock.frontChats.contains(slot.chat.chatID),
                app.chat.isReady(slot.chat.hostID), !app.chat.isBehind(ofChat: slot.chat.chatID, onHost: slot.chat.hostID),
@@ -637,25 +643,6 @@ final class AppStatusReader {
             state.tabSize = EditorSettings.shared.tabSize
         }
         return state
-    }
-
-    /// The share of the 5-hour window of the account of the chat in front:
-    /// the newest the chat's own limit events gave, else the newest sample
-    /// of the Usage view while it holds them. Nothing is asked for it.
-    private func usage(of app: AppModel, in chat: ShownChat, account: String) -> AppStatusState.Usage? {
-        let windows = app.chat.state(in: chat).limitWindows
-        func window(_ names: [String]) -> BNLimitWindow? {
-            windows.first { names.contains($0.id) && $0.hasUsedPercent }
-        }
-        if let session = window(["five_hour", "Current session"]) {
-            return AppStatusState.Usage(
-                account: account, fiveHour: session.usedPercent, week: window(["seven_day", "Current week (all models)"])?.usedPercent,
-                resetsAtMs: session.resetsAtMs)
-        }
-        let points = (app.usage.model?.points ?? []).filter { $0.account == account && $0.usedPercent != nil }
-        guard let session = points.filter({ $0.window == "session" }).max(by: { $0.tsMs < $1.tsMs }), let percent = session.usedPercent else { return nil }
-        let week = points.filter { $0.window == "weekly_all" }.max { $0.tsMs < $1.tsMs }?.usedPercent
-        return AppStatusState.Usage(account: account, fiveHour: percent, week: week, resetsAtMs: session.resetsAtMs)
     }
 
     /// The line and the column of the caret in the file in front.
