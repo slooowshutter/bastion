@@ -63,6 +63,9 @@ struct PhoneShipSheet: View {
     @State private var shownChanges: PhoneChangesEntry?
 
     @State private var read: BNPullRequestDetails?
+    @State private var readOn: PhoneMachineLink.ID?
+    @State private var choosingChat: PhoneShipChat?
+    @State private var visible = false
     @State private var reading = false
     @State private var readFailure: String?
     @State private var checksExpanded: Bool?
@@ -145,10 +148,16 @@ struct PhoneShipSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.ship")
         .task(id: values.workspace.id) { if details == nil { await reload() } }
-        .onDisappear { reviewTask?.cancel() }
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            choosingChat = nil
+            reviewTask?.cancel()
+        }
         // 5.7.3: the app comes to the front, GitHub is asked now.
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
+                choosingChat = nil
                 reviewChoice = nil
                 reviewTask?.cancel()
             }
@@ -239,12 +248,15 @@ struct PhoneShipSheet: View {
             note("Pull requests need a GitHub origin for this project, and a GitHub login for its organization. Add them on your Mac, in the project's settings.")
                 .accessibilityIdentifier("ship.noGitHub")
         } else {
+            let chat = reading || busy || readFailure != nil ? nil : reviewSource?.shipChat(values, details: shown, readOn: readOn)
             let track = reading || busy || readFailure != nil ? nil : PhoneShipTrack(values, details: shown, method: method)
             if let track { PhoneShipTrackView(track: track) }
             if step == .merged, let pullRequest { mergedBanner(pullRequest) }
-            statusCard(changes: track?.changes)
-            if let next = track?.next {
-                note(next).accessibilityIdentifier("ship.next")
+            statusCard(changes: track?.changes, number: chat?.number)
+            if let track, step != .merged { stageCard(track) }
+            if let chat, !chat.chats.isEmpty, let source = reviewSource, let route = reviewRoute,
+               route.showing(source.key) {
+                openChat(chat, source: source, route: route)
             }
             if !values.connected {
                 note("Waiting for \(PhoneCreateError.hostName(values.workspace.machine.name)) to connect.")
@@ -255,6 +267,67 @@ struct PhoneShipSheet: View {
             if let pushFailure { failureLine(pushFailure, id: "ship.push.error") }
             if let mergeFailure { failureLine(mergeFailure, id: "ship.merge.error") }
             words
+        }
+    }
+
+    private func stageCard(_ track: PhoneShipTrack) -> some View {
+        let color = PhoneStageChip.color(track.stage)
+        return HStack(alignment: .top, spacing: S.gap) {
+            Image(systemName: PhoneStageChip.symbol(track.stage))
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: S.gap / 2) {
+                Text(track.title)
+                    .phoneFont(S.rowSize, .semibold)
+                    .foregroundStyle(C.text)
+                    .accessibilityIdentifier("ship.stage")
+                if let next = track.next {
+                    Text(next)
+                        .phoneFont(S.detailSize, lineHeight: 18)
+                        .foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("ship.next")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(S.gap)
+        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: S.cardRadius))
+        .padding(.top, S.gap)
+    }
+
+    private var canLeave: Bool {
+        visible && scenePhase == .active && !busy && !reading && readFailure == nil && !formOpen
+            && shownChanges == nil && !showingMethods && !confirmingMerge && !confirmingForce && reviewChoice == nil
+    }
+
+    private func openChat(_ chat: PhoneShipChat, source: PhoneReviewSource, route: PhoneReviewRoute) -> some View {
+        Button {
+            guard canLeave, choosingChat == nil else { return }
+            if chat.chats.count == 1, let only = chat.chats.first {
+                chat.open(only, from: source, details: shown, readOn: readOn, route: route, active: canLeave)
+            } else if route.showing(source.key), source.shipChat(details: shown, readOn: readOn) == chat {
+                choosingChat = chat
+            }
+        } label: {
+            Label("Open the chat", systemImage: "bubble.left")
+                .phoneFont(S.rowSize, .semibold)
+                .foregroundStyle(C.accent)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(!canLeave)
+        .accessibilityIdentifier("ship.chat")
+        .confirmationDialog("Open a chat", isPresented: Binding(
+            get: { choosingChat != nil }, set: { if !$0 { choosingChat = nil } }),
+            titleVisibility: .visible, presenting: choosingChat
+        ) { selected in
+            ForEach(selected.chats) { choice in
+                Button {
+                    selected.open(choice, from: source, details: shown, readOn: readOn, route: route, active: canLeave)
+                } label: { Text(verbatim: choice.name) }
+            }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -377,8 +450,8 @@ struct PhoneShipSheet: View {
 
     // MARK: Status card (Reviews, collapsible Checks, branch state)
 
-    @ViewBuilder private func statusCard(changes: PhoneShipTrack.Changes?) -> some View {
-        let rows = statusItems
+    @ViewBuilder private func statusCard(changes: PhoneShipTrack.Changes?, number: UInt32?) -> some View {
+        let rows = statusItems(number: number)
         if changes != nil || !rows.isEmpty {
             VStack(spacing: 0) {
                 if let changes { changesRow(changes) }
@@ -427,12 +500,10 @@ struct PhoneShipSheet: View {
         .accessibilityIdentifier("ship.changes")
     }
 
-    private var statusItems: [AnyView] {
+    private func statusItems(number: UInt32?) -> [AnyView] {
         var items: [AnyView] = []
         if let pullRequest, PhoneShip.isOpen(pullRequest) || pullRequest.state == .closed {
-            if let summary = PhoneShip.checksSummary(pullRequest) {
-                items.append(AnyView(checksGroup(pullRequest, summary: summary)))
-            }
+            items.append(AnyView(checksGroup(pullRequest, number: number)))
             if let review = PhoneShip.reviewWord(pullRequest.reviewDecision) {
                 let color: Color = pullRequest.reviewDecision == "APPROVED" ? S.pine : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? C.del : C.amber
                 let icon = pullRequest.reviewDecision == "APPROVED" ? "checkmark.seal.fill" : pullRequest.reviewDecision == "CHANGES_REQUESTED" ? "exclamationmark.bubble.fill" : "eye"
@@ -490,13 +561,11 @@ struct PhoneShipSheet: View {
         return items
     }
 
-    @ViewBuilder private func checksGroup(_ pullRequest: BNPullRequest, summary: String) -> some View {
+    @ViewBuilder private func checksGroup(_ pullRequest: BNPullRequest, number: UInt32?) -> some View {
         let open = isChecksOpen(pullRequest)
-        let tone: (icon: String, color: Color) =
-            if pullRequest.checksFailed > 0 { ("xmark.circle.fill", C.del) }
-            else if pullRequest.checksPending > 0 { ("clock.fill", C.amber) }
-            else if pullRequest.checksPassed > 0 { ("checkmark.circle.fill", S.pine) }
-            else { ("minus.circle", C.soft) }
+        let checks = PhoneShipTrack.Checks(pullRequest)
+        let tone = PhoneShipCheckRow.look(for: checks.state)
+        let title = number.map { "Checks #\($0)" } ?? "Checks"
         VStack(spacing: 0) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { checksExpanded = !open }
@@ -507,13 +576,23 @@ struct PhoneShipSheet: View {
                         .foregroundStyle(tone.color)
                         .frame(width: S.icon + 4)
                         .accessibilityHidden(true)
-                    Text("Checks").phoneFont(S.rowSize, .medium).foregroundStyle(C.text).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text(summary)
-                        .phoneFont(S.detailSize, .medium)
-                        .foregroundStyle(pullRequest.checksFailed > 0 ? C.del : pullRequest.checksPending > 0 ? C.amber : C.soft)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                    let heading = Text(title).phoneFont(S.rowSize, .medium).foregroundStyle(C.text)
+                    let detail = Text(checks.summary)
+                        .phoneFont(S.detailSize, .medium).monospacedDigit()
+                        .foregroundStyle(checks.state == .failed ? C.del : checks.state == .pending ? C.amber : C.soft)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: S.gap) {
+                            heading.fixedSize()
+                            Spacer(minLength: 0)
+                            detail.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: S.gap / 2) {
+                            heading
+                            detail.fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, S.gap / 2)
+                    }
                     if !pullRequest.checks.isEmpty {
                         Image(systemName: open ? "chevron.down" : "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
@@ -527,7 +606,7 @@ struct PhoneShipSheet: View {
             .buttonStyle(PhonePlainStyle())
             .disabled(pullRequest.checks.isEmpty)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Checks, \(summary)")
+            .accessibilityLabel(Text(verbatim: "\(title), \(checks.summary)"))
             .accessibilityHint(pullRequest.checks.isEmpty ? "" : open ? "Collapses checks" : "Shows all checks")
             .accessibilityIdentifier("ship.checks.toggle")
 
@@ -775,6 +854,7 @@ struct PhoneShipSheet: View {
     /// Asks GitHub now (5.7.3), then reads the PR's words (5.7.2). The refresh failing still lets the read try.
     private func reload() async {
         guard values.gitHub, values.connected, !reading else { return }
+        let link = reviewSource?.shipLink?.id
         reading = true
         defer { reading = false }
         do {
@@ -784,6 +864,7 @@ struct PhoneShipSheet: View {
         }
         do {
             read = try await actions.read()
+            readOn = link
             readFailure = nil
         } catch {
             readFailure = "The pull request was not read: \(PhoneCreateError.of(error).message)."
