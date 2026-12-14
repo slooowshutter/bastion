@@ -81,6 +81,7 @@ struct PhoneProjectDashboardTiles: View {
     let data: PhoneProjectDashboard
     @Binding var drill: PhoneProjectDashboard.Drill?
     let now: Date
+    var searchingProjects = false
     @Environment(\.timeZone) private var zone
     @ScaledMetric(relativeTo: .body) private var column = H.continueWidth
 
@@ -115,7 +116,7 @@ struct PhoneProjectDashboardTiles: View {
         if data.groups(for: drill).allSatisfy({ $0.rows.isEmpty }) {
             Text(data.partial ? "No verified workspaces to show." : "No workspaces match this selection.")
                 .foregroundStyle(.secondary).accessibilityIdentifier("projects.dashboard.empty")
-        } else if drill == nil {
+        } else if drill == nil && !searchingProjects {
             previews
         }
     }
