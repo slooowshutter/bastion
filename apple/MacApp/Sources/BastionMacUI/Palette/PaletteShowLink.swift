@@ -15,8 +15,15 @@ extension PaletteController {
         }
 
         let parts = local.dropFirst("?show=".count).split(separator: "&", omittingEmptySubsequences: false)
-        guard let owner, let target = parts.first, !target.isEmpty, parts.count <= 2,
-              target.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ":.-_".contains($0)) }) else { return unsupported }
+        guard let owner, let target = parts.first, !target.isEmpty, parts.count <= 2 else { return unsupported }
+        // Only these built-in blocks have slash aliases. Never look up a key by its owner's label.
+        let vaultRow: String? = switch target {
+        case "settings:vault/elevenlabs": VaultPageRows.key(VaultX.elevenLabsID)
+        case "settings:vault/x": VaultPageRows.key(VaultX.keyID)
+        default: nil
+        }
+        guard vaultRow != nil || target.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ":.-_".contains($0)) })
+        else { return unsupported }
         let layout = owner.dashboard?.model.layout() ?? AppearanceSettings.current.layout
         if let hint = parts.dropFirst().first {
             guard hint.hasPrefix("layout="), let choice = PageLayout(rawValue: String(hint.dropFirst("layout=".count)))
@@ -73,14 +80,15 @@ extension PaletteController {
             }
         }
         if target.hasPrefix("settings:") {
-            let name = String(target.dropFirst("settings:".count))
+            let name = vaultRow ?? String(target.dropFirst("settings:".count))
             let section = settingsGroups.joined().filter { $0.isBuilt && $0.id.rawValue == name }
             if section.count == 1, let page = section.first {
                 return row("Open Settings · " + page.label) { bar, _ in bar.openInSettings(page.id) }
             }
             guard !name.isEmpty, name.contains(".") else { return unsupported }
             let matches = pageRows.filter { $0.row.id.utf8.elementsEqual(name.utf8) }
-            guard matches.count == 1, let match = matches.first else { return unsupported }
+            guard matches.count == 1, let match = matches.first, vaultRow == nil || match.page.id == .vault
+            else { return unsupported }
             return row("Open Settings · " + match.page.label + " · " + match.row.label) { bar, _ in
                 guard let model = bar.pageModel,
                       model.pageRows.filter({ $0.row.id == name }).map(\.page.id) == [match.page.id] else { return }
