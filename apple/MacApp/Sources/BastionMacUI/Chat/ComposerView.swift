@@ -526,6 +526,108 @@ public final class ComposerView: NSView {
         }
     }
 
+    var slashChoices: (@MainActor (String) -> ComposerSlash.Target?)?
+    var onSlash: (@MainActor (ComposerSlash, ComposerSlash.Target, String) -> Void)?
+    private(set) var slashMenu: ComposerMenuView?
+    private var slashTarget: ComposerSlash.Target?
+
+    var canPickSlashModel: Bool {
+        guard let modelPill else { return false }
+        return !modelPill.isHidden && modelPill.isEnabled && modelPill.menu != nil
+    }
+
+    func showSlashModels() {
+        if let modelPill, canPickSlashModel { toggleWebMenu(from: modelPill) }
+    }
+
+    func replaceSlash(_ command: String, with draft: String) {
+        guard textView.string.utf8.elementsEqual(command.utf8), canShowSlash else { return }
+        textView.insertText(draft, replacementRange: NSRange(location: 0, length: command.utf16.count))
+    }
+
+    private var canShowSlash: Bool {
+        window?.firstResponder === textView && textView.isEditable && !textView.hasMarkedText()
+            && !isHiddenOrHasHiddenAncestor && webMenu == nil && !isRendering
+            && storedModel.isEnabled && !storedModel.isRunning && storedModel.workspaceStep == nil
+            && storedModel.dictation == nil && storedModel.attachments.isEmpty && storedModel.queue.isEmpty
+    }
+
+    private func closeSlash() {
+        slashMenu?.removeFromSuperview()
+        slashMenu = nil
+        slashTarget = nil
+    }
+
+    private func offerSlash() {
+        closeSlash()
+        let text = textView.string
+        guard text.hasPrefix("/"), canShowSlash, let target = slashChoices?(text), !target.items.isEmpty,
+              let host = window?.contentView, let pane = superview else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in target.items {
+            let code = "/" + item.kind.rawValue
+            let title = code + "   " + item.label
+            let words = NSMutableAttributedString(string: title, attributes: [
+                .font: Theme.Font.ui(Look.menuRowSize),
+                .foregroundColor: item.enabled ? Theme.Color.text : Theme.Color.mute,
+            ])
+            words.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: Look.menuRowSize, weight: .medium),
+                               range: NSRange(location: 0, length: code.utf16.count))
+            let entry = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            entry.attributedTitle = words
+            entry.isEnabled = item.enabled
+        }
+        let plain = menu.addItem(withTitle: "Use as text", action: nil, keyEquivalent: "")
+        plain.isEnabled = true
+        let width = min(pane.bounds.width - 2 * Look.menuGap, Look.modelMenuWebWidth)
+        guard width >= Look.menuWidth else { return }
+        let view = ComposerMenuView(menu: menu, head: nil, width: width, scrolling: true)
+        view.identifier = NSUserInterfaceItemIdentifier("composer.commands")
+        view.onClose = { [weak self] in self?.closeSlash() }
+        view.onPick = { [weak self, weak view] index in
+            guard let self, let view, self.slashMenu === view else { return }
+            self.closeSlash()
+            guard self.canShowSlash, self.textView.string == text, target.items.indices.contains(index),
+                  target.items[index].enabled, self.slashChoices?(text) == target else { return }
+            self.onSlash?(target.items[index].kind, target, text)
+        }
+        host.addSubview(view)
+        slashMenu = view
+        slashTarget = target
+        placeSlash()
+        view.moveHighlight(by: 1)
+    }
+
+    private func placeSlash() {
+        guard let view = slashMenu else { return }
+        guard let host = view.superview, let pane = superview, canShowSlash, let slashTarget,
+              slashChoices?(textView.string) == slashTarget else { closeSlash(); return }
+        let edge = box.convert(box.bounds, to: host)
+        let bounds = pane.convert(pane.bounds, to: host).intersection(host.bounds)
+        let space = host.isFlipped ? edge.minY - bounds.minY : bounds.maxY - edge.maxY
+        let height = min(view.preferredHeight, space - 2 * Look.menuGap)
+        guard height >= Look.menuRowHeight + 2 * Look.menuPadding,
+              bounds.width >= view.menuWidth else { closeSlash(); return }
+        let x = min(max(edge.minX, bounds.minX), bounds.maxX - view.menuWidth)
+        let y = host.isFlipped ? edge.minY - height - Look.menuGap : edge.maxY + Look.menuGap
+        view.frame = NSRect(x: x, y: y, width: view.menuWidth, height: height)
+    }
+
+    private func slashKey(_ event: NSEvent) -> Bool {
+        guard let menu = slashMenu else { return false }
+        let keys = event.modifierFlags.intersection([.shift, .option, .control, .command])
+        guard keys.isEmpty, !textView.hasMarkedText() else { return false }
+        switch event.keyCode {
+        case 53: closeSlash()
+        case 125, 126: menu.moveHighlight(by: event.keyCode == 125 ? 1 : -1)
+        case 36, 76:
+            if !event.isARepeat { menu.pickHighlighted() }
+        default: return false
+        }
+        return true
+    }
+
     /// Every click, every change of the text and every paste of files.
     public var onAction: (@MainActor (ComposerAction) -> Void)?
 
@@ -788,6 +890,7 @@ public final class ComposerView: NSView {
     /// sends `.dictateDone` (nothing after ✓), and Escape with no modifier
     /// sends `.dictateCancel`: true for both.
     public func handleKey(_ event: NSEvent) -> Bool {
+        if slashKey(event) { return true }
         let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if storedModel.dictation != nil, event.keyCode == 53, held.intersection([.shift, .option, .control, .command]).isEmpty,
             !textView.hasMarkedText()
@@ -1418,6 +1521,7 @@ public final class ComposerView: NSView {
     /// to the menu, as they go to a system menu, and never answer an
     /// approval card (the chat answers only keys that the pane has).
     func toggleWebMenu(from pill: NSView) {
+        closeSlash()
         let id = pill.identifier?.rawValue
         let wasOpen = webMenuPicker != nil && webMenuPicker == id
         closeWebMenu()
@@ -1489,8 +1593,14 @@ public final class ComposerView: NSView {
         menu.frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
     }
 
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { closeSlash() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     public override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
+        closeSlash()
         closeWebMenu()
     }
 
@@ -1537,6 +1647,7 @@ public final class ComposerView: NSView {
         layoutControls(boxWidth: boxWidth)
         layoutQueue(boxX: boxX, boxWidth: boxWidth, boxHeight: height)
         placeWebMenu()
+        placeSlash()
     }
 
     /// Card A912. The web's row (717 to 745): the model, the effort (and the
@@ -2005,6 +2116,7 @@ extension ComposerView: NSTextViewDelegate {
         updatePlaceholder()
         onAction?(.draftChanged(textView.string))
         buildControls()
+        offerSlash()
         needsLayout = true
         invalidateIntrinsicContentSize()
     }
@@ -2014,6 +2126,7 @@ extension ComposerView: NSTextViewDelegate {
     }
 
     public func textDidEndEditing(_ notification: Notification) {
+        closeSlash()
         box.layer?.borderColor = border(typing: false).cgColor
     }
 }
@@ -2190,9 +2303,11 @@ final class ComposerMenuView: NSView {
     private var highlighted: Int?
     private let scroll = NSScrollView()
     private let scrollContent = ComposerMenuContent()
-    var scrolls: Bool { source.items.contains { $0.representedObject is NewChatModel } }
+    private let scrolling: Bool
+    var scrolls: Bool { scrolling || source.items.contains { $0.representedObject is NewChatModel } }
 
-    init(menu: NSMenu, head: String?, width: CGFloat) {
+    init(menu: NSMenu, head: String?, width: CGFloat, scrolling: Bool = false) {
+        self.scrolling = scrolling
         source = menu
         self.head = head
         menuWidth = width

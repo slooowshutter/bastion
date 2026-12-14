@@ -178,6 +178,14 @@ extension ChatController {
     }
 
     func wire(_ pane: ChatPaneView) {
+        pane.composer.slashChoices = { [weak self, weak pane] text in
+            guard let self, let slot = self.slot(holding: pane) else { return nil }
+            return self.slashTarget(slot, text: text)
+        }
+        pane.composer.onSlash = { [weak self, weak pane] command, target, text in
+            guard let self, let slot = self.slot(holding: pane) else { return }
+            self.chooseSlash(command, target: target, text: text, slot: slot)
+        }
         pane.composer.onAction = { [weak self, weak pane] action in
             guard let self, let slot = self.slot(holding: pane) else { return }
             self.send(action, in: slot)
