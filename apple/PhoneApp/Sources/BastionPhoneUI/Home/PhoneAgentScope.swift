@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 extension PhoneAgentsFilter {
     func summary(_ groups: [Group], selected: PhoneHomeOrganizations.Choice?, stale: Bool) -> String {
@@ -21,5 +21,90 @@ extension PhoneAgentsFilter {
             return selected.online ? "No agents in \(selected.name)" : "No last known agents in \(selected.name)"
         }
         return stale ? "No last known agents" : "No agents"
+    }
+}
+
+/// During search, keep the same scope controls in a single row so the first
+/// result can sit above the floating search field and software keyboard.
+struct PhoneAgentFilters: View {
+    let home: PhoneHomeValues
+    @Binding var filter: PhoneAgentsFilter
+
+    private var owner: PhoneHomeOrganizations.Choice? {
+        home.organizations.choices.first { $0.id == filter.organization }
+    }
+
+    var scope: String {
+        var parts = [String]()
+        if let owner {
+            if !owner.online { parts.append("Last known") }
+            parts.append(owner.name + " · " + owner.machine)
+        } else {
+            parts.append(filter.organization == nil ? "All projects" : "Organization unavailable")
+        }
+        if let state = filter.state { parts.append(state.spoken) }
+        if let value = filter.repository {
+            let project = filter.repositories(in: home).first { home.organizations.repository($0) == value }
+            parts.append(project?.name ?? (value.created == nil ? "Other workspaces" : "Project unavailable"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        if filter.query.isEmpty {
+            Section { pickers }
+                .pickerStyle(.menu)
+        } else {
+            Menu {
+                if !home.organizations.choices.isEmpty || filter.organization != nil {
+                    Picker("Organization", selection: Binding(get: { filter.organization }, set: { filter.chooseOwner($0) })) {
+                        Text("All projects").tag(PhoneHomeOrganizations.ID?.none)
+                        ForEach(home.organizations.choices) { choice in
+                            Text(verbatim: choice.name + " · " + choice.machine).tag(Optional(choice.id))
+                        }
+                        if let id = filter.organization, owner == nil {
+                            Text("Organization unavailable").tag(Optional(id))
+                        }
+                    }
+                    .accessibilityIdentifier("agents.organization")
+                }
+                pickers
+            } label: {
+                Label {
+                    Text(verbatim: scope).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                }
+                .frame(minHeight: PhoneTheme.Metric.tap)
+            }
+            .pickerStyle(.menu)
+            .accessibilityLabel("Agent filters")
+            .accessibilityValue(Text(verbatim: scope))
+            .accessibilityIdentifier("agents.filters")
+        }
+    }
+
+    @ViewBuilder private var pickers: some View {
+        let projects = filter.repositories(in: home)
+        Picker("State", selection: $filter.state) {
+            Text("All").tag(PhoneAgentState?.none)
+            ForEach(PhoneAgentState.allCases, id: \.self) { state in
+                Text(state.spoken).tag(Optional(state))
+            }
+        }
+        .accessibilityIdentifier("agents.state")
+        if !projects.isEmpty || filter.repository != nil {
+            Picker("Project", selection: Binding(get: { filter.repository }, set: { filter.chooseRepository($0) })) {
+                Text("All").tag(PhoneHomeOrganizations.Repository?.none)
+                ForEach(projects) { project in
+                    Text(verbatim: project.name + " · " + (home.organizations[project]?.machine ?? project.machine.name))
+                        .tag(Optional(home.organizations.repository(project)))
+                }
+                if let value = filter.repository, !projects.contains(where: { home.organizations.repository($0) == value }) {
+                    Text(value.created == nil ? "Other workspaces" : "Project unavailable").tag(Optional(value))
+                }
+            }
+            .accessibilityIdentifier("agents.project")
+        }
     }
 }

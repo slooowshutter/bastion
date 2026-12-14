@@ -208,7 +208,7 @@ struct PhoneAgentsScreen: View {
                 if stale {
                     Label(home.summary, systemImage: "clock").font(.footnote).foregroundStyle(.secondary)
                 }
-                if !home.organizations.choices.isEmpty || filter.organization != nil {
+                if (page == .projects || filter.query.isEmpty) && (!home.organizations.choices.isEmpty || filter.organization != nil) {
                     PhoneHomeOrganizationPicker(
                         choices: home.organizations.choices,
                         selection: Binding(get: { filter.organization }, set: { filter.chooseOwner($0) }),
@@ -216,7 +216,7 @@ struct PhoneAgentsScreen: View {
                         searchingProjects: searchingProjects)
                 }
                 if page == .agents {
-                    filters
+                    PhoneAgentFilters(home: home, filter: $filter)
                     if let controls, let openChief, inspecting == nil {
                         PhoneChiefAgentsCard(controls: controls) { target in
                             guard page == .agents, inspecting == nil, !unavailable else { return }
@@ -387,33 +387,6 @@ struct PhoneAgentsScreen: View {
         }
         selection?.wrappedValue = agent.target
         inspecting = agent.target
-    }
-
-    private var filters: some View {
-        let projects = filter.repositories(in: home)
-        return Section {
-            Picker("State", selection: $filter.state) {
-                Text("All").tag(PhoneAgentState?.none)
-                ForEach(PhoneAgentState.allCases, id: \.self) { state in
-                    Text(state.spoken).tag(Optional(state))
-                }
-            }
-            .accessibilityIdentifier("agents.state")
-            if !projects.isEmpty || filter.repository != nil {
-                Picker("Project", selection: Binding(get: { filter.repository }, set: { filter.chooseRepository($0) })) {
-                    Text("All").tag(PhoneHomeOrganizations.Repository?.none)
-                    ForEach(projects) { project in
-                        Text(verbatim: project.name + " · " + (home.organizations[project]?.machine ?? project.machine.name))
-                            .tag(Optional(home.organizations.repository(project)))
-                    }
-                    if let value = filter.repository, !projects.contains(where: { home.organizations.repository($0) == value }) {
-                        Text(value.created == nil ? "Other workspaces" : "Project unavailable").tag(Optional(value))
-                    }
-                }
-                .accessibilityIdentifier("agents.project")
-            }
-        }
-        .pickerStyle(.menu)
     }
 
     private func select(_ row: PhoneDrawerRow, chatID: String?) {
