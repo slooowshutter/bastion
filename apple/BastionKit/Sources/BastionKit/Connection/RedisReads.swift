@@ -108,11 +108,38 @@ extension BNRedisBatch {
     }
 }
 
+private func validRedisKind(_ kind: String) -> Bool {
+    !kind.isEmpty && kind.utf8.count <= Limits.dataCellMaxBytes
+        && kind.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+}
+
+extension BNReadRedisMetadata {
+    var validRedisRequest: Bool {
+        get throws {
+            guard unknownFields.data.isEmpty, hasTarget, target.validRedisRequest, !keys.isEmpty,
+                  keys.count <= Limits.dataPageRows, keys.allSatisfy({ $0.count <= Limits.dataCellMaxBytes }),
+                  Set(keys).count == keys.count else { return false }
+            return try serializedData().count <= Limits.dataResultBytes
+        }
+    }
+}
+
+extension BNRedisMetadata {
+    func confirms(_ sent: BNReadRedisMetadata) throws -> Bool {
+        guard unknownFields.data.isEmpty, hasRequest, request == sent, try sent.validRedisRequest,
+              rows.count == sent.keys.count, try serializedData().count <= Limits.dataResultBytes else { return false }
+        return rows.allSatisfy { row in
+            guard row.unknownFields.data.isEmpty, validRedisKind(row.kind), row.hasTtlMs else { return false }
+            if row.kind == "none" { return row.ttlMs == -2 && !row.hasMemoryBytes }
+            return row.ttlMs >= -1 && row.memoryBytes <= UInt64(Int64.max)
+        }
+    }
+}
+
 extension BNRedisKey {
     func confirms(_ sent: BNReadRedisKey) throws -> Bool {
         guard unknownFields.data.isEmpty, hasRequest, request == sent, hasTtlMs,
-              !kind.isEmpty, kind.utf8.count <= Limits.dataCellMaxBytes,
-              kind.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
+              validRedisKind(kind),
               try serializedData().count <= Limits.dataResultBytes else { return false }
         if hasElementCount {
             guard elementCount <= UInt64(Int64.max), ["hash", "list", "set", "zset", "stream"].contains(kind) else { return false }

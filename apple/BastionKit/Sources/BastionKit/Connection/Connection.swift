@@ -1527,6 +1527,13 @@ public actor Connection {
         return facts
     }
 
+    public func readRedisMetadata(_ request: BNReadRedisMetadata, generation: Int, expectedHostID: String) async throws -> BNRedisMetadata {
+        let reply = try await redisRead(.readRedisMetadata(request), generation, expectedHostID)
+        guard case .redisMetadata(let batch) = reply, try batch.confirms(request) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return batch
+    }
+
     private func redisRead(_ command: BNCommand.OneOf_Body, _ generation: Int, _ hostID: String) async throws -> BNCommandResult.OneOf_Result {
         try Task.checkCancellation()
         guard BastionID.isValid(hostID) else { throw ConnectionError.stopped }
@@ -1538,6 +1545,7 @@ public actor Connection {
         case .readRedisEntries(let request): request.validRedisRequest
         case .readRedisStream(let request): request.validRedisRequest
         case .readRedisServer(let target): target.validRedisRequest
+        case .readRedisMetadata(let request): try request.validRedisRequest
         default: false
         }
         guard valid else { throw CommandError(code: .invalidArgument, message: "Check the Redis selection and filters.") }
@@ -1958,7 +1966,7 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
         switch command {
-        case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer:
+        case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:
             throw CommandError(code: .failedPrecondition, message: "A Redis read requires the current Mac connection.")
         case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
              .listArchivedArtifacts, .readArchivedArtifact, .saveArchivedArtifact:
