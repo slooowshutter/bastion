@@ -25,11 +25,24 @@ struct PhoneChiefAgents: Identifiable {
         var id: String { row.chatID }
     }
 
+    /// Today's usage belongs to the Chief workspace, including threads no longer in the live list.
+    struct Activity: Equatable {
+        let link: PhoneMachineLink.ID
+        let machine: String
+        let projectID: String
+        let projectCreated: UInt64
+        let workspaceID: String
+        let createdMs: UInt64
+
+        var recordID: String { link.source.recordID }
+    }
+
     let id: String
     let machine: String
     let status: String
     let working: Bool
     let threads: [Thread]
+    var activity: Activity?
 
     /// Use the Chief tab's titles and states. Never borrow another Mac's seen cursor or failure.
     @MainActor static func roots(_ hosts: [PhoneHost], facts: [String: PhoneChatFacts], now: Date,
@@ -63,7 +76,6 @@ struct PhoneChiefAgents: Identifiable {
             else { return empty("Unavailable") }
             let threads = work.chiefThreads
             let counts = Dictionary(grouping: work.chats, by: \.chatID)
-            guard !threads.isEmpty else { return empty("No threads") }
             var rows: [Thread] = []
             for chat in threads {
                 guard !chat.chatID.isEmpty, counts[chat.chatID]?.count == 1, chat.createdMs > 0,
@@ -79,8 +91,10 @@ struct PhoneChiefAgents: Identifiable {
             }
             let state = rows.map { $0.row.tone == .needsYou ? PhoneAgentState.needsYou : $0.row.state }
                 .min { $0.rawValue < $1.rawValue }
-            return Self(id: host.id, machine: machine, status: state?.spoken ?? "Unavailable",
-                        working: rows.contains { $0.row.state == .working }, threads: rows)
+            let activity = Activity(link: source, machine: machine, projectID: project.projectID, projectCreated: project.createdMs,
+                                    workspaceID: id, createdMs: space.createdMs)
+            return Self(id: host.id, machine: machine, status: state?.spoken ?? "No threads",
+                        working: rows.contains { $0.row.state == .working }, threads: rows, activity: activity)
         }
     }
 

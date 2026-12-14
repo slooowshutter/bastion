@@ -38,6 +38,9 @@ struct PhoneChiefAgentsCard: View {
                     ForEach(root.threads) { thread in
                         PhoneChiefAgentThread(controls: controls, thread: thread, open: open)
                     }
+                    if let target = root.activity {
+                        PhoneChiefActivity(controls: controls, target: target, expanded: { expanded })
+                    }
                 }
             }
         }

@@ -104,6 +104,31 @@ final class PhoneAgentControls {
         chiefRoots.contains { $0.contains(target) }
     }
 
+    func chiefActivity(_ target: PhoneChiefAgents.Activity, now: Date, calendar: Calendar,
+                       visible: @MainActor () -> Bool) async -> Result<ChiefActivity, PhoneCreateError>? {
+        func current() -> Bool {
+            guard !Task.isCancelled, visible(), calendar.isDate(now, inSameDayAs: Date()),
+                  let latest = chiefRoots.first(where: { $0.id == target.recordID })?.activity else { return false }
+            return latest == target && latest.projectID.utf8.elementsEqual(target.projectID.utf8)
+                && latest.workspaceID.utf8.elementsEqual(target.workspaceID.utf8)
+        }
+        guard current(), let connection = model.connection(ofRecord: target.recordID),
+              ObjectIdentifier(connection) == target.link.source.connection else { return nil }
+        let link = target.link
+        let result: Result<ChiefActivity, PhoneCreateError>
+        do {
+            let report = try await ChiefActivity.read(on: connection, workspaceID: target.workspaceID, createdMs: target.createdMs,
+                                                      generation: link.commandGeneration, expectedHostID: link.source.hostID,
+                                                      now: now, calendar: calendar)
+            guard report.isCurrent(now: Date(), calendar: calendar) else { return nil }
+            result = .success(report)
+        } catch {
+            result = .failure(.init(message: "This Mac couldn’t provide a verified activity report."))
+        }
+        guard current(), model.connection(ofRecord: target.recordID) === connection else { return nil }
+        return result
+    }
+
     func chiefCalls(_ target: PhoneChiefAgents.Target, visible: @MainActor () -> Bool) async -> Result<RecentToolHistory, PhoneCreateError>? {
         func valid() -> Bool { !Task.isCancelled && visible() && chiefCurrent(target) }
         guard target.canRead, valid(), let connection = model.connection(ofRecord: target.recordID),
