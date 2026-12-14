@@ -640,35 +640,51 @@ impl Engine {
             }
             return verify_saved(self.paths(), pool, request.key_id, voice_providers::check_backup).await;
         }
-        let save = match &update.action {
-            Some(Action::Save(save))
-            | Some(Action::Checked(pb::CheckedVaultEdit {
-                action: Some(Edit::Save(save)),
-                ..
-            })) => Some(save),
-            _ => None,
-        };
-        let mut discover = None;
-        if let Some(save) = save
-            && !save.value.trim().is_empty()
-            && matches!(update.provider_id.as_str(), AZURE | OPENROUTER_ID | ELEVENLABS)
-        {
-            // Validate the resource against the host before connecting. Recheck under the write lock afterwards.
-            let paths = self.paths().clone();
-            let check = update.clone();
-            blocking("check key", move || change(&paths, check, false)).await?;
-            voice_providers::check_backup(&update.provider_id, &update.endpoint, save.value.trim()).await?;
-            if update.provider_id == AZURE {
-                discover = Some(update.endpoint.clone());
-            }
-        }
-        let paths = self.paths().clone();
-        let reply = blocking("change key order", move || change(&paths, update, true)).await?;
-        if let Some(endpoint) = discover {
-            voice_providers::refresh_azure_models(self.paths().clone(), endpoint).await;
-        }
-        Ok(reply)
+        change_keys(self.paths(), update, voice_providers::refresh_azure_models).await
     }
+}
+
+async fn change_keys(
+    paths: &Paths,
+    update: pb::ChangeVaultPool,
+    refresh: impl AsyncFnOnce(Paths, String),
+) -> Result<pb::Vault, EngineError> {
+    let save = match &update.action {
+        Some(Action::Save(save))
+        | Some(Action::Checked(pb::CheckedVaultEdit {
+            action: Some(Edit::Save(save)),
+            ..
+        })) if !save.value.trim().is_empty() => Some(save.value.trim()),
+        _ => None,
+    };
+    // A successful change verifies the previous order and accepts RemoveId only on the active pool.
+    let changes_order = match &update.action {
+        Some(Action::Order(order)) | Some(Action::CheckedOrder(pb::CheckedVaultOrder { order: Some(order), .. })) => {
+            order.previous_ids != order.key_ids
+        }
+        Some(Action::RemoveId(_))
+        | Some(Action::Checked(pb::CheckedVaultEdit {
+            action: Some(Edit::RemoveId(_)),
+            ..
+        })) => true,
+        _ => false,
+    };
+    if let Some(value) = save
+        && matches!(update.provider_id.as_str(), AZURE | OPENROUTER_ID | ELEVENLABS)
+    {
+        // Validate the resource against the host before connecting. Recheck under the write lock afterwards.
+        let paths = paths.clone();
+        let check = update.clone();
+        blocking("check key", move || change(&paths, check, false)).await?;
+        voice_providers::check_backup(&update.provider_id, &update.endpoint, value).await?;
+    }
+    let discover = (update.provider_id == AZURE && (changes_order || save.is_some())).then(|| update.endpoint.clone());
+    let target = paths.clone();
+    let reply = blocking("change key order", move || change(&target, update, true)).await?;
+    if let Some(endpoint) = discover {
+        refresh(paths.clone(), endpoint).await;
+    }
+    Ok(reply)
 }
 
 /// A rejection before any response stream starts. Do not retry transport errors or accepted work.
@@ -921,6 +937,96 @@ mod e3152_tests {
             expected: Some(shown.clone()),
             order: Some(pb::VaultKeyOrder { previous_ids, key_ids }),
         }
+    }
+
+    async fn observe_discovery(paths: &Paths, update: pb::ChangeVaultPool, expected: Option<&str>) -> Result<pb::Vault, EngineError> {
+        let mut discovered = None;
+        let reply = change_keys(paths, update, async |target, endpoint| {
+            assert_eq!(target.voice_providers_file(), paths.voice_providers_file());
+            discovered = Some(endpoint);
+        })
+        .await;
+        assert_eq!(discovered.as_deref(), expected);
+        reply
+    }
+
+    #[tokio::test]
+    async fn e4106_only_real_checked_and_legacy_moves_refresh_azure() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        let checked = request(AZURE, RESOURCE, Action::CheckedOrder(priority(&shown)));
+        let moved = observe_discovery(&paths, checked.clone(), Some(RESOURCE)).await?;
+        assert_ne!(moved.pools[0].keys[0].key_id, shown.keys[0].key_id);
+        assert!(observe_discovery(&paths, checked, None).await.is_err());
+        let mut same = priority(&moved.pools[0]);
+        let order = same.order.as_mut().ok_or("missing order")?;
+        order.key_ids.clone_from(&order.previous_ids);
+        let legacy = request(AZURE, RESOURCE, Action::Order(order.clone()));
+        observe_discovery(&paths, request(AZURE, RESOURCE, Action::CheckedOrder(same)), None).await?;
+        observe_discovery(&paths, legacy, None).await?;
+        let back = priority(&moved.pools[0]).order.ok_or("missing order")?;
+        let restored = observe_discovery(&paths, request(AZURE, RESOURCE, Action::Order(back)), Some(RESOURCE)).await?;
+        assert_eq!(restored.pools[0], shown);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4106_active_removals_refresh_azure_but_renames_do_not() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        let key = &shown.keys[0];
+        let remove = request(
+            AZURE,
+            RESOURCE,
+            Action::Checked(pb::CheckedVaultEdit {
+                previous_name: key.name.clone(),
+                previous_set_ms: key.set_ms,
+                action: Some(Edit::RemoveId(key.key_id.clone())),
+            }),
+        );
+        let rename = Action::Save(pb::SetVaultKey {
+            key_id: shown.keys[1].key_id.clone(),
+            name: "Other".into(),
+            value: String::new(),
+        });
+        observe_discovery(&paths, request(AZURE, RESOURCE, rename), None).await?;
+        let result = observe_discovery(&paths, remove.clone(), Some(RESOURCE)).await?;
+        assert_eq!(result.pools[0].keys.len(), 2);
+        assert!(observe_discovery(&paths, remove, None).await.is_err());
+        let last = request(AZURE, RESOURCE, Action::RemoveId(shown.keys[1].key_id.clone()));
+        let result = observe_discovery(&paths, last, Some(RESOURCE)).await?;
+        assert_eq!(result.pools[0].keys[0].key_id, PRIMARY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4106_no_discovery_for_inactive_resources_or_other_services() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        azure(&paths, "https://other.example.com", &new_id())?;
+        let switched = request(AZURE, RESOURCE, Action::CheckedOrder(priority(&shown)));
+        assert!(observe_discovery(&paths, switched, None).await.is_err());
+        let inactive = Action::RemoveInactiveId(shown.keys[1].key_id.clone());
+        observe_discovery(&paths, request(AZURE, RESOURCE, inactive), None).await?;
+        let router = pool(OPENROUTER_ID, "");
+        let mut vault = read(&paths)?;
+        vault.pools.push(router.clone());
+        write(&paths, &vault)?;
+        let file = serde_json::json!({"openrouter":{"key":new_id(),"set_ms":1}});
+        voice::write_state_file(&paths, &paths.voice_providers_file(), &serde_json::to_vec(&file)?)?;
+        let stale = request(AZURE, RESOURCE, Action::CheckedOrder(priority(&shown)));
+        assert!(observe_discovery(&paths, stale, None).await.is_err());
+        let remove = Action::RemoveInactiveId(shown.keys[0].key_id.clone());
+        observe_discovery(&paths, request(AZURE, RESOURCE, remove), None).await?;
+        let active = listed(&paths)?.pools.remove(0);
+        let reorder = request(OPENROUTER_ID, "", Action::CheckedOrder(priority(&active)));
+        observe_discovery(&paths, reorder, None).await?;
+        let remove = Action::RemoveId(router.backups[0].key_id.clone());
+        observe_discovery(&paths, request(OPENROUTER_ID, "", remove), None).await?;
+        Ok(())
     }
 
     #[test]
