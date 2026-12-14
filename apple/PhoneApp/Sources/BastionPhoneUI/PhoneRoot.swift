@@ -932,7 +932,7 @@ struct PhoneLiveRoot: View {
         let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
         let shipping = NeedsYouShipping.live(rows, model: model)
         let needs = NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date(),
-                                      shipping: shipping)
+                                      shipping: shipping, model: model)
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
         let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
@@ -1029,7 +1029,7 @@ struct PhoneLiveRoot: View {
                 .phoneTab(shown: tab == .chief)
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
-                        values: needs, actions: needsActions(shipping),
+                        values: needs, actions: needsActions(shipping), answers: answers,
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen ? notifier : nil,
                         review: { ref, workspaceID in
                             let route = PhoneLiveRoute.chat(recordID: ref.recordID, workspaceID: workspaceID)
@@ -1504,7 +1504,11 @@ struct PhoneLiveRoot: View {
     /// opens one; a workspace whose setup failed opens its screen; an answer
     /// goes to the item's Mac.
     private func needsActions(_ shipping: [PhoneGitKey: NeedsYouShipping]) -> NeedsYouActions {
-        NeedsYouActions(
+        let permits: @MainActor @Sendable (NeedsYouTest) -> Bool = { test in
+            tab == .needsYou && loaded && scenePhase == .active && needsPath.isEmpty && !drawerOpen && showing == nil
+                && ideaFlow.sheet == nil && ideaFlow.viewing == nil && answers.canAnswer(test, model: model)
+        }
+        return NeedsYouActions(
             openChat: { [model, $needsPath, $chiefPath, $tab] ask in
                 guard PhoneRoot.canOpen(workspaceID: ask.workspaceID, recordID: ask.recordID, in: model.hosts) else { return }
                 if model.chatRecordID != ask.recordID || model.chat?.chatID != ask.chatID { model.watchChat(ask.chatID, on: ask.recordID) }
@@ -1520,7 +1524,11 @@ struct PhoneLiveRoot: View {
                 guard PhoneRoot.canOpen(workspaceID: setup.workspaceID, recordID: setup.recordID, in: model.hosts) else { return }
                 $needsPath.wrappedValue = [.chat(recordID: setup.recordID, workspaceID: setup.workspaceID)]
             },
-            answer: { [model, answers] test, answer, note in answers.send(answer, note: note, for: test, model: model) },
+            answer: { [model, answers] test, answer, note in
+                guard permits(test) else { return }
+                answers.send(answer, note: note, for: test, model: model)
+            },
+            permitsAnswer: permits,
             // Card A3012: an answer to an item of Chief goes to its Mac; the workspace it names opens over this tab.
             answerChief: { [model, answers] chief, choiceID, note in answers.answerChief(chief, choiceID: choiceID, note: note, model: model) },
             openWorkspace: { [model, $needsPath] recordID, workspaceID in
