@@ -1,7 +1,7 @@
 import BastionKit
 import SwiftUI
 
-struct HomeWorkspaceFilter: Equatable {
+struct HomeWorkspaceFilter: Hashable {
     enum Group: String, CaseIterable {
         case stage = "Stage"
         case project = "Project"

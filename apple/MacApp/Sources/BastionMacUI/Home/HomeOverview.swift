@@ -187,6 +187,7 @@ private struct HomeOverviewPage: View {
     @ObservedObject var work: NeedsYouWork
     @ObservedObject var usage: DashboardUsage
     @State private var presentation = HomeWorkspaceMode.overview
+    @StateObject private var selection = HomeWorkspaceSelection()
 
     var body: some View {
         let tokens = model.look.tokens
@@ -209,13 +210,13 @@ private struct HomeOverviewPage: View {
                             Button("Back to Overview") { model.titleProject = nil }
                         }
                     } else {
-                        HomeOverviewTop(model: model, presentation: mode)
+                        HomeOverviewTop(model: model, work: work, selection: selection, presentation: mode)
                     }
                     Group {
                         if mode.wrappedValue == .overview {
                             HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
                         } else {
-                            HomeWorkspaceViews(model: model, work: work, presentation: mode.wrappedValue, width: column)
+                            HomeWorkspaceViews(model: model, work: work, presentation: mode.wrappedValue, width: column, selection: selection)
                         }
                     }
                     .padding(.top, M.partsTop)
@@ -246,6 +247,8 @@ private struct HomeOverviewPage: View {
 /// The day and the time, with the agents at work at the right; under it, "Since you looked" and its three tags.
 private struct HomeOverviewTop: View {
     @ObservedObject var model: DashboardModel
+    let work: NeedsYouWork
+    let selection: HomeWorkspaceSelection
     @Binding var presentation: HomeWorkspaceMode
     @Environment(\.notionTokens) private var tokens
 
@@ -258,11 +261,15 @@ private struct HomeOverviewTop: View {
                     day
                     Spacer(minLength: 0)
                     atWork(working)
+                    saved
                     views
                 }
                 VStack(alignment: .leading, spacing: M.sinceTop) {
                     day
-                    atWork(working)
+                    DashboardFlow(spacing: M.topGap, lineSpacing: M.sinceTop) {
+                        atWork(working)
+                        saved
+                    }
                     ViewThatFits(in: .horizontal) {
                         views
                         Picker("Home view", selection: $presentation) {
@@ -292,6 +299,11 @@ private struct HomeOverviewTop: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(HomeOverviewID.since)
         }
+    }
+
+    private var saved: some View {
+        HomeViewsMenu(model: model, work: work, saved: model.savedWorkspaceViews,
+                      selection: selection, presentation: $presentation)
     }
 
     private var day: some View {
