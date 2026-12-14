@@ -1214,7 +1214,11 @@ struct PhoneLiveRoot: View {
                     toolsModel: model,
                     alerts: notifier.alerts,
                     accountPicker: PhoneAccountPicker(model),
-                    shown: scenePhase == .active, selectedID: recordID
+                    shown: scenePhase == .active,
+                    terminalVisible: { [route = $showing] in
+                        route.wrappedValue == .settings(recordID: recordID) && scenePhase == .active
+                    },
+                    selectedID: recordID
                 ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
                 }

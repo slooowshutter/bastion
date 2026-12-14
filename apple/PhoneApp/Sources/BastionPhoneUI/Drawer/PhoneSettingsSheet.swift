@@ -18,6 +18,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var alerts: PhoneAlertPreferences?
     @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
+    var terminalVisible: @MainActor () -> Bool = { false }
     @State var selectedID: String? = nil
     @ViewBuilder var voice: () -> Voice
 
@@ -27,9 +28,9 @@ struct PhoneSettingsSheet<Voice: View>: View {
     @State private var showing: Shown?
     @State private var alertTarget: PhoneAlertSettings.Target?
 
-    private enum Shown: String, Identifiable {
-        case usage, tools, voice, machines, network
-        var id: String { rawValue }
+    private enum Shown: Hashable, Identifiable {
+        case usage, tools, voice, machines(UUID), network
+        var id: Self { self }
     }
 
     private var selected: PhoneMachineRow? {
@@ -38,6 +39,25 @@ struct PhoneSettingsSheet<Voice: View>: View {
     }
 
     private var machineCount: String { machines.count == 1 ? "1 Mac" : "\(machines.count) Macs" }
+
+    /// Keep all paired Macs and their relative order after the selected one.
+    private var preferredMachines: [PhoneMachineRow] {
+        guard let selectedID, !selectedID.isEmpty, machines.count(where: { $0.id == selectedID }) == 1,
+              let index = machines.firstIndex(where: { $0.id.utf8.elementsEqual(selectedID.utf8) }),
+              index != machines.startIndex else { return machines }
+        var rows = machines
+        let selected = rows.remove(at: index)
+        rows.insert(selected, at: 0)
+        return rows
+    }
+
+    func machinesSheet(visible: @escaping @MainActor () -> Bool) -> MachinesSheet {
+        let available = shown && Set(machines.map(\.id)).count == machines.count
+        return MachinesSheet(
+            machines: preferredMachines, actions: actions,
+            terminalModel: available ? toolsModel : nil,
+            terminalVisible: { available && terminalVisible() && visible() })
+    }
 
     private var organization: String? {
         guard shown, showing == nil, alertTarget == nil, let machine = selected, machine.link == .connected,
@@ -79,7 +99,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
                             row("Tools", symbol: "wrench.and.screwdriver", id: "tools") { showing = .tools }
                         }
                         row("Voice", symbol: "waveform", id: "voice") { showing = .voice }
-                        row("Machines", symbol: "desktopcomputer", id: "machines", detail: machineCount) { showing = .machines }
+                        row("Machines", symbol: "desktopcomputer", id: "machines", detail: machineCount) { showing = .machines(UUID()) }
                         if actions.network != nil {
                             row("Network", symbol: "wifi", id: "network", detail: networkCount) { showing = .network }
                         }
@@ -114,9 +134,10 @@ struct PhoneSettingsSheet<Voice: View>: View {
                                     model: self.shown ? toolsModel : nil, selectedID: selected?.id)
                 }
             case .voice: voice()
-            case .machines: MachinesSheet(machines: machines, actions: actions)
+            case .machines:
+                machinesSheet { [route = $showing] in route.wrappedValue == shown }
             case .network:
-                if let network = actions.network { NetworkSheet(machines: machines, network: network) }
+                if let network = actions.network { NetworkSheet(machines: preferredMachines, network: network) }
             }
         }
         .sheet(item: $alertTarget) { target in
