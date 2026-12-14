@@ -1,0 +1,191 @@
+import BastionKit
+import SwiftUI
+
+/// A snapshot. Only the local estimate of the remaining lifetime changes.
+struct RedisKeyDetail: View {
+    let key: BNRedisKey
+    let readAt: Date
+
+    nonisolated static func label(_ bytes: Data) -> String {
+        if bytes.isEmpty { return "\"\"" }
+        if let text = RedisStringPreview.utf8(bytes) {
+            return RedisStringPreview.escaped(text, key: true)
+        }
+        // Never collapse distinct binary keys to the same replacement character.
+        return bytes.map { byte in
+            if (32...126).contains(byte), byte != UInt8(ascii: "\\"), byte != UInt8(ascii: "\"") { return String(UnicodeScalar(byte)) }
+            return String(format: "\\x%02X", byte)
+        }.joined()
+    }
+
+    var hierarchy: String {
+        key.request.key.split(separator: UInt8(ascii: ":"), omittingEmptySubsequences: false)
+            .map { Self.label(Data($0)) }.joined(separator: "  ›  ")
+    }
+
+    var missing: Bool { key.kind == "none" || (key.hasTtlMs && key.ttlMs == -2) }
+
+    func lifetime(at date: Date) -> String {
+        if missing { return "Missing at last read" }
+        guard key.hasTtlMs, key.ttlMs >= -1 else { return "Lifetime unavailable" }
+        if key.ttlMs == -1 { return "Persistent" }
+        let seconds = Double(key.ttlMs) / 1000 - max(0, date.timeIntervalSince(readAt))
+        guard seconds > 0 else { return "Expiry estimate passed. Read again to check." }
+        return "About \(Int64(ceil(seconds))) s left"
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if key.request.key.contains(UInt8(ascii: ":")) {
+                    line(hierarchy, name: "Hierarchy", id: "path")
+                        .font(DataLook.ui()).foregroundStyle(DataLook.mute)
+                }
+                line(Self.label(key.request.key), name: "Key", id: "key")
+                    .font(DataLook.mono(15)).foregroundStyle(DataLook.text)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: missing ? "none" : key.kind)
+                        .font(DataLook.ui(12, .medium)).foregroundStyle(DataLook.text)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 5))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("data.redis.kind")
+                    if !missing {
+                        Text(verbatim: key.hasMemoryBytes ? "\(key.memoryBytes) bytes in memory" : "Memory unavailable")
+                            .accessibilityIdentifier("data.redis.memory")
+                    }
+                }
+                if key.hasTtlMs && key.ttlMs > 0 && !missing {
+                    TimelineView(.periodic(from: readAt, by: 1)) { context in
+                        expiry(at: context.date)
+                    }
+                } else {
+                    expiry(at: readAt)
+                }
+                if !missing && key.kind == "string" {
+                    Divider()
+                    if key.hasValue {
+                        RedisStringInspector(preview: RedisStringPreview(key))
+                            .id(key.request.key)
+                            .id(readAt)
+                    } else {
+                        Text("String value unavailable").accessibilityIdentifier("data.redis.unavailable")
+                    }
+                }
+            }
+            .font(DataLook.ui())
+            .foregroundStyle(DataLook.soft)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+        }
+        .background(DataLook.work)
+    }
+
+    private func expiry(at date: Date) -> some View {
+        Text(verbatim: lifetime(at: date))
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("data.redis.lifetime")
+    }
+
+    private func line(_ value: String, name: String, id: String) -> some View {
+        ScrollView(.horizontal) {
+            Text(verbatim: value).lineLimit(1).fixedSize()
+                .accessibilityLabel(Text(verbatim: name))
+                .accessibilityValue(Text(verbatim: value))
+                .accessibilityIdentifier("data.redis." + id)
+        }
+    }
+}
+
+private struct RedisStringInspector: View {
+    enum Mode: String, CaseIterable {
+        case text = "Text"
+        case json = "JSON"
+        case hex = "Hex"
+        case number = "Number"
+    }
+
+    let preview: RedisStringPreview
+    @State private var selected: Mode?
+    @State private var section = 0
+
+    private var mode: Mode {
+        if let selected { return selected }
+        if preview.number != nil { return .number }
+        return preview.text == nil ? .hex : .text
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: preview.size)
+                .monospacedDigit()
+                .foregroundStyle(preview.cut ? DataLook.amber : DataLook.soft)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("data.redis.size")
+            Picker("View as", selection: Binding(get: { mode }, set: { selected = $0; section = 0 })) {
+                ForEach(Mode.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("data.redis.mode")
+            switch mode {
+            case .hex:
+                if preview.bytes.isEmpty {
+                    Text("Empty string")
+                } else {
+                    navigation(bytes: preview.bytes.count)
+                    ScrollView(.horizontal) {
+                        Text(verbatim: preview.hex(section: section))
+                            .fixedSize().font(DataLook.mono())
+                            .accessibilityIdentifier("data.redis.hex.\(section)")
+                    }
+                }
+            case .text:
+                if let text = preview.text {
+                    if text.isEmpty { Text("Empty string") }
+                    else { content(RedisStringPreview.escaped(text, key: false)) }
+                } else {
+                    Text("This preview isn’t valid UTF-8. Choose Hex to inspect the bytes.")
+                }
+            case .json:
+                if preview.cut { Text("JSON requires the complete value.") }
+                else if let json = preview.json { content(json) }
+                else { Text("This value isn’t valid JSON.") }
+            case .number:
+                if preview.cut { Text("Number requires the complete value.") }
+                else if let number = preview.number { content(number) }
+                else { Text("This value isn’t a number.") }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func navigation(bytes: Int) -> some View {
+        let count = (bytes + Limits.dataCellMaxBytes - 1) / Limits.dataCellMaxBytes
+        if count > 1 {
+            HStack {
+                Button { if section > 0 { section -= 1 } } label: { Image(systemName: "chevron.left") }
+                    .disabled(section == 0)
+                    .accessibilityLabel("Previous section")
+                Text("Section \(section + 1) of \(count)").monospacedDigit()
+                if section + 1 < count {
+                    Button { if section + 1 < count { section += 1 } } label: { Image(systemName: "chevron.right") }
+                        .accessibilityLabel("Show next section")
+                        .accessibilityIdentifier("data.redis.more")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func content(_ value: String) -> some View {
+        navigation(bytes: value.utf8.count)
+        Text(verbatim: RedisStringPreview.section(value, at: section))
+            .font(DataLook.mono(mode == .number ? 24 : 12))
+            .foregroundStyle(DataLook.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("data.redis.content")
+    }
+}
