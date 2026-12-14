@@ -664,6 +664,7 @@ struct PhoneLiveRoot: View {
     @State private var tab = PhoneTab.workspaces
     /// The ideas and talks opened over the Ideas tab.
     @State private var ideaPath: [IdeasRoute] = []
+    @State private var buildVisit = UUID()
     /// The filter X Bookmarks and Ideas of the drawer ask the Ideas list for.
     @State private var ideasFilter = IdeasFilterRequest()
     /// `start()` ran: before it the model has no record yet, and the first
@@ -1194,6 +1195,8 @@ struct PhoneLiveRoot: View {
                     }
                 }
                 .modifier(PhoneIdeaDeleteHost(source: ideaDeletion, path: $ideaPath))
+                .environment(\.phoneBuildReceipt, buildReceipt)
+                .onChange(of: buildPath) { buildVisit = UUID() }
                 .phoneTab(shown: tab == .ideas)
             }
             // Any screen of any place asks for Chief, a thread or a plan through this.
@@ -1771,6 +1774,24 @@ struct PhoneLiveRoot: View {
             showProposal: inspect, showReview: inspect)
     }
 
+    private var buildPath: [IdeasRoute]? {
+        guard tab == .ideas, scenePhase == .active, !drawerOpen, showing == nil,
+              !flow.isOpen, ideaRequest == nil, searchStart == nil,
+              ideaFlow.sheet == nil, ideaFlow.viewing == nil else { return nil }
+        return ideaPath
+    }
+
+    private var buildReceipt: PhoneBuildReceipt? {
+        guard buildPath != nil else { return nil }
+        return PhoneBuildReceipt(model: model, ideas: ideas, visit: {
+            guard let path = buildPath else { return nil }
+            return (buildVisit, path)
+        }, openChat: { row, chatID in
+            opening.cancel()
+            openRow(row, chatID: chatID)
+        })
+    }
+
     private var ideaDeletion: PhoneIdeaDelete.Source? {
         guard tab == .ideas, scenePhase == .active, !drawerOpen, showing == nil,
               !flow.isOpen, ideaRequest == nil, searchStart == nil,
@@ -2003,6 +2024,7 @@ private struct PhoneIdeaLive: View {
     /// Card A1803: the link of "Started in <project>".
     let showAsks: @MainActor @Sendable () -> Void
     @Environment(\.phoneDeleteIdea) private var deletion
+    @Environment(\.phoneBuildReceipt) private var receipt
 
     @State private var full: PhoneIdea?
     /// Card A1803: the Build it sheet, and "Started in <project>" after it.
@@ -2043,19 +2065,24 @@ private struct PhoneIdeaLive: View {
                     // An idea that waits is not on the host yet: Build it has nothing to start from.
                     build: ideas.isPending(ideaID) ? nil : { @MainActor @Sendable [$building] in $building.wrappedValue = true },
                     copyLink: copyAction(idea), delete: building ? nil : deletion?.action(idea)?.ask)
-                .onChange(of: building) { if building { deletion?.session.invalidate() } }
+                .onChange(of: building) {
+                    if building {
+                        started = nil
+                        deletion?.session.invalidate()
+                    }
+                }
                 .sheet(isPresented: $building) {
                     BuildItSheet(
                         source: .idea(id: ideaID, title: idea.title), choices: ideas.x.buildChoices,
                         start: { [ideas, $started] request, askID in
-                            try await ideas.x.startBuild(request, askID: askID)
-                            let project = ideas.x.buildChoices.projects.first { $0.id == request.projectID }?.name ?? ""
-                            BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
+                            try await BuildStartedNote.start(request, askID, choices: ideas.x.buildChoices, receipt: receipt, in: $started) {
+                                try await ideas.x.startBuild(request, askID: askID)
+                            }
                         })
                 }
                 .overlay(alignment: .bottom) {
-                    if let started {
-                        BuildStartedBanner(project: started.project, showAsks: showAsks)
+                    if started != nil {
+                        BuildStartedBanner(shown: $started, showAsks: showAsks)
                             .padding(.horizontal, PhoneTheme.Metric.side)
                             .padding(.bottom, PhoneTheme.X.bannerBottom)
                             .transition(.move(edge: .bottom).combined(with: .opacity))

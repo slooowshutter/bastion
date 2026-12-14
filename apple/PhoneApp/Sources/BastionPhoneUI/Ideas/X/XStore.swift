@@ -101,7 +101,8 @@ final class XStore {
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let fetch: @Sendable (URL) async throws -> Data
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var recordID: String?
+    @ObservationIgnored private(set) var recordID: String?
+    private(set) var latestBuild: String?
     private(set) var hostVersion = 0
     @ObservationIgnored private var listVersion = 0
     private(set) var listing = false
@@ -170,6 +171,7 @@ final class XStore {
     func selectHost(_ id: String?) {
         guard id != recordID else { return }
         recordID = id
+        latestBuild = nil
         hostVersion += 1
         resetPosts(to: XPostFilter())
         folders = []
@@ -637,6 +639,7 @@ final class XStore {
 
     private func submit(_ start: BNStartBuild, retrying: Bool = false) async throws -> BNAsk {
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
+        latestBuild = start.askID
         let owner = hostVersion
         let ticket = UUID()
         if !start.ideaID.isEmpty { startingIdeas[ticket] = start.ideaID }
