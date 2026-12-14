@@ -197,7 +197,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
                 "" => vault.keys[index].name.clone(),
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
             };
-            pools::check_primary(&vault, key_id, "", value)?;
+            pools::check_owner_primary(&vault, key_id, &name, value)?;
             replace_key(&mut vault.keys[index], &name, value)?;
         }
     }
