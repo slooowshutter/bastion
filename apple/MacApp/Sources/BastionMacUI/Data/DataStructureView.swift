@@ -201,8 +201,9 @@ private struct DataStructureDocument: View {
         }
     }
 
-    private func bytes(_ value: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory)
+    private var storage: DataStorageBreakdown? {
+        guard model.selected?.kind == .postgres else { return nil }
+        return DataStorageBreakdown(table, activity: activity)
     }
 
     private func header(definitionWidth: CGFloat) -> some View {
@@ -238,7 +239,7 @@ private struct DataStructureDocument: View {
                         if model.canCountStructure { DataCountAction(model: model) }
                     }
                 }
-                if table.hasSize_p { Text("\(bytes(table.totalBytes)) on disk") }
+                if let storage { Text("\(DataStorageBreakdown.size(storage.total)) on disk") }
                 if postgresTable {
                     HStack(spacing: 7) {
                         Circle().fill(table.rowSecurity ? DataLook.green : DataLook.amber).frame(width: 7, height: 7)
@@ -515,23 +516,11 @@ private struct DataStructureDocument: View {
         }
     }
 
-    private var size: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("\(bytes(table.totalBytes)) on disk").font(DataLook.ui(14, .medium))
-            if table.totalBytes > 0 {
-                GeometryReader { box in
-                    HStack(spacing: 0) {
-                        DataLook.soft.frame(width: box.size.width * CGFloat(table.tableBytes) / CGFloat(table.totalBytes))
-                        DataLook.faint.frame(width: box.size.width * CGFloat(table.indexBytes) / CGFloat(table.totalBytes))
-                    }
-                }
-                .frame(height: 8).background(DataLook.wash).clipShape(Capsule())
-            }
-            HStack(spacing: 20) {
-                Text("Table   \(bytes(table.tableBytes))")
-                Text("Indexes   \(bytes(table.indexBytes))")
-            }
-            .foregroundStyle(DataLook.soft)
+    @ViewBuilder private var size: some View {
+        if let storage {
+            DataStorageView(report: storage, connection: model.selected?.name)
+        } else {
+            Text("Storage measurements unavailable.").foregroundStyle(DataLook.mute)
         }
     }
 }
