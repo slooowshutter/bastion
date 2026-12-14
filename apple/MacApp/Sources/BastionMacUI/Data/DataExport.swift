@@ -71,7 +71,7 @@ struct DataExport: Sendable {
         }
     }
 
-    private static func isPrivate(_ column: BNDataResultColumn) -> Bool {
+    static func isPrivate(_ column: BNDataResultColumn) -> Bool {
         let type = column.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if type.contains(/^(?:bytea|blob|binary|varbinary|image)\b/) { return true }
         let key = column.name.replacingOccurrences(of: #"([a-z0-9])([A-Z])"#, with: "$1_$2", options: .regularExpression)

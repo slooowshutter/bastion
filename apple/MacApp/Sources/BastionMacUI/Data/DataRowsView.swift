@@ -8,14 +8,29 @@ struct DataRowsView: View {
     var body: some View {
         VStack(spacing: 0) {
             if model.filterOpen, let columns = model.object?.columns, !columns.isEmpty {
-                DataFilterBar(model: model, columns: columns)
+                if model.relatedFilter {
+                    HStack {
+                        Text("Filtered by foreign key").foregroundStyle(DataLook.mute)
+                        Spacer(minLength: 0)
+                        Button("Clear filter") { [grid = model.gridID, revision = model.structureID] in
+                            guard model.currentNavigation(grid: grid, revision: revision), model.relatedFilter,
+                                  model.page == .rows, !model.busy else { return }
+                            model.apply([])
+                        }
+                        .disabled(model.busy).accessibilityIdentifier("data.related.clear")
+                    }
+                    .padding(.horizontal, 16).frame(height: DataLook.row)
+                } else {
+                    DataFilterBar(model: model, columns: columns)
+                }
             }
             if let result = model.rows {
                 DataResultGrid(result: result, model: model, inspecting: inspecting)
-                    .id(model.sortColumn).id(model.descending).id(model.filters)
+                    .id(model.sortColumn).id(model.descending).id(model.filterID)
                 DataAgentBar(model: model, result: result)
                 if let row = model.rowIndex, let column = model.columnIndex,
                    result.rows.indices.contains(row), result.columns.indices.contains(column) {
+                    DataRelatedRows(model: model)
                     HStack {
                         Text("\(model.selectedRows.count) selected").fixedSize()
                         Text("Row \(row + 1), \(result.columns[column].name) \(result.columns[column].type)")
