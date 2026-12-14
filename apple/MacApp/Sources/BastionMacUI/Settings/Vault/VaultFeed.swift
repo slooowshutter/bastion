@@ -1014,6 +1014,12 @@ final class VaultFeed: ObservableObject {
             }
             command.checked = checked
         }
+        let changesRouting: Bool
+        switch action {
+        case .save(let key): changesRouting = !key.value.isEmpty
+        case .order, .checkedOrder, .removeID: changesRouting = true
+        default: changesRouting = false
+        }
         let refreshOnFailure: Bool
         switch command.action {
         case .checked, .order, .checkedOrder: refreshOnFailure = true
@@ -1026,7 +1032,10 @@ final class VaultFeed: ObservableObject {
         } done: { [weak self] taken in
             guard let self else { return }
             self.poolBusy = nil
-            if taken { self.clearPoolEdit() }
+            if taken {
+                self.clearPoolEdit()
+                if changesRouting { self.providers.poolChanged(hostID, provider: pool.providerID) }
+            }
             if self.refreshAfterPool {
                 self.refreshAfterPool = false
                 self.read()

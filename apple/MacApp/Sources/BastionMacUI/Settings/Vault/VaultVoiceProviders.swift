@@ -16,6 +16,7 @@ private let providersLogger = Logger(subsystem: "bastion", category: "settings.v
 struct VoiceProvidersState: Equatable {
     var providers: [BNVoiceProvider] = []
     var reading = false
+    var readAgain = false
     var error: String?
     /// The provider whose fields are open.
     var editing: String?
@@ -82,6 +83,24 @@ final class VoiceProvidersFeed: ObservableObject {
 
     func state(_ hostID: String) -> VoiceProvidersState { states[hostID] ?? VoiceProvidersState() }
 
+    func poolChanged(_ hostID: String, provider: String) {
+        switch provider {
+        case "azure", "elevenlabs", "openrouter": break
+        default: return
+        }
+        let state = state(hostID)
+        guard state.reading || state.providers.contains(where: { $0.providerID == provider }),
+              state.busy == nil, state.editing == nil, state.removal == nil,
+              vault?.requireCurrent(hostID) != false else { return }
+        change(hostID) { listing in
+            for index in listing.providers.indices where listing.providers[index].providerID == provider {
+                listing.providers[index].found = ""
+            }
+            listing.readAgain = listing.reading
+        }
+        if !state.reading { read(hostID) }
+    }
+
     func read(_ hostID: String) {
         guard vault?.requireCurrent(hostID) != false, !state(hostID).reading, state(hostID).busy == nil else { return }
         let visit = visit
@@ -92,6 +111,15 @@ final class VoiceProvidersFeed: ObservableObject {
         }
         send(hostID, .listVoiceProviders(BNListVoiceProviders())) { [weak self] answer in
             guard let self, self.visit == visit else { return }
+            // A response started before an edit cannot describe the current key order.
+            if self.state(hostID).readAgain {
+                self.change(hostID) {
+                    $0.readAgain = false
+                    $0.reading = false
+                }
+                self.read(hostID)
+                return
+            }
             self.took(answer, hostID: hostID, provider: nil)
         }
     }
