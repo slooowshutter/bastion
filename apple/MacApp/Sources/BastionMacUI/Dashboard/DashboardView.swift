@@ -18,6 +18,7 @@ import SwiftUI
 /// The Dashboard, filling its tab.
 struct DashboardView: View {
     @ObservedObject var model: DashboardModel
+    @FocusState private var headerFocus: DashboardPageFocus?
     /// Card A2206. Counts the changes of the layout, so the view draws again at each; the layout itself is read when
     /// the view draws, also the first time and after a change made while it was not on the screen.
     @State private var layoutChanges = 0
@@ -26,7 +27,8 @@ struct DashboardView: View {
         let _ = layoutChanges
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion)
+                DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion,
+                                focus: $headerFocus)
                 DashboardPage.of(model.page).view(model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -41,12 +43,13 @@ struct DashboardView: View {
 }
 
 /// The page list and "At work".
-private struct DashboardHeader: View {
+struct DashboardHeader: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.accessibilityReduceMotion) private var reduced
     let width: CGFloat
     /// Card A2206. The Notion layout's row: the whole width, the web's insets.
     let notion: Bool
+    let focus: FocusState<DashboardPageFocus?>.Binding
 
     var body: some View {
         let row = self.row
@@ -59,20 +62,21 @@ private struct DashboardHeader: View {
 
     private var row: some View {
         let look = model.look
+        let keys = DashboardPageKeys(model)
         // The web's `var(--theme-button-radius, 8px)` in the Notion layout; Classic keeps its 8.
         let radius = notion ? look.tokens.corner(look.tokens.spec.buttonRadius, height: DashboardMetrics.pageItemHeight) : PageWord.classicRadius
         return HStack(spacing: 12) {
-            pages(look, radius: radius)
+            pages(look, radius: radius, keys: keys)
                 .padding(.leading, -DashboardMetrics.pageItemPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if width >= DashboardMetrics.atWorkFrom || !model.state.running.isEmpty || model.waitingCount > 0 {
-                AtWorkPill(model: model, compact: width < DashboardMetrics.atWorkFrom)
+                AtWorkPill(model: model, compact: width < DashboardMetrics.atWorkFrom, keys: keys, focus: focus)
             }
         }
         .frame(height: DashboardMetrics.header)
     }
 
-    private func pages(_ look: DashboardLook, radius: CGFloat) -> some View {
+    private func pages(_ look: DashboardLook, radius: CGFloat, keys: DashboardPageKeys) -> some View {
         let selected = model.page
         let moves = Motion.moves(AppearanceSettings.current.motion, systemReduces: reduced || Motion.systemReduces())
         return ScrollViewReader { reader in
@@ -83,6 +87,8 @@ private struct DashboardHeader: View {
                                  isOn: page.id == selected, look: look, radius: radius, moves: moves) {
                             model.page = page.id
                         }
+                        .modifier(DashboardPageButton(keys: keys, target: .page(page.id), focus: focus,
+                                                      tint: look.accent, radius: radius))
                         .accessibilityIdentifier("dash-nav-\(page.id.rawValue)")
                         .anchorPreference(key: SelectedPageBounds.self, value: .bounds) { page.id == selected ? $0 : nil }
                         .id(page.id)
@@ -104,12 +110,21 @@ private struct DashboardHeader: View {
                     }
                 }
             }
-            // Scroll only for navigation and a new viewport. A manual
+            // Tabbing reveals the word without opening its page. A manual
             // scroll, hover or refresh of the current page stays put.
-            .onChange(of: selected) { reader.scrollTo(selected) }
-            .onChange(of: model.forward) { reader.scrollTo(selected) }
+            .onChange(of: focus.wrappedValue) {
+                if let id = focus.wrappedValue?.pageID { reader.scrollTo(id) }
+            }
+            .onChange(of: selected) {
+                if let id = focus.wrappedValue?.pageID, id != selected { focus.wrappedValue = nil }
+                reader.scrollTo(selected)
+            }
+            .onChange(of: model.forward) {
+                focus.wrappedValue = nil
+                reader.scrollTo(selected)
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                if width > 0 { reader.scrollTo(selected) }
+                if width > 0 { reader.scrollTo(focus.wrappedValue?.pageID ?? selected) }
             }
         }
     }
@@ -169,6 +184,8 @@ private struct PageWord: View {
 private struct AtWorkPill: View {
     @ObservedObject var model: DashboardModel
     let compact: Bool
+    let keys: DashboardPageKeys
+    let focus: FocusState<DashboardPageFocus?>.Binding
     @State private var hovering = false
     /// Card A955c. The pill's view: its menu opens under it.
     @State private var anchor = DashboardAnchor.Box()
@@ -179,14 +196,9 @@ private struct AtWorkPill: View {
         // Card A955c: as the status bar counts it.
         let waiting = model.waitingCount
         Button {
-            // Card A955c: under the pill, its right edges aligned, as the web's.
-            let menu = model.makeAtWorkMenu()
-            defer { if model.activeAtWorkMenu === menu { model.activeAtWorkMenu = nil } }
-            if let view = anchor.view {
-                let x = view.bounds.maxX - menu.size.width
-                menu.popUp(positioning: nil, at: NSPoint(x: x, y: view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4), in: view)
-            } else {
-                menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            keys.presentMenu { menu in
+                if anchor.view != nil { return show(menu) }
+                return menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
             }
         } label: {
             HStack(spacing: 7) {
@@ -217,9 +229,19 @@ private struct AtWorkPill: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .modifier(DashboardPageButton(keys: keys, target: .atWork, focus: focus, tint: look.accent, radius: 9,
+                                      present: { show($0) }))
         .accessibilityLabel("At work: \(running) running, \(waiting) need you")
         .accessibilityIdentifier("dash-at-work")
         .onDisappear { model.activeAtWorkMenu = nil }
+    }
+
+    // Card A955c: under the pill, its right edges aligned, as the web's.
+    private func show(_ menu: NSMenu) -> Bool {
+        guard let view = anchor.view, view.window != nil else { return false }
+        let x = view.bounds.maxX - menu.size.width
+        let y = view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4
+        return menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: view)
     }
 
     private func number(_ value: Int, _ word: String, _ look: DashboardLook) -> some View {
