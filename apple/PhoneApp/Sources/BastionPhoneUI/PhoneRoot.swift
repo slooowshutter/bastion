@@ -751,8 +751,18 @@ struct PhoneLiveRoot: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             archiveUndo.active = phase == .active
             ideas.notices.active = phase == .active
+            if phase == .background, talk.shortcutHostID != nil { talk.stop() }
             PhoneRoot.scenePhaseChanged(phase, life: life)
             notifier.sceneChanged(active: phase == .active)
+        }
+        .onChange(of: loaded && scenePhase == .active ? talk.shortcutHostID : nil, initial: true) { _, hostID in
+            guard let hostID, hostID == talk.shortcutHostID else { return }
+            opening.cancel()
+            showTalk()
+            talk.connectShortcut(on: model.hosts.first?.id)
+        }
+        .onChange(of: ideas.hostReady) { _, ready in
+            if loaded && scenePhase == .active && ready { talk.connectShortcut(on: model.hosts.first?.id) }
         }
         .onChange(of: PhoneRoot.notificationRoute(notifier.opening, hosts: model.hosts), initial: true) { _, route in
             if route != .none { opening.cancel() }
@@ -1710,10 +1720,14 @@ struct PhoneLiveRoot: View {
     /// Talk of the drawer and of the Dashboard: the Ideas place, where the talk shows and stops, and a new talk
     /// unless one runs. With the ideas host not ready nothing starts, and the place says why (7.3).
     private func startTalk() {
+        showTalk()
+        talk.start()
+    }
+
+    private func showTalk() {
         tab = .ideas
         ideaPath = []
         drawerOpen = false
-        talk.start()
     }
 
     /// A workspace from the drawer or the Dashboard: its chat (the one given, else the one the phone last watched
@@ -2306,6 +2320,9 @@ final class PhoneLauncher {
             return early.launch
         }
         let made = PhoneRoot.launch(start)
+        if Self.atStart?.start == start, case .failed = Self.atStart?.launch {
+            Self.atStart = (start, made)
+        }
         built = made
         return made
     }
@@ -2903,6 +2920,14 @@ extension PhoneRoot {
             notifier.begin()
             notifier.push?.begin()
         }
+    }
+
+    /// The Action Button uses the talk of the process, including one started in the app.
+    public static func toggleVoiceAgent(foreground: @MainActor () async throws -> Void) async throws {
+        guard case .ready(let model, _, _, _, _, let talk, _) = PhoneLauncher.atStart?.launch else {
+            throw VoiceShortcutError(PhoneStartFailed.text)
+        }
+        try await talk.toggleFromShortcut(hostID: model.hosts.first?.id, foreground: foreground)
     }
 
     /// The push of the app (card A719, 7.3). It does nothing unless the key

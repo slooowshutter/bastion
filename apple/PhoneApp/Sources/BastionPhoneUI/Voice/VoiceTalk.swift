@@ -118,6 +118,9 @@ final class VoiceTalk {
     @ObservationIgnored private var link: TalkLink?
     @ObservationIgnored private var sound: (any VoiceSound)?
     @ObservationIgnored private var whenIdle: [@MainActor () -> Void] = []
+    /// A shortcut can arrive before the first scene or its connection.
+    private(set) var shortcutHostID: String?
+    @ObservationIgnored private var shortcutTimeout: Task<Void, Never>?
     /// Part 28 (CONTRACTS-28.md 4.3): a dictation holds the mic. Talk and
     /// Resume do nothing then: one mic.
     @ObservationIgnored var micInUse: @MainActor () -> Bool = { false }
@@ -169,6 +172,60 @@ final class VoiceTalk {
         finish(number, nil)
     }
 
+    func toggleFromShortcut(hostID: String?, foreground: @MainActor () async throws -> Void) async throws {
+        if isRunning {
+            stop()
+            return
+        }
+        guard let hostID else { throw VoiceShortcutError(IdeasError.noHost.description) }
+        guard !micInUse() else { throw VoiceShortcutError(PhoneRoot.talkWaitsForDictation) }
+
+        // Reserve the same talk as the on-screen button before yielding.
+        // A second press can stop it even while the phone is unlocking.
+        prepare(talkID: BastionID.make(), title: nil)
+        let current = number
+        do {
+            try await foreground()
+            try Task.checkCancellation()
+        } catch {
+            finish(current, nil)
+            throw error
+        }
+        guard current == number, phase == .connecting else { return }
+        shortcutHostID = hostID
+        shortcutTimeout = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(Limits.voiceStartTimeout))
+            } catch is CancellationError {
+                return
+            } catch {
+                voiceLog.error("voice shortcut wait failed: \(VoiceLog.cause(error), privacy: .public)")
+            }
+            guard let self, self.shortcutHostID != nil else { return }
+            self.finish(current, .failed(IdeasError.notConnected(host: self.store.hostName).description))
+        }
+    }
+
+    /// Called by the active scene, once on opening and again if the Mac reconnects.
+    func connectShortcut(on hostID: String?) {
+        guard let shortcutHostID, let talkID else { return }
+        guard shortcutHostID == hostID, !micInUse() else {
+            stop()
+            return
+        }
+        // The scene has now loaded the host records, also on a cold launch.
+        talkOwner = store.x.hostVersion
+        guard store.hostReady else { return }
+        clearShortcut()
+        connect(talkID: talkID)
+    }
+
+    private func clearShortcut() {
+        shortcutTimeout?.cancel()
+        shortcutTimeout = nil
+        shortcutHostID = nil
+    }
+
     /// Pairing can change while permission or the stream is still pending.
     /// Drop the old part before idle callbacks can start another one.
     func ownerChanged() {
@@ -217,16 +274,25 @@ final class VoiceTalk {
 
     private func begin(talkID: String, title: String?) {
         guard phase == .idle, store.hostReady, !micInUse() else { return }
-        number += 1
-        let current = number
-        self.talkID = talkID
+        prepare(talkID: talkID, title: title)
         talkOwner = store.x.hostVersion
+        connect(talkID: talkID)
+    }
+
+    private func prepare(talkID: String, title: String?) {
+        number += 1
+        self.talkID = talkID
+        talkOwner = nil
         self.title = title
         lines = []
         savedIdeaID = nil
         end = nil
         resumable = false
         phase = .connecting
+    }
+
+    private func connect(talkID: String) {
+        let current = number
         Task { await self.run(current, talkID: talkID) }
     }
 
@@ -238,6 +304,10 @@ final class VoiceTalk {
             return
         }
         guard part == current, phase == .connecting else { return }
+        guard store.hostReady else {
+            finish(current, .lost)
+            return
+        }
         let link = await store.host.talk(talkID)
         guard part == current, phase == .connecting else {
             link.stop()
@@ -318,6 +388,7 @@ final class VoiceTalk {
     /// stay. `reason` nil is Stop. The lists then show what the talk saved.
     private func finish(_ current: Int, _ reason: VoiceTalkEnd?) {
         guard current == number, phase != .idle else { return }
+        clearShortcut()
         input?.close()
         input = nil
         startedAt = nil
@@ -351,5 +422,13 @@ final class VoiceTalk {
         #else
         false
         #endif
+    }
+}
+
+struct VoiceShortcutError: LocalizedError {
+    let errorDescription: String?
+
+    init(_ message: String) {
+        errorDescription = message
     }
 }
