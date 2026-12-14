@@ -92,6 +92,7 @@ struct AgentsHead: View {
 /// at first, as on the web.
 struct AgentsTree: View {
     @ObservedObject var model: DashboardModel
+    @ObservedObject var link: AgentsLink
     let state: DashboardState
     let front: String?
     let folded: Set<String>
@@ -112,7 +113,8 @@ struct AgentsTree: View {
                                 .frame(width: CGFloat(row.branches.count) * indent)
                         }
                         AgentsCard(model: model, agent: row.agent, isFront: row.id == front, children: row.childCount,
-                                   open: !folded.contains(row.id), select: select) { fold(row.id) }
+                                   open: !folded.contains(row.id), keys: AgentsTreeKeys(row.agent, in: model, link: link),
+                                   select: select) { fold(row.id) }
                     }
                 }
                 .frame(height: DashboardAgentsMetrics.cardHeight)
@@ -160,9 +162,12 @@ struct AgentsCard: View {
     let isFront: Bool
     let children: Int
     let open: Bool
+    let keys: AgentsTreeKeys
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor () -> Void
     @State private var hovering = false
+    @State private var visible = false
+    @FocusState private var focus: AgentsTreeKeys.Focus?
 
     var body: some View {
         let look = model.look
@@ -201,6 +206,7 @@ struct AgentsCard: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .focused($focus, equals: .fold)
                     .help(open ? "Fold its sub-agents" : "Show its sub-agents")
                     .accessibilityIdentifier("\(AgentsID.card(agent.id)).fold")
                 }
@@ -210,16 +216,34 @@ struct AgentsCard: View {
         .frame(height: DashboardAgentsMetrics.cardHeight)
         .dashboardCard(look, radius: look.innerRadius, lifted: hovering)
         .overlay {
-            if isFront {
-                RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous).strokeBorder(look.accent, lineWidth: DashboardAgentsMetrics.ring)
+            if isFront || focus == .card {
+                RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous)
+                    .strokeBorder(look.accent, lineWidth: focus == .card ? SettingsMetrics.cardOutlineOn : DashboardAgentsMetrics.ring)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
         // The first click puts it in front at once (no wait for a second); a second opens its chat.
         .gesture(TapGesture(count: 2).onEnded { model.openChat(agent) }.simultaneously(with: TapGesture().onEnded { select(agent) }))
         .onHover { hovering = $0 }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focus, equals: .card)
+        .onKeyPress(keys: [.return, .space], phases: .down) { event in
+            keys.handle(event.key, modifiers: event.modifiers, phase: event.phase, focus: focus,
+                        visible: visible, select: select) ? .handled : .ignored
+        }
+        .onAppear { visible = true }
+        .onChange(of: keys.target) { focus = nil }
+        .onDisappear {
+            visible = false
+            focus = nil
+        }
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: "\(agent.name), \(agent.status.word)"))
         .accessibilityAddTraits(isFront ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default) { keys.press(visible: visible, select: select) }
         .accessibilityIdentifier(AgentsID.card(agent.id))
     }
 }

@@ -169,7 +169,8 @@ struct DashboardAgentsPage: View {
 
     private func leads(_ front: DashboardAgent?, in state: DashboardState, visit: UUID) -> some View {
         AgentsTree(
-            model: model, state: AgentsData.forTree(state, keeping: leadOrder), front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
+            model: model, link: link, state: AgentsData.forTree(state, keeping: leadOrder), front: front?.id,
+            folded: folded ?? AgentsData.foldedAtFirst(model.state),
             select: { choose($0, visit: visit) },
             fold: { id in
                 guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction else { return }
