@@ -1170,6 +1170,7 @@ enum FixtureContent {
 
     static let terminalCols: UInt32 = 80
     static let terminalRows: UInt32 = 24
+    static let recordedReadMs: UInt64 = 375
     /// 12 Nov 2026, 2:14:12 PM in UTC: the first prompt of the sample.
     static let firstTurnMs: UInt64 = 1_794_492_852_000
     /// 12 Nov 2026, 2:21:05 PM in UTC: the second prompt of the sample.
@@ -1437,7 +1438,29 @@ enum FixtureContent {
             snapshot.workspaces.append(space)
             let lead = BastionID.make()
             for (id, title) in [(lead, "Recorded run"), (BastionID.make(), "Recorded helper")] {
-                let events = try events(id: id, state: .unread, detail: title, nowMs: nowMs, ageMs: 0)
+                var events = try events(id: id, state: .unread, detail: title, nowMs: nowMs, ageMs: recordedReadMs)
+                if id == lead, nowMs > recordedReadMs {
+                    var item = BNItem()
+                    item.itemID = "one"
+                    item.kind = .toolCall
+                    item.toolKind = .read
+                    item.inputJson = #"{"section":"Activity"}"#
+                    item.status = .running
+                    var event = BNAgentEvent()
+                    event.turnID = "t1"
+                    event.itemID = item.itemID
+                    event.seq = 2
+                    event.tsMs = nowMs - recordedReadMs
+                    event.itemCompleted.item = item
+                    events.append(event)
+                    item.inputJson = ""
+                    item.status = .completed
+                    item.output = "Activity labels verified."
+                    event.seq += 1
+                    event.tsMs = nowMs
+                    event.itemCompleted.item = item
+                    events.append(event)
+                }
                 stored[id] = events
                 var record = chat(id: id, workspace: space.workspaceID, title: title, state: .unread, activeMs: nowMs, events: events)
                 record.createdMs = space.createdMs
@@ -2191,6 +2214,18 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
+        case .readRecentTools(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+            guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,
+                  chat.createdMs == request.chatCreatedMs, chat.lastSeq == request.throughSeq,
+                  let events = await world.events(chat: request.chatID) else {
+                return failed(command, .failedPrecondition, "The fixture history changed.")
+            }
+            var report = BNRecentTools()
+            report.target = request
+            report.events = events.filter { $0.itemCompleted.item.kind == .toolCall && $0.itemID == "one" }
+            report.firstSeq = report.events.first?.seq ?? request.throughSeq
+            reply.commandResult.recentTools = report
+            return [.message(reply)]
         case .readTurnPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
             guard let recordedTurn, request == recordedTurn else {
                 return failed(command, .failedPrecondition, "The fixture turn changed.")
@@ -2226,7 +2261,7 @@ actor FixtureTransport: Transport {
                     call.turnID = "t1"
                     call.tsMs = query.toMs - 1
                     call.calls = 1
-                    call.durationMs = 375
+                    call.durationMs = FixtureContent.recordedReadMs
                     let scope = [chat.workspaceID, chat.chatID, call.turnID]
                     call.keys = scope + ["one", "Read", "completed", "allow_once", "reported"]
                     report.rows.append(call)

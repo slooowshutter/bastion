@@ -10,6 +10,7 @@ struct PhoneAgentCallsSheet: View {
     var access: PhoneToolAccess.Source? = nil
     var tool: String?
     var clock: PhoneToolClock?
+    var hasEarlierEvents: Bool?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var category: String?
@@ -33,7 +34,8 @@ struct PhoneAgentCallsSheet: View {
                     .accessibilityIdentifier("access.calls.title")
             } else {
                 HStack {
-                    Text(showingAccess ? "Tool access" : "Tool calls").phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
+                    Text(showingAccess ? "Tool access" : hasEarlierEvents == nil ? "Tool calls" : "Recorded tool calls")
+                        .phoneFont(H.sectionSize, .semibold).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     Button("Done") { dismiss() }
                         .frame(minHeight: M.tap)
@@ -44,15 +46,22 @@ struct PhoneAgentCallsSheet: View {
             if let access {
                 PhoneToolAccess(source: access, showing: $showingAccess)
             }
+            if let hasEarlierEvents {
+                Text(hasEarlierEvents ? "Finished calls from a recent snapshot. Earlier events aren’t included."
+                                      : "Snapshot of finished calls through your last check.")
+                    .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                    .accessibilityIdentifier("inspect.recent.scope")
+            }
             if !showingAccess {
                 if calls.isEmpty {
-                    Text(tool == nil ? "No tool calls in the loaded history." : "No loaded calls for this tool.")
+                    Text(hasEarlierEvents != nil ? "No finished calls in this snapshot."
+                         : tool == nil ? "No tool calls in the loaded history." : "No loaded calls for this tool.")
                         .phoneFont(H.detailSize).foregroundStyle(C.soft)
                         .accessibilityIdentifier("calls.empty")
                     Spacer(minLength: 0)
                 } else {
                     let activity = PhoneToolActivitySummary(calls)
-                    Text(verbatim: activity.heading)
+                    Text(verbatim: hasEarlierEvents == nil ? activity.heading : "Newest finished calls first")
                         .phoneFont(H.detailSize).foregroundStyle(C.soft)
                         .accessibilityIdentifier("calls.activity")
                     ScrollView(.horizontal) {
