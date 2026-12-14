@@ -264,12 +264,14 @@ struct NeedsYouValues: Equatable, Sendable {
     var tests: [NeedsYouTest] = []
     var setups: [NeedsYouSetup] = []
     var merges: [NeedsYouMerge] = []
+    var proposals: [NeedsYouShipping] = []
     var projects: [PhoneGitKey: PhoneProject] = [:]
 
     /// The red count of the tab: Chief's items (CONTRACTS-30.md 10.4 rule
     /// 1) and the items that stop an agent.
     var count: Int { chief.count + asks.count }
-    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && merges.isEmpty }
+    var shippingCount: Int { merges.count + proposals.count }
+    var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && shippingCount == 0 }
 
     /// The line under the title: "2 things from Chief · 1 agent is stopped
     /// on you · 3 more things can wait".
@@ -302,7 +304,8 @@ struct NeedsYouValues: Equatable, Sendable {
     /// workspace that the list does not show (archived, restoring) has no
     /// item; one that moves has no chat that asks (the move stopped them).
     @MainActor
-    static func of(hosts: [PhoneHost], facts: [String: PhoneChatFacts], answers: NeedsYouAnswerState, now: Date) -> NeedsYouValues {
+    static func of(hosts: [PhoneHost], facts: [String: PhoneChatFacts], answers: NeedsYouAnswerState, now: Date,
+                   proposals: [NeedsYouShipping] = []) -> NeedsYouValues {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
         func age(since ms: UInt64) -> String { PhoneFormat.age(seconds: Int((nowMs > ms ? nowMs - ms : 0) / 1000)) }
         var asks: [(since: UInt64, ask: NeedsYouAsk)] = []
@@ -358,11 +361,13 @@ struct NeedsYouValues: Equatable, Sendable {
         let merges = hosts.flatMap(NeedsYouMerge.rows)
         let first = hosts.first
         let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs)
-        let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID)).union(merges.map(\.id.recordID))
+        let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
+            .union(merges.map(\.id.recordID)).union(proposals.map(\.id.recordID))
         return NeedsYouValues(
             host: first.map { PhoneRoot.machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: C.mute),
             hostMuted: first?.row != nil, stale: hosts.contains { $0.row != nil || $0.catchingUp }, manyMachines: machines.count > 1,
-            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup), merges: merges, projects: assignments)
+            chief: chief, asks: asks.map(\.ask), tests: tests.map(\.test), setups: setups.map(\.setup),
+            merges: merges, proposals: proposals, projects: assignments)
     }
 
     /// The agent of `chat` waits on the owner: the "needs you" of its dot
@@ -493,6 +498,7 @@ struct NeedsYouActions: Sendable {
     var openWorkspace: (@MainActor @Sendable (_ recordID: String, _ workspaceID: String) -> Void)?
 
     var showShip: (@MainActor @Sendable (NeedsYouMerge) -> Void)?
+    var showProposal: (@MainActor @Sendable (NeedsYouShipping) -> Void)?
 
     static let none = NeedsYouActions(openChat: { _ in }, openSetup: { _ in }, answer: { _, _, _ in })
 }
@@ -573,7 +579,7 @@ struct NeedsYouScreen: View {
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
-            NeedsYouHead(values: values)
+            NeedsYouHead(values: values, shipping: matches.visible.shippingCount)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             NeedsYouResponse(response: $response)
             ScrollView {
@@ -702,6 +708,22 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.merge.\(row.id.recordID).\(row.id.workspaceID)")
             }
         }
+        if !values.proposals.isEmpty {
+            WorkspaceGroupHead(title: "Ready for PR", count: values.proposals.count, first: !chief && !heads.contains(true) && values.merges.isEmpty)
+            ForEach(Array(values.proposals.enumerated()), id: \.element.id) { index, item in
+                Button {
+                    guard noting == nil else { return }
+                    actions.showProposal?(item)
+                } label: {
+                    NeedsYouStageRow(name: item.row.workspace.name, stage: .readyForPr, number: nil,
+                                     detail: item.detail, changes: item.row.menu?.changes ?? "")
+                }
+                .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == values.proposals.count - 1))
+                .disabled(actions.showProposal == nil)
+                .accessibilityHint("Opens Ship to review before creating a pull request")
+                .accessibilityIdentifier("needsYou.proposal.\(item.id.recordID).\(item.id.workspaceID)")
+            }
+        }
     }
 }
 
@@ -727,6 +749,7 @@ extension NeedsYouScreen {
 
 private struct NeedsYouHead: View {
     var values: NeedsYouValues
+    let shipping: Int
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -756,6 +779,12 @@ private struct NeedsYouHead: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(values.stale ? values.summary + " · " + NeedsYouValues.notUpToDate : values.summary)
                     .accessibilityIdentifier("needsYou.summary")
+                if shipping > 0 {
+                    Text("\(shipping) ready to ship")
+                        .phoneFont(W.orgMetaSize, .medium)
+                        .foregroundStyle(C.accent)
+                        .accessibilityIdentifier("needsYou.shipping")
+                }
             }
             .padding(.leading, W.orgGap)
             Spacer(minLength: W.orgGap)

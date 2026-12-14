@@ -1,0 +1,56 @@
+import BastionKit
+import Foundation
+
+/// The button only opens Ship. The title, form and publication are still owned by that sheet.
+struct NeedsYouShipping: Identifiable, Equatable, Sendable {
+    let id: PhoneGitKey
+    let row: PhoneDrawerRow
+    private let source: PhoneMachineLink.ID
+    private let projectCreated: UInt64
+    private let organizationID: String
+    private let organizationCreated: UInt64
+    private let progress: BNWorkspaceProgress
+
+    var detail: String { "\(row.workspace.branch) · \(row.workspace.machine.name)" }
+
+    @MainActor static func current(_ row: PhoneDrawerRow, model: PhoneModel) -> Self? {
+        guard row.stage == .readyForPr, let connection = model.connection(ofRecord: row.recordID),
+              let link = PhoneMachineLink(row.recordID, hosts: model.hosts, connection: connection,
+                                          generation: model.modelListsConnection[row.recordID, default: 0]) else { return nil }
+        return Self(row, on: link)
+    }
+
+    @MainActor init?(_ row: PhoneDrawerRow, on link: PhoneMachineLink) {
+        let host = link.host
+        let key = PhoneGitKey(recordID: row.recordID, workspaceID: row.workspace.id)
+        guard row.fromSyncedHost, row.stageAction?.stage == .readyForPr, link.id.epoch != nil,
+              row.shipSheet(on: host) == .ship(key),
+              let project = host.work.projects.first(where: { $0.projectID == row.projectID }),
+              !project.organizationID.isEmpty, GitHubOrigin.repository(project.originURL) != nil,
+              host.work.organizations.count(where: { $0.organizationID == project.organizationID }) == 1,
+              let owner = host.work.organizations.first(where: { $0.organizationID == project.organizationID }),
+              let progress = host.work.progress[key.workspaceID],
+              !host.work.chats.contains(where: {
+                  $0.workspaceID == key.workspaceID && ($0.queued != 0 || $0.hasRetry || !$0.continueAtReset.isEmpty)
+              })
+        else { return nil }
+
+        // The stage alone cannot establish that the agent is finished or that no PR exists.
+        let steps = Dictionary(grouping: progress.left, by: \.id)
+        guard steps.values.allSatisfy({ $0.count == 1 }),
+              ["agent_done", "committed", "questions"].allSatisfy({ steps[$0]?.first?.state == .done }),
+              ["pr_open", "merge"].allSatisfy({ steps[$0]?.first?.state == .notDone && steps[$0]?.first?.url.isEmpty == true })
+        else { return nil }
+        self.id = key
+        self.row = row
+        source = link.id
+        projectCreated = project.createdMs
+        organizationID = owner.organizationID
+        organizationCreated = owner.createdMs
+        self.progress = progress
+    }
+
+    @MainActor func sheet(in model: PhoneModel) -> PhoneRootSheet? {
+        Self.current(row, model: model) == self ? .ship(id) : nil
+    }
+}

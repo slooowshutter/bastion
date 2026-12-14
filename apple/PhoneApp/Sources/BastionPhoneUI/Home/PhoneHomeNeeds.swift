@@ -12,6 +12,7 @@ struct PhoneHomeNeeds: Equatable, Sendable {
         case test = "To test"
         case setup = "Setup failed"
         case merge = "Ready to merge"
+        case proposal = "Ready for PR"
     }
 
     struct Item: Identifiable, Equatable, Sendable {
@@ -82,6 +83,9 @@ struct PhoneHomeNeeds: Equatable, Sendable {
         for merge in needs.merges {
             let key = PhoneStageChip.key(recordID: merge.id.recordID, workspaceID: merge.id.workspaceID)
             rows.append(Item(kind: .merge, key: key, title: merge.target.name, detail: merge.detail))
+        }
+        for item in needs.proposals {
+            rows.append(Item(kind: .proposal, key: item.row.id, title: item.row.workspace.name, detail: item.detail))
         }
         // The two actionable chats are already visible. Other waits expand as
         // ordinary links to Needs you, without reading any more commands.
@@ -181,6 +185,7 @@ struct PhoneHomeNeedsList: View {
         case .test: ("checklist", C.soft)
         case .setup: ("exclamationmark.triangle", C.del)
         case .merge: ("arrow.triangle.merge", C.blue)
+        case .proposal: ("arrow.triangle.pull", C.blue)
         }
         return Button(action: open) {
             HStack(spacing: H.gap) {

@@ -929,8 +929,9 @@ struct PhoneLiveRoot: View {
     /// workspaces' path is its first screen, so a chat opens with ☰ and no back button; with no route, the
     /// Dashboard.
     private var stack: some View {
-        let needs = needsValues
         let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
+        let needs = NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date(),
+                                      proposals: rows.compactMap { NeedsYouShipping.current($0, model: model) })
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
         let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
@@ -1488,11 +1489,6 @@ struct PhoneLiveRoot: View {
         drawerOpen = false
     }
 
-    /// Card A1713. The Needs you tab of every paired Mac.
-    private var needsValues: NeedsYouValues {
-        NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date())
-    }
-
     /// A chat opens over the Needs you tab, watched first as a notification
     /// opens one; a workspace whose setup failed opens its screen; an answer
     /// goes to the item's Mac.
@@ -1523,6 +1519,11 @@ struct PhoneLiveRoot: View {
             showShip: { [model, $showing] row in
                 guard row.current(on: model.hosts), $showing.wrappedValue == nil else { return }
                 $showing.wrappedValue = .ship(row.id)
+            },
+            showProposal: { item in
+                guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen, showing == nil,
+                      ideaFlow.sheet == nil, ideaFlow.viewing == nil, let sheet = item.sheet(in: model) else { return }
+                showing = sheet
             })
     }
 

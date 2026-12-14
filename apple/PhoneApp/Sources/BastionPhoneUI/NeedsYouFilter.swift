@@ -57,6 +57,7 @@ struct NeedsYouFilter: Equatable, Sendable {
         visible.tests = values.tests.filter { include($0.recordID, $0.workspaceID, $0.machine, .test) }
         visible.setups = values.setups.filter { include($0.recordID, $0.workspaceID, $0.machine, .do) }
         visible.merges = values.merges.filter { include($0.id.recordID, $0.id.workspaceID, $0.machine, .do) }
+        visible.proposals = values.proposals.filter { include($0.id.recordID, $0.id.workspaceID, $0.row.workspace.machine, .do) }
 
         // Tie-break equal names by record, independent of the order of the items.
         let byName = Dictionary(grouping: names.keys, by: { names[$0, default: "Mac"] })
