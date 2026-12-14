@@ -1177,6 +1177,7 @@ struct PhoneLiveRoot: View {
                             .phoneHidesNavigationBar()
                     }
                 }
+                .modifier(PhoneIdeaDeleteHost(source: ideaDeletion, path: $ideaPath))
                 .phoneTab(shown: tab == .ideas)
             }
             // Any screen of any place asks for Chief, a thread or a plan through this.
@@ -1748,6 +1749,13 @@ struct PhoneLiveRoot: View {
             showProposal: inspect, showReview: inspect)
     }
 
+    private var ideaDeletion: PhoneIdeaDelete.Source? {
+        guard tab == .ideas, scenePhase == .active, !drawerOpen, showing == nil,
+              !flow.isOpen, ideaRequest == nil, searchStart == nil,
+              talk.phase == .idle, !dictation.isRunning else { return nil }
+        return PhoneIdeaDelete.Source(model, flow: ideaFlow, path: ideaPath)
+    }
+
     @ViewBuilder private func ideasDestination(_ route: IdeasRoute) -> some View {
         let back: @MainActor @Sendable () -> Void = { [$ideaPath] in
             if !$ideaPath.wrappedValue.isEmpty { $ideaPath.wrappedValue.removeLast() }
@@ -1972,6 +1980,7 @@ private struct PhoneIdeaLive: View {
     let openTalk: @MainActor @Sendable (String) -> Void
     /// Card A1803: the link of "Started in <project>".
     let showAsks: @MainActor @Sendable () -> Void
+    @Environment(\.phoneDeleteIdea) private var deletion
 
     @State private var full: PhoneIdea?
     /// Card A1803: the Build it sheet, and "Started in <project>" after it.
@@ -1999,7 +2008,7 @@ private struct PhoneIdeaLive: View {
     var body: some View {
         Group {
             // The version that waits, or the newest of the list and the whole idea read (CONTRACTS-15.md 4.3).
-            if let idea = IdeaFlow.newest(ideas.version(ideaID), full) {
+            if let idea = IdeaFlow.newest(ideas.version(ideaID), ideas.wasDeleted(ideaID) ? nil : full) {
                 IdeaScreen(
                     values: IdeaValues.of(
                         idea, pending: ideas.isPending(ideaID), refused: ideas.refused[ideaID], transcript: transcript(of: idea), now: Date(),
@@ -2011,7 +2020,8 @@ private struct PhoneIdeaLive: View {
                     loadPhoto: { [flow] in await flow.pictures.load($0, .large) },
                     // An idea that waits is not on the host yet: Build it has nothing to start from.
                     build: ideas.isPending(ideaID) ? nil : { @MainActor @Sendable [$building] in $building.wrappedValue = true },
-                    copyLink: copyAction(idea))
+                    copyLink: copyAction(idea), delete: building ? nil : deletion?.action(idea)?.ask)
+                .onChange(of: building) { if building { deletion?.session.invalidate() } }
                 .sheet(isPresented: $building) {
                     BuildItSheet(
                         source: .idea(id: ideaID, title: idea.title), choices: ideas.x.buildChoices,

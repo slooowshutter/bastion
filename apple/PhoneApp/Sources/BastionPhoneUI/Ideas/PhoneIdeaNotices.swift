@@ -33,6 +33,12 @@ final class PhoneIdeaNotices {
         current = Notice(text: copied ? "Copied a link to this idea" : "Couldn’t copy the idea link", owner: owner)
     }
 
+    func deleted(_ id: String, owner: Int) {
+        guard active else { return }
+        if waiting?.owner == owner && waiting?.idea.ideaID == id { waiting = nil }
+        current = Notice(text: "Idea deleted", owner: owner)
+    }
+
     func expire(_ id: UUID) {
         if current?.id == id { current = nil }
     }

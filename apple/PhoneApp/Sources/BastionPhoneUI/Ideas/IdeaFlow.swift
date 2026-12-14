@@ -33,15 +33,19 @@ struct IdeaViewing: Identifiable, Equatable, Sendable {
 final class IdeaFlow {
     let pictures: IdeaPhotoCache
     let screenshots: ScreenshotWatch
-    var sheet: IdeaSheet?
-    var viewing: IdeaViewing?
+    var sheet: IdeaSheet? {
+        didSet { if sheet != nil { ideas.presenting = self } }
+    }
+    var viewing: IdeaViewing? {
+        didSet { if viewing != nil { ideas.presenting = self } }
+    }
 
     @ObservationIgnored let ideas: IdeasStore
 
     /// No side effect: SwiftUI may make it again and keep the first.
     init(ideas: IdeasStore, talking: @escaping @MainActor () -> Bool, screenshots: ScreenshotWatch = ScreenshotWatch()) {
         self.ideas = ideas
-        pictures = IdeaPhotoCache(store: ideas)
+        pictures = ideas.pictures
         self.screenshots = screenshots
         screenshots.blocked = { [weak self] in
             guard let self else { return true }

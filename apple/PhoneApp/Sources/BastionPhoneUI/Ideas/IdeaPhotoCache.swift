@@ -81,7 +81,7 @@ final class IdeaPhotoCache {
     /// Where the bytes come from: `IdeasStore.photoData`.
     @ObservationIgnored private let bytes: @MainActor (String) async throws -> Data
     @ObservationIgnored private var order: [PhotoSize: [String]] = [:]
-    @ObservationIgnored private var loading: Set<String> = []
+    @ObservationIgnored private var loading: [String: UUID] = [:]
 
     init(bytes: @escaping @MainActor (String) async throws -> Data) {
         self.bytes = bytes
@@ -115,22 +115,33 @@ final class IdeaPhotoCache {
     /// failure is logged and marks the tile; a later call tries again.
     func load(_ photoID: String, _ size: PhotoSize) async {
         let key = "\(size.rawValue)/\(photoID)"
-        guard picture(photoID, size) == nil, !loading.contains(key) else { return }
-        loading.insert(key)
-        defer { loading.remove(key) }
+        guard picture(photoID, size) == nil, loading[key] == nil else { return }
+        let read = UUID()
+        loading[key] = read
+        defer { if loading[key] == read { loading[key] = nil } }
         do {
             let data = try await bytes(photoID)
             let edge = size.rawValue
             let decoded = await Task.detached(priority: .userInitiated) { PhotoPicture.decode(data, edge: edge) }.value
+            guard loading[key] == read else { return }
             guard let decoded else { throw IdeaPhotoError.unreadable }
             keep(decoded, photoID, size)
             failed.remove(photoID)
         } catch {
             // The tile left the screen: it loads again when it comes back.
-            if Task.isCancelled { return }
+            if Task.isCancelled || loading[key] != read { return }
             ideasLog.error("photo \(photoID, privacy: .public) cannot be shown: \(String(describing: error), privacy: .public)")
             failed.insert(photoID)
         }
+    }
+
+    func forget(_ photoID: String) {
+        for size in PhotoSize.allCases {
+            loading["\(size.rawValue)/\(photoID)"] = nil
+            pictures[size]?[photoID] = nil
+            order[size]?.removeAll { $0 == photoID }
+        }
+        failed.remove(photoID)
     }
 
     /// Puts a picture that the phone has made (a photo just added, a

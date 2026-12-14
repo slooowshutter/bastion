@@ -365,6 +365,10 @@ actor FixtureWorld {
             let content = try FixtureContent.make(now: now, usageMove: usageMove, railWait: railWait, workspacePins: workspacePins)
             usage = FixtureUsage(content)
             base = content.snapshot
+            if ProcessInfo.processInfo.arguments.contains("--fixture"),
+               ProcessInfo.processInfo.arguments.contains("--fixture-idea-delete") {
+                base.supportsIdeaDeletion = true
+            }
             if ProcessInfo.processInfo.arguments.contains("--fixture-ask-chat"),
                let chat = content.snapshot.chats.first(where: { $0.chatID == "tab-badge" }),
                let space = content.snapshot.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
@@ -833,6 +837,18 @@ actor FixtureWorld {
         read.mediaType = photo.listed.mediaType
         read.data = data
         return read
+    }
+
+    func deleteIdea(_ request: BNDeleteIdea) throws(FixtureRefusal) {
+        guard base.supportsIdeaDeletion, let idea = ideas[request.ideaID] else {
+            throw FixtureRefusal(code: .notFound, message: "No saved idea in this fixture.")
+        }
+        guard idea.createdMs == request.createdMs, idea.editedMs == request.editedMs,
+              !asks.contains(where: { $0.door == "idea" && $0.sourceID == request.ideaID && $0.state == "starting" }) else {
+            throw FixtureRefusal(code: .failedPrecondition, message: "The idea changed or is building.")
+        }
+        ideas[request.ideaID] = nil
+        photos = photos.filter { $0.value.ideaID != request.ideaID }
     }
 
     /// `list_ideas`: newest first, each without its transcript.
@@ -2483,6 +2499,14 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.done = BNDone()
             return [.message(reply)] + told(change)
+        case .deleteIdea(let request):
+            do {
+                try await world.deleteIdea(request)
+                reply.commandResult.done = BNDone()
+                return [.message(reply)]
+            } catch {
+                return failed(command, error.code, error.message)
+            }
         case .saveIdea(let save):
             switch await world.save(save, now: Date()) {
             case .success(let idea): reply.commandResult.idea = idea
