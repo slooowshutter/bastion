@@ -147,7 +147,7 @@ struct PhoneDrawerIdeaToast: View {
         if let notice = notices.visible(owner: owner, undo: undo) {
             let text = notice.text
             HStack(spacing: PhoneTheme.Home.gap) {
-                Image(systemName: "checkmark.circle").accessibilityHidden(true)
+                Image(systemName: notice.symbol).accessibilityHidden(true)
                 Text(verbatim: text).lineLimit(2)
             }
             .phoneFont(PhoneTheme.Drawer.nameSize)

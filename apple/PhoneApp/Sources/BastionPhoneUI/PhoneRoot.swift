@@ -724,8 +724,8 @@ struct PhoneLiveRoot: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    stack
                     PhoneDrawerIdeaToast(notices: ideas.notices, owner: ideas.x.hostVersion, undo: archiveUndo)
+                    stack
                     PhoneArchiveUndoBar(undo: archiveUndo, actions: .live(model)) {
                         guard showing == nil else { return }
                         drawerOpen = false
