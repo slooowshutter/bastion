@@ -47,8 +47,32 @@ final class MacTalkRoom {
 
     func attach(_ sheet: NSWindow?) {
         guard sheet !== window else { return }
+        guard let sheet else { close(); return }
+        stopWatching()
         session.close()
+        visit = nil
         window = sheet
+        // SwiftUI can install its content before AppKit connects the sheet to its parent.
+        NotificationCenter.default.addObserver(self, selector: #selector(gainedKey(_:)),
+                                               name: NSWindow.didBecomeKeyNotification, object: sheet)
+        if model != nil { refresh() }
+    }
+
+    func owns(_ sheet: NSWindow, on parent: NSWindow, in model: DashboardModel) -> Bool {
+        self.model === model && model.page == .talks && !model.isFixture && window === sheet
+            && parent.attachedSheet === sheet && sheet.sheetParent === parent
+            && sheet.attachedSheet == nil && !sheet.isMiniaturized
+    }
+
+    @objc private func gainedKey(_ note: Notification) {
+        guard let window, note.object as? NSWindow === window, model != nil else { return }
+        refresh()
+    }
+
+    private func stopWatching() {
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: window)
+        }
     }
 
     func choose(_ id: String) {
@@ -88,7 +112,7 @@ final class MacTalkRoom {
               let epoch = app.hosts[id]?.state.epoch, let generation = app.dashboardGeneration(id),
               app.pairing.protocolVersion(ofHost: id) == Limits.protocolVersion,
               let owner = model.owner, owner.work === app.work, let board = owner.dashboard,
-              board.allowsPresentationAction, board.isInHome || board.isInFront else { return nil }
+              board.allowsTalk(window) else { return nil }
         return Visit(target: target, epoch: epoch, generation: generation, registration: model.appGeneration,
                      forward: model.forward, placement: board.placement)
     }
@@ -123,6 +147,7 @@ final class MacTalkRoom {
     }
 
     func close() {
+        stopWatching()
         session.close()
         model = nil
         choices = []
