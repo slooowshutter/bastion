@@ -44,6 +44,7 @@ struct PhoneAgentDetailView: View {
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     let open: @MainActor () -> Void
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
+    @Environment(\.phoneAgentApproval) private var approvalRoute
     @State private var showing: PhoneToolAccess.Source.ID?
 
     var body: some View {
@@ -88,6 +89,11 @@ struct PhoneAgentDetailView: View {
                     .foregroundStyle(agent.approvals > 0 ? Color.accentColor : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("inspect.pending")
+                if agent.approvals == 1, let approvalRoute, let access,
+                   let review = PhoneAgentApproval(approvalRoute, access: access), review.id.agent.target == agent.target {
+                    PhoneAgentApprovalButton(review: review)
+                        .id(agent.target)
+                }
                 field("Workspace", agent.row.workspace.name)
                 field("Project", agent.project)
                 field("Mac", agent.machine)

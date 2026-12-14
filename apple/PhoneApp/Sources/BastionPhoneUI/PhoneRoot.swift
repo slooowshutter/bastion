@@ -1091,6 +1091,10 @@ struct PhoneLiveRoot: View {
                                     showing = .homeStart
                                 }, memoryModel: model, machineHealth: machineHealth)
                             .environment(agentControls)
+                            .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: notifier) {
+                                loaded && onDashboard && scenePhase == .active && showing == nil
+                                    && ideaFlow.sheet == nil && ideaFlow.viewing == nil && !flow.isOpen
+                            })
                             .environment(\.phoneUsageMachine, $usageMachineID)
                         }
                     }
@@ -1274,6 +1278,10 @@ struct PhoneLiveRoot: View {
                     return openAgent(row, chatID, in: home)
                 }
                 .environment(agentControls)
+                .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: notifier) {
+                    loaded && tab == .needsYou && scenePhase == .active && needsPath.isEmpty && !drawerOpen
+                        && showing == .needsAgent(target) && ideaFlow.sheet == nil && ideaFlow.viewing == nil && !flow.isOpen
+                })
             case .ship(let key):
                 PhoneShipLive(model: model, key: key)
                     .environment(\.phoneReviewRoute, PhoneReviewRoute(
