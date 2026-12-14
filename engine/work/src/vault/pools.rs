@@ -4,6 +4,7 @@ use pb::change_vault_pool::Action;
 use pb::checked_vault_edit::Action as Edit;
 use std::collections::HashSet;
 
+mod original;
 pub(crate) mod provider;
 
 const PRIMARY: &str = "primary";
@@ -262,6 +263,7 @@ impl Pool {
                 self.order = new.key_ids;
             }
             Action::RemoveCustom(_) | Action::RemoveOriginal(_) => return Err(EngineError::invalid("Confirm removal from the Vault.")),
+            Action::ReplaceOriginal(_) => return Err(EngineError::invalid("Replace the original key from its provider.")),
             Action::ConfigureProvider(_) => return Err(EngineError::invalid("Use the voice provider controls.")),
             Action::ConfigureElevenlabs(_) => return Err(EngineError::invalid("Set up ElevenLabs from the local Vault.")),
             Action::Verify(_) => return Err(EngineError::invalid("Verify a saved key separately.")),
@@ -614,6 +616,13 @@ impl Engine {
     }
 
     pub(crate) async fn change_vault_pool(&self, update: pb::ChangeVaultPool) -> Result<pb::Vault, EngineError> {
+        if let Some(Action::ReplaceOriginal(request)) = update.action {
+            let paths = self.paths().clone();
+            return blocking("replace original key", move || {
+                original::replace(&paths, &update.provider_id, &update.endpoint, request)
+            })
+            .await;
+        }
         if let Some(Action::ConfigureProvider(mut request)) = update.action {
             let set = request.settings.take().ok_or_else(selection_changed)?;
             let previous = request.active.as_ref().map_or("", |pool| &pool.endpoint);

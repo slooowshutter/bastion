@@ -66,6 +66,8 @@ An approver may explicitly check one active stored key with `change_vault_pool` 
 
 A Vault with `checked_provider_edits` accepts `configure_provider` (12) on `change_vault_pool` (350) from an approver. For Azure and OpenRouter, send the original key in `settings`, the provider's current masked active pool if present and every masked inactive pool of that provider in list order. The outer endpoint must match the current original, or be empty if there is none. The endpoint in settings selects the new Azure resource. Confirm before reactivating alternatives, which keep their names and priority. The host checks the lists before validation and checks again, including the underlying values, before writing. A concurrent change cancels the save. The command returns the refreshed masked Vault. Do not retry with an unchecked save after an error.
 
+On a host advertising `Vault.checked_original_edits` (6), the approver replaces an existing ElevenLabs or owner-defined original with `change_vault_pool` action `replace_original` (14). Its `ReplaceVaultOriginal` carries the expected active masked `VaultPool` (1) with the full order, and a `SetVaultKey` replacement (2). The key ID is the provider, the name and endpoint are empty. Verify the complete current pool under the Vault lock. Keep the existing labels, alternatives, order and configured agent. A stale selection needs a new review. Never retry the write on disconnect or fall back on refusal. A legacy host without that capability uses the original command. The first setup and X are unchanged. When replacing an owner entry used for Azure Speech, its region must still match every backup.
+
 ## 3. Signing in to X (E1801)
 
 ### 3.1 The owner's part, once (what the Vault page explains, 6.1)

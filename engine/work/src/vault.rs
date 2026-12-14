@@ -147,9 +147,7 @@ fn value_of(paths: &Paths, key_id: &str) -> Option<Secret> {
     vault.keys.into_iter().find(|key| key.key_id == key_id).map(|key| key.value)
 }
 
-/// `set_vault_key` (2.2): the Vault after the change, and true when X is to
-/// be signed out.
-fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), EngineError> {
+fn checked_value(set: &pb::SetVaultKey) -> Result<&str, EngineError> {
     let value = set.value.trim();
     if value.is_empty() {
         return Err(EngineError::invalid(EMPTY));
@@ -157,16 +155,19 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
     if value.len() > VAULT_VALUE_MAX_BYTES {
         return Err(EngineError::invalid(TOO_LONG));
     }
-    if value.chars().any(char::is_control) {
+    // ElevenLabs sends this value in a header (CONTRACTS-10.md section 4).
+    if value.chars().any(char::is_control) || (set.key_id == ELEVENLABS && !voice::is_token(value)) {
         return Err(EngineError::invalid(BAD_CHARACTER));
     }
+    Ok(value)
+}
+
+/// `set_vault_key` (2.2): the Vault after the change, and true when X is to
+/// be signed out.
+fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), EngineError> {
+    let value = checked_value(set)?;
     // The ElevenLabs row never waits on `vault.json`, which does not hold it.
     if set.key_id == ELEVENLABS {
-        // `start_voice` sends it in a header: printable ASCII with no
-        // space, as `set_voice_key` checks (CONTRACTS-10.md section 4).
-        if !voice::is_token(value) {
-            return Err(EngineError::invalid(BAD_CHARACTER));
-        }
         {
             let _guard = guard_primary(paths, ELEVENLABS, "", value)?;
             voice::set_key_from_vault(paths, Some(value))?;
@@ -324,6 +325,7 @@ fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
         inactive_pools,
         checked_provider_edits: true,
         checked_order: true,
+        checked_original_edits: true,
     })
 }
 

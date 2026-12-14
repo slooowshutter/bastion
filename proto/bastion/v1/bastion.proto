@@ -5101,6 +5101,8 @@ message Vault {
   bool checked_provider_edits = 4;
   // This host checks the entire masked pool before changing its priority.
   bool checked_order = 5;
+  // Checked original replacements for ElevenLabs and owner-defined keys.
+  bool checked_original_edits = 6;
 }
 
 message VaultPool {
@@ -5123,6 +5125,11 @@ message CheckedVaultEdit {
     string remove_id = 4;
     string remove_inactive_id = 5;
   }
+}
+
+message ReplaceVaultOriginal {
+  VaultPool expected = 1;
+  SetVaultKey replacement = 2;
 }
 
 message CheckedVaultOrder {
@@ -5178,6 +5185,7 @@ message ChangeVaultPool {
     VerifyVaultKey verify = 11;
     ConfigureVoiceProvider configure_provider = 12;
     CheckedVaultOrder checked_order = 13;
+    ReplaceVaultOriginal replace_original = 14;
   }
 }
 

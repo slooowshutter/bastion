@@ -510,7 +510,21 @@ fn remove_voice_file(file: &Path) -> Result<(), EngineError> {
 /// Writes the voice file of a checked key and agent.
 fn write_voice_file(paths: &Paths, api_key: &str, agent_id: &str) -> Result<(), EngineError> {
     let text = json!({"api_key": api_key, "agent_id": agent_id}).to_string();
-    write_state_file(paths, &paths.voice_file(), text.as_bytes())
+    let file = paths.voice_file();
+    // The masked Vault uses this file's mtime as its revision. An older client
+    // can replace the key within the same millisecond as a checked write.
+    let minimum = match written_ms(&file)? {
+        Some(previous) => {
+            let next = crate::vault::key_set_ms(crate::engine::now_ms() as i64, Some(previous))?;
+            Some(
+                std::time::UNIX_EPOCH
+                    .checked_add(std::time::Duration::from_millis(next as u64))
+                    .ok_or_else(|| EngineError::invalid("Invalid key timestamp."))?,
+            )
+        }
+        None => None,
+    };
+    write_state_file_since(paths, &file, text.as_bytes(), minimum)
 }
 
 /// Writes `bytes` as `file`, a file of the state folder of `paths` (the
@@ -520,6 +534,10 @@ fn write_voice_file(paths: &Paths, api_key: &str, agent_id: &str) -> Result<(), 
 /// the folder is synced. A step that fails is `INTERNAL` with its cause, and
 /// the new file is removed.
 pub(crate) fn write_state_file(paths: &Paths, file: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+    write_state_file_since(paths, file, bytes, None)
+}
+
+fn write_state_file_since(paths: &Paths, file: &Path, bytes: &[u8], minimum: Option<std::time::SystemTime>) -> Result<(), EngineError> {
     let state = paths.state();
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -527,8 +545,20 @@ pub(crate) fn write_state_file(paths: &Paths, file: &Path, bytes: &[u8]) -> Resu
         .create(&state)
         .map_err(|error| EngineError::internal(&format!("cannot make {}", state.display()), error))?;
     let new = new_path(file);
-    crate::helpers::write_via(&new, file, 0o600, |opened| opened.write_all(bytes))
-        .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
+    crate::helpers::write_via(&new, file, 0o600, |opened| {
+        opened.write_all(bytes)?;
+        // Establish the new revision before publication, or leave the original intact.
+        if let Some(minimum) = minimum
+            && opened.metadata()?.modified()? < minimum
+        {
+            opened.set_modified(minimum)?;
+            if opened.metadata()?.modified()? < minimum {
+                return Err(std::io::Error::other("could not advance the voice key timestamp"));
+            }
+        }
+        Ok(())
+    })
+    .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
 }
 
 /// `start_voice` with the voice file `file` and the address `signed_url` of
