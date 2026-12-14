@@ -259,6 +259,7 @@ final class DashboardAsks: ObservableObject {
     /// Start: `start_build` to the source's host with the sheet's ask ID; the project and agent are kept as the ones
     /// used last on that host. The item says how it went. Nothing is sent while a Build it of the item is on its way.
     func start(_ draft: DashboardBuildDraft) {
+        guard !deleting(draft.source.item) else { return }
         if let row = draft.retryOf {
             guard retries[row.id] == nil || retries[row.id] == .stale else { return }
             guard draft.source.item == row.item, valid(row, project: draft.projectID, agent: draft.agentID) else {
@@ -310,8 +311,14 @@ final class DashboardAsks: ObservableObject {
         }
     }
 
+    private func deleting(_ item: DashboardIdeasItem.ID) -> Bool {
+        guard case .idea(let key) = item, let dashboard else { return false }
+        return DashboardIdeas.existing(dashboard)?.deleting == key
+    }
+
     private func send(_ start: BNStartBuild, source: DashboardBuildSource, project: String, retry: DashboardAskRow?, commands: DashboardCommands) {
         let item = source.item
+        guard !deleting(item) else { return }
         let hostID = source.hostID
         let askID = start.askID
         if case .starting? = builds[item] { return }

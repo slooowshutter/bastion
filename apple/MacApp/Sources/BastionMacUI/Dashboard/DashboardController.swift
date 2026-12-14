@@ -220,6 +220,7 @@ final class DashboardController {
         model.needsYou.pendingQuestion = nil
         model.announcements.restart(model)
         AgentsLink.of(model).presentationChanged()
+        DashboardIdeas.existing(model)?.retireDelete()
         DashboardUsage.presentationChanged(model)
         if window.isVisible || window.isMiniaturized {
             model.noteNeedsYouWindow(visible: window.occlusionState.contains(.visible))
@@ -339,6 +340,7 @@ final class DashboardController {
 
     /// Card A2206. Home shows the view (`on`), or no longer does: on, it comes forward.
     func showInHome(_ on: Bool) {
+        if isInHome != on { DashboardIdeas.existing(model)?.retireDelete() }
         isInHome = on
         guard on else {
             // The tab takes the view back, lower in the window: each card of "Needs you" waits its delay anew.
