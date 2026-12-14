@@ -108,6 +108,25 @@ impl PushState {
         open_folder(path).map_err(|error| EngineError::internal("open phone alert folder", error))
     }
 
+    pub(super) async fn permits_review(&self, store: &SharedStore, device: &str, ready: bool) -> bool {
+        let Some(path) = self.alerts_folder.clone() else { return false };
+        let device = device.to_owned();
+        let result = blocking(store, "review alert preferences", move || {
+            let name = review_filename(&device)?;
+            let folder = open_folder(&path).map_err(|error| EngineError::internal("open review alert folder", error))?;
+            read_review(&folder, &name, &device)
+        })
+        .await;
+        match result {
+            Ok(alerts) if ready => alerts.ready_to_merge,
+            Ok(alerts) => alerts.merged,
+            Err(error) => {
+                tracing::error!(%error, "skipped one review alert because its preferences could not be read");
+                false
+            }
+        }
+    }
+
     pub(super) async fn permits_alert(&self, store: &SharedStore, device: &str, kind: NotifyKind) -> bool {
         let Some(path) = self.alerts_folder.clone() else { return true };
         let device = device.to_owned();

@@ -46,6 +46,19 @@ use crate::helpers::lock;
 use crate::push::{Notification, NotifyKind};
 
 mod alerts;
+mod reviews;
+
+#[derive(Clone, Copy)]
+enum Delivery<'a> {
+    Chat(&'a Notification),
+    Review(&'a reviews::Review, &'a (dyn Fn() -> bool + Sync)),
+}
+
+impl<'a> From<&'a Notification> for Delivery<'a> {
+    fn from(note: &'a Notification) -> Self {
+        Self::Chat(note)
+    }
+}
 
 /// The error of `register_push` and `remove_push` from a caller that is not
 /// a keyed device on the WebSocket (7.3), as a `FAILED_PRECONDITION`.
@@ -142,6 +155,7 @@ pub struct PushState {
 struct Inner {
     /// The last `set_presence` of each open connection, by its number.
     presence: HashMap<u64, Presence>,
+    reviews: HashMap<String, reviews::Review>,
     /// When `(device_id, chat_id)` last got a push. An entry older than
     /// `NOTIFY_MIN_GAP` is dropped at the next `deliver`.
     last_push: HashMap<(String, String), Instant>,
@@ -529,6 +543,18 @@ pub async fn deliver<S: PushSender>(
     notification: &Notification,
     now: Instant,
 ) {
+    send_to_phones(sender, state, store, devices, host_id, Delivery::Chat(notification), now).await;
+}
+
+async fn send_to_phones<S: PushSender>(
+    sender: &S,
+    state: &PushState,
+    store: &SharedStore,
+    devices: &DeviceStore,
+    host_id: &str,
+    notification: Delivery<'_>,
+    now: Instant,
+) {
     let (read_store, read_devices) = (store.clone(), devices.clone());
     let read = blocking(store, "the push rows", move || {
         let (rows, bad) = locked(&read_store, |store| store.read_push_targets())?;
@@ -559,12 +585,12 @@ pub async fn deliver<S: PushSender>(
 
 /// `deliver` after its read: `rows` and `entries` are what it read.
 #[allow(clippy::too_many_arguments)] // The arguments of `deliver`, and what it read.
-async fn deliver_read<S: PushSender>(
+async fn deliver_read<'a, S: PushSender>(
     sender: &S,
     state: &PushState,
     store: &SharedStore,
     host_id: &str,
-    notification: &Notification,
+    notification: impl Into<Delivery<'a>>,
     now: Instant,
     rows: Vec<PushTargetRow>,
     entries: &[DeviceEntry],
@@ -586,13 +612,21 @@ async fn deliver_read<S: PushSender>(
         .inner()
         .last_push
         .retain(|_, last| now.saturating_duration_since(*last) < NOTIFY_MIN_GAP);
-    let body = payload(host_id, notification);
-    let collapse_id = format!("{}:{}", notification.chat_id, notification.kind.name());
+    let delivery = notification.into();
+    let (body, key, collapse_id) = match delivery {
+        Delivery::Chat(note) => (
+            payload(host_id, note),
+            note.chat_id.clone(),
+            format!("{}:{}", note.chat_id, note.kind.name()),
+        ),
+        Delivery::Review(review, _) => (review.payload(), review.thread(), review.thread()),
+    };
     for row in kept {
-        if !state.permits_alert(store, &row.device_id, notification.kind).await {
-            continue;
-        }
-        if !state.inner().take_turn(&row.device_id, &notification.chat_id, now, &standing) {
+        let permitted = match delivery {
+            Delivery::Chat(note) => state.permits_alert(store, &row.device_id, note.kind).await,
+            Delivery::Review(review, current) => state.permits_review(store, &row.device_id, review.ready()).await && current(),
+        };
+        if !permitted || !state.inner().take_turn(&row.device_id, &key, now, &standing) {
             continue;
         }
         let push = Push {
@@ -605,7 +639,7 @@ async fn deliver_read<S: PushSender>(
         };
         let answer = sender.send(push).await;
         if answer != Ok(PushAnswer::Sent) {
-            state.inner().give_back(&row.device_id, &notification.chat_id, now);
+            state.inner().give_back(&row.device_id, &key, now);
         }
         match answer {
             Ok(PushAnswer::Sent) => {}
@@ -1678,6 +1712,205 @@ mod tests {
             refuses();
             assert_eq!(std::fs::read(&path)?, invalid);
         }
+        Ok(())
+    }
+
+    fn review_snapshot() -> pb::HostSnapshot {
+        let project_id = new_id();
+        pb::HostSnapshot {
+            projects: vec![pb::Project {
+                project_id: project_id.clone(),
+                origin_url: "git@github.com:private-team/secret-name.git".to_owned(),
+                created_ms: 1,
+                kind: pb::ProjectKind::Git as i32,
+                ..Default::default()
+            }],
+            workspaces: vec![pb::Workspace {
+                workspace_id: new_id(),
+                project_id,
+                name: "private-name".to_owned(),
+                state: pb::WorkspaceState::Ready as i32,
+                created_ms: 2,
+                branch: "private-branch".to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn review_progress(snapshot: &pb::HostSnapshot, stage: pb::WorkspaceStage, updated_ms: u64) -> pb::WorkspaceProgress {
+        let review = pb::PullRequest {
+            number: 9,
+            url: "https://github.com/private-team/secret-name/pull/9".to_owned(),
+            state: if stage == pb::WorkspaceStage::Merged {
+                pb::PullRequestState::Merged
+            } else {
+                pb::PullRequestState::Open
+            } as i32,
+            review_decision: if stage == pb::WorkspaceStage::InReview {
+                "REVIEW_REQUIRED"
+            } else {
+                "APPROVED"
+            }
+            .to_owned(),
+            merge_state: "CLEAN".to_owned(),
+            ..Default::default()
+        };
+        let row = crate::progress::progress(&crate::progress::Facts {
+            workspace: snapshot.workspaces[0].clone(),
+            git: Some(pb::GitState {
+                pull_request: Some(review),
+                ..Default::default()
+            }),
+            now_ms: updated_ms,
+            ..Default::default()
+        });
+        assert_eq!(row.stage(), stage);
+        row
+    }
+
+    #[test]
+    fn e3740_only_a_verified_transition_of_the_same_review_can_send_an_alert() {
+        use pb::WorkspaceStage::{InReview, Merged, ReadyToMerge};
+        let state = PushState::default();
+        let mut snapshot = review_snapshot();
+        let first = review_progress(&snapshot, InReview, 10);
+        let ready = review_progress(&snapshot, ReadyToMerge, 11);
+        let merged = review_progress(&snapshot, Merged, 12);
+        assert!(state.review_changed(&snapshot, &ready).is_none());
+        assert!(state.review_changed(&snapshot, &first).is_none());
+        snapshot.workspace_progress = vec![first.clone()];
+        assert!(state.review_changed(&snapshot, &ready).is_some());
+        snapshot.workspace_progress = vec![ready.clone()];
+        assert!(state.review_changed(&snapshot, &ready).is_none());
+        assert!(state.review_changed(&snapshot, &merged).is_some());
+        snapshot.workspace_progress = vec![merged.clone()];
+        assert!(state.review_changed(&snapshot, &merged).is_none());
+        let reset = |snapshot: &mut pb::HostSnapshot| {
+            assert!(state.review_changed(snapshot, &first).is_none());
+            snapshot.workspace_progress = vec![first.clone()];
+        };
+        for edit in [
+            |row: &mut pb::WorkspaceProgress| row.updated_ms = 9,
+            |row: &mut pb::WorkspaceProgress| row.left.push(row.left[0].clone()),
+            |row: &mut pb::WorkspaceProgress| row.left.retain(|step| step.id != "merge"),
+            |row: &mut pb::WorkspaceProgress| row.left[0].state = pb::LeftState::NotDone as i32,
+            |row: &mut pb::WorkspaceProgress| {
+                for step in &mut row.left {
+                    step.url = step.url.replace("pull/9", "pull/10");
+                }
+            },
+            |row: &mut pb::WorkspaceProgress| {
+                for step in &mut row.left {
+                    step.url = step.url.replace("github.com", "github.com.example");
+                }
+            },
+        ] {
+            reset(&mut snapshot);
+            let mut invalid = ready.clone();
+            edit(&mut invalid);
+            assert!(state.review_changed(&snapshot, &invalid).is_none());
+        }
+
+        for edit in [
+            |host: &mut pb::HostSnapshot| host.workspaces[0].branch.push('2'),
+            |host: &mut pb::HostSnapshot| host.workspaces[0].created_ms += 1,
+            |host: &mut pb::HostSnapshot| host.workspaces[0].move_id = new_id(),
+            |host: &mut pb::HostSnapshot| host.workspaces[0].state = pb::WorkspaceState::Archived as i32,
+            |host: &mut pb::HostSnapshot| host.projects[0].chief = true,
+            |host: &mut pb::HostSnapshot| host.projects[0].origin_url = "https://github.com/different/repo".to_owned(),
+            |host: &mut pb::HostSnapshot| host.projects.push(host.projects[0].clone()),
+            |host: &mut pb::HostSnapshot| host.workspace_progress.push(host.workspace_progress[0].clone()),
+        ] {
+            reset(&mut snapshot);
+            let mut changed = snapshot.clone();
+            edit(&mut changed);
+            assert!(state.review_changed(&changed, &ready).is_none());
+        }
+        reset(&mut snapshot);
+        state.forget_review(&ready.workspace_id);
+        assert!(state.review_changed(&snapshot, &ready).is_none());
+        reset(&mut snapshot);
+        assert!(state.review_changed(&snapshot, &merged).is_some());
+    }
+
+    #[test]
+    fn e3740_reviews_need_consent_at_delivery_and_never_own_a_chat_gap() -> Result<(), Box<dyn std::error::Error>> {
+        use pb::WorkspaceStage::{InReview, Merged, ReadyToMerge};
+        let host = alert_world();
+        let a = host.registered(&token(1));
+        let b = host.registered(&token(2));
+        let phone = ws(&a, 1);
+        let mut snapshot = review_snapshot();
+        let first = review_progress(&snapshot, InReview, 10);
+        let ready = review_progress(&snapshot, ReadyToMerge, 11);
+        let merged = review_progress(&snapshot, Merged, 12);
+        assert!(host.state.review_changed(&snapshot, &first).is_none());
+        snapshot.workspace_progress = vec![first];
+        let event = host.state.review_changed(&snapshot, &ready).ok_or("no ready event")?;
+        snapshot.workspace_progress = vec![ready];
+        let last = host.state.review_changed(&snapshot, &merged).ok_or("no merged event")?;
+        let now = Instant::now();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let recorder = Recorder::default();
+        let send = |review: &reviews::Review, current: bool, at| {
+            runtime.block_on(send_to_phones(
+                &recorder,
+                &host.state,
+                &host.store,
+                &host.devices,
+                "owner",
+                Delivery::Review(review, &|| current),
+                at,
+            ));
+            std::mem::take(&mut *lock(&recorder.0))
+        };
+        assert!(send(&event, true, now).is_empty());
+        let allow = pb::ChangeReviewAlerts {
+            expected_revision: String::new(),
+            ready_to_merge: Some(true),
+            merged: Some(false),
+        };
+        let saved = host.state.review_alerts(&host.devices, &phone, Some(allow.clone()))?;
+        set_presence(&host.state, &phone, &presence(true, ""));
+        assert!(send(&event, true, now).is_empty());
+        set_presence(&host.state, &phone, &presence(false, ""));
+        assert!(send(&event, false, now).is_empty());
+        let delivered = send(&event, true, now);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].device_id, a);
+        assert_eq!(delivered[0].collapse_id, event.thread());
+        let body: serde_json::Value = serde_json::from_str(&delivered[0].payload)?;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "aps": {"alert":{"title":"Bastion", "body":"A pull request is ready to merge."}, "sound":"default", "thread-id":event.thread()},
+                "pw": {"v":2,"k":"readyToMerge"}
+            })
+        );
+
+        assert!(send(&event, true, now).is_empty());
+        assert!(send(&last, true, now).is_empty());
+        assert_eq!(
+            runtime.block_on(host.deliver(&recorder, &note(&snapshot.workspaces[0].workspace_id, NotifyKind::Finished), now)),
+            sorted(vec![a.clone(), b])
+        );
+        host.state.review_alerts(
+            &host.devices,
+            &phone,
+            Some(pb::ChangeReviewAlerts {
+                expected_revision: saved.revision,
+                merged: Some(true),
+                ..allow
+            }),
+        )?;
+        let sent = send(&last, true, now);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].device_id, a);
+        assert!(sent[0].payload.contains("was merged."));
+        host.devices.revoke(&a)?;
+        assert!(send(&last, true, now + NOTIFY_MIN_GAP).is_empty());
+        assert!(host.rows().iter().all(|row| row.device_id != a));
         Ok(())
     }
 }
