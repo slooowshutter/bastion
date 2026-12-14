@@ -757,6 +757,7 @@ message Command {
     ReadRedisEntries read_redis_entries = 379;
     ReadRedisStream read_redis_stream = 380;
     RedisTarget read_redis_server = 381;
+    SetResetDefault set_reset_default = 382;
   }
 }
 
@@ -1243,6 +1244,15 @@ message SetAccountChange {
   repeated AgentAccount expected_accounts = 4;
   string expected_account_change = 5;
   string account_change = 6;
+}
+
+// A checked change to just the organization's default. Replies with Organization.
+message SetResetDefault {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  string expected_continue_at_reset = 4;
+  string continue_at_reset = 5;
 }
 
 // ------------------------------------------------------------ GitHub logins

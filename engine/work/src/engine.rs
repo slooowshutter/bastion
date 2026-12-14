@@ -1259,6 +1259,10 @@ impl Engine {
                 .store_blocking(move |engine| engine.prefer_claude_account(request))
                 .await
                 .map(Outcome::Organization),
+            Body::SetResetDefault(request) => self
+                .store_blocking(move |engine| engine.set_reset_default(request))
+                .await
+                .map(Outcome::Organization),
             Body::SetAccountChange(request) => self
                 .store_blocking(move |engine| engine.set_account_change(request))
                 .await
@@ -1786,6 +1790,36 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    fn set_reset_default(&self, request: pb::SetResetDefault) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id)
+            || request.organization_name.trim().is_empty()
+            || !matches!(request.expected_continue_at_reset.as_str(), "" | "on" | "off")
+            || !matches!(request.continue_at_reset.as_str(), "on" | "off")
+        {
+            return Err(EngineError::invalid("choose an organization and turn automatic restart on or off"));
+        }
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.created_ms != request.created_ms
+                || org.name != request.organization_name
+                || org.continue_at_reset != request.expected_continue_at_reset
+            {
+                return Err(StoreError::Refused(
+                    "the organization or restart default changed, review it again".into(),
+                ));
+            }
+            if org.continue_at_reset != request.continue_at_reset {
+                store.set_reset_default(&org.organization_id, &org.continue_at_reset, &request.continue_at_reset)?;
+                org.continue_at_reset = request.continue_at_reset;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
     }
 
     fn set_account_change(&self, request: pb::SetAccountChange) -> Result<pb::Organization, EngineError> {
