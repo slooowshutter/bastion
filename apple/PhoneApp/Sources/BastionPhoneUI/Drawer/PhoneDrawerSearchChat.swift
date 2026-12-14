@@ -10,19 +10,47 @@ struct PhoneDrawerSearchChat: Identifiable {
     let row: PhoneDrawerRow
     let chat: PhoneDrawerChat
     let machine: String
+    let detail: String
+    private let source: PhoneDrawerGroups?
 
     var id: ID { ID(row: row.id, chat: chat.id) }
 
     static func find(_ query: String, in values: PhoneDrawerValues) -> [Self] {
         guard let terms = PhoneDrawerSearchTerms(query) else { return [] }
+        let hosts = Dictionary(grouping: values.groupHosts, by: \.recordID)
+        let rows = Dictionary(grouping: values.rows, by: \.id)
         var results: [Self] = []
         for row in values.rows where row.chats.count > 1 {
-            let machine = values.groupHosts.first { $0.recordID == row.recordID }?.machine ?? row.workspace.machine.name
-            for chat in row.chats where !chat.id.isEmpty && terms.matches(chat.title) {
-                results.append(Self(row: row, chat: chat, machine: machine))
+            let owners = hosts[row.recordID]
+            let owner = owners?.first
+            let current = owners?.count == 1 && owner?.current == true && owner?.connectionID != nil
+                && owner?.hostID?.isEmpty == false && row.fromSyncedHost && rows[row.id]?.count == 1
+                && !row.recordID.isEmpty && !row.workspace.id.isEmpty && !row.projectID.isEmpty
+            let machine = owner?.machine ?? row.workspace.machine.name
+            let detail = "\(row.workspace.name) · \(machine)"
+            // A workspace query must not redirect Return to one of its children.
+            let subtitle = current && row.menu?.ready == true && !terms.matches(detail) ? detail : ""
+            let chats = Dictionary(grouping: row.chats, by: \.id)
+            let matches = terms.matches(row.chats, title: \.title, detail: {
+                chats[$0.id]?.count == 1 ? subtitle : ""
+            }, requireTitleWord: true)
+            for chat in matches where !chat.id.isEmpty {
+                let source = current && chats[chat.id]?.count == 1 ? owner : nil
+                results.append(Self(row: row, chat: chat, machine: machine, detail: detail, source: source))
             }
         }
         return results
+    }
+
+    @MainActor func open(actions: PhoneDrawerActions, dismiss: () -> Void) {
+        guard let search = actions.searchActions else {
+            dismiss()
+            actions.openWorkspace(row, chat.id)
+            return
+        }
+        guard let source, actions.canOpenPlaces(),
+              PhoneDrawerGroups.live(search.model).filter({ $0.recordID == row.recordID }) == [source] else { return }
+        row.openSelection(chat, source: source, actions: actions, dismiss: dismiss)
     }
 }
 
