@@ -24,7 +24,7 @@ final class A3519HomeUsageTests: XCTestCase {
         Sim.wait(app, "home.usage.weekly_all").tap()
         Sim.until(10, "weekly reading first") {
             let first = Sim.element(app, "home.usage.window").label
-            return first.contains("38% used") && !first.contains("% left")
+            return first.contains("38% used") && first.contains("62% left")
         }
     }
 }
