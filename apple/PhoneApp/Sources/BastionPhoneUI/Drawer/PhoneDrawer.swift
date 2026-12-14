@@ -202,6 +202,7 @@ struct PhoneDrawer: View {
     @State private var closed: Set<String> = []
     @State private var grouping = PhoneDrawerGrouping.status
     @State private var mergedExpanded = false
+    @State private var expandedDone = Set<String>()
     @State private var searchMergedExpanded = true
     @State private var expandedSearch: Set<PhoneDrawerSearchGroup> = []
     @State private var mover = PhoneDrawerGroupMover()
@@ -354,6 +355,7 @@ struct PhoneDrawer: View {
             if !visible {
                 swiped = nil
                 expandedSearch.removeAll()
+                expandedDone.removeAll()
                 if keepIdeaSearch {
                     selection = nil
                     searching = false
@@ -440,13 +442,16 @@ struct PhoneDrawer: View {
             ForEach(results.pinned) { row($0, marked: mark == .workspace($0.id)) }
         }
         ForEach(results.groups) { group in
+            let expanded = group.showsRows(expandedDone: expandedDone, searching: !term.isEmpty)
             switch group.id {
             case .group(let record, let id):
                 section(group.title, look: PhoneDrawerGroupLook(recordID: record, groupID: id, in: values.groupHosts))
+            case .done(let record) where term.isEmpty:
+                doneHeading(group.title, record: record, expanded: expanded)
             case .done:
                 section(group.title)
             }
-            ForEach(group.rows) { row($0, marked: mark == .workspace($0.id)) }
+            if expanded { ForEach(group.rows) { row($0, marked: mark == .workspace($0.id)) } }
         }
         ForEach(results.statuses, id: \.group) { status in
             section(status.group.title)
@@ -711,9 +716,34 @@ struct PhoneDrawer: View {
         .accessibilityIdentifier("drawer.\(id)")
     }
 
-    private func section(_ title: String, look: PhoneDrawerGroupLook? = nil) -> some View {
+    private func doneHeading(_ title: String, record: String, expanded: Bool) -> some View {
+        Button {
+            swiped = nil
+            reply = nil
+            if expanded { expandedDone.remove(record) }
+            else { expandedDone.insert(record) }
+        } label: {
+            section(title, expanded: expanded)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("drawer.done.\(record)")
+    }
+
+    private func section(_ title: String, look: PhoneDrawerGroupLook? = nil, expanded: Bool? = nil) -> some View {
         Group {
             if let look { look.heading(title) }
+            else if let expanded {
+                HStack(spacing: D.rowInset) {
+                    Text(verbatim: title)
+                    Spacer(minLength: 0)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                }
+            }
             else { Text(title) }
         }
             .phoneFont(D.sectionSize, .medium)

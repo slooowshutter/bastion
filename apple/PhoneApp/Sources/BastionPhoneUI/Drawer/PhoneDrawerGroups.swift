@@ -66,6 +66,11 @@ struct PhoneDrawerGroupSection: Identifiable {
     let id: ID
     let title: String
     let rows: [PhoneDrawerRow]
+
+    func showsRows(expandedDone: Set<String>, searching: Bool) -> Bool {
+        guard case .done(let record) = id else { return true }
+        return searching || expandedDone.contains(record)
+    }
 }
 
 extension PhoneDrawerValues {
@@ -86,8 +91,10 @@ extension PhoneDrawerValues {
             }
             func append(_ id: String, _ name: String) {
                 guard let matches = members[id] else { return }
+                // Preserve attention and recency within each status.
+                let ordered = matches.filter { $0.group == .inProgress } + matches.filter { $0.group == .inReview }
                 active.append(PhoneDrawerGroupSection(
-                    id: .group(recordID: host.recordID, groupID: id), title: title(name, count: matches.count), rows: matches))
+                    id: .group(recordID: host.recordID, groupID: id), title: title(name, count: matches.count), rows: ordered))
             }
             for group in host.groups { append(group.groupID, group.name) }
             append("", "No group")
