@@ -24,13 +24,15 @@ struct RedisBrowserView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
                 }
-                .disabled(model.busy)
+                .disabled(model.busy || model.showingServer)
                 .accessibilityIdentifier("data.redis.discover")
                 .accessibilityLabel("Check workspace connections again")
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             Divider()
-            if let key = model.detail, let readAt = model.detailReadAt {
+            if model.showingServer {
+                RedisServerView(model: model)
+            } else if let key = model.detail, let readAt = model.detailReadAt {
                 Button {
                     model.closeDetail(revision: revision)
                 } label: { Label("Keys", systemImage: "chevron.left") }
@@ -48,9 +50,18 @@ struct RedisBrowserView: View {
                         if let source = model.selected {
                             HStack {
                                 DataTagMark(tag: source.tag)
-                                Text(verbatim: endpoint(source)).font(DataLook.mono())
+                                Text(verbatim: Self.endpoint(source)).font(DataLook.mono())
                                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                     .accessibilityIdentifier("data.redis.target")
+                                Spacer(minLength: 0)
+                                Button("Server") {
+                                    searching = false
+                                    model.readServer(revision: revision)
+                                }
+                                .disabled(model.busy)
+                                .fixedSize()
+                                .help("Read server figures from this connection")
+                                .accessibilityIdentifier("data.redis.server")
                             }
                             filters(revision)
                         }
@@ -84,7 +95,8 @@ struct RedisBrowserView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("data.redis.browser")
         .onExitCommand {
-            if model.detail != nil { model.closeDetail(revision: revision) }
+            if model.showingServer { model.closeServer(revision: revision) }
+            else if model.detail != nil { model.closeDetail(revision: revision) }
             else if searching || !model.pattern.isEmpty {
                 folders = []
                 model.setPattern("", revision: revision)
@@ -94,7 +106,7 @@ struct RedisBrowserView: View {
         }
     }
 
-    private func endpoint(_ source: BNRedisSource) -> String {
+    static func endpoint(_ source: BNRedisSource) -> String {
         let address = source.host.contains(":") ? "[\(source.host)]" : source.host
         let transport = source.tls ? "TLS" : "Loopback"
         return "\(address):\(source.port) · db\(source.database) · \(transport)"
@@ -110,7 +122,7 @@ struct RedisBrowserView: View {
         )) {
             Text("Choose a connection").tag("")
             ForEach(model.sources, id: \.sourceID) { source in
-                Text(verbatim: "\(source.source.path) · \(source.source.key) — \(endpoint(source))")
+                Text(verbatim: "\(source.source.path) · \(source.source.key) — \(Self.endpoint(source))")
                     .tag(source.sourceID)
             }
         }

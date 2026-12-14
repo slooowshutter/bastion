@@ -14,7 +14,7 @@ final class RedisBrowserModel: ObservableObject {
     private let current: @MainActor () -> Bool
     private var generation: Int?
     private var closed = false
-    private enum Read { case sources, first, more, key, entries, stream }
+    private enum Read { case sources, first, more, key, entries, stream, server }
     private var reading: Read?
     private var pending: Task<Void, Never>?
 
@@ -25,6 +25,9 @@ final class RedisBrowserModel: ObservableObject {
     private(set) var sources: [BNRedisSource] = []
     private(set) var cut = false
     private(set) var selected: BNRedisSource?
+    private(set) var showingServer = false
+    private(set) var serverFacts: BNRedisServerFacts?
+    private(set) var serverReadAt: Date?
     private(set) var keys: [Data] = []
     private(set) var firstSeen: [Data: Date] = [:]
     private(set) var missingKeys = Set<Data>()
@@ -62,10 +65,10 @@ final class RedisBrowserModel: ObservableObject {
     }
 
     var busy: Bool { reading != nil }
-    var canRun: Bool { !closed && !busy && selected != nil && errorForFilter == nil }
+    var canRun: Bool { !closed && !showingServer && !busy && selected != nil && errorForFilter == nil }
     var canNext: Bool { canRun && halted == nil && (cursor ?? 0) != 0 }
     func canOpen(_ key: Data) -> Bool {
-        !closed && !busy && selected != nil && key.count <= Limits.dataCellMaxBytes && firstSeen[key] != nil
+        !closed && !showingServer && !busy && selected != nil && key.count <= Limits.dataCellMaxBytes && firstSeen[key] != nil
     }
 
     var match: String {
@@ -88,6 +91,7 @@ final class RedisBrowserModel: ObservableObject {
     var progress: String? {
         switch reading {
         case .sources: return "Finding Redis sources…"
+        case .server: return "Reading server figures…"
         case .first: return "Reading the first batch…"
         case .more: return "Reading the next batch…"
         case .key: return "Reading the selected key…"
@@ -95,7 +99,7 @@ final class RedisBrowserModel: ObservableObject {
         case .stream: return "Reading stream…"
         case nil: break
         }
-        guard discovered else { return nil }
+        guard discovered, !showingServer else { return nil }
         guard selected != nil else {
             return sources.isEmpty ? "No Redis sources found." : "Choose a Redis source."
         }
@@ -145,6 +149,9 @@ final class RedisBrowserModel: ObservableObject {
 
     private func clearScan() {
         cancelRead()
+        showingServer = false
+        serverFacts = nil
+        serverReadAt = nil
         clearDetail()
         cursor = nil
         cursors.removeAll()
@@ -290,6 +297,30 @@ final class RedisBrowserModel: ObservableObject {
         }
     }
 
+    func readServer(revision: UUID) {
+        guard accepts(revision), !busy, detail == nil, let selected else { return }
+        showingServer = true
+        serverFacts = nil
+        serverReadAt = nil
+        let request = target(selected)
+        start(.server) { connection, generation, host in
+            try await connection.readRedisServer(request, generation: generation, expectedHostID: host)
+        } receive: { model, facts in
+            model.serverFacts = facts
+            model.serverReadAt = Date()
+        }
+    }
+
+    func closeServer(revision: UUID) {
+        guard accepts(revision), showingServer else { return }
+        cancelRead()
+        showingServer = false
+        serverFacts = nil
+        serverReadAt = nil
+        error = errorForFilter
+        self.revision = UUID()
+    }
+
     func open(_ key: Data, revision: UUID) {
         guard accepts(revision), canOpen(key), let selected else { return }
         clearDetail()
@@ -318,7 +349,9 @@ final class RedisBrowserModel: ObservableObject {
 
     func stop(revision: UUID) {
         guard accepts(revision), busy else { return }
-        if reading == .entries || reading == .stream {
+        if reading == .server {
+            cancelRead()
+        } else if reading == .entries || reading == .stream {
             cancelRead()
             clearEntries()
             clearStream()
@@ -636,6 +669,15 @@ final class RedisBrowserModel: ObservableObject {
                 guard stillReady == ready else { retire(); return }
                 if operation == .stream, !checkStreamTime() { return }
                 pending = nil
+                if operation == .server, let code = (error as? CommandError)?.code,
+                   code == .toolFailed || code == .limitExceeded {
+                    reading = nil
+                    self.error = code == .toolFailed
+                        ? "Couldn’t read server figures. Check INFO permissions and try again."
+                        : "The server reply exceeded the data limit."
+                    revision = UUID()
+                    return
+                }
                 // A failed page can be retried at the same cursor. An expired
                 // key or changed source requires fresh discovery instead.
                 if operation == .entries || operation == .stream, let code = (error as? CommandError)?.code,
