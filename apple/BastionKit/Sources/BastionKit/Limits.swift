@@ -71,6 +71,10 @@ public enum Limits {
     public static let promptTextMaxBytes = 524_288
     /// Per text field of a recorded turn (PROMPT_PREVIEW_MAX_BYTES, CONTRACTS-3 §12).
     public static let promptPreviewMaxBytes = 4_096
+    /// Maximum listening ports per workspace (PORTS_MAX, CONTRACTS-6 §11.1).
+    public static let portsMax = 64
+    /// Maximum command length in Unicode scalars (PORT_COMMAND_MAX_CHARS, CONTRACTS-6 §11.1).
+    public static let portCommandMaxChars = 80
     /// The output of a tool call in an event, and the output that streams
     /// into a running tool call in the app, in UTF-8 bytes (256 KiB,
     /// `TOOL_OUTPUT_EVENT_MAX_BYTES` of CONTRACTS-3.md section 12). The
