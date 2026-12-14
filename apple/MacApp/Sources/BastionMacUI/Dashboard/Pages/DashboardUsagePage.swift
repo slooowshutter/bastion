@@ -57,6 +57,7 @@ struct DashboardUsagePage: View {
 private struct DashboardUsageBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var usage: DashboardUsage
+    @Environment(\.locale) private var locale
     @State private var measure: WorkspaceBreakdown.Measure?
 
     /// What the page leaves out, and why.
@@ -92,6 +93,16 @@ private struct DashboardUsageBody: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     summary(warnings)
+                    if let waits = usage.waitingAccounts(locale: locale) {
+                        Text(verbatim: waits)
+                            .font(look.ui(DashboardMetrics.bodyFont))
+                            .foregroundStyle(look.body)
+                            .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: DashboardUsageMetrics.lineWidth, alignment: .leading)
+                            .padding(.horizontal, 2)
+                            .accessibilityIdentifier("usage.wait.accounts")
+                    }
                     cards(width: inner, warnings: warnings, reader: reader)
                     DashboardUsageHistory(model: model, usage: usage)
                     Text(Self.leftOut)

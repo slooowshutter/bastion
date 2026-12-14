@@ -11,6 +11,7 @@ struct PhoneUsageSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.timeZone) private var zone
+    @Environment(\.locale) private var locale
     @State var selectedID: String? = nil
     var accountPicker: PhoneAccountPicker?
     var changes: (model: PhoneModel, visible: @MainActor () -> Bool)?
@@ -73,7 +74,13 @@ struct PhoneUsageSheet: View {
                         if let request, let host {
                             if let waiting = host.waiting {
                                 PhoneUsageWaitList(now: host.now, model: changes?.model, recordID: request.recordID,
-                                    available: {
+                                    accountSummary: { rows in
+                                        guard selected?.id == request.recordID,
+                                              machines.count(where: { $0.id == request.recordID }) == 1 else { return nil }
+                                        return PhoneUsageWarning.waitingAccounts(
+                                            rows, on: host, selected: selected,
+                                            report: loader.request == request ? loader.report : nil, zone: zone, locale: locale)
+                                    }, available: {
                                         changes?.visible() == true && selected?.id == request.recordID &&
                                             period == request.period && refresh == request.refresh &&
                                             changing.isEmpty && accountPicker?.busy != true

@@ -15,11 +15,38 @@ struct DashboardUsageWarning {
         private(set) var incomplete = false
         let cut: Bool
         var generation: Int?
+        struct WaitOrigin: Equatable {
+            let host: String
+            let welcome: String
+            let stream: Int
+            let epoch: UInt32
+        }
+        var waitOrigin: WaitOrigin?
+        private(set) var waitWindows: [LimitPoint] = []
+
+        private static func consistent(_ sample: BNLimitSample) -> Bool {
+            sample.usedPercent >= 100 || (sample.status != "limited" && sample.status != "rejected")
+        }
 
         init(owners: [BNOrganization], samples: [BNLimitSample], range: Range<UInt64>, cut: Bool) {
             self.owners = owners
             self.cut = cut
             guard !cut else { return }
+            // The account cards below cover Claude. Waiting chats can also be
+            // on Codex. Keep ties so a conflicting window cannot win by order.
+            let groups = Dictionary(grouping: samples) {
+                [AgentKinds.orClaude($0.agent), $0.account, LimitPoint($0).window]
+            }
+            for values in groups.values {
+                guard let last = values.map(\.tsMs).max() else { continue }
+                for sample in values where sample.tsMs == last {
+                    var point = LimitPoint(sample)
+                    if !range.contains(last) || !Self.consistent(sample) {
+                        point.usedPercent = nil
+                    }
+                    waitWindows.append(point)
+                }
+            }
             let claude = samples.filter { $0.agent.isEmpty || $0.agent == AgentKinds.claude.id }
             let byAccount = Dictionary(grouping: claude) { $0.account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             for samples in byAccount.values {
@@ -42,7 +69,7 @@ struct DashboardUsageWarning {
                               if sample.tsMs != point.tsMs { return true }
                               return sample.hasUsedPercent && sample.usedPercent == used && sample.resetsAtMs == point.resetsAtMs
                                   && LimitPoint(sample).window.utf8.elementsEqual(point.window.utf8)
-                                  && (used >= 100 || (sample.status != "limited" && sample.status != "rejected"))
+                                  && Self.consistent(sample)
                           }) else {
                         incomplete = true
                         continue

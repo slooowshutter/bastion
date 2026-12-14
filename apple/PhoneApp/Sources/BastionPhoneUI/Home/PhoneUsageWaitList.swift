@@ -9,6 +9,7 @@ struct PhoneUsageWaitList: View {
     let now: Date
     var model: PhoneModel?
     var recordID = ""
+    var accountSummary: (@MainActor ([UsageWaitAction.Target]) -> String?)?
     var available: @MainActor () -> Bool = { false }
     var activity: (@MainActor (UUID, Bool) -> Void)?
     let current: @MainActor () -> [UsageWaitAction.Target]?
@@ -33,6 +34,11 @@ struct PhoneUsageWaitList: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("usage.wait.summary")
+                if !targets.isEmpty, let summary = accountSummary?(targets) {
+                    Text(verbatim: summary).phoneFont(H.detailSize).foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("usage.wait.accounts")
+                }
                 if let issue {
                     Text(verbatim: issue).phoneFont(H.detailSize).foregroundStyle(C.body)
                         .fixedSize(horizontal: false, vertical: true)

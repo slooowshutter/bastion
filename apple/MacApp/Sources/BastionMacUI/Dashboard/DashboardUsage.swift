@@ -138,6 +138,35 @@ final class DashboardUsage: ObservableObject {
         }
     }
 
+    private func waitHost() -> (origin: DashboardUsageWarning.Report.WaitOrigin, work: WorkState, now: Date)? {
+        guard let source = verifiedHost(), source.unambiguous, let app = switchingApp, !app.stopping,
+              let stream = app.dashboardGeneration(source.id) else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first,
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, host.work == source.work,
+              let offset = host.verifiedClockOffset, offset.isFinite else { return nil }
+        return (.init(host: source.id, welcome: host.welcomeHostID, stream: stream, epoch: epoch),
+                host.work, app.usage.now().addingTimeInterval(offset))
+    }
+
+    /// The chat stream remains useful even while the limits report is loading.
+    /// A reconnect retires the window names until a report from that visit arrives.
+    func waitingAccounts(locale: Locale) -> String? {
+        guard let rows = waiting?.rows, let first = rows.first, let live = waitHost(),
+              first.hostID == live.origin.host, first.connection === connection else { return nil }
+        var latest: [LimitPoint] = []
+        if !data.loadingLimits, data.summary.error.isEmpty, let report = limitReport,
+           report.waitOrigin == live.origin, report.matches(live.work.organizations),
+           !report.cut, report.waitWindows.allSatisfy({
+               live.now.timeIntervalSince1970 * 1000 - Double($0.tsMs) <= Double(UsageSummary.span)
+           }) {
+            latest = report.waitWindows
+        }
+        return UsageWait.accountSummary(rows.map(\.policy), in: live.work, latest: latest,
+                                        now: live.now, timeZone: data.timeZone, locale: locale)
+    }
+
     /// A reconnect can replace the connection without changing the machine's ID.
     var hostChanged: Bool {
         guard let usage = usage() else { return connection != nil }
@@ -415,6 +444,7 @@ final class DashboardUsage: ObservableObject {
         Task {
             var summary = next.summary
             let owners = self.verifiedHost()?.work.organizations
+            let waitOrigin = self.waitHost()?.origin
             var report: DashboardUsageWarning.Report?
             do {
                 let generation = await host.connection.chatActionGeneration
@@ -425,6 +455,7 @@ final class DashboardUsage: ObservableObject {
                     report = DashboardUsageWarning.Report(owners: owners, samples: visible, range: fromMs..<toMs, cut: samples.cut)
                     if let generation, await host.connection.chatActionGeneration == generation {
                         report?.generation = generation
+                        report?.waitOrigin = waitOrigin
                     }
                 }
             } catch {
