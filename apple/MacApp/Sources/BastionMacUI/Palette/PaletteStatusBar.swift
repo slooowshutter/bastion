@@ -27,7 +27,7 @@ extension PaletteController {
                 self.pickStatusBarStyle(in: store, key: key, title: title, label: row.label)
                 return
             }
-            self.statusBarConfirmed(key, title, enabled ? "On" : "Off")
+            self.settingConfirmed(key, title, enabled ? "On" : "Off")
         }
     }
 
@@ -35,35 +35,45 @@ extension PaletteController {
         let options = StatusBarLooks.all.map(\.style)
         let saved = store.style
         let preview = store.beginStylePreview()
+        pickSetting(key, title: title, label: label,
+                    options: options.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) },
+                    saved: saved, current: { store.stylePreview?.id == preview },
+                    focus: { store.previewStyle($0, id: preview) },
+                    leave: { store.endStylePreview(preview) }, set: { store.style = $0 })
+    }
+
+    func pickSetting(_ key: String, title: String, label: String, options: [ThemeChoice], saved: String,
+                     current: @escaping @MainActor () -> Bool, focus: (@MainActor (String?) -> Void)?,
+                     leave: @escaping @MainActor () -> Void, set: @escaping @MainActor (String) -> Void) {
         let pick = PalettePick(
-            title: title, placeholder: "\(label): the arrow keys show each one",
+            title: title, placeholder: focus == nil ? "Choose \(label.lowercased())" : "\(label): the arrow keys show each one",
             items: { [weak self] query in
-                guard let self, store.stylePreview?.id == preview else { return [] }
+                guard let self, current() else { return [] }
                 let available: @MainActor () -> Bool = { [weak self, generation = self.rowGeneration] in
-                    self?.rowGeneration == generation && store.stylePreview?.id == preview
+                    self?.rowGeneration == generation && self?.isOpen == true && current()
                 }
                 var found: [PaletteItem] = []
                 for option in options {
-                    guard let match = PaletteMatch.fuzzy(query, option.name) else { continue }
+                    guard let match = PaletteMatch.fuzzy(query, option.label) else { continue }
                     found.append(PaletteItem(
-                        key: option.id, label: option.name, hits: match.hits, detail: option.note, checked: option.id == saved,
+                        key: option.value, label: option.label, hits: match.hits, detail: option.note, checked: option.value == saved,
                         run: { [weak self] in
                             guard let self, available() else { return }
-                            store.style = option.id
-                            self.statusBarConfirmed(key, title, option.name)
+                            set(option.value)
+                            self.settingConfirmed(key, title, option.label)
                         },
                         focus: {
-                            if available() { store.previewStyle(option.id, id: preview) }
+                            if available() { focus?(option.value) }
                         }, contentAvailable: available))
                 }
-                if found.isEmpty { store.previewStyle(nil, id: preview) }
+                if found.isEmpty { focus?(nil) }
                 return found
             },
-            onLeave: { store.endStylePreview(preview) })
-        enter(.pick(pick), text: "", index: options.firstIndex { $0.id == saved } ?? 0)
+            onLeave: leave)
+        enter(.pick(pick), text: "", index: options.firstIndex { $0.value == saved } ?? 0)
     }
 
-    private func statusBarConfirmed(_ key: String, _ title: String, _ value: String) {
+    func settingConfirmed(_ key: String, _ title: String, _ value: String) {
         remember(key)
         close()
         confirm("\(title), \(value)")

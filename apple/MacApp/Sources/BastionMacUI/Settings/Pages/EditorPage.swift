@@ -104,6 +104,8 @@ enum EditorSetting: String, CaseIterable, Sendable {
 /// page), and every open editor takes it.
 @MainActor
 final class EditorSettings: ObservableObject {
+    let palettePreview = LocalSettingPreview()
+
     /// The app's own: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
     static let shared = EditorSettings(defaults: SettingsDefaults.app())
     /// Posted after each change, with the store as its object.
@@ -132,6 +134,7 @@ final class EditorSettings: ObservableObject {
         let after = value ?? setting.initial
         let takes = setting.control == .toggle ? after == "true" || after == "false" : setting.choices.contains { $0.value == after }
         guard takes else { return }
+        palettePreview.end()
         objectWillChange.send()
         if let value {
             defaults.set(value, forKey: Self.key(setting))
@@ -143,7 +146,7 @@ final class EditorSettings: ObservableObject {
     }
 
     /// The size of the code, in points.
-    var size: CGFloat { Double(value(of: .size)).map { CGFloat($0) } ?? 12.5 }
+    var size: CGFloat { Double(palettePreview.value ?? value(of: .size)).map { CGFloat($0) } ?? 12.5 }
     /// The columns of a tab, and of a step of the indent guides.
     var tabSize: Int { Int(value(of: .tabSize)) ?? 4 }
     var wrap: Bool { value(of: .wrap) == "true" }
@@ -156,6 +159,7 @@ extension EditorSettings: SettingsStore {
     var isChanged: Bool { EditorSetting.allCases.contains { value(of: $0) != $0.initial } }
 
     func restore() {
+        palettePreview.end()
         for setting in EditorSetting.allCases where value(of: setting) != setting.initial { set(setting, to: nil) }
     }
 }
