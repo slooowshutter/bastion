@@ -813,11 +813,12 @@ impl Core {
             }
         }
         let status = self.status.borrow().exit.clone().unwrap_or(ExitStatus::Unknown);
+        // A stop caller can read the flag as soon as its reply wakes it.
+        self.closed.send_replace(true);
         for waiter in self.stop_waiters.drain(..) {
             let _ = waiter.send(status.clone());
         }
         self.stopped = Some(status);
-        self.closed.send_replace(true);
     }
 }
 
