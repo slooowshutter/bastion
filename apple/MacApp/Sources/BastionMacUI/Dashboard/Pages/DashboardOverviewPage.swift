@@ -26,6 +26,7 @@ enum DashboardOverviewID {
 
 struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
+    @State private var curve = DashboardCurveHover()
 
     /// Explanation for hosts without per-turn reports.
     static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
@@ -75,7 +76,8 @@ struct DashboardOverviewPage: View {
             }
             .scrollIndicators(.automatic)
         }
-        .background(NeedsYouCoverWatch(model: model))
+        .environment(curve)
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve] in curve?.clear() }))
         .onChange(of: model.forward) { model.restartNeedsYouDelays() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.page.overview")
@@ -210,7 +212,7 @@ private struct SinceYouLooked: View {
                 leftOut.font(look.ui(12)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
                     .accessibilityIdentifier("dashboard.since.left")
             }
-            Curve(model: model)
+            DashboardCurve(model: model)
                 .frame(height: DashboardMetrics.sincePlot)
                 .padding(.top, 16)
             HStack {
@@ -241,14 +243,40 @@ private struct SinceYouLooked: View {
 
 /// The web's curve of "Since you looked": a soft sum of each event (a bell around its time), with a dot at
 /// each, over the last three hours.
-private struct Curve: View {
+struct DashboardCurve: View {
     @ObservedObject var model: DashboardModel
+    @Environment(DashboardCurveHover.self) private var hover
 
     var body: some View {
-        let look = model.look
-        let events = model.events
-        let start = Double(model.spanStartMs)
-        let total = max(60_000, Double(model.nowMs) - start)
+        GeometryReader { proxy in
+            let plot = DashboardCurvePlot(model: model, size: proxy.size)
+            DashboardCurveDrawing(look: model.look, plot: plot)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let point) = phase {
+                        hover.inspect(point, on: plot, in: model)
+                    } else {
+                        hover.clear()
+                    }
+                }
+                .onChange(of: proxy.frame(in: .global)) { hover.clear() }
+                .onChange(of: plot.dots) { hover.clear() }
+        }
+        .onChange(of: model.filter) { hover.clear() }
+        .onChange(of: model.forward) { hover.clear() }
+        .onChange(of: DashboardCurveHover.allowed(model)) { hover.clear() }
+        .onDisappear { hover.clear() }
+    }
+}
+
+private struct DashboardCurveDrawing: View {
+    @Environment(DashboardCurveHover.self) private var hover
+    let look: DashboardLook
+    let plot: DashboardCurvePlot
+
+    var body: some View {
+        let match = hover.match
+        let points = plot.points
         Canvas { context, size in
             let width = size.width
             let height = size.height
@@ -257,18 +285,6 @@ private struct Curve: View {
                 let y = (Double(step) / 4) * (height - 0.5) + 0.25
                 context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: width, y: y)) }, with: .color(look.wash), lineWidth: 1)
             }
-            let sigma = total * 0.028
-            func level(_ t: Double) -> Double {
-                events.reduce(0) { sum, event in
-                    let d = t - Double(event.atMs)
-                    return sum + exp(-(d * d) / (2 * sigma * sigma))
-                }
-            }
-            let samples = 160
-            let values = (0...samples).map { level(start + total * Double($0) / Double(samples)) }
-            let peak = max(1.6, values.max() ?? 0)
-            func y(_ value: Double) -> Double { height - 4 - (value / peak) * (height - 16) }
-            let points = values.enumerated().map { CGPoint(x: width * Double($0.offset) / Double(samples), y: y($0.element)) }
             // A smooth line through the samples (Catmull-Rom as cubic curves), as the web draws it.
             var line = Path()
             line.move(to: points[0])
@@ -287,22 +303,63 @@ private struct Curve: View {
             area.closeSubpath()
             context.fill(area, with: .linearGradient(Gradient(colors: [look.wash, look.wash.opacity(0)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
             context.stroke(line, with: .color(look.soft), lineWidth: 1.5)
-            for event in events {
-                let x = (Double(event.atMs) - start) / total * width
-                let center = CGPoint(x: x, y: y(level(Double(event.atMs))))
+            for mark in plot.dots {
+                let center = mark.center
                 let ring = Path(ellipseIn: CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10))
+                let selected = match?.event == mark.event
                 context.fill(ring, with: .color(look.card))
+                if selected { context.stroke(ring, with: .color(look.accent), lineWidth: DashboardMetrics.pageMarkHeight) }
                 let dot = Path(ellipseIn: CGRect(x: center.x - 3.5, y: center.y - 3.5, width: 7, height: 7))
                 let color: Color =
-                    switch event.kind {
+                    switch mark.event.kind {
                     case .done: DashboardLook.mix(look.tokens.text, 0.93, look.tokens.soft)
                     case .needs: look.amber
                     case .failed: look.red
                     }
-                context.fill(dot, with: .color(color))
+                context.fill(dot, with: .color(match == nil || selected ? color : color.opacity(0.35)))
             }
         }
-        .accessibilityLabel("\(events.count) changes in the last three hours")
+        .accessibilityLabel("\(plot.dots.count) changes in the last three hours")
+        .overlay(alignment: .top) { DashboardCurvePointer(look: look, size: plot.size) }
+    }
+}
+
+private struct DashboardCurvePointer: View {
+    @Environment(DashboardCurveHover.self) private var hover
+    let look: DashboardLook
+    let size: CGSize
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let x = hover.x {
+                Path { path in
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                }
+                .stroke(look.mark, lineWidth: 1)
+            }
+            if let match = hover.match {
+                let width = size.width
+                let height = DashboardMetrics.tile
+                let y = match.center.y
+                let gap = DashboardMetrics.smallFont
+                Text(verbatim: match.title)
+                    .font(look.ui(DashboardMetrics.bodyFont)).lineLimit(1)
+                    .foregroundStyle(look.card)
+                    .padding(.horizontal, DashboardMetrics.pageItemPadding)
+                    .frame(height: height)
+                    .background(look.strong, in: RoundedRectangle(cornerRadius: DashboardMetrics.filterItemRadius))
+                    .alignmentGuide(HorizontalAlignment.center) { box in
+                        let center = DashboardCurveHover.tipCenter(x: match.center.x, width: box.width, plotWidth: width)
+                        return width / 2 + box.width / 2 - center
+                    }
+                    .offset(y: y >= gap + height ? y - gap - height : min(y + gap, size.height - height))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -541,6 +598,7 @@ private struct LeadCard: View {
         }
         .dashboardCard(look, radius: look.innerRadius, lifted: isOpen || hovering)
         .opacity(isOpen || hovering ? 1 : 0.76)
+        .overlay { DashboardCurveAccent(agent: agent, look: look) }
         .contentShape(Rectangle())
         .onTapGesture { model.chosenLead = agent.id }
         .onHover { hovering = $0 }
@@ -598,6 +656,7 @@ private struct SubCard: View {
             .frame(minHeight: DashboardMetrics.footHeight)
         }
         .dashboardCard(look, radius: look.innerRadius)
+        .overlay { DashboardCurveAccent(agent: agent, look: look) }
         .accessibilityIdentifier("dashboard.sub.\(agent.id)")
     }
 }
@@ -719,6 +778,7 @@ private struct InboxItem: View {
             }
         }
         .dashboardCard(model.look, radius: model.look.innerRadius, lifted: hovering)
+        .overlay { DashboardCurveAccent(agent: agent, look: model.look) }
         .onDisappear { review = nil }
     }
 
