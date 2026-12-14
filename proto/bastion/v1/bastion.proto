@@ -748,6 +748,9 @@ message Command {
     ListSavedArtifacts list_saved_artifacts = 370;
     ReadSavedArtifact read_saved_artifact = 371;
     ChangeSavedArtifact change_saved_artifact = 372;
+    ListArchivedArtifacts list_archived_artifacts = 373;
+    ReadArchivedArtifact read_archived_artifact = 374;
+    SaveArchivedArtifact save_archived_artifact = 375;
   }
 }
 
@@ -935,6 +938,7 @@ message CommandResult {
     RecentTools recent_tools = 227;
     ChatPreview chat_preview = 228;
     SavedArtifacts saved_artifacts = 229;
+    ArchivedArtifacts archived_artifacts = 230;
   }
 }
 
@@ -2279,6 +2283,30 @@ message ReadWorkspaceArtifact {
 }
 
 message ListSavedArtifacts {}
+
+// Archive requests never restore a workspace or look in its live worktree.
+message ListArchivedArtifacts {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  uint64 archived_ms = 3;
+}
+
+message ArchivedArtifacts {
+  ListArchivedArtifacts archive = 1;
+  repeated string paths = 2;
+  bool incomplete = 3;
+}
+
+message ReadArchivedArtifact {
+  ReadWorkspaceArtifact source = 1;
+  uint64 archived_ms = 2;
+}
+
+message SaveArchivedArtifact {
+  SaveArtifact page = 1;
+  uint64 archived_ms = 2;
+  string expected_revision = 3;
+}
 
 message SavedArtifact {
   string saved_id = 1;

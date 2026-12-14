@@ -9,6 +9,8 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use std::fs::File;
 use std::io::Read;
 
+mod archived;
+
 fn changed() -> EngineError {
     failed(
         ErrorCode::FailedPrecondition,
@@ -101,7 +103,7 @@ impl Engine {
         }
         let name = filename(&ask.path)?;
         let before = self.artifact_workspace(&ask)?;
-        let data = read_page(&before.folder, name)?;
+        let data = read_page(|| directory(&before.folder), name)?;
         let after = self.artifact_workspace(&ask)?;
         if before.workspace.project_id != after.workspace.project_id || before.folder != after.folder {
             return Err(changed());
@@ -135,8 +137,8 @@ fn directory(path: &Path) -> Result<std::os::fd::OwnedFd, EngineError> {
     open_below(context, "artifacts", None).map_err(unreadable)
 }
 
-fn read_page(path: &Path, name: &str) -> Result<Vec<u8>, EngineError> {
-    let parent = directory(path)?;
+fn read_page(directory: impl Fn() -> Result<std::os::fd::OwnedFd, EngineError>, name: &str) -> Result<Vec<u8>, EngineError> {
+    let parent = directory()?;
     let seen = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(unreadable)?;
     if !FileType::from_raw_mode(seen.st_mode).is_file() || seen.st_nlink != 1 {
         return Err(EngineError::invalid("The artifact must be a regular file without links."));
@@ -157,7 +159,13 @@ fn read_page(path: &Path, name: &str) -> Result<Vec<u8>, EngineError> {
         return Err(changed());
     }
     // A rename of an enclosing folder leaves the original handles usable.
-    let latest = statat(directory(path)?, name, AtFlags::SYMLINK_NOFOLLOW).map_err(unreadable)?;
+    let current = directory()?;
+    let first = fstat(&parent).map_err(unreadable)?;
+    let last = fstat(&current).map_err(unreadable)?;
+    if (first.st_dev, first.st_ino) != (last.st_dev, last.st_ino) {
+        return Err(changed());
+    }
+    let latest = statat(&current, name, AtFlags::SYMLINK_NOFOLLOW).map_err(unreadable)?;
     if !same_page(&seen, &latest) {
         return Err(changed());
     }

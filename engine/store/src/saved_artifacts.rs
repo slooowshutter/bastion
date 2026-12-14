@@ -5,7 +5,9 @@ use std::collections::HashSet;
 
 use bastion_core::limits::{FILE_LIST_PAGE, FILE_LIST_PAGE_BYTES, FILE_READ_MAX_BYTES};
 use bastion_protocol::ids::{is_valid_id, new_id};
-use bastion_protocol::pb::{ReadWorkspaceArtifact, SavedArtifact, SavedArtifacts, WorkspaceState, change_saved_artifact::Action};
+use bastion_protocol::pb::{
+    ReadWorkspaceArtifact, SaveArtifact, SavedArtifact, SavedArtifacts, WorkspaceState, change_saved_artifact::Action,
+};
 use prost::Message;
 use rusqlite::{Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -114,12 +116,15 @@ impl Store {
         Ok(list)
     }
 
-    fn check_workspace(&self, source: &ReadWorkspaceArtifact, allow_archive: bool) -> Result<()> {
+    // Saving binds the read to the same archive, or to a live workspace (zero).
+    // Reading or removing an existing copy works across archive and restore.
+    fn check_workspace(&self, source: &ReadWorkspaceArtifact, expected_archive: Option<u64>) -> Result<()> {
         let row = self.workspace(&source.workspace_id)?.ok_or_else(stale)?;
         let ready = row.state() == WorkspaceState::Ready && row.archived_ms == 0;
         let archived = row.state() == WorkspaceState::Archived && row.archived_ms != 0;
         if row.created_ms != source.workspace_created_ms
-            || !(ready || (allow_archive && archived))
+            || !(ready || archived)
+            || expected_archive.is_some_and(|ms| ms != row.archived_ms)
             || row.moved_ms != 0
             || !row.move_id.is_empty()
             || !row.moved_to_host_id.is_empty()
@@ -134,7 +139,7 @@ impl Store {
         if !self.saved_index()?.entries.contains(saved) {
             return Err(stale());
         }
-        self.check_workspace(saved.source.as_ref().ok_or_else(invalid)?, true)?;
+        self.check_workspace(saved.source.as_ref().ok_or_else(invalid)?, None)?;
         let (_, html) = keys(saved)?;
         let content = self.engine_value(&html)?.ok_or_else(invalid)?;
         if content.len() as u64 != saved.bytes || content.contains('\0') {
@@ -146,6 +151,32 @@ impl Store {
 
     /// The caller has verified the source file and its digest on this Mac.
     pub fn change_saved_artifact(&self, expected: &str, action: &Action, content: Option<&str>, now_ms: u64) -> Result<SavedArtifacts> {
+        self.change_copies(expected, action, 0, content, now_ms)
+    }
+
+    /// Keep a verified page only if the workspace is still in the reviewed archive.
+    pub fn keep_archived_artifact(
+        &self,
+        expected_revision: &str,
+        page: &SaveArtifact,
+        archived_ms: u64,
+        content: &str,
+        now_ms: u64,
+    ) -> Result<SavedArtifacts> {
+        if archived_ms == 0 {
+            return Err(stale());
+        }
+        self.change_copies(expected_revision, &Action::Save(page.clone()), archived_ms, Some(content), now_ms)
+    }
+
+    fn change_copies(
+        &self,
+        expected: &str,
+        action: &Action,
+        archived_ms: u64,
+        content: Option<&str>,
+        now_ms: u64,
+    ) -> Result<SavedArtifacts> {
         let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
         let mut list = self.saved_index()?;
         if list.revision != expected {
@@ -155,7 +186,7 @@ impl Store {
         match action {
             Action::Save(save) => {
                 let source = save.source.as_ref().ok_or_else(stale)?;
-                self.check_workspace(source, false)?;
+                self.check_workspace(source, Some(archived_ms))?;
                 if list.entries.iter().any(|entry| entry.source == save.source) {
                     return Err(stale());
                 }
@@ -187,7 +218,7 @@ impl Store {
             }
             Action::Remove(saved) => {
                 let index = list.entries.iter().position(|entry| entry == saved).ok_or_else(stale)?;
-                self.check_workspace(saved.source.as_ref().ok_or_else(invalid)?, true)?;
+                self.check_workspace(saved.source.as_ref().ok_or_else(invalid)?, None)?;
                 let (meta, html) = keys(saved)?;
                 tx.execute("DELETE FROM engine WHERE key IN (?1, ?2)", params![meta, html])?;
                 list.entries.swap_remove(index);

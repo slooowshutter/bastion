@@ -1322,6 +1322,18 @@ impl Engine {
                 .store_blocking(move |engine| engine.saved_artifact(read))
                 .await
                 .map(Outcome::File),
+            Body::ListArchivedArtifacts(archive) => self
+                .store_blocking(move |engine| engine.archived_artifacts(archive))
+                .await
+                .map(Outcome::ArchivedArtifacts),
+            Body::ReadArchivedArtifact(read) => self
+                .store_blocking(move |engine| engine.archived_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::SaveArchivedArtifact(save) => self
+                .store_blocking(move |engine| engine.save_archived_artifact(save))
+                .await
+                .map(Outcome::SavedArtifacts),
             Body::ChangeSavedArtifact(change) => self
                 .store_blocking(move |engine| engine.change_saved_artifact(change))
                 .await
@@ -2128,6 +2140,9 @@ impl Engine {
                 | Body::ListSavedArtifacts(_)
                 | Body::ReadSavedArtifact(_)
                 | Body::ChangeSavedArtifact(_)
+                | Body::ListArchivedArtifacts(_)
+                | Body::ReadArchivedArtifact(_)
+                | Body::SaveArchivedArtifact(_)
         ) {
             return answer(self.run(body, caller, &command_id).await);
         }
