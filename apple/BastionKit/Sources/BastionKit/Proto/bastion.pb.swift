@@ -1726,6 +1726,9 @@ public nonisolated enum BNUsageKey: SwiftProtobuf.Enum, Swift.CaseIterable {
   case chat // = 11
   case turn // = 12
   case source // = 13
+  case turnStatus // = 14
+  case costReported // = 15
+  case durationReported // = 16
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -1748,6 +1751,9 @@ public nonisolated enum BNUsageKey: SwiftProtobuf.Enum, Swift.CaseIterable {
     case 11: self = .chat
     case 12: self = .turn
     case 13: self = .source
+    case 14: self = .turnStatus
+    case 15: self = .costReported
+    case 16: self = .durationReported
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -1768,6 +1774,9 @@ public nonisolated enum BNUsageKey: SwiftProtobuf.Enum, Swift.CaseIterable {
     case .chat: return 11
     case .turn: return 12
     case .source: return 13
+    case .turnStatus: return 14
+    case .costReported: return 15
+    case .durationReported: return 16
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -1788,6 +1797,9 @@ public nonisolated enum BNUsageKey: SwiftProtobuf.Enum, Swift.CaseIterable {
     .chat,
     .turn,
     .source,
+    .turnStatus,
+    .costReported,
+    .durationReported,
   ]
 
 }
@@ -19457,7 +19469,7 @@ nonisolated extension BNLostChoice: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension BNUsageKey: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0USAGE_KEY_UNSPECIFIED\0\u{1}USAGE_KEY_DAY\0\u{1}USAGE_KEY_HOUR\0\u{1}USAGE_KEY_WEEKDAY\0\u{1}USAGE_KEY_AGENT\0\u{1}USAGE_KEY_ACCOUNT\0\u{1}USAGE_KEY_MODEL\0\u{1}USAGE_KEY_ORGANIZATION\0\u{1}USAGE_KEY_WORKSPACE\0\u{1}USAGE_KEY_TOOL\0\u{1}USAGE_KEY_DAY_HOUR\0\u{1}USAGE_KEY_CHAT\0\u{1}USAGE_KEY_TURN\0\u{1}USAGE_KEY_SOURCE\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0USAGE_KEY_UNSPECIFIED\0\u{1}USAGE_KEY_DAY\0\u{1}USAGE_KEY_HOUR\0\u{1}USAGE_KEY_WEEKDAY\0\u{1}USAGE_KEY_AGENT\0\u{1}USAGE_KEY_ACCOUNT\0\u{1}USAGE_KEY_MODEL\0\u{1}USAGE_KEY_ORGANIZATION\0\u{1}USAGE_KEY_WORKSPACE\0\u{1}USAGE_KEY_TOOL\0\u{1}USAGE_KEY_DAY_HOUR\0\u{1}USAGE_KEY_CHAT\0\u{1}USAGE_KEY_TURN\0\u{1}USAGE_KEY_SOURCE\0\u{1}USAGE_KEY_TURN_STATUS\0\u{1}USAGE_KEY_COST_REPORTED\0\u{1}USAGE_KEY_DURATION_REPORTED\0")
 }
 
 nonisolated extension BNAgentKind: SwiftProtobuf._ProtoNameProviding {
