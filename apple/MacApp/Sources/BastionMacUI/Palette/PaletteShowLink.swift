@@ -41,6 +41,19 @@ extension PaletteController {
             })
             return ([item], nil)
         }
+        if target.hasPrefix("project:") {
+            let name = target.dropFirst("project:".count)
+            guard let section = DockProjectSection.allCases.first(where: { $0.rawValue.lowercased() == name })
+            else { return unsupported }
+            guard let tab = owner.projectTab, let project = tab.linkTarget else {
+                return ([], "Select a connected project workspace to open project settings.")
+            }
+            return row("Open Project settings · " + section.rawValue) { [weak tab] bar, window in
+                guard let tab, window.projectTab === tab, tab.linkTarget == project else { return }
+                bar.close()
+                tab.follow(section, for: project)
+            }
+        }
         if target.hasPrefix("settings:") {
             let name = String(target.dropFirst("settings:".count))
             let section = settingsGroups.joined().filter { $0.isBuilt && $0.id.rawValue == name }

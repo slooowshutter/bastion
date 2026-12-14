@@ -138,12 +138,21 @@ private struct DockProjectReport: Equatable {
         host.rootView = page()
     }
 
+    static func available(work: WorkController?, chat: ChatController?) -> Bool {
+        DockProjectReport.read(work: work, chat: chat) != nil
+    }
+
+    func choose(_ next: DockProjectSection) {
+        guard section != next, let report, report == DockProjectReport.read(work: work, chat: chat) else { return }
+        section = next
+        visit = UUID()
+        host.rootView = page()
+    }
+
     private func page() -> DockProjectPage {
         DockProjectPage(report: report, section: section, tokens: tokens, choose: { [weak self, visit] next in
-            guard let self, self.visit == visit, self.section != next else { return }
-            self.section = next
-            self.visit = UUID()
-            self.host.rootView = self.page()
+            guard let self, self.visit == visit else { return }
+            self.choose(next)
         }, open: { [weak self, visit] action in
             guard let self, self.visit == visit else { return }
             self.open(action)
