@@ -58,8 +58,7 @@ private struct DataFilterBar: View {
                     .disabled(draft.count >= Limits.dataFiltersMax)
                 Spacer(minLength: 0)
                 Button("Clear") {
-                    draft.removeAll()
-                    if !model.filters.isEmpty { model.apply([]) }
+                    if model.filters.isEmpty { draft.removeAll() } else { model.apply([]) }
                 }
                 Button { apply() } label: {
                     Text("Apply  ↩").font(DataLook.ui(12.5, .medium)).foregroundStyle(DataLook.work)
@@ -79,6 +78,10 @@ private struct DataFilterBar: View {
             draft = model.filters
             if draft.isEmpty { add() }
         }
+        .onChange(of: model.filters) { _, applied in
+            // A reset can also come from the grid. Keep the editor intact on failure.
+            if applied.isEmpty { draft = []; focused = nil }
+        }
         .onExitCommand { model.filterOpen = false }
     }
 
@@ -88,7 +91,7 @@ private struct DataFilterBar: View {
             Text(i == 0 ? "Where" : "And").foregroundStyle(DataLook.mute).frame(width: 44, alignment: .leading)
             Menu {
                 ForEach(columns, id: \.name) { column in
-                    Button(column.name) { draft[i].column = column.name }
+                    Button(column.name) { if draft.indices.contains(i) { draft[i].column = column.name } }
                 }
             } label: { menuLabel(filter.column) }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
@@ -96,6 +99,7 @@ private struct DataFilterBar: View {
             Menu {
                 ForEach(operators, id: \.rawValue) { op in
                     Button(label(op)) {
+                        guard draft.indices.contains(i) else { return }
                         draft[i].op = op
                         if !needsValue(op) { draft[i].value = "" }
                     }
@@ -104,7 +108,10 @@ private struct DataFilterBar: View {
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .frame(width: 108).accessibilityLabel("Operator")
             if needsValue(filter.op) {
-                TextField("Value", text: $draft[i].value).textFieldStyle(.plain)
+                TextField("Value", text: Binding(
+                    get: { draft.indices.contains(i) ? draft[i].value : "" },
+                    set: { if draft.indices.contains(i) { draft[i].value = $0 } }
+                )).textFieldStyle(.plain)
                     .padding(.horizontal, 10).frame(height: 30)
                     .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
                     .focused($focused, equals: i)
@@ -112,7 +119,7 @@ private struct DataFilterBar: View {
             } else {
                 Spacer(minLength: 0)
             }
-            Button { draft.remove(at: i) } label: {
+            Button { if draft.indices.contains(i) { draft.remove(at: i) } } label: {
                 Image(systemName: "xmark").foregroundStyle(DataLook.mute).frame(width: 24, height: 24)
             }.accessibilityLabel("Remove this condition")
         }
@@ -169,7 +176,7 @@ struct DataCellInspector: View {
                let rows = model.rows, rows.rows.indices.contains(i), rows.columns.indices.contains(j) {
                 let row = rows.rows[i]
                 VStack(alignment: .leading, spacing: 0) {
-                    value(cell, column: rows.columns[j])
+                    value(cell, column: rows.columns[j], metadata: model.rowColumns?[j])
                     DataLook.line.frame(height: 1).padding(.horizontal, 16)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: title(row, columns: rows.columns, index: i))
@@ -179,7 +186,9 @@ struct DataCellInspector: View {
                     .padding(16)
                     ForEach(rows.columns.indices, id: \.self) { index in
                         if row.cells.indices.contains(index) {
-                            Button { model.selectCell(row: i, column: index) } label: {
+                            Button { [revision = model.gridID] in
+                                if revision == model.gridID { model.selectCell(row: i, column: index) }
+                            } label: {
                                 HStack(spacing: 8) {
                                     Text(verbatim: rows.columns[index].name).foregroundStyle(DataLook.mute)
                                         .frame(width: 128, alignment: .leading)
@@ -216,28 +225,46 @@ struct DataCellInspector: View {
         return "Row \(index + 1)"
     }
 
-    private func value(_ cell: BNDataCell, column: BNDataResultColumn) -> some View {
+    private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?) -> some View {
         let json = ["json", "jsonb"].contains(column.type.lowercased())
-        return VStack(alignment: .leading, spacing: 20) {
+        let type = metadata?.type ?? ""
+        let time = DataCellPresentation.time(cell, type: type)
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(verbatim: column.name).font(DataLook.ui(15, .semibold))
                 Text(verbatim: column.type).font(DataLook.mono()).foregroundStyle(DataLook.mute)
             }
-            if cell.cut {
+            if let metadata, !metadata.comment.isEmpty {
+                Text(verbatim: metadata.comment).foregroundStyle(DataLook.soft)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .accessibilityIdentifier("data.cell.comment")
+            }
+            if let detail = DataCellPresentation.detail(cell, type: type) {
                 HStack {
-                    Text("\(cell.text.utf8.count) of \(cell.bytes) bytes").foregroundStyle(DataLook.mute)
-                    Spacer()
+                    Text(verbatim: detail).foregroundStyle(DataLook.mute)
+                        .accessibilityIdentifier("data.cell.detail")
+                    Spacer(minLength: 0)
                     if model.canShowAll {
-                        Button("Show all") { model.showAll() }
-                            .disabled(model.busy).accessibilityIdentifier("data.showAll")
+                        Button("Show all") { [revision = model.gridID, row = model.rowIndex, index = model.columnIndex] in
+                            if revision == model.gridID, row == model.rowIndex, index == model.columnIndex { model.showAll() }
+                        }
+                        .disabled(model.busy).accessibilityIdentifier("data.showAll")
                     }
                 }
+            }
+            if let time {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: time.local)
+                    Text(verbatim: "UTC \(time.utc)").foregroundStyle(DataLook.soft)
+                }
+                .textSelection(.enabled).accessibilityIdentifier("data.cell.time")
+                Text("Original").foregroundStyle(DataLook.mute)
             }
             Group {
                 if cell.isNull {
                     Text("NULL").italic().foregroundStyle(DataLook.faint)
                 } else {
-                    Text(verbatim: json && !cell.cut ? formatted(cell.text) : cell.text + (cell.cut ? "…" : ""))
+                    Text(verbatim: json && !cell.cut && !cell.text.isEmpty ? formatted(cell.text) : cell.text + (cell.cut ? "…" : ""))
                         .font(json ? DataLook.mono() : DataLook.ui(13)).textSelection(.enabled)
                 }
             }

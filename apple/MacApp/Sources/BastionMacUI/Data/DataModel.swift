@@ -59,7 +59,13 @@ final class DataModel: ObservableObject {
             }
         }
     }
-    @Published var rows: BNDataResult? { didSet { clearCells() } }
+    private(set) var rowColumns: [BNDataColumn]?
+    @Published var rows: BNDataResult? {
+        didSet {
+            clearCells()
+            rowColumns = DataCellPresentation.columns(object, matching: rows)
+        }
+    }
     @Published var sortColumn = "" { didSet { if sortColumn != oldValue { exportID = UUID() } } }
     @Published var descending = false { didSet { if descending != oldValue { exportID = UUID() } } }
     @Published var filters: [BNDataFilter] = [] { didSet { if filters != oldValue { clearCells() } } }
@@ -308,6 +314,7 @@ final class DataModel: ObservableObject {
     }
 
     private func invalidateStructure() {
+        rowColumns = nil
         if structure == nil { resetStructureTarget() } else { structure = nil }
     }
 
@@ -384,7 +391,8 @@ final class DataModel: ObservableObject {
 
     func sort(_ column: String) {
         let current = requestedSort ?? (column: sortColumn, descending: descending)
-        readRows(sort: column, descending: current.column == column && !current.descending)
+        let same = current.column.utf8.elementsEqual(column.utf8)
+        readRows(sort: same && current.descending ? "" : column, descending: same && !current.descending)
     }
 
     func apply(_ filters: [BNDataFilter]) {
@@ -525,6 +533,7 @@ final class DataModel: ObservableObject {
     }
 
     private func clearSelection() {
+        rowColumns = nil
         resetStructureTarget()
         clearCells()
     }
