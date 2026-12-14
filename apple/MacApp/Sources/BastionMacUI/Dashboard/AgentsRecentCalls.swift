@@ -11,7 +11,9 @@ struct AgentsRecentTarget: Equatable {
     let through: UInt64
 
     @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) {
-        guard agent.status != .needsYou, let source = AgentsTurnsTarget(agent, in: model, link: link),
+        guard agent.status != .needsYou, let owner = model.owner, let window = owner.window,
+              owner.dashboard?.view.window === window,
+              let source = AgentsTurnsTarget(agent, in: model, link: link),
               source.access.displayedConnection(in: model, link: link) === source.mac.connection,
               let lead = AgentsData.lead(of: agent.id, in: model.state),
               let chat = link.chat, chat.heldState(ofChat: agent.id, onHost: agent.hostID) == nil,
@@ -49,11 +51,24 @@ struct AgentsRecentCalls: View {
         let revision: UUID
     }
 
+    private enum Check { case calls, reply }
+    private struct Read {
+        let id = UUID()
+        let check: Check
+        let visit: Visit
+        let generation: Int
+    }
+
+    private enum Report {
+        case calls(RecentToolHistory)
+        case reply(String?)
+    }
+
     @State private var revision = UUID()
     @State private var ready: (visit: Visit, generation: Int)?
-    @State private var reading: UUID?
-    @State private var history: RecentToolHistory?
-    @State private var failure: String?
+    @State private var reading: Read?
+    @State private var report: Report?
+    @State private var failure: (check: Check, text: String)?
     @State private var visible = false
     @State private var background = false
 
@@ -61,8 +76,8 @@ struct AgentsRecentCalls: View {
         let visit = Visit(target: background ? nil : AgentsRecentTarget(agent, in: model, link: link), revision: revision)
         let look = model.look
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.toolGap) {
-            if let target = visit.target, let ready, ready.visit == visit {
-                if let history {
+            if visit.target != nil, let ready, ready.visit == visit {
+                if case .calls(let history) = report {
                     if history.hasEarlierEvents {
                         Text("Earlier events aren’t included.")
                             .accessibilityIdentifier("dashboard.agents.recent.earlier")
@@ -77,22 +92,34 @@ struct AgentsRecentCalls: View {
                         }
                         .id(visit.revision)
                     }
-                } else if reading != nil {
-                    HStack {
-                        Text("Checking recorded calls…")
-                        dismiss("Cancel", visit: visit)
+                } else if case .reply(let line) = report {
+                    if let line {
+                        Text("Latest recorded reply · First line")
+                        Text(verbatim: line)
+                            .foregroundStyle(look.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .privacySensitive()
+                            .accessibilityIdentifier("dashboard.agents.reply.line")
+                    } else {
+                        Text("No reply to preview in the latest recorded events.")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dashboard.agents.reply.empty")
+                    }
+                    dismiss("Hide reply", visit: visit, reply: true)
+                } else if let reading {
+                    DashboardFlow(spacing: DashboardAgentsMetrics.toolGap) {
+                        Text(reading.check == .reply ? "Reading recorded reply…" : "Checking recorded calls…")
+                        dismiss("Cancel", visit: visit, reply: reading.check == .reply)
                     }
                 } else {
-                    DashboardSmallButton(title: failure == nil ? "Check recent calls" : "Retry recent calls", look: look) {
-                        guard visible, self.ready?.visit == visit, reading == nil, history == nil,
-                              target.current(agent, in: model, link: link) != nil else { return }
-                        failure = nil
-                        reading = UUID()
+                    DashboardFlow(spacing: DashboardAgentsMetrics.toolGap) {
+                        check(.calls, visit: visit, generation: ready.generation)
+                        check(.reply, visit: visit, generation: ready.generation)
                     }
-                    .accessibilityIdentifier("dashboard.agents.recent.check")
                     if let failure {
-                        Text(verbatim: failure).foregroundStyle(look.amber)
-                            .accessibilityIdentifier("dashboard.agents.recent.failure")
+                        Text(verbatim: failure.text).foregroundStyle(look.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(failure.check == .reply ? "dashboard.agents.reply.failure" : "dashboard.agents.recent.failure")
                     }
                 }
             }
@@ -113,6 +140,9 @@ struct AgentsRecentCalls: View {
             // A new cursor or a re-pairing need not change the Dashboard card.
             if !background, visit.target != AgentsRecentTarget(agent, in: model, link: link) { retire() }
         }
+        .onReceive(link.objectWillChange) {
+            if ready != nil, link.accessCover?.covered == true { retire() }
+        }
         .onReceive(model.$agentTargets) { targets in
             if let family = ready?.visit.target?.family,
                family.contains(where: { targets[$0.shown.chatID] != $0 }) { retire() }
@@ -125,23 +155,40 @@ struct AgentsRecentCalls: View {
             else { return }
             ready = (visit, generation)
         }
-        .task(id: reading) { [reading] in
-            guard let reading, let ready, let target = visit.target, ready.visit == visit else { return }
-            await read(target, id: reading, generation: ready.generation)
+        .task(id: reading?.id) { [reading] in
+            guard let reading, let target = reading.visit.target else { return }
+            await read(reading, from: target)
         }
     }
 
-    private func dismiss(_ title: String, visit: Visit) -> some View {
+    private func check(_ kind: Check, visit: Visit, generation: Int) -> some View {
+        let retry = failure?.check == kind
+        let title = kind == .reply
+            ? (retry ? "Retry reply preview" : "Preview latest reply")
+            : (retry ? "Retry recent calls" : "Check recent calls")
+        return DashboardSmallButton(title: title, look: model.look) {
+            guard visible, !background, ready?.visit == visit, ready?.generation == generation,
+                  reading == nil, report == nil,
+                  visit.target?.current(agent, in: model, link: link) != nil else { return }
+            failure = nil
+            reading = Read(check: kind, visit: visit, generation: generation)
+        }
+        .focusable()
+        .accessibilityIdentifier(kind == .reply ? "dashboard.agents.reply.check" : "dashboard.agents.recent.check")
+    }
+
+    private func dismiss(_ title: String, visit: Visit, reply: Bool = false) -> some View {
         DashboardSmallButton(title: title, look: model.look) {
             if visit == ready?.visit { retire() }
         }
-        .accessibilityIdentifier("dashboard.agents.recent.dismiss")
+        .focusable()
+        .accessibilityIdentifier(reply ? "dashboard.agents.reply.dismiss" : "dashboard.agents.recent.dismiss")
     }
 
     private func clear() {
         ready = nil
         reading = nil
-        history = nil
+        report = nil
         failure = nil
     }
 
@@ -150,26 +197,36 @@ struct AgentsRecentCalls: View {
         revision = UUID()
     }
 
-    private func read(_ target: AgentsRecentTarget, id: UUID, generation: Int) async {
+    private func read(_ read: Read, from target: AgentsRecentTarget) async {
         let mac = target.source.mac
         func current() async -> BNChat? {
-            guard await mac.connection.chatActionGeneration == generation, !Task.isCancelled,
-                  visible, !background, reading == id, ready?.visit.target == target else { return nil }
+            let generation = await mac.connection.chatActionGeneration
+            guard !Task.isCancelled, visible, !background, reading?.id == read.id,
+                  ready?.visit == read.visit, revision == read.visit.revision else { return nil }
+            guard generation == read.generation else { retire(); return nil }
             return target.current(agent, in: model, link: link)
         }
         defer {
-            if reading == id { reading = nil }
+            if reading?.id == read.id { reading = nil }
         }
         guard let chat = await current() else { return }
         do {
-            let value = try await mac.connection.recentToolHistory(chat, generation: generation, expectedHostID: mac.welcome)
+            let value: Report
+            switch read.check {
+            case .calls:
+                value = .calls(try await mac.connection.recentToolHistory(chat, generation: read.generation, expectedHostID: mac.welcome))
+            case .reply:
+                value = .reply(try await mac.connection.chatPreview(chat, generation: read.generation, expectedHostID: mac.welcome))
+            }
             guard await current() != nil else { return }
-            history = value
+            report = value
         } catch {
             guard await current() != nil else { return }
-            failure = (error as? CommandError)?.code == .invalidArgument
-                ? "This Mac does not support recent calls."
-                : "This Mac could not verify recent calls."
+            let subject = read.check == .calls ? "recent calls" : "the recorded reply"
+            let text = (error as? CommandError)?.code == .invalidArgument
+                ? "This Mac does not support \(subject)."
+                : "This Mac could not verify \(subject)."
+            failure = (read.check, text)
         }
     }
 }
