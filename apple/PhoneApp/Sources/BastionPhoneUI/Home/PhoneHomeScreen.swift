@@ -167,6 +167,7 @@ struct PhoneHomeScreen: View {
     var body: some View {
         let details = controls?.details(in: values) ?? PhoneAgentDetails()
         let overview = PhoneHomeOverview(values, details: details, available: controls != nil && approvalSource != nil)
+        let failures = PhoneHomeFailedStart.visible(in: values, details: details, controls: controls, available: available)
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 if workspaceStart != nil { header(includingTalk: true) }
@@ -203,7 +204,14 @@ struct PhoneHomeScreen: View {
                             }
                             PhoneCommandCard()
                             talk
-                            waitingChats(clear: overview.clear)
+                            waitingChats(clear: overview.clear && failures.isEmpty)
+                            if let controls, !failures.isEmpty {
+                                heading("Couldn’t start")
+                                PhoneHomeFailedStarts(starts: failures, controls: controls) { agent in
+                                    guard available else { return }
+                                    inspect(agent, workingOnly: false)
+                                }
+                            }
                             PhoneHomeWorkspaces(
                                 cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
                                 openWorkspace: { workspace in
