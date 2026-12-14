@@ -523,7 +523,7 @@ public enum ChatBlockViews {
         let showMark = notion && available >= markWidth + Theme.Chat.toolVerbWidth
         let verbX = showMark ? markWidth : 0
         if showMark {
-            let kind = AgentsToolKind(verb: line.verb, name: line.name)
+            let kind = line.hubCall.map { AgentsToolKind.server($0.server) } ?? AgentsToolKind(verb: line.verb, name: line.name)
             let icon = symbol(kind.symbol, size: Theme.Chat.toolChevron, color: Theme.Color.soft)
             icon.setAccessibilityElement(false)
             icon.frame.origin.y = (height - icon.frame.height) / 2
@@ -547,6 +547,19 @@ public enum ChatBlockViews {
             // The web names a file by its name, in the interface font (418).
             let file = (line.name as NSString).lastPathComponent
             name = oneLineLabel(file.isEmpty ? line.name : file, font: Theme.Font.ui(Theme.Chat.toolPathSize), color: Theme.Color.text, truncating: true, tooltip: line.name)
+        } else if let call = line.hubCall {
+            let title = "\(call.server)  ·  \(call.tool)"
+            let font = Theme.Font.mono(Theme.Chat.toolNameSize)
+            // The paragraph of an attributed label controls truncation independently of the field.
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingMiddle
+            let text = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: Theme.Color.text, .paragraphStyle: style])
+            text.addAttribute(.foregroundColor, value: Theme.Color.blue, range: NSRange(location: 0, length: call.server.utf16.count))
+            name = oneLineLabel(title, font: font, color: Theme.Color.text, truncating: true, tooltip: title)
+            name.attributedStringValue = text
+            name.lineBreakMode = style.lineBreakMode
+            control.toolTip = title
+            control.setAccessibilityLabel("\(line.verb) \(call.server), \(call.tool), \(line.status.label)")
         } else {
             name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.text, truncating: true)
         }
