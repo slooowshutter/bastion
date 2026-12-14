@@ -866,6 +866,45 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// Neither review alert is enabled until this pairing opts in.
+    public func reviewAlerts(generation: Int, expectedHostID: String) async throws -> BNReviewAlerts {
+        let reply = try await reviewAlertReply(nil, generation: generation, host: expectedHostID)
+        guard case .reviewAlerts(let alerts) = reply.result, alerts.unknownFields.data.isEmpty,
+              BastionID.isValid(alerts.revision) || alerts == BNReviewAlerts() else { throw Self.otherKind }
+        return alerts
+    }
+
+    /// A receipt confirms dispatch. Only a fresh read on this generation can confirm the saved choices.
+    public func changeReviewAlerts(_ change: BNChangeReviewAlerts, generation: Int, expectedHostID: String) async throws {
+        let reply = try await reviewAlertReply(change, generation: generation, host: expectedHostID)
+        guard case .done(let receipt) = reply.result, receipt.unknownFields.data.isEmpty else { throw Self.otherKind }
+    }
+
+    private func reviewAlertReply(_ change: BNChangeReviewAlerts?, generation: Int, host: String) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        let command: BNCommand.OneOf_Body
+        if let change {
+            guard change.hasReadyToMerge, change.hasMerged, change.unknownFields.data.isEmpty,
+                  change.expectedRevision.isEmpty || BastionID.isValid(change.expectedRevision) else {
+                throw CommandError(code: .invalidArgument, message: "Refresh the pull request alerts before changing them.")
+            }
+            command = .changeReviewAlerts(change)
+        } else {
+            command = .readReviewAlerts(.init())
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result {
+            guard error.unknownFields.data.isEmpty else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: "Check the pull request alerts on this Mac before trying again.")
+        }
+        return reply
+    }
+
     /// A failed test can start an agent. Never retry it on another connection or as an unchecked answer.
     public func answerCurrentTest(_ request: BNAnswerCurrentTest, generation: Int, expectedHostID: String) async throws {
         try Task.checkCancellation()
