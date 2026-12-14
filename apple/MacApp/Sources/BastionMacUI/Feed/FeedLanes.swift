@@ -50,20 +50,8 @@ struct FeedLanes: View {
 
     @ViewBuilder private var content: some View {
         if let day = days.first(where: { Choice(date: $0.id) == picked }) ?? days.first {
-            HStack {
-                Picker("Day", selection: Binding(get: { Choice(date: day.id) }, set: { select($0) })) {
-                    ForEach(days) { item in
-                        let style = Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: calendar.timeZone)
-                        Text(item.id?.formatted(style) ?? item.label).tag(Choice(date: item.id))
-                    }
-                }
-                .pickerStyle(.menu).controlSize(.small).labelsHidden().fixedSize()
-                .accessibilityLabel("Day").accessibilityIdentifier("feed.day")
-                Spacer(minLength: 0)
-                Text(WorkspaceFeed.summary(day.events)).font(look.ui(11)).foregroundStyle(look.soft)
-                    .monospacedDigit().fixedSize(horizontal: false, vertical: true)
-            }
-            .onChange(of: day.id) { _, date in select(Choice(date: date)) }
+            dayHeader(day)
+                .onChange(of: day.id) { _, date in select(Choice(date: date)) }
             FeedCommitDay(day: day, display: commits, look: look)
             if let date = day.id, let report, let interval = calendar.dateInterval(of: .day, for: date),
                interval.start < Date(timeIntervalSince1970: Double(report.toMs) / 1_000),
@@ -72,10 +60,63 @@ struct FeedLanes: View {
                 FeedFigureLine(totals: totals, look: look)
                     .accessibilityIdentifier("feed.usage.day")
             }
+            if filter == .all || filter == .agents,
+               let wait = FeedLaneDay.waiting(on: day.id, in: days, now: now, calendar: calendar) {
+                Text("\(ChatRows.duration(wait)) with current approvals pending")
+                    .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("Only current approvals with a verified time are included. Overlaps count once.")
+                    .accessibilityIdentifier("feed.wait.day")
+            }
             FeedStrip(day: day, lanes: day.lanes, visible: day.events.filter(filter.includes),
                       filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending, commits: commits,
                       calendar: calendar, inspection: source(on: day))
                 .id(StripID(day: day.id, report: revision))
+        }
+    }
+
+    private func dayHeader(_ day: WorkspaceFeed.Day) -> some View {
+        let choices = FeedLaneDay.choices(days, now: now, calendar: calendar)
+        let style = Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: calendar.timeZone)
+        let menu = Picker("Day", selection: Binding(get: { Choice(date: day.id) }, set: { select($0) })) {
+            ForEach(days) { item in
+                Text(item.id?.formatted(style) ?? item.label).tag(Choice(date: item.id))
+            }
+        }
+        .pickerStyle(.menu).controlSize(.small).labelsHidden().fixedSize()
+        .accessibilityLabel("Day").accessibilityIdentifier("feed.day")
+        let summary = Text(WorkspaceFeed.summary(day.events)).font(look.ui(11)).foregroundStyle(look.soft)
+            .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        return ViewThatFits(in: .horizontal) {
+            if !choices.isEmpty {
+                HStack {
+                    HStack(spacing: 0) {
+                        ForEach(choices, id: \.date) { choice in
+                            let selected = day.id == choice.date
+                            Button {
+                                if !selected { select(Choice(date: choice.date)) }
+                            } label: {
+                                Text(choice.title).font(look.ui(12, .medium))
+                                    .foregroundStyle(selected ? look.strong : look.soft)
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(selected ? look.accentWash : Color.clear, in: RoundedRectangle(cornerRadius: look.innerRadius))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help(choice.date.formatted(style))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("feed.day." + choice.title.lowercased())
+                        }
+                    }
+                    if choices.count < days.count { menu }
+                    Spacer(minLength: 0)
+                    summary
+                }
+            }
+            HStack {
+                menu
+                Spacer(minLength: 0)
+                summary
+            }
         }
     }
 }
