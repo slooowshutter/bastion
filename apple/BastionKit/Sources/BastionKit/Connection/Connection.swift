@@ -866,6 +866,30 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// A failed test can start an agent. Never retry it on another connection or as an unchecked answer.
+    public func answerCurrentTest(_ request: BNAnswerCurrentTest, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let answer = request.answer
+        let item = request.expectedItem
+        guard request.hasAnswer, request.hasExpectedItem, request.unknownFields.data.isEmpty,
+              item.unknownFields.data.isEmpty, answer.unknownFields.data.isEmpty,
+              !answer.workspaceID.isEmpty, !request.projectID.isEmpty,
+              !answer.workspaceID.contains(where: \.isWhitespace), !request.projectID.contains(where: \.isWhitespace),
+              !request.branch.isEmpty, request.workspaceCreatedMs > 0, request.progressUpdatedMs > 0,
+              !item.id.isEmpty, item.id.utf8.elementsEqual(answer.itemID.utf8),
+              item.answer == .open, item.note.isEmpty, item.answeredMs == 0, item.laterUntilMs == 0,
+              answer.answer == .doesNotWork || ((answer.answer == .works || answer.answer == .later) && answer.note.isEmpty)
+        else { throw CommandError(code: .invalidArgument, message: "Review this test again before answering.") }
+        let reply = try await enqueue(.answerCurrentTest(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "Check the latest test on this Mac before trying again.")
+        }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
     private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if let expectedHostID {
