@@ -1164,6 +1164,50 @@ public actor Connection {
         }
     }
 
+    /// A step in a chat addresses one visible Mac. Generic review reads can be
+    /// retried, but the selected step cannot authorize a different connection.
+    public func diffWorkspace(workspaceID: String, generation: Int, expectedHostID: String) async throws -> BNWorkspaceDiff {
+        guard BastionID.isValid(workspaceID) else { throw Self.otherKind }
+        var request = BNDiffWorkspace()
+        request.workspaceID = workspaceID
+        let result = try await reviewRead(.diffWorkspace(request), generation: generation, hostID: expectedHostID)
+        guard case .diff(let diff) = result else { throw Self.otherKind }
+        try diff.checkForStep()
+        return diff
+    }
+
+    /// The caller checks the selected entry against the current list, including any old path.
+    public func diffFile(
+        workspaceID: String, path: String, oldPath: String = "", generation: Int, expectedHostID: String
+    ) async throws -> BNFileDiff {
+        guard BastionID.isValid(workspaceID), BNWorkspaceDiff.validStepPath(path),
+              oldPath.isEmpty || (BNWorkspaceDiff.validStepPath(oldPath) && path != oldPath)
+        else { throw Self.otherKind }
+        var request = BNDiffFile()
+        request.workspaceID = workspaceID
+        request.path = path
+        request.oldPath = oldPath
+        let result = try await reviewRead(.diffFile(request), generation: generation, hostID: expectedHostID)
+        guard case .fileDiff(let diff) = result, diff.path.utf8.elementsEqual(path.utf8),
+              diff.text.utf8.count <= Limits.diffFileMaxBytes else { throw Self.otherKind }
+        return diff
+    }
+
+    private func reviewRead(
+        _ command: BNCommand.OneOf_Body, generation: Int, hostID: String
+    ) async throws -> BNCommandResult.OneOf_Result {
+        try Task.checkCancellation()
+        try checkTarget(generation, hostID)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, hostID)
+        guard let result = reply.result else { throw Self.otherKind }
+        if case .error(let error) = result {
+            throw CommandError(code: error.code, message: "The Mac could not read these changes.")
+        }
+        return result
+    }
+
     /// An existing process can still be stopping. Its reply may precede the
     /// account change, so the caller must also see the matching host event.
     public func updateChat(_ expected: BNChat, account: String, generation: Int, expectedHostID: String) async throws -> BNChat {

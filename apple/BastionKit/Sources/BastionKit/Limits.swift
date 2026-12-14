@@ -4,6 +4,12 @@ import Foundation
 /// writes one of these numbers a second time. The Rust copy is
 /// `engine/core/src/limits.rs`.
 public enum Limits {
+    /// Review payloads, CONTRACTS-6 §14 and the checkpoint skip list.
+    public static let diffFilesMax = 2_000
+    public static let diffListBytes = 786_432
+    public static let diffFileMaxBytes = 524_288
+    public static let checkpointSkippedMax = 200
+
     /// Rows per usage report, CONTRACTS-6 §14.
     public static let usageRowsMax = 5_000
     /// Encoded report budget shared with local commit history, CONTRACTS-6 §14.

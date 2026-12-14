@@ -4,6 +4,46 @@ import Foundation
 // diff, pushes and pull requests, usage. CONTRACTS-6.md sections 3, 4, 5
 // and 10. An error of the host is thrown as `CommandError`.
 
+extension BNWorkspaceDiff {
+    /// A Git path as returned by the host. A tool's more restrictive file
+    /// reference rules apply separately to the one path selected in chat.
+    public static func validStepPath(_ path: String) -> Bool {
+        !path.isEmpty && !path.unicodeScalars.contains {
+            $0.properties.generalCategory == .control || $0.properties.isBidiControl
+        } && path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
+            let part = String(decoding: $0, as: UTF8.self)
+            return !part.isEmpty && part != "." && part != ".." && part.lowercased() != ".git"
+        }
+    }
+
+    /// The phone can only resolve a link when one entry owns its path.
+    /// A rename must also be unambiguous at its old path.
+    public func checkForStep() throws {
+        guard !cut, files.count <= Limits.diffFilesMax, skipped.count <= Limits.checkpointSkippedMax else {
+            throw CommandError(code: .failedPrecondition, message: "The Mac returned only part of the list of changes.")
+        }
+        var paths = Set<String>()
+        var bytes = 0
+        for file in files {
+            bytes += try file.serializedData().count
+            guard bytes <= Limits.diffListBytes, Self.validStepPath(file.path), paths.insert(file.path).inserted else {
+                throw Connection.otherKind
+            }
+            switch file.status {
+            case .renamed:
+                guard Self.validStepPath(file.oldPath), paths.insert(file.oldPath).inserted else { throw Connection.otherKind }
+            case .added, .modified, .deleted, .typeChanged:
+                guard file.oldPath.isEmpty else { throw Connection.otherKind }
+            case .unspecified, .UNRECOGNIZED:
+                throw Connection.otherKind
+            }
+        }
+        for file in skipped {
+            guard Self.validStepPath(file.path), paths.insert(file.path).inserted else { throw Connection.otherKind }
+        }
+    }
+}
+
 /// Every page of `list_files` of a workspace, together.
 public struct FileListing: Equatable, Sendable {
     public var items: [FileItem] = []
