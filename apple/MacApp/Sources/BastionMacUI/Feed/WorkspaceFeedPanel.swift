@@ -15,10 +15,16 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     private var visit = UUID()
     private let defaults: UserDefaults
     @Published private(set) var feed: WorkspaceFeed?
+    @Published private(set) var review: FeedReview?
+    private var reviewVisit = UUID()
     @Published private(set) var visible = false
     @Published var layout: WorkspaceFeed.Layout {
         didSet {
             defaults.set(layout.preferenceID, forKey: Self.layoutKey)
+            if oldValue != layout {
+                reviewVisit = UUID()
+                refreshReview()
+            }
             figures.follow()
         }
     }
@@ -72,12 +78,21 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         active = false
         if visible { visible = false }
         if feed != nil { feed = nil }
+        refreshReview()
         figures.follow()
     }
 
     func attach(_ app: AppModel, visibility: (@MainActor (NSWindow) -> Bool)? = nil) {
         guard let owner, owner.root.feed === self, (app.host as? DockAppHost)?.controller === owner else { return }
         if let visibility { windowVisible = visibility }
+        if self.app !== app {
+            app.review.feedApp = app
+            // A Git update can arrive without a change to the window title or the dock.
+            app.followChanges { [weak self, weak app] in
+                guard let self, self.app === app, active else { return }
+                refreshReview()
+            }
+        }
         self.app = app
         figures.attach(app, owner: owner)
         visibilityChanged()
@@ -121,7 +136,36 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
             let next = snapshot()
             if feed != next { feed = next }
         }
+        refreshReview()
         figures.follow()
+    }
+
+    private func currentReview() -> FeedReview? {
+        guard active, visible, windowIsVisible, let feed, let owner, let app,
+              !owner.root.isHome, !owner.chief.isOn,
+              let location = owner.dock.model.group(holding: Self.id), location.active == Self.id,
+              owner.dock.model.maximized == nil || owner.dock.model.maximized == location.id,
+              let group = owner.dock.groupView(location.id), let view = installedView,
+              view.window === owner.window, view.superview === group, !view.isHiddenOrHasHiddenAncestor,
+              let target = menuTarget(in: group), app.review.key == feed.key,
+              target.selection.workspace.createdMs == feed.createdMs else { return nil }
+        return app.review.feedReview(for: target.selection, visit: reviewVisit)
+    }
+
+    private func refreshReview() {
+        let next = currentReview()
+        guard review != next else { return }
+        if next == nil { reviewVisit = UUID() }
+        review = next
+    }
+
+    func openReview(_ drawer: DrawerKind, for displayed: FeedReview) {
+        guard let owner, !owner.palette.isOpen, review == displayed, currentReview() == displayed else { return }
+        switch drawer {
+        case .changes where displayed.changes != nil, .checks where displayed.checks != nil:
+            owner.review?.openDrawer(drawer)
+        default: break
+        }
     }
 
     private struct MenuTarget: Equatable {
@@ -240,8 +284,11 @@ private struct WorkspaceFeedView: View {
     var body: some View {
         Group {
             if let feed = panel.feed {
+                let review = panel.review.map { shown in
+                    FeedReviewLinks(review: shown) { panel.openReview($0, for: shown) }
+                }
                 WorkspaceTimeline(feed: figures.includingRecords(in: feed), show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
-                                  live: panel.visible, selection: $panel.layout, figures: figures.display)
+                                  live: panel.visible, selection: $panel.layout, figures: figures.display, review: review)
                     .id(feed.key)
             } else {
                 Text("Choose a ready workspace to see its feed.")
@@ -263,17 +310,19 @@ struct WorkspaceTimeline: View {
     @State private var localLayout: WorkspaceFeed.Layout
     private let selection: Binding<WorkspaceFeed.Layout>?
     private let figures: FeedFigures.Display?
+    private let review: FeedReviewLinks?
     private var layout: WorkspaceFeed.Layout { selection?.wrappedValue ?? localLayout }
 
     init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
          live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all,
-         selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil) {
+         selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil, review: FeedReviewLinks? = nil) {
         self.feed = feed
         self.show = show
         self.openPending = openTest
         self.live = live
         self.selection = selection
         self.figures = figures
+        self.review = review
         _localLayout = State(initialValue: layout)
         _filter = State(initialValue: filter)
     }
@@ -419,6 +468,7 @@ struct WorkspaceTimeline: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("feed.summary")
             }
+            if let review { review }
             if let figures { FeedFigureHeader(figures: figures, look: look) }
         }
     }
