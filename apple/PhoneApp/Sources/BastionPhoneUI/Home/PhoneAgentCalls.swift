@@ -29,6 +29,7 @@ struct PhoneAgentCalls {
 
     let id: ID
     let connection: Connection
+    let clock: PhoneToolClock?
     private let state: ChatState
     private let agents: [BNAgent]
     let agentName: String
@@ -103,6 +104,8 @@ struct PhoneAgentCalls {
                 parent: row.parentChatID, agent: row.agent, agentKind: agents.first?.kind.rawValue,
                 agentRevision: agents.first?.hashValue, model: row.model,
                 organization: project.organizationID, session: row.nativeSessionID, chatCreated: row.createdMs)
+        clock = state.sessionState == .running && state.lastSeq > 0
+            ? PhoneToolClock(model, owner: id, sequence: state.lastSeq, generation: host.commandGeneration) : nil
     }
 
     typealias Call = LoadedToolCall

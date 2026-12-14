@@ -96,7 +96,8 @@ struct NeedsYouLimitChoice: Equatable {
     /// A switch journals the account and limit notes. No other change to the
     /// stopped chat, organization, workspace or connection is part of this action.
     func switched(_ chat: BNChat) -> NeedsYouLimitTarget? {
-        guard target.alternatives.contains(account), chat.lastSeq > target.chat.lastSeq else { return nil }
+        guard target.alternatives.contains(account), chat.account.utf8.elementsEqual(account.utf8),
+              chat.lastSeq > target.chat.lastSeq else { return nil }
         var next = target
         next.chat.account = account
         next.chat.lastSeq = chat.lastSeq
@@ -176,20 +177,36 @@ enum NeedsYouLimitAction: Equatable {
 }
 
 @MainActor extension PhoneModel {
-    func changeLimitAccount(_ ask: NeedsYouAsk, choice: NeedsYouLimitChoice) async throws -> BNChat? {
+    func changeLimitAccount(_ ask: NeedsYouAsk, choice: NeedsYouLimitChoice, visit: PhoneUsageWaitChoice? = nil) async throws -> BNChat? {
+        if let visit {
+            guard visit.ask == ask, visit.begin(choice, in: self) else { return nil }
+        }
         let options = try await limitOptions(ask, target: choice.target)
         guard !Task.isCancelled, limitTarget(ask) == choice.target,
-            options.contains(where: { $0.id.account == choice.account }),
+            options.contains(where: { $0.id.account.utf8.elementsEqual(choice.account.utf8) }),
             let connection = connection(ofRecord: ask.recordID)
         else { return nil }
+        if let visit {
+            guard visit.current(in: self) == choice.target else { return nil }
+            let answer = try await connection.updateChat(choice.target.chat, account: choice.account,
+                                                         generation: visit.link.commandGeneration, expectedHostID: visit.link.source.hostID)
+            visit.received(answer)
+            return answer
+        }
         return try await connection.updateChat(ask.chatID, account: choice.account)
     }
 
-    func retryLimit(_ ask: NeedsYouAsk, target: NeedsYouLimitTarget) async throws -> Bool {
+    func retryLimit(_ ask: NeedsYouAsk, target: NeedsYouLimitTarget, visit: PhoneUsageWaitChoice? = nil) async throws -> Bool {
         guard !Task.isCancelled, target.chat.continuesAtMs == 0, target.chat.resetsAtMs == 0, limitTarget(ask) == target,
             let connection = connection(ofRecord: ask.recordID)
         else { return false }
-        try await connection.retryChat(ask.chatID)
+        if let visit {
+            guard visit.ask == ask, visit.beginRetry(target, in: self) else { return false }
+            try await connection.retryChat(target.chat, generation: visit.link.commandGeneration,
+                                            expectedHostID: visit.link.source.hostID)
+        } else {
+            try await connection.retryChat(ask.chatID)
+        }
         return true
     }
 }
@@ -203,6 +220,7 @@ struct NeedsYouLimitCard: View {
     let model: PhoneModel?
     let open: @MainActor () -> Void
     let report: @MainActor (String) -> Void
+    var visit: PhoneUsageWaitChoice?
 
     @State private var loaded: NeedsYouLimitTarget?
     @State private var options: [PhoneUsageReport.Limit] = []
@@ -210,7 +228,11 @@ struct NeedsYouLimitCard: View {
     @State private var choice: NeedsYouLimitChoice?
     @State private var action: NeedsYouLimitAction = .idle
 
-    private var target: NeedsYouLimitTarget? { model?.limitTarget(ask) }
+    private var target: NeedsYouLimitTarget? {
+        guard let model else { return nil }
+        if let visit { return visit.current(in: model) }
+        return model.limitTarget(ask)
+    }
 
     static func explanation(_ chat: BNChat, now: Date) -> String {
         let name = chat.account.allSatisfy(\.isWhitespace) ? "(not reported)" : chat.account
@@ -235,19 +257,34 @@ struct NeedsYouLimitCard: View {
                 .phoneFont(N.stepSize).foregroundStyle(C.body)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("needsYou.limit.reason")
-            AnswerButton(title: "Open chat", filled: false, sending: false, off: false, action: open)
-                .accessibilityIdentifier("needsYou.limit.open")
+            if visit == nil {
+                AnswerButton(title: "Open chat", filled: false, sending: false, off: false, action: open)
+                    .accessibilityIdentifier("needsYou.limit.open")
+            }
             if action != .idle {
                 ProgressView(action == .invalid ? "Checking chat…" : "Waiting for your Mac…")
             } else if let current, current.chat == chat, loaded == current {
                 if let failure {
                     Text(verbatim: failure).phoneFont(N.stepSize).foregroundStyle(C.soft)
+                } else if visit != nil, !options.contains(where: { ($0.reset ?? .distantPast) > now }) {
+                    Text("No other account has a verified available limit.")
+                        .phoneFont(N.stepSize).foregroundStyle(C.soft)
                 }
                 ForEach(options) { limit in
                     if let reset = limit.reset, reset > now {
                         option(limit, target: current, now: now)
                     }
                 }
+            } else if let visit {
+                if current == visit.target {
+                    ProgressView("Checking other accounts…")
+                } else {
+                    Text("This waiting chat changed. Check Usage again.").phoneFont(N.stepSize).foregroundStyle(C.soft)
+                }
+            }
+            if visit != nil {
+                AnswerButton(title: "Back to Usage", filled: false, sending: false, off: sending, action: open)
+                    .accessibilityIdentifier("usage.wait.back")
             }
         }
         .padding(.bottom, N.cardVertical)
@@ -257,18 +294,37 @@ struct NeedsYouLimitCard: View {
             Button(pick.title) { action.confirm(pick, current: target) }
             Button("Cancel", role: .cancel) {}
         } message: { pick in
-            Text(verbatim: pick.explanation)
+            let scope = visit.map { $0.context + "\n\nOnly this chat will change account. Your default account and automatic restart settings will stay the same.\n\n" } ?? ""
+            Text(verbatim: scope + pick.explanation)
         }
         .task(id: current) { await load(current) }
         .onChange(of: current) { _, next in
             choice = nil
-            action.observe(next)
+            observe(next)
         }
         .task(id: operation) { await perform(operation) }
+        .interactiveDismissDisabled(visit != nil && sending)
         .onDisappear {
             choice = nil
             action = .idle
         }
+    }
+
+    private var sending: Bool {
+        switch action {
+        case .update, .retry: true
+        default: false
+        }
+    }
+
+    private func observe(_ next: NeedsYouLimitTarget?) {
+        let before = action
+        if let visit, before == .idle, next != visit.target {
+            report("This waiting chat changed. Check Usage again.")
+            return
+        }
+        action.observe(next)
+        if visit != nil, case .wait = before, action == .idle { open() }
     }
 
     private func option(_ limit: PhoneUsageReport.Limit, target: NeedsYouLimitTarget, now: Date) -> some View {
@@ -295,14 +351,15 @@ struct NeedsYouLimitCard: View {
         loaded = nil
         options = []
         failure = nil
-        guard let current, current.chat == chat, let model else { return }
+        guard let current, current.chat == chat, let model, visit == nil || current == visit?.target else { return }
         do {
             let rows = try await model.limitOptions(ask, target: current)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, target == current else { return }
             options = rows
         } catch {
             guard !Task.isCancelled else { return }
-            failure = "Couldn’t check other accounts. " + PhoneCreateError.of(error).message
+            failure = visit == nil ? "Couldn’t check other accounts. " + PhoneCreateError.of(error).message
+                : "Couldn’t verify account limits. Check this Mac and try again."
         }
         loaded = current
     }
@@ -317,20 +374,28 @@ struct NeedsYouLimitCard: View {
                 action = .idle
             case .update(let pick):
                 guard let model else { action = .invalid; return }
-                let answer = try await model.changeLimitAccount(ask, choice: pick)
+                let answer = try await model.changeLimitAccount(ask, choice: pick, visit: visit)
                 guard !Task.isCancelled, step == action else { return }
                 guard let answer else { action = .invalid; return }
                 action = .wait(pick, answer)
-                action.observe(target)
+                observe(target)
             case .retry(let expected):
-                guard let model, try await model.retryLimit(ask, target: expected) else {
+                guard let model, try await model.retryLimit(ask, target: expected, visit: visit) else {
                     if !Task.isCancelled { action = .invalid }
                     return
                 }
-                if !Task.isCancelled { action = .idle }
+                if !Task.isCancelled {
+                    if visit != nil { open() }
+                    action = .idle
+                }
             }
         } catch {
             guard !Task.isCancelled, step == action else { return }
+            if visit != nil {
+                report("Couldn’t confirm the change and retry. Open the chat to check its status.")
+                action = .idle
+                return
+            }
             let reason = PhoneCreateError.of(error).message
             if case .retry = step {
                 report("The account changed, but the retry failed. " + reason)

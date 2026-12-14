@@ -18,6 +18,7 @@ struct AgentsToolSource {
 
     let id: ID
     let state: ChatState
+    var watch: ObjectIdentifier?
 
     /// A streaming item can change without advancing the stored sequence. Read the current
     /// transcript only when a tile is open, independently of the monitor's six-step cache.
@@ -43,6 +44,12 @@ extension LoadedToolCall {
 
     var brief: String { shortName ?? Self.name(kind) }
 
+    func historyStatus(atHostMs time: UInt64?) -> String {
+        if pending { return "pending" }
+        guard let elapsed = liveDuration(atHostMs: time) else { return statusWithDuration }
+        return "\(status) · \(elapsed)"
+    }
+
     static func destination(_ key: KeyEquivalent, current: Int, count: Int) -> Int? {
         guard (0..<count).contains(current) else { return nil }
         switch key {
@@ -59,7 +66,10 @@ struct AgentsToolCalls: View {
     @ObservedObject var model: DashboardModel
     let kind: AgentsToolKind
     let calls: [AgentsToolCall]
+    var clock: AgentsToolClock?
     let back: () -> Void
+    @State private var visibleRuns = Set<String>()
+    @State private var reading: AgentsToolClock.Reading?
     @State private var selected: String?
     @FocusState private var focus: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -99,11 +109,20 @@ struct AgentsToolCalls: View {
 
     private func list(selected id: String) -> some View {
         ScrollViewReader { reader in
+            AgentStepStrip(calls: calls, selected: id, accent: look.accent, failure: look.red,
+                           height: DashboardAgentsMetrics.toolTile / 2) { target in
+                guard calls.contains(where: { $0.id == target }) else { return }
+                selected = target
+                reader.scrollTo(target)
+                focus = target
+            }
+            .foregroundStyle(look.muted)
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(calls.enumerated()), id: \.element.id) { index, call in
                         let activity = AgentsToolActivity(call)
-                        let status = activity.pending ? "pending" : call.statusWithDuration
+                        let time = reading?.clock == clock && visibleRuns.contains(call.id) ? reading?.time : nil
+                        let status = call.historyStatus(atHostMs: time)
                         Button {
                             selected = call.id
                             focus = call.id
@@ -119,7 +138,7 @@ struct AgentsToolCalls: View {
                                 }
                                 Text(verbatim: call.brief).lineLimit(1)
                                 Spacer(minLength: 0)
-                                Text(verbatim: status).foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
+                                Text(verbatim: status).monospacedDigit().foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
                             }
                             .padding(7)
                             .background(id == call.id ? look.accentWash : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -131,11 +150,29 @@ struct AgentsToolCalls: View {
                         .accessibilityIdentifier("dashboard.agents.call.\(index)")
                         .focusable()
                         .focused($focus, equals: call.id)
+                        .background {
+                            if clock != nil, activity.running, !activity.pending {
+                                Color.clear
+                                    .onGeometryChange(for: Bool.self) { proxy in
+                                        guard let list = proxy.bounds(of: .scrollView),
+                                              let page = proxy.bounds(of: .named(AgentsID.scroll)) else { return false }
+                                        return list.intersection(page).intersects(CGRect(origin: .zero, size: proxy.size))
+                                    } action: { visible in
+                                        if visible { visibleRuns.insert(call.id) } else { visibleRuns.remove(call.id) }
+                                    }
+                                    .onDisappear { visibleRuns.remove(call.id) }
+                            }
+                        }
                         .id(call.id)
                     }
                 }
             }
             .frame(minHeight: DashboardAgentsMetrics.toolTile, maxHeight: DashboardAgentsMetrics.boxMost)
+            .background {
+                if let clock, !visibleRuns.isEmpty {
+                    AgentsToolTicker(model: model, clock: clock, calls: calls, visible: visibleRuns, reading: $reading)
+                }
+            }
             .onKeyPress(keys: [.upArrow, .downArrow, .home, .end]) { key in
                 guard key.modifiers.intersection([.control, .command, .option]).isEmpty,
                       let index = calls.firstIndex(where: { $0.id == id }),

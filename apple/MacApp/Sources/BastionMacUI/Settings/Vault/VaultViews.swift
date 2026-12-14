@@ -634,27 +634,31 @@ private struct VaultAddRow: View {
                 } cancel: {
                     feed.during(facts.visit) { feed.cancelAdd() }
                 }
-                HStack(spacing: VaultMetrics.controlSpacing) {
-                    if let busy = facts.addBusy {
-                        VaultBusy(text: busy, tokens: tokens)
-                    } else {
-                        VaultField(
-                            text: Binding(get: { value }, set: { text in feed.during(facts.visit) { feed.type(text, row: VaultFeed.newValue, hostID: hostID) } }), placeholder: "Paste the key",
-                            label: "The key", secure: true, focusesAtOnce: false, tokens: tokens
-                        ) {
-                            feed.during(facts.visit) { feed.saveNew(hostID: hostID) }
-                        } cancel: {
-                            feed.during(facts.visit) { feed.cancelAdd() }
-                        }
-                        AgentsButton(
-                            title: "Save", kind: .main, isEnabled: !VaultFeed.trimmed(name).isEmpty && !VaultFeed.trimmed(value).isEmpty, tokens: tokens
-                        ) { feed.during(facts.visit) { feed.saveNew(hostID: hostID) } }
-                        AgentsButton(title: "Cancel", tokens: tokens) { feed.during(facts.visit) { feed.cancelAdd() } }
-                    }
-                }
-                .fixedSize()
             }
             .frame(minHeight: VaultMetrics.rowHeight)
+            HStack(spacing: VaultMetrics.controlSpacing) {
+                if let busy = facts.addBusy {
+                    VaultBusy(text: busy, tokens: tokens)
+                } else {
+                    VaultField(
+                        text: Binding(get: { value }, set: { text in feed.during(facts.visit) { feed.type(text, row: VaultFeed.newValue, hostID: hostID) } }), placeholder: "Paste the key",
+                        label: "The key", secure: true, width: nil, focusesAtOnce: false, tokens: tokens
+                    ) {
+                        feed.during(facts.visit) { feed.saveNew(hostID: hostID) }
+                    } cancel: {
+                        feed.during(facts.visit) { feed.cancelAdd() }
+                    }
+                    AgentsButton(
+                        title: "Save", kind: .main, isEnabled: !VaultFeed.trimmed(name).isEmpty && !VaultFeed.trimmed(value).isEmpty, tokens: tokens
+                    ) { feed.during(facts.visit) { feed.saveNew(hostID: hostID) } }
+                    AgentsButton(title: "Cancel", tokens: tokens) { feed.during(facts.visit) { feed.cancelAdd() } }
+                }
+            }
+            .padding(.leading, VaultMetrics.textColumn)
+            .padding(.bottom, VaultMetrics.underBottom)
+            if facts.addBusy == nil {
+                VaultServiceShortcuts(tokens: tokens, facts: facts, feed: feed)
+            }
             if let error = facts.addError {
                 AgentsErrorLine(text: PairSheetModel.shown(error), tokens: tokens)
                     .padding(.leading, VaultMetrics.textColumn)

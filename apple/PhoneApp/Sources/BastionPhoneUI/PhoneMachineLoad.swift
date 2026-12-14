@@ -31,6 +31,7 @@ final class PhoneMachineLoad {
     func read(_ mac: PhoneMachineRow, store: PhoneMachineHealth, target: PhoneMachineHealth.LoadTarget,
               details: Bool = false, visible: @escaping @MainActor () -> Bool) {
         guard !busy, visible(), store.loadTarget(mac) == target else { return }
+        let request = details ? nil : store.beginHistory(target)
         self.details = details
         report = nil
         problem = nil
@@ -41,6 +42,9 @@ final class PhoneMachineLoad {
             do {
                 let result = try await store.report(mac, target: target, details: details)
                 guard !Task.isCancelled, visible(), store.loadTarget(mac) == target else { return }
+                if let request, case .history(let series) = result {
+                    store.remember(series, for: target, request: request)
+                }
                 report = result
             } catch {
                 guard !Task.isCancelled, visible(), store.loadTarget(mac) == target else { return }

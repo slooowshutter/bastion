@@ -4,6 +4,7 @@ import SwiftUI
 struct DataHomeView: View {
     @ObservedObject var model: DataModel
     @ObservedObject var appearance = AppearanceSettings.current
+    var windowButton: DataWindowButton?
     @State private var hovered: String?
     @State private var sort: Int?
     @State private var descending = false
@@ -42,6 +43,7 @@ struct DataHomeView: View {
     private func toolbar(compact: Bool, stacked: Bool, current: BNDataConnection?) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
+                windowButton
                 DataSearchField(prompt: "Filter", text: $model.search, connectionLayout: appearance.layout)
                     .onSubmit { [revision = model.pickerID] in
                         if let current { open(current, revision: revision) }

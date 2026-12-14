@@ -53,6 +53,18 @@ extension PhoneRoot {
     }
 }
 
+extension PhoneDrawerValues {
+    /// The footer is for the first displayed record, independently of the active chat or Home.
+    func settings(on hosts: [PhoneHost]) -> PhoneRootSheet? {
+        guard let shown = groupHosts.first else { return hosts.isEmpty ? .settings(recordID: nil) : nil }
+        let matches = hosts.filter { $0.id == shown.recordID }
+        guard !shown.recordID.isEmpty, matches.count == 1, let host = matches.first,
+              host.id.utf8.elementsEqual(shown.recordID.utf8), host.record.firstHostID == shown.hostID,
+              host.host.epoch == shown.epoch else { return nil }
+        return .settings(recordID: shown.recordID)
+    }
+}
+
 // MARK: The sample (pictures and tests)
 
 enum PhoneDrawerSample {

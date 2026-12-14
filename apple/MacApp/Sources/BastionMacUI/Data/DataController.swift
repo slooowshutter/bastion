@@ -14,6 +14,9 @@ final class DataController {
     private weak var currentConnection: Connection?
     private var versionCheck: Task<Void, Never>?
     private let view: NSHostingView<DataBrowserView>
+    private let slot = DataWindowSlot()
+    private var placement = UUID()
+    private(set) var presentation: DataWindow?
     private(set) var model: DataModel
     let button = NSButton()
 
@@ -24,6 +27,7 @@ final class DataController {
         view = NSHostingView(rootView: DataBrowserView(model: model))
         view.sizingOptions = []
         view.identifier = NSUserInterfaceItemIdentifier(Self.panelID)
+        slot.place(view)
         button.identifier = NSUserInterfaceItemIdentifier("data.button")
         button.isBordered = false
         button.image = NSImage(systemSymbolName: "cylinder", accessibilityDescription: nil)
@@ -66,7 +70,13 @@ final class DataController {
         let next = ReviewController.Key(hostID: selection.hostID, workspaceID: selection.workspace.workspaceID)
         let ready = owner.review?.isReady(next.hostID) == true
         let connection = ready ? owner.review?.connection(next.hostID) : nil
-        guard next != key || currentConnection !== connection else { return }
+        guard next != key || currentConnection !== connection else {
+            if let presentation {
+                if let title = validWindowTitle(owner) { presentation.window.title = title }
+                else { presentation.window.close() }
+            }
+            return
+        }
         versionCheck?.cancel()
         key = next
         currentConnection = connection
@@ -120,20 +130,34 @@ final class DataController {
         }
     }
 
+    private func tabActive(_ owner: DockWindowController) -> Bool {
+        guard let group = owner.dock.model.group(holding: Self.panelID), group.active == Self.panelID else { return false }
+        return owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id
+    }
+
     private func present(_ next: DataModel) {
+        presentation?.window.close()
+        placement = UUID()
         model.onCount = nil
         model.home()
         model = next
         let current: @MainActor () -> (DockWindowController, ReviewController, ReviewController.Key)? = { [weak self, weak next] in
             guard let self, let next, model === next, let owner, owner.data === self,
                   let window = owner.window, window.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
-                  let group = owner.dock.model.group(holding: Self.panelID), group.active == Self.panelID,
-                  owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id,
+                  owner.dock.panel(Self.panelID)?.view === slot,
+                  owner.dock.model.group(holding: Self.panelID) != nil,
                   let key, let selection = owner.work?.selected, selection.workspace.state == .ready,
                   selection.hostID == key.hostID, selection.workspace.workspaceID == key.workspaceID,
                   let review = owner.review, review.key == key, review.movedReason(key) == nil,
                   let currentConnection, review.connection(key.hostID) === currentConnection, review.isReady(key.hostID)
             else { return nil }
+            if let presentation {
+                guard !owner.root.isHome, owner.root.chiefHost == nil,
+                      presentation.allowsInteraction(with: view, for: window) else { return nil }
+            } else {
+                guard tabActive(owner), view.window === window, view.superview === slot,
+                      !view.isHiddenOrHasHiddenAncestor else { return nil }
+            }
             return (owner, review, key)
         }
         model.explainConnection = { [weak next] in
@@ -145,8 +169,9 @@ final class DataController {
             guard let (_, review, key) = current() else { return nil }
             return DataStructureCode.Source(key: key, listing: review.chatFiles(for: key), open: review.openChatFile)
         }
-        model.attachmentChat = {
-            guard let (owner, review, key) = current(), let chat = owner.chat,
+        model.attachmentChat = { [weak self] in
+            // An attachment still requires the original active tab and its current chat.
+            guard let self, let (owner, review, key) = current(), tabActive(owner), let chat = owner.chat,
                   let link = review.connection(key.hostID), chat.connection(key.hostID) === link,
                   chat.selection() == owner.work?.selected else { return nil }
             return chat
@@ -158,7 +183,62 @@ final class DataController {
 
     func applyColors() {
         button.contentTintColor = Theme.Color.mute
-        view.rootView = DataBrowserView(model: model)
+        presentation?.window.appearance = owner?.window?.effectiveAppearance
+        let detach = presentation == nil
+        let move = DataWindowButton(detached: !detach) { [weak self, weak model, placement] in
+            guard let self, self.model === model, self.placement == placement else { return }
+            if detach {
+                self.openWindow()
+            } else if let current = self.presentation, current.window.attachedSheet == nil,
+                      let owner = self.owner, owner.data === self, let parent = owner.window,
+                      parent.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
+                      self.validWindowTitle(owner) != nil {
+                self.activateTab(owner)
+                current.window.close()
+            }
+        }
+        view.rootView = DataBrowserView(model: model, windowButton: model.workspaceID.isEmpty ? nil : move)
+    }
+
+    private func validWindowTitle(_ owner: DockWindowController) -> String? {
+        if sample { return "Data" }
+        guard let key, let selected = owner.work?.selected, selected.hostID == key.hostID,
+              selected.workspace.workspaceID == key.workspaceID, selected.workspace.state == .ready,
+              selected.hostID == model.hostID, selected.workspace.workspaceID == model.workspaceID,
+              let review = owner.review, review.key == key, review.movedReason(key) == nil,
+              let currentConnection, review.connection(key.hostID) === currentConnection, review.isReady(key.hostID)
+        else { return nil }
+        guard let project = selected.project, project.projectID == selected.workspace.projectID,
+              !project.name.isEmpty else { return "Data" }
+        return "Data — \(project.name)"
+    }
+
+    func openWindow() {
+        guard let owner, owner.data === self, let parent = owner.window,
+              parent.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
+              let title = validWindowTitle(owner) else { return }
+        if let presentation {
+            presentation.bringForward()
+            return
+        }
+        guard view.window === parent, view.superview === slot, !view.isHiddenOrHasHiddenAncestor,
+              !owner.root.isHome, owner.root.chiefHost == nil,
+              let group = owner.dock.model.group(holding: Self.panelID), group.active == Self.panelID,
+              owner.dock.model.maximized == nil || owner.dock.model.maximized == group.id,
+              parent.makeFirstResponder(nil) else { return }
+        placement = UUID()
+        let detached = DataWindow(parent: parent, title: title, browser: view) { [weak self] closed in
+            guard let self, self.presentation === closed else { return }
+            self.presentation = nil
+            self.placement = UUID()
+            self.slot.place(self.view)
+            self.applyColors()
+            self.placed()
+        }
+        presentation = detached
+        slot.waiting(for: detached)
+        applyColors()
+        detached.bringForward()
     }
 
     private func setCount(_ count: Int) {
@@ -185,6 +265,14 @@ final class DataController {
 
     @objc func open() {
         guard let owner, !owner.root.hasSheet else { return }
+        if let presentation {
+            presentation.bringForward()
+            return
+        }
+        activateTab(owner)
+    }
+
+    private func activateTab(_ owner: DockWindowController) {
         owner.home.leave()
         owner.chief.leave()
         let dock = owner.dock
@@ -195,7 +283,7 @@ final class DataController {
                 $0.activate(Self.panelID)
             }
         } else {
-            var panel = DockPanel(id: Self.panelID, title: "Data", isWork: true, view: view)
+            var panel = DockPanel(id: Self.panelID, title: "Data", isWork: true, view: slot)
             panel.glyph = .database
             let chats = dock.model.groups.first { $0.tabs.contains { $0.hasPrefix("chat:") } }?.id
             let tools = dock.model.group(holding: SearchController.panelID)?.id
@@ -207,7 +295,12 @@ final class DataController {
     private func placed() {
         guard let dock = owner?.dock else { return }
         let group = dock.model.group(holding: Self.panelID)
-        if group == nil { dock.forget(Self.panelID) }
+        if group == nil {
+            if let presentation { presentation.window.close(); return }
+            dock.forget(Self.panelID)
+        }
+        // The separate browser stays visible when another dock tab is active.
+        guard presentation == nil else { return }
         if group?.active != Self.panelID || (dock.model.maximized != nil && dock.model.maximized != group?.id) {
             model.structureCode.cancel()
             if model.isRunning { model.stop() }

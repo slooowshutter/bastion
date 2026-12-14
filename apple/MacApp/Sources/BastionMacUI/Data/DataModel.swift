@@ -107,7 +107,8 @@ final class DataModel: ObservableObject {
     @Published var rowIndex: Int?
     @Published var columnIndex: Int?
     @Published private(set) var selectedRows = IndexSet()
-    private(set) var gridID = UUID()
+    private(set) var gridID = UUID() { didSet { columnReveal = nil } }
+    private(set) var columnReveal: DataColumnReveal?
     @Published private var expandedCell: BNDataCell?
     let structureCode = DataStructureCode()
     var codeSource: () -> DataStructureCode.Source? = { nil } {
@@ -126,7 +127,7 @@ final class DataModel: ObservableObject {
         }
     }
     @Published private(set) var structureTarget: StructureTarget?
-    @Published private(set) var structureID = UUID()
+    @Published private(set) var structureID = UUID() { didSet { columnReveal = nil } }
     private var structureReplyID: UUID?
     var currentStructure: BNDataStructure? {
         guard structureReplyID == structureID, let structure, structure.hasObject, structure.object == object else { return nil }
@@ -372,10 +373,27 @@ final class DataModel: ObservableObject {
 
     @discardableResult
     func showTable(namespace: String, name: String, grid: UUID, revision: UUID) -> Bool {
+        showTable(namespace: namespace, name: name, grid: grid, revision: revision, reveal: nil)
+    }
+
+    func showStructureKey(_ index: Int, outgoing: Bool, position: Int?, grid: UUID, revision: UUID) {
+        guard page == .structure, !busy, currentNavigation(grid: grid, revision: revision),
+              let table = currentStructure else { return }
+        let keys = outgoing ? table.keysOut : table.keysIn
+        guard keys.indices.contains(index) else { return }
+        let key = keys[index]
+        let reveal = DataColumnReveal(self, key: key, outgoing: outgoing, position: position)
+        _ = showTable(namespace: outgoing ? key.toNamespace : key.fromNamespace,
+                      name: outgoing ? key.toName : key.fromName,
+                      grid: grid, revision: revision, reveal: reveal)
+    }
+
+    private func showTable(namespace: String, name: String, grid: UUID, revision: UUID,
+                           reveal: DataColumnReveal?) -> Bool {
         guard currentNavigation(grid: grid, revision: revision),
               let table = resolveTable(namespace: namespace, name: name) else { return false }
         switchTable(to: table, in: namespace)
-        if page == .rows { readRows() } else { show(.rows) }
+        if page == .rows { readRows(reveal: reveal) } else { show(.rows, reveal: reveal) }
         return true
     }
 
@@ -516,6 +534,10 @@ final class DataModel: ObservableObject {
     }
 
     func show(_ next: DataPage) {
+        show(next, reveal: nil)
+    }
+
+    private func show(_ next: DataPage, reveal: DataColumnReveal?) {
         guard page != next || readingStructure != nil else { return }
         if next == .structure || next == .sql {
             // An already selected object can still explain why its definition is unavailable on an unknown server.
@@ -527,7 +549,10 @@ final class DataModel: ObservableObject {
         stop()
         error = nil
         page = next
-        if next == .rows, rows == nil { readRows() }
+        if next == .rows {
+            if rows == nil { readRows(reveal: reveal) }
+            else if rowColumns != nil { columnReveal = reveal }
+        }
     }
 
     private func readStructure(_ table: BNDataObject, destination: DataPage, target: DataStructureSection?, column: Int? = nil) {
@@ -634,7 +659,7 @@ final class DataModel: ObservableObject {
     }
 
     private func readRows(sort: String? = nil, descending: Bool? = nil, filters: [BNDataFilter]? = nil, offset: UInt64 = 0,
-                          accepted: (@MainActor () -> Void)? = nil) {
+                          accepted: (@MainActor () -> Void)? = nil, reveal: DataColumnReveal? = nil) {
         guard page == .rows, let object else { return }
         if relatedFilter {
             guard tableInCurrentSchema, currentNavigation(grid: gridID, revision: structureID),
@@ -651,8 +676,11 @@ final class DataModel: ObservableObject {
             $0.filters = filters ?? self.filters
             $0.offset = offset
         }
+        let destination = gridID, revision = structureID
         ask(.readDataRows(read), run: read.runID) { model, answer in
             guard case .dataResult(var page) = answer else { throw DataModel.unexpected }
+            let current = reveal != nil && model.page == .rows && model.connectionState(model.selectedID) == .open
+                && model.currentNavigation(grid: destination, revision: revision)
             if offset > 0, let previous = model.rows {
                 guard previous.columns == page.columns else {
                     model.error = "The columns changed. Open the table again."
@@ -665,6 +693,8 @@ final class DataModel: ObservableObject {
                 model.filters = read.filters
             }
             model.rows = page
+            // rowColumns exists only when every result column matches the catalog in order.
+            if current, model.rowColumns != nil { model.columnReveal = reveal }
             accepted?()
         }
     }

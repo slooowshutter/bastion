@@ -187,12 +187,16 @@ struct PhoneAgentsScreen: View {
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var filter = PhoneAgentsFilter()
     @State private var layout = PhoneProjectLayout.list
+    @State private var drill: PhoneProjectDashboard.Drill?
     @State private var displayedMonth: Date?
     @State private var unavailable = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let groups = filter.groups(rows: home.rows, projects: home.projects, page: page, organizations: home.organizations)
+        let matches = filter.groups(rows: home.rows, projects: home.projects, page: page, organizations: home.organizations)
+        let dashboard = page == .projects && layout == .dashboard
+            ? PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization) : nil
+        let groups = dashboard?.groups(for: drill) ?? matches
         let selected = home.organizations.choices.first { $0.id == filter.organization }
         let details = controls?.details(in: home) ?? PhoneAgentDetails()
         let stale = home.waiting?.stale == true
@@ -211,9 +215,18 @@ struct PhoneAgentsScreen: View {
                 if page == .agents {
                     filters
                 } else {
-                    PhoneProjectLayoutMenu(layout: $layout, displayedMonth: $displayedMonth, now: now)
+                    PhoneProjectLayoutMenu(layout: Binding(get: { drill?.layout ?? layout }, set: {
+                        drill = nil
+                        layout = $0
+                    }), displayedMonth: $displayedMonth, now: now)
+                    if let dashboard {
+                        PhoneProjectDashboardTiles(data: dashboard, drill: $drill, now: now)
+                        if groups.isEmpty, filter.organization != nil || !filter.query.isEmpty {
+                            Button("Clear filters") { filter = PhoneAgentsFilter() }
+                        }
+                    }
                 }
-                if groups.isEmpty {
+                if groups.isEmpty, dashboard == nil {
                     ContentUnavailableView {
                         if filter.organization != nil, selected == nil {
                             Label("Organization unavailable", systemImage: "building.2")
@@ -237,18 +250,21 @@ struct PhoneAgentsScreen: View {
                 ForEach(groups) { group in
                     Section {
                         if page == .projects {
+                            let stageOnly = drill?.isStage == true
+                            let agents = stageOnly ? matches.first(where: { $0.id == group.id })?.agentCount ?? 0 : group.agentCount
                             Button {
                                 filter = PhoneAgentsFilter(organization: filter.organization)
                                 filter.chooseRepository(home.organizations.repository(group.project))
                                 page = .agents
                             } label: {
-                                Label(group.agentCount == 1 ? "1 agent" : "\(group.agentCount) agents", systemImage: "person.2")
+                                let title = agents == 1 ? "1 agent" : "\(agents) agents"
+                                Label(stageOnly ? "All project agents" : title, systemImage: "person.2")
                             }
-                            .disabled(group.agentCount == 0)
+                            .disabled(agents == 0)
                             .accessibilityIdentifier("project.agents." + group.id)
                             if !group.rows.isEmpty {
                                 PhoneProjectRows(
-                                    layout: layout, rows: group.rows, details: details, displayedMonth: displayedMonth, now: now,
+                                    layout: drill?.layout ?? layout, rows: group.rows, details: details, displayedMonth: displayedMonth, now: now,
                                     open: { select($0, chatID: nil) }, inspect: { inspect($0) })
                             }
                         } else {
@@ -353,7 +369,7 @@ struct PhoneAgentsScreen: View {
     }
 
     private func inspect(_ agent: PhoneAgentDetails.Agent) {
-        guard includes(agent.row), controls?.details(in: home).current(agent.target) != nil else {
+        guard includes(agent.row), dashboardAllows(agent.row), controls?.details(in: home).current(agent.target) != nil else {
             unavailable = true
             return
         }
@@ -389,7 +405,15 @@ struct PhoneAgentsScreen: View {
     }
 
     private func select(_ row: PhoneDrawerRow, chatID: String?) {
-        if includes(row), open(row, chatID) { dismiss() } else { unavailable = true }
+        if includes(row), dashboardAllows(row), open(row, chatID) { dismiss() } else { unavailable = true }
+    }
+
+    private func dashboardAllows(_ row: PhoneDrawerRow) -> Bool {
+        guard page == .projects, layout == .dashboard else { return true }
+        let matches = filter.groups(rows: home.rows, projects: home.projects, page: .projects, organizations: home.organizations)
+        let current = PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization)
+        return current.groups(for: drill).contains { $0.rows.contains(row) }
+            && controls?.currentDashboardRow(row, in: home) == true
     }
 }
 

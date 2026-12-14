@@ -616,7 +616,8 @@ final class DockGroupView: NSView {
             }
         }
         return DockPlusMenu.make(
-            tokens: tokens, closed: dock.closedPanels.filter { !$0.isProjectTab }, agents: source?.agents(), machines: source?.machines(),
+            tokens: tokens, closed: dock.closedPanels.filter { !$0.isProjectTab && $0.id != WorkspaceFeedPanel.id },
+            agents: source?.agents(), machines: source?.machines(),
             newChat: { [weak dock] agent in
                 dock?.expectTab(in: id)
                 source?.newChat(agent)
@@ -631,7 +632,8 @@ final class DockGroupView: NSView {
             },
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
             reset: { [weak dock] in dock?.reset() },
-            dashboard: dashboard, home: home, data: data, projectSettings: settings)
+            dashboard: dashboard, home: home, data: data, projectSettings: settings,
+            feed: homeOwner?.root.feed?.menuAction(in: self))
     }
 
     private func showMenu() {

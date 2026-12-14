@@ -186,12 +186,13 @@ private struct HomeOverviewPage: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     @ObservedObject var usage: DashboardUsage
-    @State private var presentation = HomeWorkspaceMode.overview
+    // Dashboard composes several views. Only a single layout can be saved.
+    @State private var presentation: HomeWorkspaceMode? = .overview
     @StateObject private var selection = HomeWorkspaceSelection()
 
     var body: some View {
         let tokens = model.look.tokens
-        let mode = Binding<HomeWorkspaceMode>(
+        let mode = Binding<HomeWorkspaceMode?>(
             get: { model.titleProject == nil ? presentation : .projects },
             set: { choice in
                 presentation = choice
@@ -215,8 +216,10 @@ private struct HomeOverviewPage: View {
                     Group {
                         if mode.wrappedValue == .overview {
                             HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
-                        } else {
-                            HomeWorkspaceViews(model: model, work: work, presentation: mode.wrappedValue, width: column, selection: selection)
+                        } else if let choice = mode.wrappedValue {
+                            HomeWorkspaceViews(model: model, work: work, presentation: choice, width: column, selection: selection)
+                        } else if model.layout() == .notion {
+                            HomeWorkspaceDashboard(model: model, work: work, selection: selection, presentation: mode, width: column)
                         }
                     }
                     .padding(.top, M.partsTop)
@@ -249,7 +252,7 @@ private struct HomeOverviewTop: View {
     @ObservedObject var model: DashboardModel
     let work: NeedsYouWork
     let selection: HomeWorkspaceSelection
-    @Binding var presentation: HomeWorkspaceMode
+    @Binding var presentation: HomeWorkspaceMode?
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
@@ -272,11 +275,7 @@ private struct HomeOverviewTop: View {
                     }
                     ViewThatFits(in: .horizontal) {
                         views
-                        Picker("Home view", selection: $presentation) {
-                            ForEach(HomeWorkspaceMode.allCases, id: \.self) { mode in
-                                Text(mode.rawValue).tag(mode)
-                            }
-                        }
+                        Picker("Home view", selection: $presentation) { choices }
                         .labelsHidden()
                         .pickerStyle(.menu)
                         .accessibilityIdentifier("home.view")
@@ -303,7 +302,8 @@ private struct HomeOverviewTop: View {
 
     private var saved: some View {
         HomeViewsMenu(model: model, work: work, saved: model.savedWorkspaceViews,
-                      selection: selection, presentation: $presentation)
+                      selection: selection, presentation: Binding(get: { presentation ?? .overview }, set: { presentation = $0 }),
+                      dashboard: { presentation == nil })
     }
 
     private var day: some View {
@@ -316,12 +316,15 @@ private struct HomeOverviewTop: View {
     }
 
     @ViewBuilder
-    private var views: some View {
-        Picker("Home view", selection: $presentation) {
-            ForEach(HomeWorkspaceMode.allCases, id: \.self) { mode in
-                Text(mode.rawValue).tag(mode)
-            }
+    private var choices: some View {
+        ForEach(HomeWorkspaceMode.allCases, id: \.self) { mode in
+            Text(mode.rawValue).tag(Optional(mode))
         }
+        Text("Dashboard").tag(Optional<HomeWorkspaceMode>.none)
+    }
+
+    private var views: some View {
+        Picker("Home view", selection: $presentation) { choices }
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()

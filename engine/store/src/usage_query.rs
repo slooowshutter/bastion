@@ -175,7 +175,14 @@ fn is_tool_key(key: pb::UsageKey) -> bool {
 fn is_turn_only(key: pb::UsageKey) -> bool {
     matches!(
         key,
-        pb::UsageKey::Agent | pb::UsageKey::Account | pb::UsageKey::Model | pb::UsageKey::Organization | pb::UsageKey::Turn
+        pb::UsageKey::Agent
+            | pb::UsageKey::Account
+            | pb::UsageKey::Model
+            | pb::UsageKey::Organization
+            | pb::UsageKey::Turn
+            | pb::UsageKey::TurnStatus
+            | pb::UsageKey::CostReported
+            | pb::UsageKey::DurationReported
     )
 }
 
@@ -204,7 +211,7 @@ fn time_value(key: pb::UsageKey, ts_ms: u64, utc_offset_minutes: i32) -> Option<
 
 /// The columns of `usage_turn` that a query reads.
 const TURN_COLUMNS: &str = "chat_id, turn_id, model, ts_ms, organization_id, workspace_id, agent, account, input_new, cache_read, \
-     cache_write, output, reasoning, cost_reported_usd, duration_ms";
+     cache_write, output, reasoning, cost_reported_usd, duration_ms, status";
 
 /// One row of `usage_turn`, as a query reads it. Only what the answer uses.
 struct QTurn {
@@ -223,6 +230,7 @@ struct QTurn {
     reasoning: Option<u64>,
     cost_reported_usd: Option<f64>,
     duration_ms: Option<u64>,
+    status: String,
 }
 
 fn q_turn_of(row: &rusqlite::Row<'_>) -> Result<QTurn> {
@@ -247,6 +255,7 @@ fn q_turn_of(row: &rusqlite::Row<'_>) -> Result<QTurn> {
         cache_write: opt_u64_of(cache_write, "cache_write")?,
         output: opt_u64_of(output, "output")?,
         reasoning: opt_u64_of(reasoning, "reasoning")?,
+        status: row.get("status")?,
         cost_reported_usd: row.get("cost_reported_usd")?,
         duration_ms: opt_u64_of(duration_ms, "duration_ms")?,
     })
@@ -265,6 +274,12 @@ fn turn_value(row: &QTurn, key: pb::UsageKey, utc_offset_minutes: i32) -> String
         pb::UsageKey::Workspace => row.workspace_id.clone(),
         pb::UsageKey::Chat => row.chat_id.clone(),
         pb::UsageKey::Turn => format!("{}/{}", row.chat_id, row.turn_id),
+        pb::UsageKey::TurnStatus => match row.status.as_str() {
+            "completed" | "failed" | "interrupted" | "max_turns" => row.status.clone(),
+            _ => "unknown".into(),
+        },
+        pb::UsageKey::CostReported => if row.cost_reported_usd.is_some() { "reported" } else { "missing" }.into(),
+        pb::UsageKey::DurationReported => if row.duration_ms.is_some() { "reported" } else { "missing" }.into(),
         _ => String::new(),
     }
 }
@@ -789,7 +804,8 @@ impl Store {
     ///   `query.filter`, that is no value of `pb::UsageKey`, or that is
     ///   `USAGE_KEY_UNSPECIFIED`.
     /// - A query of the family tools (below) with one of the keys `AGENT`,
-    ///   `ACCOUNT`, `MODEL`, `ORGANIZATION` or `TURN` in `group_by` or in a
+    ///   `ACCOUNT`, `MODEL`, `ORGANIZATION`, `TURN`, `TURN_STATUS`,
+    ///   `COST_REPORTED` or `DURATION_REPORTED` in `group_by` or in a
     ///   filter.
     ///
     /// # The family of the query
@@ -1420,5 +1436,60 @@ mod tests {
             .expect("a report");
         assert_eq!(report.rows.len(), 1);
         assert_eq!((report.rows[0].turns, report.rows[0].shared_turns), (TURNS, 0));
+    }
+
+    #[test]
+    fn e3764_reports_turn_facts_only_when_present_and_keeps_model_rows_distinct() -> Result<()> {
+        use pb::UsageKey::{CostReported, DurationReported, Turn, TurnStatus};
+        let store = Store::open_in_memory(1_000)?;
+        let mut free = turn_row("source", "same", T);
+        free.duration_ms = Some(0);
+        free.cost_reported_usd = Some(0.0);
+        let mut missing = free.clone();
+        missing.model = "other".into();
+        missing.cost_reported_usd = None;
+        let mut turns = vec![free, missing];
+        for status in ["failed", "interrupted", "max_turns", "unexpected"] {
+            let mut row = turn_row("other", status, T);
+            row.status = status.into();
+            row.duration_ms = None;
+            row.cost_reported_usd = Some(0.25);
+            turns.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            turns,
+            ..Default::default()
+        })?;
+        let original = store.usage_query(&ask(&[]))?;
+        assert_eq!(original.rows[0].turns, 5);
+        assert_eq!(original.rows[0].cost_reported_usd, 1.0);
+        let mut split = ask(&[Turn, TurnStatus, CostReported, DurationReported]);
+        split.filter = vec![only(TurnStatus, &["completed"])];
+        let rows = store.usage_query(&split)?.rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].keys, ["source/same", "completed", "missing", "reported"]);
+        assert_eq!(rows[1].keys, ["source/same", "completed", "reported", "reported"]);
+        assert!(
+            rows.iter()
+                .all(|row| row.duration_ms == 0 && row.cost_reported_usd == 0.0 && row.ts_ms == T)
+        );
+        split.filter = vec![only(CostReported, &["reported"]), only(DurationReported, &["missing"])];
+        let mut statuses: Vec<_> = store.usage_query(&split)?.rows.into_iter().map(|row| row.keys[1].clone()).collect();
+        statuses.sort();
+        assert_eq!(statuses, ["failed", "interrupted", "max_turns", "unknown"]);
+        Ok(())
+    }
+
+    #[test]
+    fn e3764_turn_facts_cannot_be_applied_to_tool_queries() -> Result<()> {
+        use pb::UsageKey::{CostReported, DurationReported, Source, Tool, TurnStatus};
+        let store = Store::open_in_memory(1_000)?;
+        for key in [TurnStatus, CostReported, DurationReported] {
+            assert!(matches!(store.usage_query(&ask(&[Tool, key])), Err(StoreError::Invalid(_))));
+            let mut filtered = ask(&[Source]);
+            filtered.filter.push(only(key, &["missing"]));
+            assert!(matches!(store.usage_query(&filtered), Err(StoreError::Invalid(_))));
+        }
+        Ok(())
     }
 }

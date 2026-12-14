@@ -155,6 +155,13 @@ final class FeedFigures: ObservableObject {
         }
     }
 
+    func includingRecords(in feed: WorkspaceFeed) -> WorkspaceFeed {
+        guard let report = display?.report, let target, live() == target,
+              target.host.id == feed.key.hostID, target.workspace == feed.key.workspaceID,
+              target.from == feed.createdMs else { return feed }
+        return feed.recording(report, verifiedHost: target.welcome)
+    }
+
     private func reset() {
         layout = nil
         follow()

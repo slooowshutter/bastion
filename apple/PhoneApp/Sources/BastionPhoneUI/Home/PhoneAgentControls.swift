@@ -91,6 +91,17 @@ final class PhoneAgentControls {
 
     init(_ model: PhoneModel) { self.model = model }
 
+    func currentDashboardRow(_ row: PhoneDrawerRow, in home: PhoneHomeValues) -> Bool {
+        let hosts = model.hosts
+        guard home.organizations.current(row, in: hosts), PhoneRoot.canOpenAgent(row, chatID: nil, in: hosts),
+              let host = hosts.first(where: { $0.id == row.recordID }), !host.catchingUp,
+              PhoneMachineRow.link(of: host) == .connected,
+              let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
+              space.label == row.workspace.name, space.branch == row.workspace.branch else { return false }
+        guard let progress = host.work.progress[space.workspaceID] else { return row.stage == nil }
+        return progress.workspaceID.utf8.elementsEqual(space.workspaceID.utf8) && progress.stage == row.stage
+    }
+
     func details(in home: PhoneHomeValues) -> PhoneAgentDetails {
         var retries = model.previousStarts
         if let id = model.chatRecordID, let chat = model.chat?.chatID {
@@ -114,6 +125,30 @@ final class PhoneAgentControls {
             guard selected(), let self else { return false }
             return PhoneAgentFamily(id.target, in: details(in: home))?.id == id
         }
+    }
+
+    func recordedTurns(_ access: PhoneToolAccess.Source) -> PhoneAgentTurnsSource? {
+        guard case .agent(let agent) = access.id, agent.target.start == nil, agent.target.projectCreated > 0,
+              BastionID.isValid(agent.target.id.workspaceID), BastionID.isValid(agent.target.id.chatID)
+        else { return nil }
+        let target = agent.target
+        let connection = access.connection
+        let recordID = target.id.recordID
+        let active: @MainActor () -> PhoneMachineLink? = { [weak model] in
+            guard let model, model.connection(ofRecord: recordID) === connection else { return nil }
+            return PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
+                                    generation: model.modelListsConnection[recordID, default: 0])
+        }
+        guard let link = active()?.id, link.source.hostID == target.pairing, link.epoch == target.epoch,
+              link.source.connection == target.connection, link.source.generation == target.generation else { return nil }
+        return PhoneAgentTurnsSource(agent: agent, machine: link, current: { [weak model] in
+            // The same exact selected family as Tool access. No tool or chat read is necessary.
+            guard let model, access.current(), let machine = active(), machine.id == link,
+                  let chat = machine.host.work.chats.first(where: { $0.chatID == target.id.chatID }) else { return nil }
+            return (chat, model.hostNow(of: recordID))
+        }, query: { request in
+            try await connection.agentTurns(request, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        })
     }
 
     func modelLabel(_ agent: PhoneAgentDetails.Agent) -> String {

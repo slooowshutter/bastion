@@ -748,7 +748,8 @@ private struct AgentsGraph: View {
 
     var body: some View {
         if let opened {
-            AgentsToolCalls(model: model, kind: opened, calls: source.calls(of: opened, model: model)) {
+            AgentsToolCalls(model: model, kind: opened, calls: source.calls(of: opened, model: model),
+                            clock: AgentsToolClock(source, in: model)) {
                 returning = opened
                 self.opened = nil
             }

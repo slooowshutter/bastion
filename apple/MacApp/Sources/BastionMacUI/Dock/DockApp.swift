@@ -209,6 +209,9 @@ public final class DockAppHost: AppHost {
     private func syncOnce() {
         let selection = work?.selected
         let key = selection?.workspace.workspaceID ?? ""
+        let entering = key != layoutKey || selection?.hostID != layoutHost
+        // The title refresh follows Feed before the new layout is installed.
+        if entering { root.feed?.leave() }
         if let workspace = selection?.workspace {
             root.show(title: shown.title, branch: workspace.branch, detail: DockRootView.detail(of: selection))
         } else {
@@ -221,7 +224,7 @@ public final class DockAppHost: AppHost {
         let terms = updateTerminals()
         let added = chats.added + terms.added
         let removed = chats.removed + terms.removed
-        if key != layoutKey || selection?.hostID != layoutHost {
+        if entering {
             enter(key, host: selection?.hostID, added: added, removed: removed)
         } else if !added.isEmpty || !removed.isEmpty {
             change(added: added, removed: removed)
@@ -314,10 +317,16 @@ public final class DockAppHost: AppHost {
         }
         if stored == nil { stored = store?.load(workspace: key) }
         controller.projectTab?.enter(saved: stored)
+        // Register before filtering unknown tabs. A saved omission stays closed until a reopen or Reset.
+        if let selected = work?.selected, selected.project?.chief == false, root.chiefHost == nil,
+           NeedsYouWorkState.counts(selected.workspace),
+           AppearanceSettings.current.layout == .notion || stored?.panels.contains(WorkspaceFeedPanel.id) == true {
+            controller.feed.register()
+        }
         // Card A955: the Dashboard's tab, when this workspace's layout holds it.
         controller.dashboard?.keep(for: stored)
         let saved = stored.flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
-        var next = saved ?? fronted(standardLayout())
+        var next = saved ?? fronted(standardLayout(includingFeed: stored == nil))
         if let dashboard { controller.dashboard?.carry(dashboard, into: &next) }
         dock.use(next)
         controller.projectTab?.refresh()
@@ -415,11 +424,15 @@ public final class DockAppHost: AppHost {
     /// the left, the chats and the open file in the middle, the tools at
     /// the right, and the terminals under them. With no chat and no file
     /// the terminals take the middle, as in design 15. Tools is closed.
-    private func standardLayout() -> DockLayout {
+    private func standardLayout(includingFeed: Bool = true) -> DockLayout {
         let chats = chatHost.views.map { DockChatHost.panelID($0.chatID) }
         let files = dock.panels.map(\.id).filter { $0.hasPrefix("file:") && dock.model.group(holding: $0) != nil }
         // Card A3001: only the tools the dock has now (Chief's place sets them aside).
-        var tools = (DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]).filter { dock.panel($0) != nil }
+        var tools = DockReviewHost.kinds.map(DockReviewHost.panelID).filter { dock.panel($0) != nil }
+        if includingFeed, AppearanceSettings.current.layout == .notion, dock.panel(WorkspaceFeedPanel.id) != nil {
+            tools.append(WorkspaceFeedPanel.id)
+        }
+        if dock.panel(Self.searchID) != nil { tools.append(Self.searchID) }
         if AppearanceSettings.current.layout == .notion, dock.panel(DockProjectTab.id) != nil {
             tools.append(DockProjectTab.id)
         }

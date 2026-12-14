@@ -613,7 +613,8 @@ final class AgentsLink: ObservableObject {
         return AgentsToolSource(id: .init(owner: ObjectIdentifier(chat), link: link.map(ObjectIdentifier.init),
                                          host: agent.hostID, workspace: agent.workspaceID, project: agent.project?.id,
                                          filter: projectID, chat: record.chatID, parent: record.parentChatID, agent: record.agent,
-                                         session: record.nativeSessionID, created: record.createdMs), state: state)
+                                         session: record.nativeSessionID, created: record.createdMs), state: state,
+                                watch: chat.slots[agent.id]?.model.map(ObjectIdentifier.init))
     }
 
     func showsTools(_ id: AgentsToolSource.ID, in model: DashboardModel) -> Bool {

@@ -13,6 +13,8 @@ struct PhoneUsageSheet: View {
     @Environment(\.timeZone) private var zone
     @State var selectedID: String? = nil
     var accountPicker: PhoneAccountPicker?
+    var changes: (model: PhoneModel, visible: @MainActor () -> Bool)?
+    @State private var changing = Set<UUID>()
     @State private var period = PhoneUsagePeriod.today
     @State private var choice = PhoneAccountWindow.five
     @State private var refresh: UUID?
@@ -70,7 +72,12 @@ struct PhoneUsageSheet: View {
                             .accessibilityIdentifier("usage.machine")
                         if let request, let host {
                             if let waiting = host.waiting {
-                                PhoneUsageWaitList(now: host.now) {
+                                PhoneUsageWaitList(now: host.now, model: changes?.model, recordID: request.recordID,
+                                    available: {
+                                        changes?.visible() == true && selected?.id == request.recordID &&
+                                            period == request.period && refresh == request.refresh &&
+                                            changing.isEmpty && accountPicker?.busy != true
+                                    }, activity: { track($0, $1) }) {
                                     guard selected?.id == request.recordID else { return nil }
                                     return waiting()
                                 }
@@ -177,7 +184,7 @@ struct PhoneUsageSheet: View {
                 title("Switch accounts at the limit")
                 message("When enabled, eligible chats can continue on another account at a limit. When an agent restarts it may return to an earlier account.")
                 ForEach(targets, id: \.policy.id) { target in
-                    PhoneAccountSwitch(target: target) {
+                    PhoneAccountSwitch(target: target, activity: { track($0, $1) }) {
                         guard selected?.id == verified.machine.recordID else { return nil }
                         return resolve(target.policy.id)
                     }
@@ -235,6 +242,11 @@ struct PhoneUsageSheet: View {
                 message("Refresh to see workspace usage for the current period.")
             }
         }
+    }
+
+    private func track(_ id: UUID, _ busy: Bool) {
+        if busy { changing.insert(id) }
+        else { changing.remove(id) }
     }
 
     private func title(_ text: String) -> some View {

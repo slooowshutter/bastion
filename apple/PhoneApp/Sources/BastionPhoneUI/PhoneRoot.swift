@@ -641,6 +641,7 @@ struct PhoneLiveRoot: View {
     ) {
         _homeStart = State(initialValue: PhoneWorkspaceStart(model: model))
         _agentControls = State(initialValue: PhoneAgentControls(model))
+        _chatDrafts = State(initialValue: PhoneChatDrafts(model))
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
         _hubRetry = State(initialValue: PhoneHubRetry(model))
         _network = State(initialValue: PhoneNetwork.live(model))
@@ -692,6 +693,7 @@ struct PhoneLiveRoot: View {
     @State private var railDraft = PhoneRailIdeaDraft()
     @State private var usageMachineID: String?
     @State private var agentControls: PhoneAgentControls
+    @State private var chatDrafts: PhoneChatDrafts
     @State private var pins = PhonePins()
     /// The chat on screen, kept so the app opens in it again (the Drawer design opens in the last chat).
     @AppStorage("phone.lastChat") private var lastChat = ""
@@ -1043,14 +1045,14 @@ struct PhoneLiveRoot: View {
                                         showing = sheet
                                     },
                                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
-                                    openSettings: { showing = .settings }, interacted: { opening.cancel() }),
+                                    openSettings: { showing = .settings(recordID: usageMachineID) }, interacted: { opening.cancel() }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
                                 approvalSource: loaded ? notifier : nil,
                                 workspaceStart: PhoneHomeStart(start: homeStart) {
                                     guard onDashboard, showing == nil, scenePhase == .active else { return }
                                     showing = .homeStart
-                                }, memoryModel: model)
+                                }, memoryModel: model, machineHealth: machineHealth)
                             .environment(agentControls)
                             .environment(\.phoneUsageMachine, $usageMachineID)
                         }
@@ -1125,6 +1127,10 @@ struct PhoneLiveRoot: View {
             }
             // Any screen of any place asks for Chief, a thread or a plan through this.
             .environment(\.phoneChief, chiefActions)
+            .environment(chatDrafts)
+            .onChange(of: chatDrafts.expired) { _, expired in
+                if !expired.isEmpty { chatDrafts.removeExpired() }
+            }
             .environment(\.phoneCommandOpen, {
                 guard !drawerOpen, atRoot, showing == nil, scenePhase == .active else { return }
                 drawer = .commands
@@ -1198,7 +1204,7 @@ struct PhoneLiveRoot: View {
                         }))
             case .archive(let target):
                 archiveSheet(target)
-            case .settings:
+            case .settings(let recordID):
                 PhoneSettingsSheet(
                     machines: values.machines, actions: actions,
                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model) },
@@ -1208,7 +1214,11 @@ struct PhoneLiveRoot: View {
                     toolsModel: model,
                     alerts: notifier.alerts,
                     accountPicker: PhoneAccountPicker(model),
-                    shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
+                    shown: scenePhase == .active,
+                    terminalVisible: { [route = $showing] in
+                        route.wrappedValue == .settings(recordID: recordID) && scenePhase == .active
+                    },
+                    selectedID: recordID
                 ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
                 }
@@ -1473,8 +1483,9 @@ struct PhoneLiveRoot: View {
                 }
             },
             openSettings: {
+                guard let destination = contents.settings(on: model.hosts) else { return }
                 drawerOpen = false
-                showing = .settings
+                showing = destination
             },
             openMachines: {
                 drawerOpen = false
@@ -1682,7 +1693,8 @@ struct PhoneLiveRoot: View {
 
 /// The sheets the drawer opens over every place.
 enum PhoneRootSheet: Hashable, Identifiable {
-    case newWorkspace, homeStart, machines, settings
+    case newWorkspace, homeStart, machines
+    case settings(recordID: String?)
     case archive(PhoneArchiveTarget?)
     /// The Ship sheet of a workspace, from a row of Ready to ship.
     case ship(PhoneGitKey)

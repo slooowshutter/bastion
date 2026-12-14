@@ -55,7 +55,7 @@ struct DashboardSpend: View {
             if asked && !usage.hostChanged && data.asked && !data.notConnected {
                 NotionSegmented(
                     "Spend period", options: DashboardUsagePeriod.allCases.map { .init($0, $0.rawValue) },
-                    value: data.period, onChange: usage.selectPeriod)
+                    value: data.period, keyboard: model.spendKeys(usage), onChange: usage.selectPeriod)
                     .environment(\.notionTokens, look.tokens)
             }
             HStack {

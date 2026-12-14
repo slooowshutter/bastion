@@ -46,6 +46,10 @@ final class PhoneMachineHealth {
     /// Whether each record was connected at the last look.
     @ObservationIgnored private var connected: [String: Bool] = [:]
     @ObservationIgnored private var currentConnection: (@MainActor (String) -> PhoneMachineLink?)?
+    @ObservationIgnored private var hostClock: (@MainActor (String) -> PhoneModel.HostClock?)?
+    // Keep only the percentages belonging to the current health answer.
+    // The restart and Keep awake controls compare Entry, so leave it intact.
+    private var meters: [UUID: (request: UUID, sample: PhoneMachineReading?)] = [:]
     @ObservationIgnored private(set) var latency: (@MainActor (PhoneMachineRow) -> PhoneMachineLatency?)?
     // Connection.run resends pending commands on reconnect. A stale
     // Keep awake choice must leave that queue when the Mac goes away.
@@ -61,6 +65,7 @@ final class PhoneMachineHealth {
             guard let connection = model?.connection(ofRecord: recordID) else { throw IdeasError.noHost }
             return try await connection.run(body)
         })
+        store.hostClock = { [weak model] in model?.hostClock(of: $0) }
         store.currentConnection = { [weak model] recordID in
             guard let model, let connection = model.connection(ofRecord: recordID) else { return nil }
             return PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
@@ -105,6 +110,26 @@ final class PhoneMachineHealth {
         case facts(MachineFacts)
     }
 
+    func beginHistory(_ target: LoadTarget) -> UUID {
+        let request = UUID()
+        meters[target.healthID] = (request, nil)
+        return request
+    }
+
+    func remember(_ series: MachineLoadSeries, for target: LoadTarget, request: UUID) {
+        guard meters[target.healthID]?.request == request else { return }
+        meters[target.healthID] = (request, PhoneMachineReading(series))
+    }
+
+    func meter(_ mac: PhoneMachineRow, at now: Date) -> (reading: PhoneMachineReading, localDate: Date, dates: [Date])? {
+        guard let target = loadTarget(mac), let time = hostClock?(mac.id),
+              let health = entry(mac.id).health,
+              let reading = meters[target.healthID]?.sample ?? PhoneMachineReading(health) else { return nil }
+        let dates = reading.schedule(from: now, offset: time.offset)
+        guard !dates.isEmpty else { return nil }
+        return (reading, reading.at.addingTimeInterval(-time.offset), dates)
+    }
+
     func report(_ mac: PhoneMachineRow, target: LoadTarget, details: Bool) async throws -> Report {
         guard !Task.isCancelled, loadTarget(mac) == target,
               let live = currentConnection?(mac.recordID), live.id == target.link else { throw ConnectionError.stopped }
@@ -135,6 +160,7 @@ final class PhoneMachineHealth {
         let ids = Set(machines.map(\.recordID))
         for recordID in entries.keys where !ids.contains(recordID) {
             healthRequests.removeValue(forKey: recordID)?.cancel()
+            if let id = entries[recordID]?.healthID { meters[id] = nil }
             entries[recordID] = nil
         }
         connected = connected.filter { ids.contains($0.key) }
@@ -350,7 +376,9 @@ final class PhoneMachineHealth {
 
     private func change(_ recordID: String, _ edit: (inout Entry) -> Void) {
         var entry = self.entry(recordID)
+        let previous = entry.healthID
         edit(&entry)
+        if let previous, entry.healthID != previous || entry.busy || entry.error != nil { meters[previous] = nil }
         if entries[recordID] != entry { entries[recordID] = entry }
     }
 }

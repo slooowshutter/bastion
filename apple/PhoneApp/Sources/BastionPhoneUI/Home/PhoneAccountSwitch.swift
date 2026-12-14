@@ -7,6 +7,7 @@ private typealias M = PhoneTheme.Metric
 
 struct PhoneAccountSwitch: View {
     let target: AccountSwitchAction.Target
+    var activity: (@MainActor (UUID, Bool) -> Void)?
     let current: @MainActor () -> AccountSwitchAction.Target?
 
     var body: some View {
@@ -15,7 +16,7 @@ struct PhoneAccountSwitch: View {
             PhoneUsageToggle<AccountSwitch>(
                 target: target, current: current, scope: "usage.switch", label: policy.owner.name,
                 spoken: "Switch accounts at the limit for \(policy.owner.name) on \(target.machine)",
-                question: "Switch accounts at the limit?")
+                question: "Switch accounts at the limit?", activity: activity)
             ForEach(policy.orders, id: \.self) { order in
                 Text(verbatim: order)
                     .phoneFont(H.detailSize, .medium)
@@ -40,8 +41,10 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
     let spoken: String
     let question: String
     var notice: (@MainActor () -> String?)? = nil
+    var activity: (@MainActor (UUID, Bool) -> Void)?
 
     @State private var action = UsageChange<Policy>()
+    @State private var operation = UUID()
     @State private var confirming = false
     @State private var task: Task<Void, Never>?
 
@@ -91,7 +94,11 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
             // A confirmed change can reach the host stream before the reply.
             if !action.busy { task?.cancel() }
         }
+        .onChange(of: task != nil || action.prepared || action.busy) { _, busy in
+            activity?(operation, busy)
+        }
         .onDisappear {
+            activity?(operation, false)
             task?.cancel()
             confirming = false
             action.updated(nil)

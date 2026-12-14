@@ -31,6 +31,7 @@ private struct ToolTimes: Equatable, Sendable {
     var start: UInt64?
     var end: UInt64?
     var invalid = false
+    var lastWasStart = false
 
     init() {}
 
@@ -39,7 +40,9 @@ private struct ToolTimes: Equatable, Sendable {
         guard !item.redacted, !item.itemID.isEmpty, !event.turnID.isEmpty,
               event.itemID.utf8.elementsEqual(item.itemID.utf8) else { invalid = true; return }
         switch item.status {
-        case .running: start = event.tsMs
+        case .running:
+            start = event.tsMs
+            lastWasStart = true
         case .completed, .failed, .declined, .cancelled: end = event.tsMs
         default: break
         }
@@ -50,6 +53,7 @@ private struct ToolTimes: Equatable, Sendable {
             invalid = true
             return
         }
+        lastWasStart = later.lastWasStart
         start = later.start ?? start
         end = later.end ?? end
     }
@@ -91,7 +95,17 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
     public fileprivate(set) var commandApproval: ChatCommandApproval?
     fileprivate var toolTimes = ToolTimes()
 
+    func runningStart(in state: ChatState) -> UInt64? {
+        guard !isStreaming, state.sessionState == .running,
+              case .open(let turn, let opened) = state.toolTurn,
+              !turn.isEmpty, turnID.utf8.elementsEqual(turn.utf8),
+              toolTimes.lastWasStart, !toolTimes.invalid, toolTimes.end == nil,
+              let start = toolTimes.start, opened > 0, start >= opened, start >= tsMs else { return nil }
+        return start
+    }
+
     var toolDurationMs: UInt64? { toolTimes.elapsed }
+    var toolStartedAtMs: UInt64? { toolTimes.elapsed == nil ? nil : toolTimes.start }
 
     fileprivate func timing(through later: Self) -> ToolTimes {
         var times = toolTimes
@@ -185,6 +199,13 @@ public struct ChatUsage: Equatable, Sendable {
 
 /// What the app holds of one chat.
 public struct ChatState: Equatable, Sendable {
+    // When older pages arrive, a known closure must take precedence over a start.
+    fileprivate enum ToolTurn: Equatable, Sendable {
+        case open(String, UInt64)
+        case closed
+    }
+    fileprivate var toolTurn: ToolTurn?
+
     /// The record of the chat. `state` follows the `session_state` events.
     /// The two counts are those of the last reset or `chat_upserted`: a view
     /// counts `queue` and `approvals`.
@@ -323,6 +344,7 @@ public enum ChatStore {
             }
         }
         state.entries = entries
+        state.toolTurn = state.toolTurn ?? older.toolTurn
         // Part 30. A prompt whose `prompt` event is in the page and whose
         // message was held already: the row learns its author now. The held
         // author of a prompt wins, as the newer event does in `apply`.
@@ -404,6 +426,7 @@ public enum ChatStore {
             put(&state, completed.item, event)
         case .sessionState(let changed)? where stored:
             state.chat.state = changed.state
+            if [.starting, .idle, .exited, .limitWait].contains(changed.state) { state.toolTurn = .closed }
         case .prompt(let prompt)? where stored:
             // Part 30. An event that names no author changes none: only the
             // first event of a prompt has to say who wrote it.
@@ -465,8 +488,10 @@ public enum ChatStore {
             }
             state.approvals.removeAll { $0.id == resolved.requestID }
         case .turnStarted? where stored:
+            state.toolTurn = .open(event.turnID, event.tsMs)
             for index in state.approvals.indices { state.approvals[index].commandTurn = nil }
         case .sessionExited? where stored:
+            state.toolTurn = .closed
             state.approvals.removeAll()
             state.startSteps = nil
             state.startStepsTsMs = 0
@@ -503,6 +528,7 @@ public enum ChatStore {
         case .checkpoint(let checkpoint)? where stored:
             state.entries.append(ChatEntry(id: "checkpoint-\(event.seq)", turnID: event.turnID, tsMs: event.tsMs, body: .checkpoint(checkpoint)))
         case .turnCompleted(let completed)? where stored:
+            state.toolTurn = .closed
             for index in state.approvals.indices { state.approvals[index].commandTurn = nil }
             // The agent can leave a block that it started (CONTRACTS-3.md 5.5).
             state.entries.removeAll { $0.isStreaming }
@@ -752,12 +778,18 @@ public final class ChatModel {
     public private(set) var isLoadingOlder = false
     @ObservationIgnored private let connection: Connection
     @ObservationIgnored private var approvalsCurrent = false
+    @ObservationIgnored private var transcriptCurrent = false
 
     /// The app also calls `watchChat` of the connection, and `unwatchChat`
     /// when the view goes.
     public init(chatID: String, connection: Connection) {
         self.chatID = chatID
         self.connection = connection
+    }
+
+    /// A matching reset on this connection established the identity of the displayed transcript.
+    public func holdsCurrentTranscript(on link: Connection) -> Bool {
+        connection === link && transcriptCurrent
     }
 
     /// A pane and a background watch can hand this model back and forth.
@@ -772,6 +804,7 @@ public final class ChatModel {
         switch event {
         case .reset(let id, let reset) where id == chatID:
             approvalsCurrent = id.utf8.elementsEqual(chatID.utf8) && reset.chat.chatID.utf8.elementsEqual(chatID.utf8)
+            transcriptCurrent = approvalsCurrent
             ChatStore.reset(&state, reset)
         case .event(let id, let event) where id == chatID:
             ChatStore.apply(&state, event)
@@ -802,12 +835,16 @@ public final class ChatModel {
         guard chat.chatID == previous.chatID else { return }
         // An upsert replaces the record without clearing a question from the
         // previous session. Only a fresh session reset can certify it again.
-        if approvalsCurrent, !state.approvals.isEmpty {
-            approvalsCurrent = previous.createdMs == chat.createdMs && previous.chatID.utf8.elementsEqual(chat.chatID.utf8)
+        if transcriptCurrent || (approvalsCurrent && !state.approvals.isEmpty) {
+            let same = previous.createdMs == chat.createdMs && previous.chatID.utf8.elementsEqual(chat.chatID.utf8)
                 && previous.workspaceID.utf8.elementsEqual(chat.workspaceID.utf8)
                 && previous.nativeSessionID.utf8.elementsEqual(chat.nativeSessionID.utf8)
                 && previous.parentChatID.utf8.elementsEqual(chat.parentChatID.utf8)
                 && previous.agent.utf8.elementsEqual(chat.agent.utf8)
+            if !same {
+                transcriptCurrent = false
+                if !state.approvals.isEmpty { approvalsCurrent = false }
+            }
         }
         ChatStore.upsert(&state, chat)
     }

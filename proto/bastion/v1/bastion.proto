@@ -2566,6 +2566,9 @@ enum UsageKey {
   USAGE_KEY_CHAT = 11;
   USAGE_KEY_TURN = 12;
   USAGE_KEY_SOURCE = 13;
+  USAGE_KEY_TURN_STATUS = 14;
+  USAGE_KEY_COST_REPORTED = 15;
+  USAGE_KEY_DURATION_REPORTED = 16;
 }
 
 message UsageFilter {
@@ -4469,6 +4472,26 @@ message DataStructure {
   uint64 index_bytes = 14;
   // Postgres: a view's `pg_get_viewdef`. SQLite: the `CREATE` statement.
   string definition = 15;
+  // Postgres only. Match by exact index name in this structure.
+  repeated DataIndexActivity index_activity = 16;
+  // Direct relations read by a Postgres view. Empty if not reported.
+  repeated DataViewSource view_sources = 17;
+}
+
+message DataViewSource {
+  string namespace = 1;
+  string name = 2;
+}
+
+message DataIndexActivity {
+  string name = 1;
+  string access_method = 2;
+  // Ordinary indexes only. Missing is not zero.
+  optional uint64 bytes = 3;
+  // Reported scans since statistics reset, when track_counts is enabled.
+  optional uint64 scans = 4;
+  // Ordered key expressions, excluding INCLUDE columns.
+  repeated string keys = 5;
 }
 
 message DataForeignKey {
@@ -5049,6 +5072,8 @@ message Vault {
   repeated VaultPool pools = 2;
   // Alternatives with no matching provider original. Only explicit removal is available.
   repeated VaultPool inactive_pools = 3;
+  // This host checks the original and the dormant alternatives before and after a provider check.
+  bool checked_provider_edits = 4;
 }
 
 message VaultPool {
@@ -5086,6 +5111,20 @@ message ConfigureElevenLabs {
   VaultPool inactive = 2;
 }
 
+// A manual check takes only the masked list and the saved key's ID.
+message VerifyVaultKey {
+  string key_id = 1;
+  VaultPool expected = 2;
+}
+
+// Save or replace the original for Azure or OpenRouter. The current endpoint
+// is on the outer change. A new endpoint belongs only to settings.
+message ConfigureVoiceProvider {
+  SetVoiceProvider settings = 1;
+  VaultPool active = 2;
+  repeated VaultPool inactive = 3;
+}
+
 message ChangeVaultPool {
   string provider_id = 1;
   // Echo the endpoint from VaultPool. Reject edits after a resource change.
@@ -5104,6 +5143,8 @@ message ChangeVaultPool {
     ConfigureElevenLabs configure_elevenlabs = 9;
     // Remove a provider original only if its masked list and resource still match.
     VaultPool remove_original = 10;
+    VerifyVaultKey verify = 11;
+    ConfigureVoiceProvider configure_provider = 12;
   }
 }
 

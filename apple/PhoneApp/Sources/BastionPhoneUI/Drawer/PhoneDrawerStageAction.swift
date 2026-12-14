@@ -8,6 +8,10 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
     let detail: String
     private let origin: String
     private let loginID: String
+    // The title and subtitle alone cannot distinguish a changed CI owner,
+    // URL or prerequisite while a context menu stays on screen.
+    private let evidence: [BNLeftRow]
+    private let epoch: UInt32?
 
     @MainActor
     init?(_ workspace: BNWorkspace, on host: PhoneHost, progress: BNWorkspaceProgress?, number: UInt32?, changes: String) {
@@ -21,6 +25,8 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
         stage = progress.stage
         origin = project.originURL
         loginID = organization.gitLoginID
+        epoch = host.host.epoch
+        evidence = progress.left.filter { $0.id == "pr_open" || $0.id == "ci" || $0.id == "merge" }
         switch stage {
         case .readyForPr:
             guard number == nil, progress.left.contains(where: { $0.id == "pr_open" && $0.state == .notDone }),
@@ -47,6 +53,16 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
             }
         } else { detail = changes }
     }
+
+    func subtitle(pending: Bool) -> String {
+        if pending { return "Checks pending" }
+        let checks = evidence.filter { $0.id == "ci" }
+        if checks.count > 1 { return "Checks unavailable" }
+        if let ci = checks.first, ci.state == .notDone {
+            return ci.who == .agent ? "Checks need attention" : "Checks unavailable"
+        }
+        return detail
+    }
 }
 
 extension PhoneDrawerRow {
@@ -55,6 +71,14 @@ extension PhoneDrawerRow {
               workspace.state == .idle || workspace.state == .unread else { return nil }
         return next
     }
+
+    func pendingChecks(_ current: PhoneDrawerReview?) -> Bool {
+        guard let current, current == review, current.checksPending, current.stage == stage, fromSyncedHost,
+              let archive, archive.id.workspaceID == workspace.id, archive.id.recordID == recordID,
+              archive.projectID == projectID, !archive.branch.isEmpty, archive.branch.utf8.elementsEqual(workspace.branch.utf8),
+              archive.createdMs == UInt64(exactly: workspace.created), current.number == menu?.pull else { return false }
+        return true
+    }
 }
 
 struct PhoneDrawerStageButton: View {
@@ -62,14 +86,20 @@ struct PhoneDrawerStageButton: View {
     let action: PhoneDrawerStageAction
     let row: PhoneDrawerRow
     let machine: String
+    var review: PhoneDrawerReview?
     let open: @MainActor () -> Void
 
     var body: some View {
         let color = PhoneStageChip.color(action.stage)
-        let words = [action.title, row.workspace.name, machine, action.detail].filter { !$0.isEmpty }
+        let pending = row.pendingChecks(review)
+        let words = [action.title, row.workspace.name, machine, action.subtitle(pending: pending)].filter { !$0.isEmpty }
         Button(action: open) {
             HStack(spacing: D.sectionBottom) {
-                Image(systemName: PhoneStageChip.symbol(action.stage))
+                if pending {
+                    ProgressView().controlSize(.mini).tint(color).accessibilityHidden(true)
+                } else {
+                    Image(systemName: PhoneStageChip.symbol(action.stage))
+                }
                 Text(verbatim: action.title)
             }
             .phoneFont(D.noteSize, .semibold)

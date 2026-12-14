@@ -56,14 +56,8 @@ struct PhoneHomeUsage: View {
     private var scope: String { settings == nil ? "settings.accounts" : "home.usage" }
 
     private func ready(_ record: String) -> PhoneUsageSource? {
-        guard let host = source(record) else { return nil }
-        guard settings != nil else { return host }
-        guard machines.count(where: { $0.id == record }) == 1, host.now.timeIntervalSince1970 > 0,
-              host.now < .distantFuture else { return nil }
-        if host.connectionID != nil {
-            guard let verified = host.homeLimits, verified.id.epoch != nil, verified.id.machine.recordID == record,
-                  verified.id.machine.connection == host.connectionID, verified.current() else { return nil }
-        }
+        guard machines.count(where: { $0.id == record }) == 1, let host = source(record),
+              host.currentLimits(on: record) else { return nil }
         return host
     }
 
@@ -86,7 +80,7 @@ struct PhoneHomeUsage: View {
         let request = machine.flatMap { row in
             host.map {
                 PhoneUsageLoader.Request(recordID: row.id, period: nil, connectionID: $0.connectionID, refresh: refresh,
-                                         identity: settings == nil ? nil : $0.homeLimits?.id)
+                                         identity: $0.homeLimits?.id)
             }
         }
         VStack(alignment: .leading, spacing: 0) {
@@ -163,7 +157,7 @@ struct PhoneHomeUsage: View {
 
     @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource, recordID: String) -> some View {
         let accounts = settings == nil
-            ? PhoneHomeUsageAccount.claudeRows(report, organizations: host.organizations)
+            ? PhoneHomeUsageAccount.claudeRows(report, organizations: host.organizations, source: host)
             : PhoneUsageWarning.homeAccounts(report, host: host)
         if let error = report.limitsError {
             message("Couldn’t load limits. " + error)

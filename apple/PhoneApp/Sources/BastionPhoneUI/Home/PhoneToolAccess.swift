@@ -177,7 +177,7 @@ struct PhoneToolAccess: View {
         }
         return Group {
             if let selected, let calls = selected.calls {
-                PhoneAgentCallsSheet(calls: calls, tool: selected.access.name)
+                PhoneAgentCallsSheet(calls: calls, tool: selected.access.name, clock: watch?.clock)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: H.gap) {

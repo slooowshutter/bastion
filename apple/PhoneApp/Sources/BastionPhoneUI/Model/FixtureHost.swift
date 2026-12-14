@@ -265,6 +265,7 @@ struct FixtureXMarks: Sendable {
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     let machineLoad: FixtureMachineLoad?
+    let usageMove: Bool
     let phoneAlerts: FixturePhoneAlerts?
     private(set) var agentChecks: [BNCheckAgent] = []
 
@@ -347,8 +348,10 @@ actor FixtureWorld {
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
          machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
-         phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled) {
+         phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled,
+         usageMove: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-usage-move")) {
         self.machineLoad = machineLoad
+        self.usageMove = usageMove
         self.phoneAlerts = phoneAlerts
         self.terminalSample = terminalSample
         if ownerMemory { memory = BNOwnerMemories() }
@@ -357,7 +360,7 @@ actor FixtureWorld {
         asks = FixtureContent.asks(now: now)
         xMarks = FixtureContent.xMarks(now: now)
         do {
-            let content = try FixtureContent.make(now: now)
+            let content = try FixtureContent.make(now: now, usageMove: usageMove)
             usage = FixtureUsage(content)
             base = content.snapshot
             if ProcessInfo.processInfo.arguments.contains("--fixture-hub-retry") {
@@ -687,13 +690,30 @@ actor FixtureWorld {
         return (FixtureChange(workspace: base.workspaces[index], hostSeq: hostSeq), base.workspaces[index].state == .ready)
     }
 
-    /// `update_chat` of the model or the effort.
+    /// The optional waiting-chat sample can also move to the account with reported limits.
     func updateChat(_ update: BNUpdateChat) -> FixtureChange? {
         guard let index = chats.firstIndex(where: { $0.chatID == update.chatID }) else { return nil }
+        if usageMove, update.hasAccount {
+            guard chats[index].state == .limitWait, chats[index].continuesAtMs == 0,
+                  update.account != chats[index].account, update.account == base.organizations.first?.accounts.first?.name
+            else { return nil }
+            chats[index].account = update.account
+            chats[index].lastSeq += 1
+            chats[index].resetsAtMs = 0
+        }
         if update.hasModel { chats[index].model = update.model }
         if update.hasEffort { chats[index].effort = update.effort }
         hostSeq += 1
         return FixtureChange(chat: chats[index], hostSeq: hostSeq)
+    }
+
+    func retryMovedChat(_ id: String) -> ChiefEvent? {
+        guard usageMove, var chat = record(chat: id), chat.state == .limitWait,
+              chat.account == base.organizations.first?.accounts.first?.name,
+              chat.continuesAtMs == 0, chat.resetsAtMs == 0 else { return nil }
+        chat.state = .running
+        chat.lastSeq += 1
+        return told(.chatUpserted(chat))
     }
 
     func resize(terminal id: String, cols: UInt32, rows: UInt32) -> FixtureChange? {
@@ -1317,7 +1337,7 @@ enum FixtureContent {
     /// The ID of the one chat of a workspace that is not the chat workspace.
     static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
 
-    static func make(now: Date) throws -> Made {
+    static func make(now: Date, usageMove: Bool = false) throws -> Made {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
         var snapshot = BNHostSnapshot()
         snapshot.agents = AgentSamples.agents.filter { ["claude", "codex"].contains($0.agentID) }
@@ -1330,12 +1350,13 @@ enum FixtureContent {
         account.agent = "claude"
         account.name = "Claude account b"
         organization.accounts = [account]
-        let waits = ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
-        let priority = ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
+        let waits = usageMove || ProcessInfo.processInfo.arguments.contains("--fixture-usage-wait")
+        let priority = usageMove || ProcessInfo.processInfo.arguments.contains("--fixture-account-priority")
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
         let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
-        if daily { organization.createdMs = firstTurnMs }
-        if waits || priority || split || daily {
+        let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
+        if daily || turns { organization.createdMs = firstTurnMs }
+        if waits || priority || split || daily || turns {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
         }
@@ -1350,7 +1371,8 @@ enum FixtureContent {
         organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
-        project.projectID = "proj-fixture"
+        project.projectID = turns ? BastionID.make() : "proj-fixture"
+        if turns { project.createdMs = firstTurnMs }
         project.name = "bastion"
         project.organizationID = organization.organizationID
         project.kind = .git
@@ -1369,6 +1391,24 @@ enum FixtureContent {
         }
         other.kind = .git
         snapshot.projects = [project, other]
+        if turns {
+            var space = BNWorkspace()
+            space.workspaceID = BastionID.make()
+            space.projectID = project.projectID
+            space.name = "Review activity"
+            space.createdMs = min(nowMs, firstTurnMs)
+            space.state = .ready
+            snapshot.workspaces.append(space)
+            let lead = BastionID.make()
+            for (id, title) in [(lead, "Recorded run"), (BastionID.make(), "Recorded helper")] {
+                let events = try events(id: id, state: .unread, detail: title, nowMs: nowMs, ageMs: 0)
+                stored[id] = events
+                var record = chat(id: id, workspace: space.workspaceID, title: title, state: .unread, activeMs: nowMs, events: events)
+                record.createdMs = space.createdMs
+                if id != lead { record.parentChatID = lead }
+                snapshot.chats.append(record)
+            }
+        }
         if split {
             for name in ["Profile updates", "Team calendar"] {
                 var space = BNWorkspace()
@@ -1408,6 +1448,16 @@ enum FixtureContent {
                 }
                 snapshot.chats.append(record)
             }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--fixture-checks-pending"),
+           var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == "ws-f1" }) {
+            // The unmodified progress sample and Ship sample name different pulls.
+            let pull = PhoneShipSample.git(of: progress.workspaceID).pullRequest
+            for step in progress.left.indices where !progress.left[step].url.isEmpty {
+                progress.left[step].url = pull.url
+                if progress.left[step].id == "ci" { progress.left[step].text = "Checks pending" }
+            }
+            snapshot.workspaceProgress.append(progress)
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-review-mark"),
            let index = snapshot.workspaces.firstIndex(where: { $0.workspaceID == "ws-admin" }),
@@ -1450,6 +1500,7 @@ enum FixtureContent {
                 var record = chat(id: id, workspace: space.workspaceID, title: scheduled ? "Check standings" : "Review the export",
                                   state: .idle, activeMs: events.first?.tsMs ?? 0, events: events)
                 record.account = account.name
+                if usageMove, !scheduled, let reserve = organization.accounts.last { record.account = reserve.name }
                 record.state = .limitWait
                 record.continueAtReset = scheduled ? "on" : "off"
                 if scheduled {
@@ -1540,6 +1591,19 @@ enum FixtureContent {
             event.tsMs = nowMs > ageMs ? nowMs - ageMs : 0
             event.turnID = "review-1"
             event.turnStarted.promptID = "review-prompt"
+            if ProcessInfo.processInfo.arguments.contains("--fixture-tool-clock") {
+                var call = BNAgentEvent()
+                call.seq = 2
+                call.tsMs = nowMs
+                call.turnID = event.turnID
+                call.itemID = "review-read"
+                call.itemCompleted.item.itemID = call.itemID
+                call.itemCompleted.item.kind = .toolCall
+                call.itemCompleted.item.name = "Read"
+                call.itemCompleted.item.toolKind = .read
+                call.itemCompleted.item.status = .running
+                return [event, call]
+            }
             return [event]
         case .working, .idle, .failed:
             return []
@@ -2074,6 +2138,27 @@ actor FixtureTransport: Transport {
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
             return [.message(reply)]
+        case .usageQuery(let query) where query.groupBy == [.workspace, .turn, .turnStatus, .costReported, .durationReported]
+            && ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
+            let snapshot = await world.hostState().snapshot
+            guard query.filter.map(\.key) == [.workspace, .chat], query.fromMs < query.toMs,
+                  let chat = snapshot.chats.first(where: { query.filter[1].values == [$0.chatID] }),
+                  query.filter[0].values == [chat.workspaceID], query.fromMs >= chat.createdMs,
+                  BastionID.isValid(chat.chatID), BastionID.isValid(chat.workspaceID) else {
+                return failed(command, .invalidArgument, "Missing agent turn scope.")
+            }
+            var turn = BNUsageRow()
+            turn.chatID = chat.chatID
+            turn.turnID = "t1"
+            turn.tsMs = query.toMs - 1
+            turn.turns = 1
+            let lead = chat.parentChatID.isEmpty
+            turn.keys = [chat.workspaceID, chat.chatID + "/" + turn.turnID,
+                         lead ? "completed" : "interrupted", lead ? "reported" : "missing", "reported"]
+            if lead { turn.costReportedUsd = 1.25 }
+            turn.durationMs = lead ? 12_500 : 0
+            reply.commandResult.usageReport.rows = [turn]
+            return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
             && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily"):
             let snapshot = await world.hostState().snapshot
@@ -2206,6 +2291,12 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.voiceAgent = agent
             return [.message(reply)]
+        case .retryChat(let retry) where world.usageMove:
+            guard let event = await world.retryMovedChat(retry.chatID) else {
+                return failed(command, .failedPrecondition, "No matching account change.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)] + hostEvents([event])
         case .updateChat(let update):
             guard let change = await world.updateChat(update), let chat = change.chat else {
                 return failed(command, .notFound, "The fixture host holds no such chat.")

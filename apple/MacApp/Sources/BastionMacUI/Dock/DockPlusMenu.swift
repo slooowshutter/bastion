@@ -3,7 +3,7 @@ import BastionKit
 
 // Card A913. The menu of the "+" of a tab bar, as the web's `GroupActions`
 // (testing-ui/shots/v11-plus-menu.png): "New chat", "New terminal", the window's
-// Dashboard, Home and Data, "Open again" with the closed tabs, then "Reset the layout".
+// Dashboard, Home, Data and Feed, "Open again" with the closed tabs, then "Reset the layout".
 
 /// What the owner of the dock (the app, or the fixture) gives the "+": the
 /// agents that a new chat can have, the machines that a new terminal can
@@ -52,6 +52,7 @@ enum DockPlusID {
     static let dashboard = NSUserInterfaceItemIdentifier("dock.plus.dashboard")
     static let home = NSUserInterfaceItemIdentifier("dock.plus.home")
     static let data = NSUserInterfaceItemIdentifier("dock.plus.data")
+    static let feed = NSUserInterfaceItemIdentifier("dock.plus.feed")
     static let projectSettings = NSUserInterfaceItemIdentifier("dock.plus.projectSettings")
     static func agent(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.agent.\(id)") }
     static func machine(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.machine.\(id)") }
@@ -78,7 +79,7 @@ enum DockPlusMenu {
         newChat: @escaping @MainActor (String?) -> Void, newTerminal: @escaping @MainActor (String) -> Void,
         reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void,
         dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil,
-        projectSettings: (@MainActor () -> Void)? = nil
+        projectSettings: (@MainActor () -> Void)? = nil, feed: (@MainActor () -> Void)? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -151,6 +152,13 @@ enum DockPlusMenu {
             let item = DockMenuAction.item("Data") { data() }
             item.identifier = DockPlusID.data
             item.image = glyph(DockGlyph.database.draw, color: tokens.soft.color())
+            menu.addItem(item)
+        }
+
+        if let feed {
+            let item = DockMenuAction.item("Feed") { feed() }
+            item.identifier = DockPlusID.feed
+            item.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
             menu.addItem(item)
         }
 

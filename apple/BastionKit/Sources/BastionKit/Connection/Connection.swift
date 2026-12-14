@@ -499,6 +499,7 @@ public actor Connection {
     private var welcomeBuild: String?
     private var supportsTerminals = false
     private var hostOffset: TimeInterval = 0
+    private var verifiedOffset: TimeInterval?
     private var unansweredPings = 0
     private var pongCount = 0
     // Measure the most recent probe only. Older replies still count for liveness.
@@ -707,6 +708,26 @@ public actor Connection {
         guard case .mcpServer(let server) = reply.result,
               server.serverID.utf8.elementsEqual(serverID.utf8) else { throw Self.otherKind }
         return .mcpServer(server)
+    }
+
+    /// One verified chat, bounded to this connection even across a disconnect.
+    public func agentTurns(
+        _ request: AgentTurnReport.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnReport {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(request.query), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let message = error.code == .invalidArgument
+                ? "This Mac does not support detailed turn reports."
+                : "This Mac could not read agent usage."
+            throw CommandError(code: error.code, message: message)
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let value = AgentTurnReport(report, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The agent usage report was incomplete.")
+        }
+        return value
     }
 
     /// One on-demand chart for the same Usage period, pairing and connection.
@@ -957,6 +978,59 @@ public actor Connection {
         }
     }
 
+    /// An existing process can still be stopping. Its reply may precede the
+    /// account change, so the caller must also see the matching host event.
+    public func updateChat(_ expected: BNChat, account: String, generation: Int, expectedHostID: String) async throws -> BNChat {
+        guard OrganizationAccounts.display(account) == account, account != expected.account else {
+            throw CommandError(code: .invalidArgument, message: "Choose another verified account for this chat.")
+        }
+        var update = BNUpdateChat()
+        update.chatID = expected.chatID
+        update.account = account
+        let reply = try await waitingChat(.updateChat(update), expected: expected,
+                                          generation: generation, host: expectedHostID)
+        guard case .chat(let chat) = reply.result else { throw Self.otherKind }
+        if chat == expected, chat.account.utf8.elementsEqual(expected.account.utf8) { return chat }
+        guard chat.chatID == expected.chatID, chat.workspaceID == expected.workspaceID,
+              chat.createdMs == expected.createdMs, chat.parentChatID.isEmpty,
+              chat.agent.utf8.elementsEqual(expected.agent.utf8), chat.state == .limitWait,
+              chat.lastSeq > expected.lastSeq, chat.account.utf8.elementsEqual(account.utf8) else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested chat and account.")
+        }
+        return chat
+    }
+
+    /// Only after a fresh check of the updated chat on the host stream.
+    public func retryChat(_ expected: BNChat, generation: Int, expectedHostID: String) async throws {
+        guard expected.resetsAtMs == 0 else {
+            throw CommandError(code: .failedPrecondition, message: "This chat is still waiting for a reset.")
+        }
+        var retry = BNRetryChat()
+        retry.chatID = expected.chatID
+        let reply = try await waitingChat(.retryChat(retry), expected: expected,
+                                          generation: generation, host: expectedHostID)
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
+    private func waitingChat(_ command: BNCommand.OneOf_Body, expected: BNChat, generation: Int,
+                             host: String) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard BastionID.isValid(expected.chatID), BastionID.isValid(expected.workspaceID),
+              expected.parentChatID.isEmpty, expected.state == .limitWait, expected.lastSeq > 0,
+              expected.pendingApprovals == 0, !expected.hasRetry, expected.continuesAtMs == 0,
+              OrganizationAccounts.display(expected.account) == expected.account else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest waiting chat on this Mac.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the change. Check the waiting chat.")
+        }
+        return reply
+    }
+
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
     public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
@@ -1182,6 +1256,34 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// The same one-day tolerance as the Chief clocks. Missing time differs from zero skew.
+    public static func verifiedHostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval? {
+        guard hostTimeMs > 0 else { return nil }
+        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
+        return offset.isFinite && abs(offset) <= 86_400 ? offset : nil
+    }
+
+    /// Synchronous on this actor. A pending replay, even of a single event, invalidates the displayed time.
+    public func liveChatTimeMs(_ chatID: String, sequence: UInt64, generation: Int, expectedHostID: String) -> UInt64? {
+        guard !expectedHostID.isEmpty, !expectedHostID.contains(where: \.isWhitespace),
+              expectedHostID.utf8.elementsEqual(welcomeHostID.utf8), let verifiedOffset,
+              currentChat(chatID, sequence: sequence, generation: generation) else { return nil }
+        let ms = (Date().timeIntervalSince1970 + verifiedOffset) * 1000
+        return UInt64(exactly: ms.rounded(.down))
+    }
+
+    private func currentChat(_ chatID: String, sequence: UInt64, generation: Int) -> Bool {
+        guard chatActionGeneration == generation, sequence > 0,
+              let watch = chats[chatID], let handle = watch.handle,
+              chatHandles[handle]?.utf8.elementsEqual(chatID.utf8) == true,
+              watch.epoch != nil, !watch.catchingUp, watch.replayEnd == nil,
+              watch.cursor.seq == sequence else { return false }
+        if let expected = deviceConfig?.expectedHostID {
+            guard !expected.isEmpty, expected.utf8.elementsEqual(welcomeHostID.utf8) else { return false }
+        }
+        return true
+    }
+
     /// A followed approval is actionable only while this very subscription
     /// still ends at the event the owner saw. An event may already be queued
     /// on the main actor when the click reaches the connection.
@@ -1189,14 +1291,7 @@ public actor Connection {
         _ requestID: String, in chatID: String, decision: BNApprovalOption, choiceID: String = "",
         generation: Int, sequence: UInt64
     ) async throws {
-        guard chatActionGeneration == generation, sequence > 0,
-              let watch = chats[chatID], let handle = watch.handle,
-              chatHandles[handle]?.utf8.elementsEqual(chatID.utf8) == true,
-              watch.epoch != nil, !watch.catchingUp, watch.replayEnd == nil,
-              watch.cursor.seq == sequence else { throw ConnectionError.stopped }
-        if let expected = deviceConfig?.expectedHostID {
-            guard !expected.isEmpty, expected.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
-        }
+        guard currentChat(chatID, sequence: sequence, generation: generation) else { throw ConnectionError.stopped }
         try await answerApproval(requestID, in: chatID, decision: decision, choiceID: choiceID, generation: generation)
     }
 
@@ -1653,7 +1748,9 @@ public actor Connection {
         welcomeHostID = welcome.hostID
         welcomeBuild = MachineFacts.build(welcome.build)
         supportsTerminals = welcome.features.contains("terminals")
-        hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - Date().timeIntervalSince1970
+        let now = Date()
+        hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - now.timeIntervalSince1970
+        verifiedOffset = Self.verifiedHostClockOffset(hostTimeMs: welcome.hostTimeMs, now: now)
         deviceHave = nil
 
         set(.ready)

@@ -11,6 +11,10 @@ extension UsageAllowance {
 
     /// History is keyed by kind and alias. It has no organization or account ID.
     static func accounts(_ report: PhoneUsageReport, host: PhoneUsageSource) -> [PhoneHomeUsageAccount] {
+        checkedAccounts(report, organizations: host.organizations, source: host)
+    }
+
+    static func checkedAccounts(_ report: PhoneUsageReport, organizations: [BNOrganization], source: PhoneUsageSource?) -> [PhoneHomeUsageAccount] {
         typealias ID = PhoneHomeUsageAccount.ID
         func alias(_ id: ID) -> ID {
             ID(kind: id.kind, name: id.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
@@ -18,14 +22,14 @@ extension UsageAllowance {
         var rows = PhoneHomeUsageAccount.rows(report, organizations: [])
         var seen = Set(rows.map(\.id))
         var owners: [ID: [(name: String, organization: String?)]] = [:]
-        let groups = Dictionary(grouping: host.organizations, by: \.organizationID)
-        let assignments = Dictionary(grouping: host.organizations.flatMap(\.accounts), by: \.accountID)
-        for org in host.organizations {
+        let groups = Dictionary(grouping: organizations, by: \.organizationID)
+        let assignments = Dictionary(grouping: organizations.flatMap(\.accounts), by: \.accountID)
+        for org in organizations {
             for account in org.accounts {
                 let id = ID(kind: AgentKinds.orClaude(account.agent), name: account.name)
                 let clear = groups[org.organizationID]?.count == 1
                     && (account.accountID.isEmpty || assignments[account.accountID]?.count == 1)
-                    && (host.connectionID == nil || (!account.accountID.isEmpty && !org.organizationID.isEmpty))
+                    && (source?.connectionID == nil || (!account.accountID.isEmpty && !org.organizationID.isEmpty))
                 owners[alias(id), default: []].append((account.name, clear ? OrganizationAccounts.display(org.name) : nil))
                 if seen.insert(id).inserted {
                     let title = PhoneUsageReport.Window(kind: id.kind, account: id.name, name: "").title
@@ -34,10 +38,11 @@ extension UsageAllowance {
             }
         }
         let aliases = Dictionary(grouping: rows, by: { alias($0.id) })
-        let current = report.limitOwners?.elementsEqual(host.organizations) {
+        let current = report.limitOwners?.elementsEqual(organizations) {
             $0.organizationID == $1.organizationID && $0.createdMs == $1.createdMs && $0.accounts == $1.accounts
         }
-        let stale = current == false || report.limitSource != (host.models?.id ?? host.homeLimits?.id)
+        let stale = current == false || (source?.homeLimits != nil && current == nil)
+            || report.limitSource != (source?.models?.id ?? source?.homeLimits?.id)
         return rows.map { row in
             let key = alias(row.id)
             let candidates = owners[key] ?? []
@@ -46,10 +51,19 @@ extension UsageAllowance {
                 && candidates.allSatisfy { $0.name.utf8.elementsEqual(row.id.name.utf8) }
             var windows = row.windows.compactMap { window -> PhoneUsageReport.Limit? in
                 guard !report.uncertainWindows.contains(window.id),
-                      let point = window.point, point.tsMs > 0, Date(timeIntervalSince1970: Double(point.tsMs) / 1000) <= host.now,
                       !window.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       !window.id.name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || $0.properties.isBidiControl })
                 else { return nil }
+                // Static, precomputed rows have no history sample. Never use
+                // their display value as evidence for a connected reading.
+                guard let point = window.point else {
+                    guard source == nil, report.limitOwners == nil, report.limitSource == nil,
+                          let value = window.percent, value.isFinite, value >= 0 else { return nil }
+                    return window
+                }
+                if let source, point.tsMs == 0 || Date(timeIntervalSince1970: Double(point.tsMs) / 1000) > source.now {
+                    return nil
+                }
                 guard let reset = window.reset, reset < .distantFuture else {
                     return .init(id: window.id, percent: nil, reset: nil, expired: false)
                 }

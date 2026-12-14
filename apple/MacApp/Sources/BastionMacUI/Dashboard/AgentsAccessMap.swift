@@ -38,8 +38,9 @@ struct AgentsAccessMap: View {
             return map.rows.first { $0.id == choice.row && $0.access.available && $0.calls != nil }
         }
         VStack(alignment: .leading, spacing: 0) {
-            if let tool, let calls = tool.calls {
-                AgentsToolCalls(model: model, kind: .other(tool.access.name), calls: calls) {
+            if let tool, let calls = tool.calls, let held {
+                AgentsToolCalls(model: model, kind: .other(tool.access.name), calls: calls,
+                                clock: AgentsToolClock(held, in: model)) {
                     opened = nil
                     link.pageMoved()
                 }

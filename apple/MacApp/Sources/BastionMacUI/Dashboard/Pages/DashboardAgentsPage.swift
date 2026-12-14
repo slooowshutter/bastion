@@ -7,8 +7,7 @@ import SwiftUI
 // with the counts and the agents that wait or failed; on the right, the agent in front: the request it waits on with
 // the buttons of its chat's card, its last tool calls (Agent Monitor), and the tools those calls used (Tool Access
 // Map). A click on a card puts its agent in front; a double click, or "Log", opens its chat. In a narrow tab the two
-// stack. Only what the app knows: no cost and no time of a turn (the app keeps none), and no tool an agent has not
-// used (the app does not keep an agent's list of tools).
+// stack. The owner can ask the selected agent's Mac for its recorded turns today and its current tool access.
 
 extension DashboardPage {
     static let agents = DashboardPage(id: .agents, title: "Agents") { model in AnyView(DashboardAgentsPage(model: model)) }
@@ -153,6 +152,9 @@ struct DashboardAgentsPage: View {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                 AgentsMonitor(model: model, link: link, detail: detail, visible: visible)
+                if !model.isFixture, let work = model.registeredApp()?.work, model.owner?.work === work {
+                    AgentsRecordedTurns(model: model, link: link, agent: front, updates: work.objectWillChange)
+                }
                 // Keyboard navigation stays in the tool group, even in a stacked page.
                 AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0, scroll: false) }
             }
@@ -177,10 +179,14 @@ private struct AgentsWindowReader: NSViewRepresentable {
         update(view)
         // A retained reader from an earlier visit must not publish over its replacement.
         link.accessCover = view.cover
+        var covered: Bool?
         view.cover.restart = { [weak link, weak view] in
             guard let link, let view, view.window != nil, link.accessCover === view.cover else { return }
             view.moved()
-            if view.cover.covered { link.objectWillChange.send() }
+            if covered != view.cover.covered {
+                covered = view.cover.covered
+                link.objectWillChange.send()
+            }
         }
         return view
     }

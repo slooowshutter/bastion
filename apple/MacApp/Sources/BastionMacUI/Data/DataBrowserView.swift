@@ -4,6 +4,7 @@ import SwiftUI
 
 struct DataBrowserView: View {
     @ObservedObject var model: DataModel
+    var windowButton: DataWindowButton?
     var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
     @State private var choosingTable = false
     @State private var focusTableSearch = false
@@ -14,7 +15,7 @@ struct DataBrowserView: View {
             if model.browsing {
                 browser(width: box.size.width)
             } else {
-                DataHomeView(model: model).id(ObjectIdentifier(model))
+                DataHomeView(model: model, windowButton: windowButton).id(ObjectIdentifier(model))
             }
         }
         .font(DataLook.ui()).foregroundStyle(DataLook.text)
@@ -77,6 +78,7 @@ struct DataBrowserView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
+                        windowButton
                         tablePath(sidebar: sidebar)
                         if model.page != .rows {
                             Text(verbatim: pageTitle)
