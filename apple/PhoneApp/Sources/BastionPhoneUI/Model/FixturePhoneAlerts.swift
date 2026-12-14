@@ -40,5 +40,37 @@ actor FixturePhoneAlerts {
         settings.revision = BastionID.make()
         return true
     }
+
+    enum ReviewMode { case normal, unsupported, holdRead, reusedRevision, loseReceipt }
+
+    private(set) var reviewSettings = BNReviewAlerts()
+    private(set) var reviewReads = 0
+    private(set) var reviewChanges = 0
+    private(set) var reviewMode: ReviewMode = .normal
+    private var reviewPending: CheckedContinuation<Void, Never>?
+
+    func setReviewMode(_ mode: ReviewMode) {
+        reviewMode = mode
+        if mode != .holdRead {
+            reviewPending?.resume()
+            reviewPending = nil
+        }
+    }
+
+    func readReview() async -> BNReviewAlerts? {
+        reviewReads += 1
+        if reviewMode == .holdRead && reviewPending == nil { await withCheckedContinuation { reviewPending = $0 } }
+        return reviewMode == .unsupported ? nil : reviewSettings
+    }
+
+    func changeReview(_ update: BNChangeReviewAlerts) -> Bool {
+        reviewChanges += 1
+        guard reviewMode != .unsupported, update.expectedRevision == reviewSettings.revision,
+              update.hasReadyToMerge, update.hasMerged else { return false }
+        reviewSettings.readyToMerge = update.readyToMerge
+        reviewSettings.merged = update.merged
+        if reviewMode != .reusedRevision { reviewSettings.revision = BastionID.make() }
+        return true
+    }
 }
 #endif

@@ -37,6 +37,7 @@ final class PhoneAlertPreferences {
         }
 
         var key: String { "agentAlerts.\(host).\(device)" }
+        var reviewKey: String { "reviewAlerts.\(host).\(device)" }
     }
 
     private struct Saved: Codable, Equatable {
@@ -77,15 +78,22 @@ final class PhoneAlertPreferences {
     @ObservationIgnored private var changing: [Pair: ChatNotification.Kind] = [:]
     @ObservationIgnored var changed: (@MainActor () -> Void)?
 
-    init(model: PhoneModel) { self.model = model }
+    let reviews: PhoneReviewAlertPreferences
 
-    private func live(_ recordID: String) -> PhoneMachineLink? {
+    init(model: PhoneModel) {
+        self.model = model
+        reviews = PhoneReviewAlertPreferences(model: model)
+    }
+
+    static func live(_ recordID: String, on model: PhoneModel) -> PhoneMachineLink? {
         guard let connection = model.connection(ofRecord: recordID),
               let link = PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
                                           generation: model.modelListsConnection[recordID, default: 0]),
               link.id.epoch != nil, Pair(link.host.record) != nil else { return nil }
         return link
     }
+
+    private func live(_ recordID: String) -> PhoneMachineLink? { Self.live(recordID, on: model) }
 
     func target(_ recordID: String) -> PhoneMachineLink.ID? { live(recordID)?.id }
 
@@ -131,6 +139,7 @@ final class PhoneAlertPreferences {
     /// The model's existing notification hook is also called for disconnects
     /// and replacements. A saved record is never enough to enable a switch.
     func follow() {
+        reviews.follow()
         for (recordID, visit) in visits where target(recordID) != visit.link {
             retire(recordID)
         }

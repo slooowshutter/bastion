@@ -2011,6 +2011,22 @@ actor FixtureTransport: Transport {
             } catch {
                 return failed(command, error.code, error.message)
             }
+        case .readReviewAlerts where world.phoneAlerts != nil:
+            guard let settings = await world.phoneAlerts?.readReview() else {
+                return failed(command, .invalidArgument, "Update the fixture Mac to read pull request alerts.")
+            }
+            reply.commandResult.reviewAlerts = settings
+            return [.message(reply)]
+        case .changeReviewAlerts(let request) where world.phoneAlerts != nil:
+            guard let alerts = world.phoneAlerts, await alerts.changeReview(request) else {
+                return failed(command, .failedPrecondition, "Fixture pull request alerts changed.")
+            }
+            if await alerts.reviewMode == .loseReceipt {
+                closeAfterAnswer = true
+                return []
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .readPhoneAlerts where world.phoneAlerts != nil:
             guard let alerts = world.phoneAlerts, let settings = await alerts.read() else {
                 return failed(command, .invalidArgument, "Update the fixture Mac to read agent alerts.")
