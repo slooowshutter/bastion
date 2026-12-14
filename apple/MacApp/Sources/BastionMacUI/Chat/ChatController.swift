@@ -577,9 +577,10 @@ public final class ChatController {
         if list.chatID != shown.chatID { list.chatID = shown.chatID }
         let fileKey = ReviewController.Key(hostID: shown.hostID, workspaceID: shown.workspaceID)
         list.fileListing = fileReview?.chatFiles(for: fileKey)
+        let origin = list.fileListing == nil ? nil : fileReview.flatMap { ReviewChatReturn(shown, in: $0) }
         list.onFileReference = { [weak self, weak slot] file in
             guard let self, let slot, self.slots[shown.chatID] === slot, file.workspace == fileKey else { return }
-            self.fileReview?.openChatFile(file)
+            self.fileReview?.openChatFile(file, from: slot, origin: origin)
         }
         // Card A3002 (10.3 rule 4): in a thread of Chief, a wake is drawn folded to its first event.
         let thread = workHost(shown.hostID)?.work.isChiefThread(shown.chatID) == true

@@ -189,6 +189,13 @@ final class DockReviewHost: ReviewHost {
         for cover in covers where dock.model.group(holding: Self.filePanelID(cover.path)) == nil {
             close(cover)
         }
+        // Closing the source chat does not necessarily redraw the editor.
+        for session in review.editorTabs {
+            if let origin = session.chatOrigin, origin.title(in: review) == nil {
+                session.chatOrigin = nil
+                session.view.setChatReturn(nil)
+            }
+        }
         if let active = covers.first(where: { cover in
             let id = Self.filePanelID(cover.path)
             return dock.model.group(holding: id)?.active == id

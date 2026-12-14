@@ -124,6 +124,7 @@ public final class ReviewController {
         var kept = false
         weak var host: Connection?
         var fileOwner: ReviewFileHistory.Owner?
+        var chatOrigin: ReviewChatReturn?
         var model = EditorModel()
         var fileSource: EditorFileSource?
         var binaryBytes: UInt64?
@@ -969,6 +970,13 @@ public final class ReviewController {
         openFile(file.path, line: file.line)
     }
 
+    func openChatFile(_ file: ChatFileReference, from slot: ChatPaneSlot, origin: ReviewChatReturn?) {
+        guard let origin, origin.presented(slot, in: self) else { return openChatFile(file) }
+        guard let files = chatFiles(for: file.workspace),
+              files.reference(file.path)?.path.utf8.elementsEqual(file.path.utf8) == true else { return }
+        openFile(file.path, line: file.line, goingBack: false, origin: origin)
+    }
+
     /// Card A920, in place of design 15's peek. Opens a file in the editor,
     /// at a line when one is given: a file of Files, a line of a diff, a
     /// changed file, a link of the chat. The editor comes forward, also
@@ -1012,7 +1020,7 @@ public final class ReviewController {
         if history[key]?.paths.last?.utf8.elementsEqual(path.utf8) == true { history[key]?.paths.removeLast() }
     }
 
-    private func openFile(_ path: String, line: Int?, goingBack: Bool) {
+    private func openFile(_ path: String, line: Int?, goingBack: Bool, origin: ReviewChatReturn? = nil) {
         // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
         guard let key else { return }
         let sampleText = sample?.files.first(where: { $0.key.utf8.elementsEqual(path.utf8) })?.value
@@ -1027,6 +1035,10 @@ public final class ReviewController {
         }
         openEditor(path, content: content, goingBack: goingBack)
         guard self.key == key, let session = shownEditor, session.path.utf8.elementsEqual(path.utf8) else { return }
+        if !goingBack, session.chatOrigin !== origin {
+            session.chatOrigin = !EnvFile.isEnvFile(path) && origin?.owner == session.fileOwner ? origin : nil
+            configureNavigation(session)
+        }
         shell.showCover()
         guard session.path.utf8.elementsEqual(path.utf8), self.key == key, shownEditor === session else { return }
         if let tab = session.view.superview as? EnvTab, tab.mode == .organized {
@@ -1293,6 +1305,11 @@ public final class ReviewController {
         configureNavigation(session)
     }
 
+    // The full app delegates its ReviewHost methods to the dock's review host.
+    private var dockReviewHost: DockReviewHost? {
+        (shell as? DockAppHost)?.reviewHost ?? (shell as? DockReviewHost)
+    }
+
     private func configureNavigation(_ session: EditorSession) {
         let target = session === shownEditor ? previousPath : nil
         let visit = fileVisit
@@ -1304,10 +1321,26 @@ public final class ReviewController {
                   self.shownEditor === session, session.step == step, self.ownerIsCurrent(session),
                   self.previousPath?.utf8.elementsEqual(target.utf8) == true,
                   session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) != false,
-                  (self.shell as? DockReviewHost)?.presents(session.view, path: session.path) == true else { return }
+                  self.dockReviewHost?.presents(session.view, path: session.path) == true else { return }
             self.goBack()
         }
         session.view.changeCounts = changeCounts(session)
+        guard session === shownEditor, let origin = session.chatOrigin, session.fileOwner == origin.owner,
+              ownerIsCurrent(session), !session.model.deleted, session.model.conflict == nil,
+              session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+              let title = origin.title(in: self) else {
+            session.view.setChatReturn(nil)
+            return
+        }
+        session.view.setChatReturn(title) { [weak self, weak session] in
+            guard let self, let session, self.fileVisit == visit, self.editorVisit == source, session.step == step,
+                  AppearanceSettings.current.layout == .notion, session.chatOrigin === origin,
+                  self.shownEditor === session, self.ownerIsCurrent(session), !session.model.deleted,
+                  session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+                  origin.title(in: self)?.utf8.elementsEqual(title.utf8) == true,
+                  self.dockReviewHost?.presents(session.view, path: session.path) == true else { return }
+            origin.activate(in: self, from: session.view)
+        }
     }
 
     private func changeCounts(_ session: EditorSession) -> EditorNavigationCounts? {

@@ -337,6 +337,35 @@ public final class EditorView: NSView {
         set { backButton.isEnabled = newValue }
     }
     private let pathLabel = NSTextField(labelWithString: "")
+    private let fileGlyph = ReviewGlyphView()
+    private let chatButton = EditorKeepOpenButton()
+    private(set) var onChatReturn: (@MainActor () -> Void)?
+
+    func setChatReturn(_ title: String?, action: (@MainActor () -> Void)? = nil) {
+        onChatReturn = action
+        let label = title.map { "Back to \($0)" }
+        guard chatButton.toolTip != label else { return }
+        chatButton.toolTip = label
+        chatButton.setAccessibilityLabel(label)
+        if label == nil { chatButton.isHidden = true }
+        refreshChatButton()
+        needsLayout = true
+    }
+
+    private func refreshChatButton() {
+        chatButton.layer?.backgroundColor = Theme.Color.raised.cgColor
+        setTitle(chatButton, chatButton.toolTip ?? "", font: Theme.Font.ui(Theme.Code.footSize, .medium), color: Theme.Color.text)
+    }
+
+    /// A sash or floating scrollbar can intersect the editor's edges.
+    /// A queued press belongs to this button only while it is still reachable.
+    var chatReturnVisible: Bool {
+        guard chatButton.acceptsFirstResponder, !chatButton.visibleRect.isEmpty,
+              let root = window?.contentView, let frame = root.superview else { return false }
+        let point = NSPoint(x: chatButton.bounds.midX, y: chatButton.bounds.midY)
+        guard let hit = root.hitTest(chatButton.convert(point, to: frame)) else { return false }
+        return hit === chatButton || hit.isDescendant(of: chatButton)
+    }
     /// Card A936. "Hold ⌘ and click a name to open its definition".
     private let hintLabel = NSTextField(labelWithString: CodeLook.hint)
     /// Card A916: the web's icon button.
@@ -491,6 +520,15 @@ public final class EditorView: NSView {
 
         configureChipButton(saveButton, id: EditorID.save, action: #selector(savePressed))
         configureChipButton(keepButton, id: "editor.keepOpen", action: #selector(keepOpenPressed))
+        configureChipButton(chatButton, id: "editor.backToChat", action: #selector(chatPressed))
+        chatButton.isHidden = true
+        chatButton.cell?.lineBreakMode = .byTruncatingTail
+        addSubview(chatButton)
+        fileGlyph.identifier = .init("editor.fileGlyph")
+        fileGlyph.size = DockMetrics.fileGlyph
+        fileGlyph.stroke = DockMetrics.fileGlyphStroke
+        fileGlyph.isHidden = true
+        addSubview(fileGlyph)
         keepButton.isHidden = true
         keepButton.toolTip = "Keep this file open when opening another file"
         keepButton.setAccessibilityLabel("Keep Open")
@@ -552,7 +590,7 @@ public final class EditorView: NSView {
         noticeView.addSubview(noticeCloseButton)
         noticeView.addSubview(noticeRule)
 
-        // The web's path line has no glyph and no line under it; its foot no line above.
+        // The path line has no line under it, the foot no line above.
         for view in [pathLabel, hintLabel, backButton, closeButton, saveButton, keepButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
             addSubview(view)
         }
@@ -566,6 +604,8 @@ public final class EditorView: NSView {
     /// The colors of the parts that `updateViews` does not draw again.
     private func paint() {
         layer?.backgroundColor = Theme.Color.bg.cgColor
+        fileGlyph.color = Theme.Color.soft
+        refreshChatButton()
         keepButton.layer?.backgroundColor = Theme.Color.raised.cgColor
         setTitle(keepButton, "Keep Open", font: Theme.Font.ui(Theme.Code.pathSize, .medium), color: Theme.Color.soft)
         for rule in [noticeRule, conflictRule, divider] {
@@ -638,6 +678,7 @@ public final class EditorView: NSView {
         var path = storedModel.document?.path ?? ""
         if case .deleted(let missing, _) = storedModel.fileState, AppearanceSettings.current.layout == .notion { path = missing }
         pathLabel.attributedStringValue = Self.webPath(path)
+        fileGlyph.glyph = .file(path)
         updateHint()
     }
 
@@ -870,6 +911,13 @@ public final class EditorView: NSView {
                 pathMaxX = backButton.frame.minX - look.saveGap
             }
         }
+        let file = notion && storedModel.document.map { !EnvFile.isEnvFile($0.path) } == true && storedModel.fileState == nil
+        let glyph = DockMetrics.fileGlyph
+        fileGlyph.isHidden = !file || pathMaxX - pathMinX < glyph + look.saveGap + side
+        if !fileGlyph.isHidden {
+            fileGlyph.frame = NSRect(x: pathMinX, y: (height - (headHeight + glyph) / 2).rounded(), width: glyph, height: glyph)
+            pathMinX = fileGlyph.frame.maxX + look.saveGap
+        }
         let countSize = counts.intrinsicContentSize
         let room = pathMaxX - pathMinX - countSize.width - look.saveGap
         counts.isHidden = !notion || changeCounts == nil || room < look.button
@@ -916,6 +964,17 @@ public final class EditorView: NSView {
             label.isHidden = end > edge || (label === utf8Label && !editable)
             label.frame = NSRect(x: x, y: ((footHeight - size.height) / 2).rounded(), width: ceil(size.width), height: size.height)
             x = end
+        }
+        // Reuse the status bar's language label. The chat action takes only unoccupied space.
+        languageLabel.drawsBackground = file
+        if file { languageLabel.backgroundColor = Theme.Color.raised }
+        let roomForChat = edge - look.footGap - x
+        let font = Theme.Font.ui(look.footSize, .medium)
+        let minimum = chipWidth("Back to …", font: font, padding: look.savePaddingX)
+        chatButton.isHidden = !file || onChatReturn == nil || roomForChat < minimum
+        if !chatButton.isHidden {
+            let size = min(roomForChat, chipWidth(chatButton.attributedTitle.string, font: font, padding: look.savePaddingX))
+            chatButton.frame = NSRect(x: edge - look.footGap - size, y: (footHeight - look.saveHeight) / 2, width: size, height: look.saveHeight)
         }
     }
 
@@ -979,6 +1038,10 @@ public final class EditorView: NSView {
 
     @objc private func backPressed() {
         if backEnabled { onBack?() }
+    }
+
+    @objc private func chatPressed() {
+        if chatButton.acceptsFirstResponder { onChatReturn?() }
     }
 
     @objc private func keepOpenPressed() {
