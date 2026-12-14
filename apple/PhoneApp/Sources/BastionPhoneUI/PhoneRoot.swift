@@ -2226,6 +2226,11 @@ extension PhoneRoot {
             values.workspace.projectFace = ProjectFace.of(host.work.projects.first { $0.projectID == space.projectID })
         }
         values.recordID = recordID
+        if current, state == .running, PhoneWorkingLine.label(for: values) != nil,
+           model.hosts.count(where: { $0.id == recordID }) == 1,
+           model.connection(ofRecord: recordID) != nil {
+            values.workingModel = PhoneWorkingModel.resolve(values, state: drawn, host: host, lists: model.modelLists)
+        }
         values.emptyForQuickStart = space.state == .ready && !thread && !host.catchingUp
             && (source.state == .idle || source.state == .exited) && (state == .idle || state == .exited)
             && source.queued == 0 && source.pendingApprovals == 0 && source.lastSeq == 0
