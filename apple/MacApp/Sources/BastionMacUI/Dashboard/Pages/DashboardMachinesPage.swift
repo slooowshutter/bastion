@@ -30,7 +30,8 @@ enum DashboardMachinesID {
 enum DashboardMachinesWords {
     /// What the page does not show, and why.
     static let leftOut =
-        "A recent round trip includes processing at both ends and cannot identify the network route. Load history estimates processor use from matching processes. Only this Mac shows memory and disk in bytes."
+        "A recent round trip includes processing at both ends and cannot identify the network route. Load history estimates processor use from matching processes. Only this Mac shows memory in use and free disk space in bytes."
+    static let usageUnavailable = "Usage unavailable"
     static let notKnown = "Not known until it connects"
     static let notReported = "Size unavailable"
     static let phone = "A phone holds no workspace: it is a screen for a Mac that stays on."
@@ -604,7 +605,7 @@ private struct DashboardMachinesFacts: View {
                 fact("Engine", machine.engine ?? DashboardMachinesWords.notKnown, known: machine.engine != nil)
                 fact("Workspaces", workspaces, known: machine.workspaces != nil)
                 fact("Agents", agents)
-                fact("Memory", room.map { "\($0.memoryText) in use" } ?? DashboardMachinesWords.notReported, known: room != nil)
+                fact("Memory", room.map { "\($0.memoryText) in use" } ?? DashboardMachinesWords.usageUnavailable, known: room != nil)
                 fact(
                     "Disk", room.map { "\(Int((Double($0.diskFree) / DashboardMachinesRoom.gigabyte).rounded())) of \(Int((Double($0.diskTotal) / DashboardMachinesRoom.gigabyte).rounded())) GB free" }
                         ?? DashboardMachinesWords.notReported, known: room != nil)
@@ -623,6 +624,7 @@ private struct DashboardMachinesFacts: View {
                 }
                 Spacer(minLength: 0)
             }
+            DashboardMachineFactsPanel(machine: machine, look: look, load: source.load)
         }
         .padding(DashboardMachinesMetrics.pad)
         .dashboardCard(look)

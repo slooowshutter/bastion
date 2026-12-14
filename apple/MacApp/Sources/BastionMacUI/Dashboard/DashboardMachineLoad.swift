@@ -3,11 +3,14 @@ import BastionKit
 import SwiftUI
 
 /// A visit can outlive a reconnect or a trip to another page. The old
-/// chart, including its paging controls, belongs only to its original visit.
+/// chart and the one-time Mac details each belong only to that visit.
 @MainActor
 final class DashboardMachineLoad: ObservableObject {
-    enum Phase: Equatable {
-        case unavailable, unsupported, closed, reading, report(MachineLoadSeries), failed(String)
+    typealias Phase = Reading<MachineLoadSeries>
+    typealias Details = Reading<MachineFacts>
+
+    enum Reading<Report: Equatable>: Equatable {
+        case unavailable, unsupported, closed, reading, report(Report), failed(String)
 
         var expanded: Bool {
             switch self {
@@ -20,6 +23,8 @@ final class DashboardMachineLoad: ObservableObject {
     private struct Target: Equatable {
         let record: HostRecord
         let welcome: String
+        let system: String
+        let build: String
         let epoch: UInt32
         let connection: ObjectIdentifier
         let dashboard: ObjectIdentifier
@@ -35,6 +40,10 @@ final class DashboardMachineLoad: ObservableObject {
     private var request: Task<Void, Never>?
     private(set) var visit = UUID()
     @Published private(set) var phase: Phase = .unavailable
+    // Both checks share a verified host but have independent buttons and replies.
+    private var detailsRequest: Task<Void, Never>?
+    private(set) var detailsVisit = UUID()
+    @Published private(set) var details: Details = .unavailable
 
     func show(_ id: String?, from source: DashboardMachinesSource) {
         guard source.load === self else { return }
@@ -49,7 +58,8 @@ final class DashboardMachineLoad: ObservableObject {
               let controller = (source.app?.host as? DockAppHost)?.controller,
               let dashboard = controller.dashboard, dashboard.model === source.owner,
               dashboard.isInHome || dashboard.isInFront else { return nil }
-        return Target(record: host.record, welcome: host.welcomeHostID, epoch: epoch,
+        return Target(record: host.record, welcome: host.welcomeHostID, system: host.welcomeOS,
+                      build: host.welcomeBuild, epoch: epoch,
                       connection: ObjectIdentifier(host.connection), dashboard: ObjectIdentifier(dashboard),
                       appGeneration: dashboard.model.appGeneration, forward: dashboard.model.forward, home: dashboard.isInHome)
     }
@@ -66,6 +76,14 @@ final class DashboardMachineLoad: ObservableObject {
     func refresh() {
         let next = live()
         guard target != next else { return }
+        prepare(next)
+    }
+
+    private func prepare(_ next: Target?) {
+        detailsRequest?.cancel()
+        detailsRequest = nil
+        detailsVisit = UUID()
+        details = .unavailable
         request?.cancel()
         request = nil
         target = next
@@ -82,6 +100,7 @@ final class DashboardMachineLoad: ObservableObject {
             guard let current else { return }
             generation = current
             phase = version == Limits.protocolVersion ? .closed : .unsupported
+            details = version == Limits.protocolVersion && next.system == "macos" ? .closed : .unsupported
         }
     }
 
@@ -93,10 +112,14 @@ final class DashboardMachineLoad: ObservableObject {
         phase = .closed
     }
 
+    private func checked(_ id: String) -> (Target, Int, Connection)? {
+        guard let generation, let target, target.record.id.utf8.elementsEqual(id.utf8),
+              live() == target, uncovered, let connection = source?.app?.hosts[id]?.connection else { return nil }
+        return (target, generation, connection)
+    }
+
     func read(_ id: String, visit ticket: UUID) {
-        guard ticket == visit, request == nil, let generation, let target,
-              target.record.id.utf8.elementsEqual(id.utf8), live() == target, uncovered,
-              let connection = source?.app?.hosts[id]?.connection else { return }
+        guard ticket == visit, request == nil, let (target, generation, connection) = checked(id) else { return }
         switch phase {
         case .closed, .report, .failed: break
         default: return
@@ -120,12 +143,9 @@ final class DashboardMachineLoad: ObservableObject {
             }
             let active = await connection.chatActionGeneration
             guard !Task.isCancelled, action == visit else { return }
-            guard live() == target, active == generation, uncovered else {
-                close(action)
-                self.target = nil
-                refresh()
-                return
-            }
+            let current = live()
+            guard current == target, active == generation else { return prepare(current) }
+            guard uncovered else { return close(action) }
             request = nil
             visit = UUID()
             phase = result
@@ -135,6 +155,53 @@ final class DashboardMachineLoad: ObservableObject {
     func state(for id: String) -> Phase {
         guard selected?.utf8.elementsEqual(id.utf8) == true, target != nil, live() == target else { return .unavailable }
         return phase
+    }
+
+    func detailsState(for id: String) -> Details {
+        state(for: id) == .unavailable ? .unavailable : details
+    }
+
+    func readDetails(_ id: String, visit ticket: UUID) {
+        guard ticket == detailsVisit, detailsRequest == nil,
+              let (target, generation, connection) = checked(id) else { return }
+        switch details {
+        case .closed, .report, .failed: break
+        default: return
+        }
+        let action = UUID()
+        detailsVisit = action
+        details = .reading
+        detailsRequest = Task { [weak self] in
+            guard let self, !Task.isCancelled, action == detailsVisit else { return }
+            defer {
+                if action == detailsVisit {
+                    detailsRequest = nil
+                    detailsVisit = UUID()
+                }
+            }
+            guard live() == target, uncovered else {
+                details = .closed
+                return
+            }
+            let result: Details
+            do {
+                result = .report(try await connection.machineFacts(generation: generation, expectedHostID: target.welcome))
+            } catch {
+                switch (error as? CommandError)?.code {
+                case .invalidArgument, .unspecified, .badFrame:
+                    result = .failed("Update Bastion on this Mac to check its details.")
+                case .failedPrecondition:
+                    result = .failed("This Mac couldn’t report hardware or power details.")
+                default:
+                    result = .failed("Couldn’t read Mac details. Check the connection and try again.")
+                }
+            }
+            let active = await connection.chatActionGeneration
+            guard !Task.isCancelled, action == detailsVisit else { return }
+            let current = live()
+            guard current == target, active == generation else { return prepare(current) }
+            details = uncovered ? result : .closed
+        }
     }
 }
 
