@@ -233,6 +233,7 @@ impl Body {
             // `set_voice_key` from `cli` needs the voice file: `voice.rs`.
             // The start is a call to ElevenLabs, up to `VOICE_START_TIMEOUT`.
             Body::SaveIdea(_) => v2("save_idea").app_only(),
+            Body::DeleteIdea(_) => v2("delete_idea").app_only(),
             Body::ListIdeas(_) => v2("list_ideas").app_only(),
             Body::ListFeedback(_) => v2("list_feedback").app_only(),
             Body::UpdateFeedback(_) => v2("update_feedback").app_only(),

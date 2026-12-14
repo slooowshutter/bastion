@@ -146,6 +146,7 @@ impl HostNumbers {
             // CONTRACTS-2.md 6.8: the groups are of protocol 2.
             snapshot.workspace_groups.clear();
             snapshot.supports_workspace_pins = false;
+            snapshot.supports_idea_deletion = false;
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
             // Part 30 (CONTRACTS-30.md 2.3): version 1 knows no Chief.

@@ -975,6 +975,7 @@ impl Engine {
             snapshot.workspaces = workspaces;
             snapshot.workspace_groups = workspace_groups;
             snapshot.supports_workspace_pins = true;
+            snapshot.supports_idea_deletion = true;
             None
         });
         Ok(())
@@ -1386,6 +1387,10 @@ impl Engine {
             Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
+            Body::DeleteIdea(target) => self
+                .store_blocking(move |engine| engine.store(|s| s.delete_idea(&target)))
+                .await
+                .map(done),
             Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
             Body::ReadPhoneAlerts(_) => {
                 let phone = caller.clone();

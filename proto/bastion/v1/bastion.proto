@@ -326,6 +326,8 @@ message HostSnapshot {
   repeated WorkspaceGroup workspace_groups = 30;
   // CONTRACTS-workspace-pins.md. False on legacy connections.
   bool supports_workspace_pins = 31;
+  // CONTRACTS-idea-deletion.md. The host checks a saved revision before deleting it.
+  bool supports_idea_deletion = 32;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -739,6 +741,7 @@ message Command {
     ReadRecentTools read_recent_tools = 365;
     ReadChatPreview read_chat_preview = 366;
     SetWorkspacePin set_workspace_pin = 367;
+    DeleteIdea delete_idea = 368;
   }
 }
 
@@ -3860,6 +3863,13 @@ message SaveIdea {
 // The ideas, newest first, each with an empty `transcript` (CONTRACTS-10.md
 // 2.2).
 message ListIdeas {}
+
+// Protocol 2, app only. Delete exactly this revision. The answer is done.
+message DeleteIdea {
+  string idea_id = 1;
+  int64 created_ms = 2;
+  int64 edited_ms = 3;
+}
 
 // One idea with its transcript. The answer is `idea`.
 message ReadIdea {
