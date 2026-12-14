@@ -190,6 +190,8 @@ public enum Limits {
 
     // Part 4: CONTRACTS-4.md section 16, the names of section 22.2.
 
+    /// The hub name before an agent adds its prefix (HUB_NAME_MAX).
+    public static let hubNameMax = 50
     /// A server name, in characters (`MCP_SERVER_NAME_MAX`).
     public static let mcpServerNameMax = 24
     /// Texts of the command of a stdio server (`MCP_COMMAND_ARGS_MAX`).

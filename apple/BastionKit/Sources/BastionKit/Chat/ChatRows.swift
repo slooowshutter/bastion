@@ -283,6 +283,8 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
     public var inputJSON: String
     /// Changes confirmed by this call, independent of the workspace's diff.
     public fileprivate(set) var editCount: EditCount?
+    /// The recorded outside server and tool, independent of the agent's title.
+    public fileprivate(set) var hubCall: HubCallName?
 
     public init(id: String, verb: String, name: String, isPath: Bool, status: ToolLineStatus, command: String, output: String, outputCut: Bool, inputJSON: String) {
         self.id = id
@@ -666,6 +668,7 @@ public enum ChatRows {
 
         var rows: [ChatRow] = []
         var group: [(item: BNItem, line: ToolLine)] = []
+        lazy var observations = LoadedToolCall.Observations(in: state)
 
         func flush() {
             guard let first = group.first else { return }
@@ -706,6 +709,9 @@ public enum ChatRows {
                     } else {
                         let recorded = !entry.isStreaming && !entry.turnID.isEmpty && !entry.id.isEmpty && entry.id == item.itemID
                         var line = toolLine(item, recorded: recorded)
+                        if recorded, let call = HubCallName(item), observations[line] != nil {
+                            line.hubCall = call
+                        }
                         // Some agents send only the basename. A title cut at the host's
                         // limit could also happen to name a different file.
                         if fileReferences, line.isPath, line.status == .done, item.title.contains("/"),
