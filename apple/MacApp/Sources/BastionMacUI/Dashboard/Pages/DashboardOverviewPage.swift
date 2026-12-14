@@ -66,6 +66,7 @@ struct DashboardOverviewPage: View {
                         Timeline(model: model, width: inner)
                         DashboardSpend(model: model, usage: DashboardUsage.of(model))
                     }
+                    DashboardHourlyActivity(model: model)
                 }
                 .frame(width: max(0, inner), alignment: .leading)
                 .padding(.top, DashboardMetrics.pageTop)

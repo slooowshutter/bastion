@@ -215,7 +215,10 @@ private struct HomeOverviewPage: View {
                     }
                     Group {
                         if mode.wrappedValue == .overview {
-                            HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
+                            VStack(alignment: .leading, spacing: M.partGap) {
+                                HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
+                                DashboardHourlyActivity(model: model)
+                            }
                         } else if let choice = mode.wrappedValue {
                             HomeWorkspaceViews(model: model, work: work, presentation: choice, width: column, selection: selection)
                         } else if model.layout() == .notion {
