@@ -205,10 +205,17 @@ private struct DashboardUsageBody: View {
     }
 
     @ViewBuilder private var switching: some View {
-        if !usage.switching.isEmpty {
-            DashboardAccountSwitch(usage: usage, look: look)
-                .id(usage.data.hostID)
-                .id(model.forward)
+        if !usage.switching.isEmpty || !usage.resetDefaults.isEmpty {
+            VStack(spacing: DashboardMetrics.gap) {
+                if !usage.switching.isEmpty { DashboardAccountSwitch(usage: usage, look: look) }
+                if !usage.resetDefaults.isEmpty {
+                    DashboardResetDefault(usage: usage, look: look)
+                        .id(model.appGeneration)
+                        .id(model.owner?.dashboard?.placement)
+                }
+            }
+            .id(usage.data.hostID)
+            .id(model.forward)
         }
     }
 

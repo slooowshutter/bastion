@@ -111,6 +111,7 @@ final class DashboardUsage: ObservableObject {
     private weak var connection: Connection?
     private weak var switchingApp: AppModel?
     @Published private(set) var switching: [AccountSwitchAction.Target] = []
+    @Published private(set) var resetDefaults: [UsageChange<ResetDefault>.Target] = []
     @Published private(set) var waiting: Waiting?
     @Published private var limitOwners: [BNOrganization]?
     private var limitReport: DashboardUsageWarning.Report?
@@ -211,6 +212,8 @@ final class DashboardUsage: ObservableObject {
         if let chosen, preference(for: chosen.policy.account.name) != chosen { clearPreference() }
         let next = source?.switches ?? []
         if switching != next { switching = next }
+        let defaults = restartTargets(source)
+        if resetDefaults != defaults { resetDefaults = defaults }
         let waits = source?.waiting
         if waiting != waits { waiting = waits }
         let owners = source?.work.organizations
@@ -247,6 +250,28 @@ final class DashboardUsage: ObservableObject {
 
     /// Check the current selection even if a streamed update has not redrawn the row yet.
     func currentSwitches() -> [AccountSwitchAction.Target] { verifiedHost()?.switches ?? [] }
+
+    func currentResetDefault(_ id: String) -> UsageChange<ResetDefault>.Target? {
+        restartTargets(verifiedHost()).first { $0.policy.id == id }
+    }
+
+    private func restartTargets(_ source: Source?) -> [UsageChange<ResetDefault>.Target] {
+        // Protocol 1 omits the preference. Its empty field cannot establish the default.
+        guard let source, source.unambiguous, !source.work.organizations.isEmpty, let app = switchingApp, !app.stopping,
+              app.pairing.protocolVersion(ofHost: source.id) == Limits.protocolVersion,
+              let stream = app.dashboardGeneration(source.id) else { return [] }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first, fact.name.utf8.elementsEqual(source.machine.utf8),
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, host.work.organizations == source.work.organizations
+        else { return [] }
+        let owners = host.work.organizations
+        return owners.compactMap { owner in
+            guard let policy = ResetDefault(owner, in: owners) else { return nil }
+            return .init(hostID: source.id, machine: source.machine, connection: source.connection,
+                         policy: policy, revision: stream, epoch: epoch)
+        }
+    }
 
     func preference(for name: String) -> UsageChange<ClaudePreference>.Target? {
         guard let source = verifiedHost(), source.unambiguous, limitOwners == source.work.organizations,
