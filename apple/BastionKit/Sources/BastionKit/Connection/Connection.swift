@@ -1217,6 +1217,34 @@ public actor Connection {
         return reply
     }
 
+    /// Pin decisions apply to the observed revision on this connection only.
+    public func setWorkspacePin(
+        _ expected: BNWorkspace, pinned: Bool, generation: Int, expectedHostID: String
+    ) async throws -> BNWorkspace {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard expected.acceptsPinChange else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest workspace on this Mac.")
+        }
+        var request = BNSetWorkspacePin()
+        request.workspaceID = expected.workspaceID
+        request.createdMs = expected.createdMs
+        request.expectedChangedMs = expected.pin.changedMs
+        request.pinned = pinned
+        let reply = try await enqueue(.setWorkspacePin(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not confirm the pin change. Check the workspace.")
+        }
+        guard case .workspace(let workspace) = reply.result,
+              workspace.acceptsPinChange, workspace.samePinTarget(as: expected),
+              workspace.hasPin, workspace.pin.pinned == pinned,
+              workspace.pin.changedMs > request.expectedChangedMs || workspace.pin == expected.pin
+        else { throw Self.otherKind }
+        return workspace
+    }
+
     /// Restore the drawer selection only on the connection that showed it. The caller
     /// rechecks the archive timestamp before dispatch since the wire takes just an ID.
     public func restoreWorkspace(_ expected: BNWorkspace, generation: Int, expectedHostID: String) async throws -> BNWorkspace {

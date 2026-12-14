@@ -29,6 +29,8 @@ public struct WorkState: Equatable, Sendable {
     /// CONTRACTS-2.md 6.8: the owner's groups of workspaces, in the order of
     /// `position`, then of `createdMs` and the ID.
     public var workspaceGroups: [BNWorkspaceGroup] = []
+    /// A legacy host has no pin decisions, even when its workspace list is empty.
+    public var supportsWorkspacePins = false
     /// Part 30 (CONTRACTS-30.md 2.3): Chief's home, the actions that wait,
     /// the open items and the proposed and running plans. The level and the
     /// thread of a workspace, `chief` of a project and the author of a
@@ -87,6 +89,7 @@ public enum WorkStore {
                 state.progress = Dictionary(
                     snapshot.workspaceProgress.map { ($0.workspaceID, $0) }, uniquingKeysWith: { _, last in last })
                 state.workspaceGroups = sortedGroups(snapshot.workspaceGroups)
+                state.supportsWorkspacePins = snapshot.supportsWorkspacePins
                 state.chief = ChiefState(snapshot: snapshot)
                 if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
             }
