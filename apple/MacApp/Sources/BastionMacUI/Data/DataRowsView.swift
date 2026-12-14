@@ -397,6 +397,49 @@ struct DataCellInspector: View {
     @ObservedObject var model: DataModel
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let i = model.rowIndex, let j = model.columnIndex, let rows = model.rows,
+               !rows.hasError, rows.rows.indices.contains(i), rows.columns.indices.contains(j),
+               rows.rows[i].cells.indices.contains(j) {
+                let source = model.filterSource
+                HStack(spacing: 8) {
+                    Text(verbatim: Self.position(i, rows: rows, filtered: !model.filters.isEmpty))
+                        .monospacedDigit().foregroundStyle(DataLook.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("data.cell.position")
+                    Spacer(minLength: 0)
+                    step(to: i - 1, from: source, previous: true)
+                    step(to: i + 1, from: source, previous: false)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .accessibilityElement(children: .contain)
+                DataLook.line.frame(height: 1)
+            }
+            details
+        }
+    }
+
+    static func position(_ row: Int, rows: BNDataResult, filtered: Bool) -> String {
+        var text = "Row \((row + 1).formatted()) of \(rows.rows.count.formatted()) loaded"
+        if filtered { text += " · Filtered" }
+        if rows.more { text += " · More available" }
+        return text
+    }
+
+    private func step(to row: Int, from source: DataRowFilterSource, previous: Bool) -> some View {
+        let label = previous ? "Previous row" : "Next row"
+        return Button {
+            model.stepInspector(to: row, from: source)
+        } label: {
+            Image(systemName: previous ? "chevron.up" : "chevron.down")
+                .frame(width: DataLook.row, height: DataLook.row).contentShape(Rectangle())
+        }
+        .disabled(!model.canStepInspector(to: row, from: source))
+        .help(label).accessibilityLabel(label)
+        .accessibilityIdentifier(previous ? "data.cell.previous" : "data.cell.next")
+    }
+
+    private var details: some View {
         ScrollView {
             if let cell = model.cell, let i = model.rowIndex, let j = model.columnIndex,
                let rows = model.rows, rows.rows.indices.contains(i), rows.columns.indices.contains(j) {

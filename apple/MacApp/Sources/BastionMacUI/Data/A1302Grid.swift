@@ -71,6 +71,10 @@ struct DataResultGrid: View {
                 .background {
                     if let model, let revision {
                         DataGridResponder(keys: keys, model: model, revision: revision, inspecting: inspecting)
+                            .onReceive(model.inspectorMoves) { step in
+                                guard step.grid == revision, step.revision == model.structureID else { return }
+                                keys.revealCell(row: step.row, column: step.column, revision: revision)
+                            }
                             .task(id: revision) {
                                 guard let column = revealed.first else { return }
                                 await Task.yield()

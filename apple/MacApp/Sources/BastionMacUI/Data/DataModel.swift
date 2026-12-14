@@ -843,6 +843,24 @@ final class DataModel: ObservableObject {
         selectCell(row: row, column: column, mode: .single)
     }
 
+    let inspectorMoves = PassthroughSubject<DataKeySelection, Never>()
+
+    func canStepInspector(to row: Int, from source: DataRowFilterSource) -> Bool {
+        guard !busy, page == .rows, object != nil, source == filterSource,
+              currentNavigation(grid: source.grid, revision: source.schema),
+              let rows, !rows.hasError, let i = source.row, let j = source.column,
+              rows.rows.indices.contains(i), rows.columns.indices.contains(j),
+              rows.rows[i].cells.indices.contains(j), rows.rows.indices.contains(row),
+              rows.rows[row].cells.indices.contains(j) else { return false }
+        return row == i - 1 || row == i + 1
+    }
+
+    func stepInspector(to row: Int, from source: DataRowFilterSource) {
+        guard canStepInspector(to: row, from: source), let column = source.column else { return }
+        selectCell(row: row, column: column)
+        inspectorMoves.send(.init(grid: source.grid, revision: source.schema, row: row, column: column))
+    }
+
     func selectCell(row: Int, column: Int, mode: DataGridChoice) {
         guard let rows, rows.rows.indices.contains(row), rows.columns.indices.contains(column),
               rows.rows[row].cells.indices.contains(column) else { return }
