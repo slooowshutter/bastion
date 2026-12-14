@@ -53,6 +53,17 @@ final class DataModel: ObservableObject {
     @Published var browsing = false
     @Published var namespace = "" { didSet { if !namespace.utf8.elementsEqual(oldValue.utf8) { clearSelection() } } }
     @Published var object: BNDataObject? { didSet { clearSelection() } }
+    struct PreviousTable {
+        let namespace: String
+        let name: String
+        let page: DataPage
+        let filters: [BNDataFilter]
+        let sortColumn: String
+        let descending: Bool
+        let filterOpen: Bool
+    }
+    @Published private(set) var previousTable: PreviousTable?
+    private var tableInCurrentSchema = false
     @Published var page: DataPage = .rows {
         didSet {
             guard page != oldValue else { return }
@@ -268,6 +279,8 @@ final class DataModel: ObservableObject {
 
     func open(_ id: String, refresh: Bool = false) {
         guard connections.contains(where: { $0.connectionID == id }) else { return }
+        previousTable = nil
+        if refresh { tableInCurrentSchema = false }
         if !browsing { select(id) }
         // The engine caches schemas but may have restarted since this connection was last opened.
         let read = BNReadDataSchema.with {
@@ -331,22 +344,53 @@ final class DataModel: ObservableObject {
 
     // The same names may exist on a different host. The grid also changes
     // when leaving a page even if the schema itself is still current.
-    func currentNavigation(grid: UUID, revision: UUID) -> Bool {
-        browsing && grid == gridID && revision == structureID && openingID == nil &&
-        (currentDiscovery || connectionState(selectedID) == .open) &&
+    func currentTablePicker(grid: UUID, revision: UUID) -> Bool {
+        browsing && grid == gridID && revision == structureID &&
         !hostID.isEmpty && !workspaceID.isEmpty && uniqueConnection(selectedID) &&
         selected?.connectionID.utf8.elementsEqual(selectedID.utf8) == true
+    }
+
+    func currentNavigation(grid: UUID, revision: UUID) -> Bool {
+        currentTablePicker(grid: grid, revision: revision) && openingID == nil &&
+        (currentDiscovery || connectionState(selectedID) == .open)
     }
 
     @discardableResult
     func showTable(namespace: String, name: String, grid: UUID, revision: UUID) -> Bool {
         guard currentNavigation(grid: grid, revision: revision),
               let table = resolveTable(namespace: namespace, name: name) else { return false }
+        switchTable(to: table, in: namespace)
+        if page == .rows { readRows() } else { show(.rows) }
+        return true
+    }
+
+    private func switchTable(to table: BNDataObject, in namespace: String) {
+        if tableInCurrentSchema, self.namespace.utf8.elementsEqual(namespace.utf8),
+           object?.name.utf8.elementsEqual(table.name.utf8) == true { return }
+        let previous = tableInCurrentSchema ? object.map {
+            PreviousTable(namespace: self.namespace, name: $0.name, page: page == .console ? .rows : page,
+                          filters: filters, sortColumn: sortColumn, descending: descending, filterOpen: filterOpen)
+        } : nil
+        stop()
         clearTable()
         self.namespace = namespace
         object = table
-        readRows()
-        return true
+        tableInCurrentSchema = true
+        previousTable = previous
+    }
+
+    func backToTable(grid: UUID, revision: UUID) {
+        guard !busy, page != .console, currentNavigation(grid: grid, revision: revision),
+              let previous = previousTable,
+              let table = resolveTable(namespace: previous.namespace, name: previous.name) else { return }
+        switchTable(to: table, in: previous.namespace)
+        previousTable = nil
+        filters = previous.filters
+        sortColumn = previous.sortColumn
+        descending = previous.descending
+        filterOpen = previous.filterOpen
+        if previous.page == .rows { readRows() }
+        else { readStructure(table, destination: previous.page, target: nil) }
     }
 
     func showStructureFact(_ part: DataStructureSection, grid: UUID, revision: UUID) {
@@ -354,12 +398,46 @@ final class DataModel: ObservableObject {
         structureTarget = StructureTarget(part: part)
     }
 
-    private func resolveTable(namespace: String, name: String) -> BNDataObject? {
+    var browserNamespaces: [BNDataNamespace] {
+        guard let schema else { return [] }
+        switch selected?.kind {
+        case .postgres:
+            return schema.namespaces.filter {
+                !["pg_catalog", "information_schema", "pg_toast"].contains($0.name)
+                    && !$0.name.hasPrefix("pg_temp_") && !$0.name.hasPrefix("pg_toast_temp_")
+            }
+        case .sqlite:
+            return schema.namespaces.filter { $0.name == "main" }.map { namespace in
+                var result = namespace
+                result.objects.removeAll { $0.name.lowercased().hasPrefix("sqlite_") }
+                return result
+            }
+        default: return []
+        }
+    }
+
+    func hasNoPrimaryKey(_ table: BNDataObject, in namespace: String) -> Bool {
+        guard table.kind == .table, !table.columns.isEmpty, schema?.cut == false,
+              table.columns.allSatisfy({ !$0.name.isEmpty && $0.keyPosition == 0 }),
+              Set(table.columns.map(\.name)).count == table.columns.count,
+              currentNavigation(grid: gridID, revision: structureID),
+              catalogTable(namespace: namespace, name: table.name, in: browserNamespaces) == table else { return false }
+        if self.namespace == namespace, let details = currentStructure, details.object == table {
+            return details.primaryKeyName.isEmpty && !details.indexes.contains(where: \.primary)
+        }
+        return true
+    }
+
+    private func catalogTable(namespace: String, name: String, in namespaces: [BNDataNamespace]) -> BNDataObject? {
         guard !namespace.isEmpty, !name.isEmpty, !namespace.utf8.contains(0), !name.utf8.contains(0),
-              let schema, schema.namespaces.count(where: { $0.name == namespace }) == 1,
-              let space = schema.namespaces.first(where: { $0.name.utf8.elementsEqual(namespace.utf8) }),
-              space.objects.count(where: { $0.name == name }) == 1,
-              let table = space.objects.first(where: { $0.name.utf8.elementsEqual(name.utf8) }) else {
+              namespaces.count(where: { $0.name == namespace }) == 1,
+              let space = namespaces.first(where: { $0.name.utf8.elementsEqual(namespace.utf8) }),
+              space.objects.count(where: { $0.name == name }) == 1 else { return nil }
+        return space.objects.first(where: { $0.name.utf8.elementsEqual(name.utf8) })
+    }
+
+    private func resolveTable(namespace: String, name: String, in catalog: [BNDataNamespace]? = nil) -> BNDataObject? {
+        guard let table = catalogTable(namespace: namespace, name: name, in: catalog ?? browserNamespaces) else {
             error = "No table \(namespace).\(name). Refresh the schema."
             return nil
         }
@@ -367,6 +445,8 @@ final class DataModel: ObservableObject {
     }
 
     private func invalidateStructure() {
+        tableInCurrentSchema = false
+        previousTable = nil
         rowColumns = nil
         if count != nil { count = nil }
         if structure == nil { resetStructureTarget() } else { structure = nil }
@@ -384,21 +464,16 @@ final class DataModel: ObservableObject {
     func showStructure(namespace: String, name: String, part: DataStructureSection, revision: UUID) {
         guard browsing, selected != nil, revision == structureID,
               let table = resolveTable(namespace: namespace, name: name) else { return }
-        let same = self.namespace.utf8.elementsEqual(namespace.utf8) && object?.name.utf8.elementsEqual(name.utf8) == true
-        if !same {
-            stop()
-            clearTable()
-            self.namespace = namespace
-            object = table
-        }
+        switchTable(to: table, in: namespace)
         readStructure(table, destination: .structure, target: part)
     }
 
     func show(_ next: DataPage) {
         guard page != next || readingStructure != nil else { return }
         if next == .structure || next == .sql {
+            // An already selected object can still explain why its definition is unavailable on an unknown server.
             guard browsing, selected != nil, let object,
-                  resolveTable(namespace: namespace, name: object.name) == object else { return }
+                  resolveTable(namespace: namespace, name: object.name, in: schema?.namespaces) == object else { return }
             readStructure(object, destination: next, target: nil)
             return
         }
@@ -601,6 +676,8 @@ final class DataModel: ObservableObject {
     }
 
     private func clearSelection() {
+        tableInCurrentSchema = false
+        previousTable = nil
         rowColumns = nil
         if count != nil { count = nil }
         resetStructureTarget()

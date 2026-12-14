@@ -6,6 +6,7 @@ struct DataBrowserView: View {
     @ObservedObject var model: DataModel
     var writeDefinition: @MainActor (String) -> Bool = { DataDefinition.copy($0, to: .general) }
     @State private var choosingTable = false
+    @State private var focusTableSearch = false
     @State private var inspecting = false
 
     var body: some View {
@@ -25,15 +26,19 @@ struct DataBrowserView: View {
     }
 
     private func browser(width: CGFloat) -> some View {
-        let sidebar = width >= 1200 || (model.object == nil && model.page == .rows && width >= 580)
+        let minimumWidth: CGFloat = 580
+        let sidebar = width >= 1200 || (model.object == nil && model.page == .rows && width >= minimumWidth)
         let inspector = width >= 740
+        let inspectorVisible = inspector && model.page == .rows && model.object != nil
+        let available = width - (sidebar ? DataLook.sidebar : 0) - (inspectorVisible ? DataLook.inspector(width) : 0)
         return HStack(spacing: 0) {
             if sidebar {
-                DataSidebar(model: model) {}.id(model.selectedID).frame(width: DataLook.sidebar)
+                DataSidebar(model: model, focusSearch: $focusTableSearch) {}
+                    .id(model.selectedID).frame(width: DataLook.sidebar)
                 DataLook.line.frame(width: 1)
             }
             VStack(spacing: 0) {
-                header(sidebar: sidebar, inspector: inspector)
+                header(sidebar: sidebar, inspector: inspector, compact: !inspector || available < minimumWidth)
                 if let error = model.error {
                     Text(verbatim: error).foregroundStyle(DataLook.mute).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 10)
@@ -56,7 +61,7 @@ struct DataBrowserView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            if inspector && model.page == .rows && model.object != nil {
+            if inspectorVisible {
                 DataLook.line.frame(width: 1)
                 DataCellInspector(model: model).frame(width: DataLook.inspector(width))
                     .onAppear { inspecting = false }
@@ -65,29 +70,75 @@ struct DataBrowserView: View {
         .accessibilityIdentifier("data.browser")
     }
 
-    private func header(sidebar: Bool, inspector: Bool) -> some View {
-        HStack(spacing: 10) {
-            if !sidebar {
-                Button { choosingTable.toggle() } label: {
-                    Image(systemName: "sidebar.left").font(.system(size: 14))
-                }
-                .help("Connections and tables").accessibilityLabel("Connections and tables")
-                .popover(isPresented: $choosingTable) {
-                    DataSidebar(model: model) { choosingTable = false }
-                        .frame(width: DataLook.sidebar, height: 440)
-                }
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    Text(verbatim: pageTitle)
-                        .font(DataLook.ui(14.5, .semibold)).lineLimit(1)
-                    if model.page == .rows, let object = model.object {
-                        DataTableSummary(model: model, object: object)
+    private func header(sidebar: Bool, inspector: Bool, compact: Bool) -> some View {
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
+        let summary = model.page == .rows ? model.object : nil
+        return layout {
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        tablePath(sidebar: sidebar)
+                        if model.page != .rows {
+                            Text(verbatim: pageTitle)
+                                .font(DataLook.ui(14.5, .semibold)).lineLimit(1)
+                        }
+                        if model.busy { ProgressView().controlSize(.small) }
                     }
-                    if model.busy { ProgressView().controlSize(.small) }
                 }
-                .frame(height: DataLook.header)
+                .frame(height: summary == nil ? DataLook.header : DataLook.row)
+                if let summary {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) { DataTableSummary(model: model, object: summary) }
+                    }
+                    .frame(height: DataLook.row)
+                }
             }
+            .padding(.vertical, summary == nil ? 0 : 4)
+            headerActions(inspector: inspector)
+        }
+        .padding(.leading, 16).padding(.trailing, 12)
+    }
+
+    @ViewBuilder
+    private func tablePath(sidebar: Bool) -> some View {
+        let grid = model.gridID
+        let revision = model.structureID
+        if let previous = model.previousTable, model.page != .console {
+            let destination = "\(previous.namespace).\(previous.name)"
+            Button {
+                model.backToTable(grid: grid, revision: revision)
+            } label: {
+                Image(systemName: "chevron.left").frame(width: DataLook.row, height: DataLook.row)
+                    .contentShape(Rectangle())
+            }
+            .disabled(model.busy)
+            .help("Back to \(destination)").accessibilityLabel("Back").accessibilityValue(Text(verbatim: destination))
+            .accessibilityIdentifier("data.table.back")
+        }
+        let path = [model.selected?.name, model.namespace, model.object?.name]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
+        Button {
+            guard model.currentTablePicker(grid: grid, revision: revision) else { return }
+            focusTableSearch = true
+            if !sidebar { choosingTable = true }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: sidebar ? "magnifyingglass" : "sidebar.left").foregroundStyle(DataLook.mute)
+                Text(verbatim: path).font(DataLook.ui(14.5, .semibold)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(DataLook.mute)
+            }
+            .frame(height: DataLook.row).contentShape(Rectangle())
+        }
+        .help("Find a table or view").accessibilityLabel("Connections and tables")
+        .accessibilityValue(Text(verbatim: path)).accessibilityIdentifier("data.table.search")
+        .popover(isPresented: $choosingTable) {
+            DataSidebar(model: model, focusSearch: $focusTableSearch) { choosingTable = false }
+                .frame(width: DataLook.sidebar, height: 440)
+        }
+    }
+
+    private func headerActions(inspector: Bool) -> some View {
+        HStack(spacing: 10) {
             if model.page == .rows && model.object != nil {
                 Button { model.filterOpen.toggle() } label: {
                     HStack(spacing: 4) {
@@ -110,6 +161,7 @@ struct DataBrowserView: View {
                         }
                 }
             }
+            if !inspector { Spacer(minLength: 0) }
             HStack(spacing: 0) {
                 DataSegment(title: "Rows", selected: model.page == .rows) { model.show(.rows) }
                 DataSegment(title: "Structure", selected: model.page == .structure) { model.show(.structure) }
@@ -124,7 +176,7 @@ struct DataBrowserView: View {
             }
             .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
         }
-        .padding(.leading, 16).padding(.trailing, 12).frame(height: DataLook.header)
+        .frame(height: DataLook.header)
     }
 
     private var pageTitle: String {
@@ -139,6 +191,7 @@ struct DataBrowserView: View {
 
 private struct DataSidebar: View {
     @ObservedObject var model: DataModel
+    @Binding var focusSearch: Bool
     let close: () -> Void
     @State private var search = ""
     @State private var expanded: Set<[String]> = []
@@ -163,12 +216,19 @@ private struct DataSidebar: View {
                     DataConnectionPicker(model: model, close: close).id(model.pickerID)
                 }
             }
-            DataSearchField(prompt: "Filter by name…", text: $search)
+            DataSearchField(prompt: "Filter by name…", text: $search, focusRequest: $focusSearch)
+                .accessibilityIdentifier("data.table.filter")
+                .onSubmit { [grid = model.gridID, revision = model.structureID] in
+                    guard !model.busy, let target = firstDisplayed else { return }
+                    if model.showTable(namespace: target.namespace, name: target.name, grid: grid, revision: revision) { close() }
+                }
+                .onExitCommand { if search.isEmpty { close() } else { search = "" } }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if let schema = model.schema {
-                        ForEach(schema.namespaces, id: \.name) { namespace in
-                            group(namespace, first: namespace.name == schema.namespaces.first?.name)
+                        let namespaces = model.browserNamespaces
+                        ForEach(namespaces, id: \.name) { namespace in
+                            group(namespace, first: namespace.name == namespaces.first?.name)
                         }
                         if schema.cut {
                             Text("Some tables aren’t shown.").foregroundStyle(DataLook.mute).padding(8)
@@ -180,20 +240,52 @@ private struct DataSidebar: View {
         .padding([.top, .horizontal], 8)
     }
 
+    private struct Listed {
+        let open: Bool
+        let tables: [BNDataObject]
+        let views: [BNDataObject]
+        let materialized: [BNDataObject]
+        var count: Int { tables.count + views.count + materialized.count }
+    }
+
+    private func listed(_ namespace: BNDataNamespace, first: Bool) -> Listed {
+        let name = namespace.name
+        let objects = namespace.objects.filter { matches($0.name) || matches(name) }
+        return Listed(
+            open: isOpen([name], initial: name == model.namespace || name == "public" || (model.namespace.isEmpty && first)),
+            tables: objects.filter { $0.kind == .table || $0.kind == .foreignTable },
+            views: objects.filter { $0.kind == .view },
+            materialized: objects.filter { $0.kind == .materializedView }
+        )
+    }
+
+    private var firstDisplayed: (namespace: String, name: String)? {
+        for (index, namespace) in model.browserNamespaces.enumerated() {
+            let name = namespace.name
+            let list = listed(namespace, first: index == 0)
+            guard list.open else { continue }
+            if let item = list.tables.first { return (name, item.name) }
+            if isOpen([name, "Views"], initial: true), let item = list.views.first { return (name, item.name) }
+            if isOpen([name, "Materialized views"], initial: true), let item = list.materialized.first {
+                return (name, item.name)
+            }
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func group(_ namespace: BNDataNamespace, first: Bool) -> some View {
         let name = namespace.name
-        let objects = namespace.objects.filter { matches($0.name) || matches(name) }
+        let list = listed(namespace, first: first)
         let enums = namespace.enums.filter { matches($0.name) || matches(name) }
-        if search.isEmpty || !objects.isEmpty || !enums.isEmpty {
-            let open = isOpen([name], initial: name == model.namespace || name == "public" || (model.namespace.isEmpty && first))
-            branch(name, count: objects.count, id: [name], open: open)
-            if open {
-                ForEach(objects.filter { $0.kind == .table || $0.kind == .foreignTable }, id: \.name) { object in
+        if search.isEmpty || list.count > 0 || !enums.isEmpty {
+            branch(name, count: list.count, id: [name], open: list.open)
+            if list.open {
+                ForEach(list.tables, id: \.name) { object in
                     table(object, namespace: name, icon: "tablecells", level: 1)
                 }
-                views(objects.filter { $0.kind == .view }, in: name, title: "Views", icon: "eye")
-                views(objects.filter { $0.kind == .materializedView }, in: name, title: "Materialized views", icon: "square.3.layers.3d")
+                views(list.views, in: name, title: "Views", icon: "eye")
+                views(list.materialized, in: name, title: "Materialized views", icon: "square.3.layers.3d")
                 if !enums.isEmpty {
                     let id = [name, "Enums"]
                     let show = isOpen(id)
@@ -266,6 +358,10 @@ private struct DataSidebar: View {
                     Image(systemName: icon).foregroundStyle(DataLook.mute).frame(width: 14)
                     Text(verbatim: object.name).font(DataLook.ui(13)).lineLimit(1)
                         .foregroundStyle(selected ? DataLook.text : DataLook.soft)
+                    if model.hasNoPrimaryKey(object, in: namespace) {
+                        Image(systemName: "lock").foregroundStyle(DataLook.mute)
+                            .accessibilityLabel("No primary key").help("No primary key")
+                    }
                     Spacer(minLength: 0)
                     Text(object.hasEstimate_p ? object.rowEstimate.formatted() : "—")
                         .font(DataLook.ui(12)).monospacedDigit().foregroundStyle(DataLook.mute).fixedSize()
