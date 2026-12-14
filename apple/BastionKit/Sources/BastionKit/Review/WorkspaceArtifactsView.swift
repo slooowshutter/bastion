@@ -11,6 +11,7 @@ import SwiftUI
 
     private let list: @MainActor () async throws -> WorkspaceArtifact.Listing
     private let read: @MainActor (String) async throws -> WorkspaceArtifact
+    private var savedRead: (@MainActor () async throws -> WorkspaceArtifact)?
     private let current: @MainActor () -> Bool
     private var window: RGB
     private(set) var task: Task<Void, Never>?
@@ -36,6 +37,7 @@ import SwiftUI
         task = nil
         path = nil
         listing = nil
+        savedRead = nil
         phase = .stale
     }
 
@@ -45,7 +47,8 @@ import SwiftUI
         task?.cancel()
         task = nil
         path = nil
-        phase = .pages
+        savedRead = nil
+        phase = listing == nil ? .failed : .pages
     }
 
     func load() {
@@ -65,6 +68,21 @@ import SwiftUI
         guard case .pages = phase, let paths = listing?.paths, paths.indices.contains(index),
               paths[index].utf8.elementsEqual(path.utf8) else { return }
         self.path = path
+        fetch(path)
+    }
+
+    var atList: Bool {
+        guard path == nil else { return false }
+        switch phase {
+        case .pages, .failed: return true
+        default: return false
+        }
+    }
+
+    func openSaved(_ path: String, read: @escaping @MainActor () async throws -> WorkspaceArtifact) {
+        guard atList, active else { return }
+        self.path = path
+        savedRead = read
         fetch(path)
     }
 
@@ -89,7 +107,11 @@ import SwiftUI
     }
 
     private func fetch(_ path: String) {
-        perform(.reading, { [read] in try await read(path) }) { reader, result in
+        // Retry must always use the selected copy, even if a live file has the same path.
+        perform(.reading, { [read, savedRead] in
+            if let savedRead { return try await savedRead() }
+            return try await read(path)
+        }) { reader, result in
             guard let result, result.path.utf8.elementsEqual(path.utf8) else {
                 reader.phase = .failed
                 return
@@ -131,12 +153,13 @@ import SwiftUI
     private let current: @MainActor () -> Bool
     private let close: @MainActor () -> Void
     @StateObject private var reader: WorkspaceArtifactReader
+    @StateObject private var library: SavedArtifactLibrary
     @FocusState private var focused: Bool
     @AccessibilityFocusState private var spoken: Bool
     @State private var source = false
     @State private var expanded = false
 
-    public init(workspaceName: String, window: RGB,
+    public init(workspaceName: String, window: RGB, saved: SavedArtifactAccess? = nil,
                 list: @escaping @MainActor () async throws -> WorkspaceArtifact.Listing,
                 read: @escaping @MainActor (String) async throws -> WorkspaceArtifact,
                 current: @escaping @MainActor () -> Bool, close: @escaping @MainActor () -> Void) {
@@ -144,22 +167,26 @@ import SwiftUI
         self.window = window
         self.current = current
         self.close = close
+        _library = StateObject(wrappedValue: SavedArtifactLibrary(access: saved, current: current))
         _reader = StateObject(wrappedValue: WorkspaceArtifactReader(window: window, list: list, read: read, current: current))
     }
 
     public var body: some View {
-        let active = reader.active && current()
+        let active = reader.active && current() && library.active
+        let title = library.browsing ? "Saved artifacts" : "Artifacts"
+        let subtitle = library.browsing ? (library.selection?.space.name ?? "On this Mac") : workspaceName
         let scale = Double(UInt8.max)
         VStack(spacing: 0) {
             HStack {
                 Image(systemName: "square.stack.3d.up").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading) {
-                    Text("Artifacts").font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(verbatim: workspaceName).font(.subheadline).foregroundStyle(.secondary)
+                    Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(verbatim: subtitle).font(.subheadline).foregroundStyle(.secondary)
                         .lineLimit(2).truncationMode(.middle)
                 }
                 Spacer()
                 Button {
+                    library.dismiss()
                     reader.dismiss()
                     close()
                 } label: { Label("Close", systemImage: "xmark").labelStyle(.iconOnly) }
@@ -172,13 +199,30 @@ import SwiftUI
                 if active {
                     if let path = reader.path {
                         HStack {
-                            Button { reader.back() } label: { Label("Pages", systemImage: "chevron.backward") }
+                            Button {
+                                library.cancel()
+                                reader.back()
+                            } label: { Label(library.browsing ? "Saved" : "Pages", systemImage: "chevron.backward") }
                                 .accessibilityIdentifier("artifacts.back")
                             Text(verbatim: Self.filename(path)).font(.callout.monospaced())
                                 .lineLimit(2).truncationMode(.middle)
                         }
                     }
-                    content
+                    if reader.atList, library.access != nil {
+                        if library.browsing {
+                            Button { library.dismiss() } label: {
+                                Label("Workspace pages", systemImage: "chevron.backward")
+                            }.accessibilityIdentifier("artifacts.workspace")
+                        } else {
+                            Button { library.open() } label: { Label("Saved", systemImage: "bookmark") }
+                                .accessibilityIdentifier("artifacts.library")
+                        }
+                    }
+                    if library.browsing && reader.path == nil {
+                        SavedArtifactPages(library: library, reader: reader)
+                    } else {
+                        content
+                    }
                 } else {
                     ContentUnavailableView("Workspace changed", systemImage: "folder.badge.questionmark",
                                            description: Text("Close and reopen Artifacts to check the current workspace."))
@@ -195,12 +239,18 @@ import SwiftUI
             spoken = true
             if active, case .idle = reader.phase { reader.load() }
         }
-        .onChange(of: active) { _, value in if !value { reader.dismiss() } }
+        .onChange(of: active) { _, value in
+            if !value { reader.dismiss(); library.dismiss() }
+        }
+        .onChange(of: reader.path) { _, _ in
+            source = false
+            expanded = false
+        }
         .onChange(of: window) { _, value in reader.update(window: value) }
-        .onDisappear { reader.dismiss() }
+        .onDisappear { reader.dismiss(); library.dismiss() }
     }
 
-    private static func filename(_ path: String) -> String {
+    static func filename(_ path: String) -> String {
         String(decoding: path.utf8.dropFirst(WorkspaceArtifact.directory.utf8.count), as: UTF8.self)
     }
 
@@ -261,6 +311,9 @@ import SwiftUI
     }
 
     @ViewBuilder private func detail(_ page: WorkspaceArtifact, image: CGImage?, loading: Bool) -> some View {
+        if library.access != nil {
+            SavedArtifactControls(library: library, reader: reader, page: page)
+        }
         HStack {
             Button(source ? "Preview" : "Source") { source.toggle() }
                 .accessibilityIdentifier("artifacts.source")
