@@ -89,13 +89,16 @@ final class DataModel: ObservableObject {
     @Published var descending = false { didSet { if descending != oldValue { exportID = UUID() } } }
     @Published var filters: [BNDataFilter] = [] {
         didSet {
-            if filters != oldValue { filterID = UUID(); clearCells() }
+            if !filters.elementsEqual(oldValue, by: DataRowFilter.same) { filterID = UUID(); clearCells() }
             if filters.isEmpty && relatedFilter { relatedFilter = false }
         }
     }
     private(set) var filterID = UUID()
     @Published private(set) var relatedFilter = false
-    @Published var filterOpen = false
+    private var filterPanelID = UUID()
+    @Published var filterOpen = false {
+        didSet { if filterOpen != oldValue { filterPanelID = UUID() } }
+    }
     @Published var count: String?
     @Published var rowIndex: Int?
     @Published var columnIndex: Int?
@@ -536,7 +539,33 @@ final class DataModel: ObservableObject {
     }
 
     func apply(_ filters: [BNDataFilter]) {
+        guard !busy, currentNavigation(grid: gridID, revision: structureID),
+              !relatedFilter || filters.isEmpty else { return }
         readRows(filters: filters)
+    }
+
+    var filterSource: DataRowFilterSource {
+        DataRowFilterSource(grid: gridID, schema: structureID, panel: filterPanelID, request: pickerID,
+                            row: rowIndex, column: columnIndex, selection: selectedRows)
+    }
+
+    func acceptsFilters(from source: DataRowFilterSource, related: Bool = false) -> Bool {
+        guard filterOpen, !busy, page == .rows, relatedFilter == related, source == filterSource,
+              currentNavigation(grid: source.grid, revision: source.schema), failures[selectedID] == nil,
+              let object, catalogTable(namespace: namespace, name: object.name, in: browserNamespaces) == object
+        else { return false }
+        return true
+    }
+
+    func apply(_ filters: [BNDataFilter], from source: DataRowFilterSource, accepted: @escaping @MainActor () -> Void) {
+        guard acceptsFilters(from: source), let columns = object?.columns, filters.count <= Limits.dataFiltersMax,
+              filters.allSatisfy({ condition in
+                  DataRowFilter.operators.contains(condition.op) && !condition.column.isEmpty &&
+                  columns.count(where: { $0.name == condition.column }) == 1 &&
+                  columns.contains(where: { $0.name.utf8.elementsEqual(condition.column.utf8) }) &&
+                  condition.value.utf8.count <= Limits.dataFilterValueMaxBytes && !condition.value.utf8.contains(0)
+              }) else { return }
+        readRows(filters: filters, accepted: accepted)
     }
 
     func more() {
@@ -569,7 +598,8 @@ final class DataModel: ObservableObject {
         readRows()
     }
 
-    private func readRows(sort: String? = nil, descending: Bool? = nil, filters: [BNDataFilter]? = nil, offset: UInt64 = 0) {
+    private func readRows(sort: String? = nil, descending: Bool? = nil, filters: [BNDataFilter]? = nil, offset: UInt64 = 0,
+                          accepted: (@MainActor () -> Void)? = nil) {
         guard page == .rows, let object else { return }
         if relatedFilter {
             guard tableInCurrentSchema, currentNavigation(grid: gridID, revision: structureID),
@@ -600,6 +630,7 @@ final class DataModel: ObservableObject {
                 model.filters = read.filters
             }
             model.rows = page
+            accepted?()
         }
     }
 
