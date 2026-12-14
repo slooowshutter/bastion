@@ -538,6 +538,7 @@ struct ChatActions: Sendable {
     /// What the model and effort menus of a chat offer
     /// (`PhoneModel.choices`). Throws a `PhoneCreateError`.
     var choices: @MainActor @Sendable (_ chatID: String) async throws -> PhoneChoices = { _ in PhoneChoices() }
+    var choicesCurrent: @MainActor @Sendable (PhoneChoices.Source) -> Bool = { _ in false }
     /// A pick of a menu: `update_chat` with the model or the effort
     /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
     var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }

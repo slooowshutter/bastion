@@ -2344,6 +2344,11 @@ extension PhoneRoot {
                 guard let record = recordID ?? model.chatRecordID else { return PhoneChoices() }
                 return try await model.choices(ofChat: chatID, on: record)
             },
+            choicesCurrent: { [model] source in
+                let route = source.route
+                return model.chatRecordID == route.recordID && model.chat?.chatID == route.chatID && !model.chatCatchingUp
+                    && model.choiceSource(route.chatID, on: route.recordID) == source
+            },
             pick: { [model] chatID, picked, effort in
                 guard let record = recordID ?? model.chatRecordID else { throw PhoneCreateError.notConnected }
                 try await model.pick(model: picked, effort: effort, chat: chatID, on: record)

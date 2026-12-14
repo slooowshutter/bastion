@@ -14,23 +14,97 @@ private let pickLog = Logger(subsystem: "com.marclamy.bastion", category: "pick"
 struct PhoneChoice: Equatable, Sendable, Identifiable {
     var id: String
     var name: String
+    var note: String = ""
+
+    static func models(_ list: BNModelList, current: String) -> [Self] {
+        let rows = Dictionary(grouping: list.models, by: \.id)
+        return ModelChoices.models(list, current: current).map { choice in
+            let candidates = rows[choice.id] ?? []
+            let unique = candidates.isEmpty
+                ? (!choice.id.isEmpty || list.models.count(where: \.isDefault) <= 1)
+                : candidates.count == 1 && candidates[0].id.utf8.elementsEqual(choice.id.utf8)
+            let note = choice.note
+            let safe = unique && !ToolCallText.sensitive(note) && !note.unicodeScalars.contains {
+                $0.properties.generalCategory == .control || $0.properties.isBidiControl
+            }
+            return Self(id: choice.id, name: choice.name, note: safe ? note : "")
+        }
+    }
 }
 
 /// What the two menus of a chat offer. An empty list: that menu only shows.
 struct PhoneChoices: Equatable, Sendable {
+    struct Source: Equatable, Sendable {
+        let route: PhoneAttachmentTarget.Route
+        let machine: PhoneToolActivity.Identity
+        let created: UInt64
+        let agent: Data
+        let model: Data
+        let account: Data
+    }
+
+    var source: Source?
     var models: [PhoneChoice] = []
     var efforts: [PhoneChoice] = []
     var newChatModels: [NewChatModel] = []
     var currentAgent = ""
+    var currentAgentName = ""
     var notices: [String] = []
+
+    // Keep host notes out of NewChatModel, which can become a stored preference.
+    // Identifier bytes are significant even when two spellings look identical.
+    var notes: [Data: [Data: String]] = [:]
+
+    mutating func describe(_ agents: [BNAgent], lists: [String: BNModelList]) {
+        currentAgentName = ""
+        notes = [:]
+        var current = false
+        for group in Dictionary(grouping: agents, by: \.agentID).values {
+            guard group.count == 1, let agent = group.first, !agent.agentID.isEmpty else { continue }
+            if agent.agentID.utf8.elementsEqual(AgentKinds.orClaude(currentAgent).utf8) {
+                currentAgentName = AgentKinds.name(of: agent)
+                current = !agent.hasModelProvider
+                continue
+            }
+            guard !agent.hasModelProvider, let index = lists.index(forKey: agent.agentID),
+                  lists[index].key.utf8.elementsEqual(agent.agentID.utf8) else { continue }
+            for model in PhoneChoice.models(lists[index].value, current: "") where !model.note.isEmpty {
+                notes[Data(agent.agentID.utf8), default: [:]][Data(model.id.utf8)] = model.note
+            }
+        }
+        if !current {
+            for index in models.indices { models[index].note = "" }
+        }
+    }
+
+    func note(for choice: NewChatModel) -> String {
+        notes[Data(choice.agent.utf8)]?[Data(choice.model.utf8)] ?? ""
+    }
 }
 
 extension PhoneModel {
+    func choiceSource(_ chatID: String, on recordID: String) -> PhoneChoices.Source? {
+        guard !recordID.isEmpty, !chatID.isEmpty, hosts.count(where: { $0.id == recordID }) == 1,
+              let host = hosts.first(where: { $0.id.utf8.elementsEqual(recordID.utf8) }),
+              host.state == .ready, host.row == nil, !host.catchingUp,
+              let pin = host.record.firstHostID, !pin.isEmpty, let epoch = host.host.epoch,
+              let connection = connection(ofRecord: recordID), let generation = modelListsConnection[recordID],
+              host.work.chats.count(where: { $0.chatID == chatID }) == 1,
+              let chat = host.work.chats.first(where: { $0.chatID.utf8.elementsEqual(chatID.utf8) })
+        else { return nil }
+        return .init(route: .init(recordID: recordID, workspaceID: chat.workspaceID, chatID: chatID),
+                     machine: .init(recordID: recordID, hostID: pin, connection: ObjectIdentifier(connection),
+                                    generation: generation, epoch: epoch),
+                     created: chat.createdMs, agent: Data(chat.agent.utf8), model: Data(chat.model.utf8), account: Data(chat.account.utf8))
+    }
+
     /// The menus of `chatID` on `recordID`: the host's list for a Claude Code
     /// chat and a chat with "model_list" (the efforts only with "effort");
     /// else none. Fresh-chat choices include other agents. Failed lists
     /// leave a notice alongside the available choices.
     func choices(ofChat chatID: String, on recordID: String) async throws -> PhoneChoices {
+        let source = choiceSource(chatID, on: recordID)
+        let registry = hosts.first(where: { $0.id == recordID })?.work.agents
         var result: PhoneChoices
         do { result = try await currentChoices(ofChat: chatID, on: recordID) }
         catch {
@@ -40,7 +114,7 @@ extension PhoneModel {
         guard let host = hosts.first(where: { $0.id == recordID }),
             let current = host.work.chats.first(where: { $0.chatID == chatID }),
             let connection = connection(ofRecord: recordID)
-        else { return result }
+        else { throw PhoneCreateError.notConnected }
         result.currentAgent = current.agent
         let workspace = host.work.workspaces.first { $0.workspaceID == current.workspaceID }
         let project = host.work.projects.first { $0.projectID == workspace?.projectID }
@@ -63,7 +137,12 @@ extension PhoneModel {
                 result.notices.append("\(AgentKinds.name(of: agent)): \(failure(error, on: recordID).message)")
             }
         }
+        guard let source, choiceSource(chatID, on: recordID) == source, registry == host.work.agents,
+              hosts.first(where: { $0.id == recordID })?.work.agents == host.work.agents
+        else { throw PhoneCreateError.notConnected }
+        result.source = source
         result.newChatModels = NewChatModel.choices(agents: host.work.agents, lists: lists)
+        result.describe(host.work.agents, lists: lists)
         return result
     }
 
@@ -117,10 +196,13 @@ extension PhoneModel {
         let kind = host.work.agents.first { $0.agentID == id }?.kind ?? (id == AgentKinds.claude.builtInID ? .claude : nil)
         guard kind == .claude || chat.capabilities.contains("model_list") else { return PhoneChoices() }
         guard let connection = connection(ofRecord: recordID) else { throw notConnected(recordID) }
+        let source = choiceSource(chatID, on: recordID)
         let list: BNModelList
         do {
             list = try await connection.listModels(chatID)
-            modelLists.remember(list, host: recordID, agent: id)
+            if let source, source == choiceSource(chatID, on: recordID) {
+                modelLists.remember(list, host: recordID, agent: id)
+            }
         } catch {
             if let kind, let fallback = ModelChoices.list(after: error, kind: kind) {
                 list = fallback
@@ -132,7 +214,7 @@ extension PhoneModel {
         // As the Mac's pickers: "Default" first, so a chat on the agent's default shows its check.
         let efforts = chat.capabilities.contains("effort") ? ModelChoices.efforts(list.efforts, current: chat.effort) : []
         return PhoneChoices(
-            models: ModelChoices.models(list, current: chat.model).map { PhoneChoice(id: $0.id, name: $0.name) },
+            models: PhoneChoice.models(list, current: chat.model),
             efforts: efforts.map { PhoneChoice(id: $0.id, name: $0.name) })
     }
 
