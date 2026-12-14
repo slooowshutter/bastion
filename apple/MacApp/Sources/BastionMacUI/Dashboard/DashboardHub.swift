@@ -34,6 +34,8 @@ final class DashboardHub {
     private var project: (key: AgentsProject.ID, visit: UUID)?
     private var captured: ProjectMac?
     private var reveal: (target: Target, server: BNMcpServer)?
+    var settingsApp: @MainActor () -> AppModel? = { SettingsWindowController.app }
+    var openSettingsRow: @MainActor (SettingsPageID, String) -> Void = { SettingsWindowController.open(page: $0, row: $1) }
 
     init(app: AppModel, source: DashboardToolsSource) {
         self.app = app
@@ -122,6 +124,52 @@ final class DashboardHub {
                                review: review))
         }
         return rows.sorted { $0.name < $1.name }
+    }
+
+    private struct Access: Equatable {
+        let mac: ProjectMac
+        let generation: Int
+        let appGeneration: Int
+        let window: ObjectIdentifier
+        let project: BNProject
+        let organization: BNOrganization
+    }
+
+    private func access(_ item: HomeProjectSummary, visit: UUID) -> Access? {
+        let key = item.id
+        guard let app, settingsApp() === app, let owner, let window = owner.owner,
+              window.work === app.work, let work = NeedsYouWork.of(owner), item.current(in: work),
+              !item.ambiguous, let ref = item.organizationKey, ref.hostID == key.hostID,
+              ref.organizationID == item.organizationID, BastionID.isValid(ref.organizationID), BastionID.isValid(key.projectID),
+              let mac = captured, report(key, visit: visit) != nil,
+              let generation = app.dashboardGeneration(key.hostID), let host = app.hosts[key.hostID],
+              host.record.name.utf8.elementsEqual(item.project.machine.utf8),
+              let project = host.work.projects.first(where: { $0.projectID == key.projectID }),
+              project.createdMs > 0, project.createdMs == item.createdMs, project.organizationID == ref.organizationID,
+              project.kind == .git || project.kind == .folder, project.name.utf8.elementsEqual(item.project.name.utf8),
+              host.work.organizations.count(where: { $0.organizationID == ref.organizationID }) == 1,
+              app.work.settingsOrganizations.count(where: { $0 == ref }) == 1,
+              let organization = host.work.organizations.first(where: { $0.organizationID == ref.organizationID }),
+              organization.createdMs > 0, organization.name.utf8.elementsEqual(item.organization.utf8),
+              OrganizationAccounts.display(organization.name) == organization.name,
+              app.work.organizationHost(of: ref)?.organization == organization else { return nil }
+        return Access(mac: mac, generation: generation, appGeneration: owner.appGeneration,
+                      window: ObjectIdentifier(window), project: project, organization: organization)
+    }
+
+    /// The account picker normally falls back to the current workspace.
+    /// A link from Projects must either open its precise organization or do nothing.
+    func reviewAccess(_ item: HomeProjectSummary, visit: UUID) -> (@MainActor () -> Void)? {
+        guard let target = access(item, visit: visit), let ref = item.organizationKey else { return nil }
+        return { [weak self, version] in
+            guard let self, self.version == version, let app = self.app, let owner = self.owner, owner.allowsDashboardAction,
+                  let window = owner.owner, !owner.needsYou.windowHidden, !owner.needsYou.cover.covered,
+                  !window.root.hasSheet, window.window?.attachedSheet == nil, !window.palette.isOpen,
+                  self.access(item, visit: visit) == target else { return }
+            app.work.send(OrganizationSettingsAction.choose(ref))
+            guard app.work.settingsOrganization == ref, self.settingsApp() === app else { return }
+            self.openSettingsRow(.account, OrganizationSettingsID.tools)
+        }
     }
 
     private func review(_ name: String, key: AgentsProject.ID, visit: UUID, version: UUID) {
