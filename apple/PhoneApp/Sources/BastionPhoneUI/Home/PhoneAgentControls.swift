@@ -91,6 +91,35 @@ final class PhoneAgentControls {
 
     init(_ model: PhoneModel) { self.model = model }
 
+    var chiefRoots: [PhoneChiefAgents] {
+        let hosts = model.hosts
+        return PhoneChiefAgents.roots(hosts, facts: model.chatFacts, now: Date()) { host in
+            guard let connection = model.connection(ofRecord: host.id) else { return nil }
+            return PhoneMachineLink(host.id, hosts: hosts, connection: connection,
+                                    generation: model.modelListsConnection[host.id, default: 0])?.id
+        }
+    }
+
+    func chiefCurrent(_ target: PhoneChiefAgents.Target) -> Bool {
+        chiefRoots.contains { $0.contains(target) }
+    }
+
+    func chiefCalls(_ target: PhoneChiefAgents.Target, visible: @MainActor () -> Bool) async -> Result<RecentToolHistory, PhoneCreateError>? {
+        func valid() -> Bool { !Task.isCancelled && visible() && chiefCurrent(target) }
+        guard target.canRead, valid(), let connection = model.connection(ofRecord: target.recordID),
+              ObjectIdentifier(connection) == target.link.source.connection else { return nil }
+        let answer: Result<RecentToolHistory, PhoneCreateError>
+        do {
+            answer = .success(try await connection.recentToolHistory(target.chat, generation: target.link.commandGeneration,
+                                                                     expectedHostID: target.link.source.hostID))
+        } catch {
+            let message = (error as? CommandError)?.code == .invalidArgument
+                ? "Update this Mac to check recent tool calls." : "This Mac couldn’t provide the recorded calls."
+            answer = .failure(.init(message: message))
+        }
+        return valid() ? answer : nil
+    }
+
     func currentDashboardRow(_ row: PhoneDrawerRow, in home: PhoneHomeValues) -> Bool {
         let hosts = model.hosts
         guard home.organizations.current(row, in: hosts), PhoneRoot.canOpenAgent(row, chatID: nil, in: hosts),

@@ -1049,6 +1049,14 @@ struct PhoneLiveRoot: View {
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
                                     openAgent: { openAgent($0, $1, in: home) },
+                                    openChief: { target in
+                                        guard onDashboard, loaded, scenePhase == .active, showing == nil,
+                                              ideaFlow.sheet == nil, ideaFlow.viewing == nil,
+                                              agentControls.chiefCurrent(target) else { return false }
+                                        opening.cancel()
+                                        chiefActions.showThread(target.recordID, target.chat.chatID)
+                                        return true
+                                    },
                                     current: { [model] in $0.current(model) },
                                     openMachines: { showing = .machines },
                                     ship: { row in
@@ -1103,7 +1111,8 @@ struct PhoneLiveRoot: View {
                 // Needs you. Cards A3011 and A3012 build what it shows.
                 NavigationStack(path: $chiefPath) {
                     PhoneChiefLive(
-                        model: model, open: { [$chiefPath] in $chiefPath.wrappedValue.append($0) }, shown: tab == .chief && loaded,
+                        model: model, open: { [$chiefPath] in $chiefPath.wrappedValue.append($0) },
+                        shown: PhoneRoot.chiefRootVisible(tab, loaded: loaded, path: chiefPath),
                         hostRow: actions, made: { [$threadsMadeHere] in $threadsMadeHere.wrappedValue.insert($0) })
                         .phoneHidesNavigationBar()
                         .navigationDestination(for: PhoneChiefRoute.self) { route in

@@ -121,6 +121,7 @@ struct PhoneHomeActions {
     var openNeedsYou: @MainActor () -> Void = {}
     var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
+    var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
@@ -276,7 +277,8 @@ struct PhoneHomeScreen: View {
             if let selectedAgent, details.current(selectedAgent) == nil { self.selectedAgent = nil }
         }
         .sheet(item: $browser) { page in
-            PhoneAgentsScreen(home: values, page: page, selection: $selectedAgent, open: actions.openAgent)
+            PhoneAgentsScreen(home: values, page: page, selection: $selectedAgent, open: actions.openAgent,
+                              openChief: shown ? actions.openChief : nil)
         }
         .sheet(isPresented: $showingActivity) {
             TimelineView(.everyMinute) { _ in

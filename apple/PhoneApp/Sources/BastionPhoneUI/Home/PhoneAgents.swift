@@ -183,6 +183,7 @@ struct PhoneAgentsScreen: View {
     @State var page: PhoneAgentsPage
     var selection: Binding<PhoneAgentDetails.Target?>?
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
+    var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var filter = PhoneAgentsFilter()
@@ -216,6 +217,12 @@ struct PhoneAgentsScreen: View {
                 }
                 if page == .agents {
                     filters
+                    if let controls, let openChief, inspecting == nil {
+                        PhoneChiefAgentsCard(controls: controls) { target in
+                            guard page == .agents, inspecting == nil, !unavailable else { return }
+                            if openChief(target) { dismiss() } else { unavailable = true }
+                        }
+                    }
                 } else {
                     PhoneProjectLayoutMenu(layout: Binding(get: { drill?.layout ?? layout }, set: {
                         drill = nil
