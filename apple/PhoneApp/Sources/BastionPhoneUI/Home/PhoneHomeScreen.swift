@@ -119,6 +119,8 @@ struct PhoneHomeActions {
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    var reviewSources: [PhoneDrawerGroups] = []
+    var viewReview: (@MainActor (PhoneHomeReview) -> Void)?
     var usageSource: (@MainActor (String) -> PhoneUsageSource?)?
     var openSettings: @MainActor () -> Void = {}
     var interacted: @MainActor () -> Void = {}
@@ -423,6 +425,7 @@ struct PhoneHomeScreen: View {
             heading(title)
             VStack(spacing: 0) {
                 ForEach(rows) { row in
+                    let review = shipping ? PhoneHomeReview(row, in: actions.reviewSources) : nil
                     stack {
                         Button { actions.open(row) } label: {
                             HStack(spacing: H.gap) {
@@ -431,7 +434,8 @@ struct PhoneHomeScreen: View {
                                     Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                                         .lineLimit(shipping ? 2 : 1)
                                     let stage = row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail
-                                    let pull = shipping ? row.menu?.pull.map { " · PR #\($0)" } : nil
+                                    let number = row.stage == .inReview ? review?.number : row.menu?.pull
+                                    let pull = shipping ? number.map { " · PR #\($0)" } : nil
                                     Text(verbatim: stage + (pull ?? ""))
                                         .phoneFont(H.detailSize)
                                         .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
@@ -456,7 +460,14 @@ struct PhoneHomeScreen: View {
                         .buttonStyle(PhonePlainStyle())
                         .accessibilityIdentifier("home.row.\(row.id)")
                         // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
-                        if shipping && values.canShip(row) { shipButton(row) }
+                        if shipping && values.canShip(row), let word = Self.shipWord(row.stage) {
+                            shipButton(row, word: word) { actions.ship(row) }
+                        } else if let review, review.available, let view = actions.viewReview {
+                            shipButton(row, word: "View", review: review.number) {
+                                guard shown, browser == nil, !showingActivity, !showingMemory else { return }
+                                view(review)
+                            }
+                        }
                         if let details {
                             PhoneAgentDetailButton(agents: details.agents(row).filter(\.isWorking),
                                                    id: "working." + row.id, context: row.workspace.name, choose: { inspect($0) })
@@ -483,27 +494,27 @@ struct PhoneHomeScreen: View {
         }
     }
 
-    @ViewBuilder private func shipButton(_ row: PhoneDrawerRow) -> some View {
-        if let word = PhoneHomeScreen.shipWord(row.stage) {
-            let merge = row.stage == .readyToMerge
-            let machine = values.machines.count > 1 ? ", " + row.workspace.machine.name : ""
-            Button { actions.ship(row) } label: {
-                Text(word)
-                    .phoneFont(13.5, .semibold)
-                    .foregroundStyle(merge ? Color.white : C.text)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 32)
-                    .background(Capsule().fill(merge ? C.accent : C.hover))
-                    .tapTarget(height: 32)
-            }
-            .buttonStyle(PhonePlainStyle())
-            .fixedSize()
-            .frame(minHeight: textSize.isAccessibilitySize ? PhoneTheme.Metric.tap : nil)
-            .padding(.bottom, textSize.isAccessibilitySize ? H.gap : 0)
-            .padding(.trailing, H.gap)
-            .accessibilityLabel("\(word), \(row.workspace.name)\(machine)")
-            .accessibilityIdentifier("home.ship.\(row.id)")
+    private func shipButton(_ row: PhoneDrawerRow, word: String, review: UInt32? = nil,
+                            open: @escaping @MainActor () -> Void) -> some View {
+        let merge = row.stage == .readyToMerge
+        let machine = values.machines.count > 1 || review != nil ? ", " + row.workspace.machine.name : ""
+        let title = review.map { "View review, pull request \($0)" } ?? word
+        return Button { open() } label: {
+            Text(word)
+                .phoneFont(13.5, .semibold)
+                .foregroundStyle(merge ? Color.white : C.text)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .background(Capsule().fill(merge ? C.accent : C.hover))
+                .tapTarget(height: 32)
         }
+        .buttonStyle(PhonePlainStyle())
+        .fixedSize()
+        .frame(minHeight: textSize.isAccessibilitySize ? PhoneTheme.Metric.tap : nil)
+        .padding(.bottom, textSize.isAccessibilitySize ? H.gap : 0)
+        .padding(.trailing, H.gap)
+        .accessibilityLabel("\(title), \(row.workspace.name)\(machine)")
+        .accessibilityIdentifier(review == nil ? "home.ship.\(row.id)" : "home.review.\(row.id)")
     }
 
     private func machines(_ details: PhoneAgentDetails) -> some View {

@@ -968,6 +968,19 @@ struct PhoneLiveRoot: View {
                                     current: { [model] in $0.current(model) },
                                     openMachines: { showing = .machines },
                                     ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) },
+                                    reviewSources: contents.groupHosts,
+                                    viewReview: { [versions = model.modelListsConnection] review in
+                                        let row = review.row
+                                        guard onDashboard, scenePhase == .active, showing == nil,
+                                              ideaFlow.sheet == nil, ideaFlow.viewing == nil,
+                                              versions[row.recordID] == model.modelListsConnection[row.recordID],
+                                              model.hosts.count(where: { $0.record.firstHostID == review.source.hostID }) == 1,
+                                              home.organizations.current(row, in: model.hosts),
+                                              let host = row.currentHost(review.source, in: model),
+                                              let sheet = review.sheet(on: host) else { return }
+                                        opening.cancel()
+                                        showing = sheet
+                                    },
                                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
                                     openSettings: { showing = .settings }, interacted: { opening.cancel() }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil

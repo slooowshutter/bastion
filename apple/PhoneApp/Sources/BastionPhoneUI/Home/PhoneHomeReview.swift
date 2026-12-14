@@ -1,0 +1,28 @@
+import BastionKit
+
+/// A busy workspace may show its confirmed number without offering a shortcut.
+struct PhoneHomeReview {
+    let row: PhoneDrawerRow
+    let source: PhoneDrawerGroups
+    let number: UInt32
+
+    init?(_ row: PhoneDrawerRow, in sources: [PhoneDrawerGroups]) {
+        guard row.stage == .inReview, let number = row.currentReview(in: sources)?.number,
+              let source = sources.first(where: { $0.recordID == row.recordID }),
+              sources.count(where: { $0.hostID == source.hostID }) == 1 else { return nil }
+        self.row = row
+        self.source = source
+        self.number = number
+    }
+
+    var available: Bool { row.stageAction?.stage == .inReview }
+
+    @MainActor func sheet(on host: PhoneHost) -> PhoneRootSheet? {
+        // A changed URL can still end in the same number. Revalidate its repository too.
+        guard available, host.id == source.recordID, host.record.firstHostID == source.hostID,
+              let menu = row.menu, let project = host.work.projects.first(where: { $0.projectID == row.projectID }),
+              PhoneDrawerReview(host.work.progress[row.workspace.id], menu: menu, project: project,
+                                epoch: host.host.epoch) == row.review else { return nil }
+        return row.shipSheet(on: host)
+    }
+}
