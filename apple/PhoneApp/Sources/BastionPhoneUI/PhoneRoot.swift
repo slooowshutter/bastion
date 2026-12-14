@@ -1146,6 +1146,7 @@ struct PhoneLiveRoot: View {
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
                     hubRetry: hubRetry,
                     toolsModel: model,
+                    alerts: notifier.alerts,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
                 ) {

@@ -14,6 +14,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
     var hubRetry: PhoneHubRetry?
     var toolsModel: PhoneModel?
+    var alerts: PhoneAlertPreferences?
     @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
     @State var selectedID: String? = nil
@@ -23,6 +24,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
     @State private var showing: Shown?
+    @State private var alertTarget: PhoneAlertSettings.Target?
 
     private enum Shown: String, Identifiable {
         case usage, tools, voice, machines, network
@@ -59,7 +61,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PhoneTheme.Home.sectionTop) {
                     profile
-                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil, source: limitsSource,
+                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil && alertTarget == nil, source: limitsSource,
                                    settings: nil, accountPicker: accountPicker)
                         .environment(\.phoneUsageMachine, $selectedID)
                     VStack(spacing: 0) {
@@ -74,6 +76,12 @@ struct PhoneSettingsSheet<Voice: View>: View {
                         }
                         opening
                         appearance
+                        if let alerts {
+                            let target = PhoneAlertSettings.Target(selected, preferences: alerts)
+                            row("Agent alerts", symbol: "bell.badge", id: "alerts", detail: target.machine?.machine.name) {
+                                alertTarget = target
+                            }
+                        }
                         row("Notifications", symbol: "bell", id: "notifications", last: true, outside: true) { PhoneRoot.openSettings() }
                     }
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(C.surface))
@@ -100,6 +108,14 @@ struct PhoneSettingsSheet<Voice: View>: View {
             case .machines: MachinesSheet(machines: machines, actions: actions)
             case .network:
                 if let network = actions.network { NetworkSheet(machines: machines, network: network) }
+            }
+        }
+        .sheet(item: $alertTarget) { target in
+            if let alerts {
+                PhoneAlertSettings(target: target, preferences: alerts) { [route = $alertTarget, mac = $selectedID] in
+                    shown && route.wrappedValue?.id == target.id &&
+                        (mac.wrappedValue == nil || mac.wrappedValue == target.machine?.id)
+                }
             }
         }
         .accessibilityElement(children: .contain)

@@ -265,6 +265,7 @@ struct FixtureXMarks: Sendable {
 /// The state of the fixture host, the same for all its connections.
 actor FixtureWorld {
     let machineLoad: FixtureMachineLoad?
+    let phoneAlerts: FixturePhoneAlerts?
     private(set) var agentChecks: [BNCheckAgent] = []
 
     func checkAgent(_ request: BNCheckAgent, on machine: FixtureToolComparison) -> BNAgentStatus? {
@@ -345,8 +346,10 @@ actor FixtureWorld {
     /// `ChiefSamples` dated from `now`.
     init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes, newer: Bool = false, chief: Bool = false,
          ownerMemory: Bool = ProcessInfo.processInfo.arguments.contains("--fixture-owner-memory"),
-         machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled) {
+         machineLoad: FixtureMachineLoad? = FixtureMachineLoad.enabled,
+         phoneAlerts: FixturePhoneAlerts? = FixturePhoneAlerts.enabled) {
         self.machineLoad = machineLoad
+        self.phoneAlerts = phoneAlerts
         self.terminalSample = terminalSample
         if ownerMemory { memory = BNOwnerMemories() }
         xNow = now
@@ -2008,6 +2011,18 @@ actor FixtureTransport: Transport {
             } catch {
                 return failed(command, error.code, error.message)
             }
+        case .readPhoneAlerts where world.phoneAlerts != nil:
+            guard let alerts = world.phoneAlerts, let settings = await alerts.read() else {
+                return failed(command, .invalidArgument, "Update the fixture Mac to read agent alerts.")
+            }
+            reply.commandResult.phoneAlerts = settings
+            return [.message(reply)]
+        case .changePhoneAlerts(let request) where world.phoneAlerts != nil:
+            guard await world.phoneAlerts?.change(request) == true else {
+                return failed(command, .failedPrecondition, "Fixture alert preferences changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .readMachineFacts where world.machineLoad?.factsEnabled == true:
             guard let report = await world.machineLoad?.readFacts() else {
                 return failed(command, .failedPrecondition, "Fixture Mac details unavailable.")

@@ -1,0 +1,139 @@
+import BastionKit
+import SwiftUI
+
+private typealias C = PhoneTheme.Color
+private typealias H = PhoneTheme.Home
+private typealias M = PhoneTheme.Metric
+
+struct PhoneAlertSettings: View {
+    /// Pin the pairing shown on the Settings row, even across a reconnect.
+    struct Target: Identifiable {
+        let id = UUID()
+        let machine: PhoneMachineRow?
+        let link: PhoneMachineLink.ID?
+
+        @MainActor init(_ machine: PhoneMachineRow?, preferences: PhoneAlertPreferences) {
+            self.machine = machine
+            link = machine.flatMap { $0.link == .connected ? preferences.target($0.id) : nil }
+        }
+    }
+
+    let target: Target
+    let preferences: PhoneAlertPreferences
+    let visible: @MainActor () -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var mounted = false
+
+    private var current: PhoneMachineLink.ID? {
+        guard mounted, visible(), let link = target.link, preferences.target(link.source.recordID) == link else { return nil }
+        return link
+    }
+
+    var body: some View {
+        VStack(spacing: H.sectionTop) {
+            HStack {
+                Text("Agent alerts").phoneFont(20, .semibold).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Done") {
+                    mounted = false
+                    dismiss()
+                }
+                .phoneFont(16, .semibold).foregroundStyle(C.accent)
+                .accessibilityIdentifier("alerts.done")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: H.gap) {
+                    if let mac = target.machine {
+                        Text(verbatim: "\(mac.machine.name) · this iPhone")
+                            .phoneFont(H.sectionSize, .semibold)
+                            .accessibilityIdentifier("alerts.machine")
+                        Text("These choices filter agent notifications from this Mac on this iPhone only. Allow notifications separately in iOS Settings.")
+                            .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                        if let current {
+                            controls(preferences.state(current))
+                        } else {
+                            message(mac.updateLine ?? "Connect to \(mac.machine.name), then reopen Agent alerts.", id: "disconnected")
+                        }
+                    } else {
+                        message("Choose a paired Mac in Settings first.", id: "disconnected")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, M.side + 4)
+        .padding(.top, 24)
+        .foregroundStyle(C.text)
+        .background(C.bg.ignoresSafeArea())
+        .presentationDetents([.large])
+        .presentationBackground(C.bg)
+        .onAppear {
+            mounted = true
+            guard let current else { return }
+            switch preferences.state(current) {
+            case .idle, .confirmed: preferences.refresh(current)
+            default: break
+            }
+        }
+        .onDisappear { mounted = false }
+    }
+
+    @ViewBuilder private func controls(_ state: PhoneAlertPreferences.State) -> some View {
+        switch state {
+        case .idle: refresh("Check alerts")
+        case .loading: message("Checking alerts…", id: "checking")
+        case .confirmed(let selection):
+            switches(selection)
+            refresh("Refresh")
+        case .updating(let selection):
+            switches(selection).disabled(true)
+            message("Saving and checking alerts…", id: "saving")
+        case .uncertain:
+            message("Couldn’t confirm the settings on this Mac.", id: "uncertain")
+            refresh("Try again")
+        case .unavailable:
+            message("Update Bastion on your Mac to change agent alerts.", id: "unsupported")
+            refresh("Try again")
+        }
+    }
+
+    private func switches(_ selection: PhoneAlertPreferences.Selection) -> some View {
+        VStack(spacing: H.gap) {
+            option("Needs you", .needsYou, selection)
+            PhoneHairline()
+            option("Stopped", .failed, selection)
+            PhoneHairline()
+            option("Finished", .finished, selection)
+        }
+        .padding(M.cardInside)
+        .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
+    }
+
+    private func option(_ name: String, _ kind: ChatNotification.Kind, _ selection: PhoneAlertPreferences.Selection) -> some View {
+        Toggle(isOn: Binding(get: { selection.enabled(kind) }, set: { enabled in
+            guard current == selection.link else { return }
+            preferences.change(kind, enabled: enabled, from: selection)
+        })) {
+            Text(name).phoneFont(H.rowSize, .medium).fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.switch).tint(C.accent)
+        .frame(minHeight: M.tap)
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityIdentifier("alerts.\(kind.rawValue)")
+    }
+
+    private func message(_ text: String, id: String) -> some View {
+        Text(verbatim: text).phoneFont(H.rowSize).accessibilityIdentifier("alerts.\(id)")
+    }
+
+    private func refresh(_ title: String) -> some View {
+        Button(title) {
+            guard let current else { return }
+            preferences.refresh(current)
+        }
+        .phoneFont(H.rowSize, .semibold).foregroundStyle(C.accent)
+        .frame(minHeight: M.tap)
+        .accessibilityIdentifier("alerts.refresh")
+    }
+}
