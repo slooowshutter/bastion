@@ -1036,6 +1036,10 @@ pub const HABIT_UPCOMING: usize = 5;
 pub const HABIT_EPOCH_MS: u64 = 367_200_000;
 pub const HABIT_WEEK_MS: u64 = 604_800_000;
 pub const HABIT_CHECK_EVERY: Duration = Duration::from_secs(60);
+pub const HABIT_PAST_MS: u64 = 14_400_000;
+pub const HABIT_FUTURE_MS: u64 = 28_800_000;
+pub const HABIT_BUCKET_MS: u64 = 600_000;
+pub const HABIT_AXIS_MS: u64 = 7_200_000;
 
 /// The `title` of a feedback, in UTF-8 bytes, after the trim (CONTRACTS-10.md 3).
 pub const FEEDBACK_TITLE_MAX_BYTES: usize = 300;

@@ -151,6 +151,10 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `HABIT_EPOCH_MS` | 367,200,000 ms | First Monday at 06:00 UTC after the Unix epoch | CONTRACTS-habits.md |
 | `HABIT_WEEK_MS` | 604,800,000 ms | Report duration and weekly period | CONTRACTS-habits.md |
 | `HABIT_CHECK_EVERY` | 60 seconds | Clock check for due habits | CONTRACTS-habits.md |
+| `HABIT_PAST_MS` | 14,400,000 ms | Activity history in Around now | CONTRACTS-habits.md |
+| `HABIT_FUTURE_MS` | 28,800,000 ms | Upcoming report window | CONTRACTS-habits.md |
+| `HABIT_BUCKET_MS` | 600,000 ms | Completed tool calls per interval | CONTRACTS-habits.md |
+| `HABIT_AXIS_MS` | 7,200,000 ms | Activity chart time label interval | CONTRACTS-habits.md |
 | `MAX_TERMINAL_FRAME` | 65,536 bytes | A terminal frame, header included | A 5.1 |
 | `MAX_TERMINAL_PAYLOAD` | 65,520 bytes | The payload of a terminal frame | A 5.1 |
 | `MAX_MESSAGE_FRAME` | 1,048,576 bytes | A message frame, and a record | A 5.1 |

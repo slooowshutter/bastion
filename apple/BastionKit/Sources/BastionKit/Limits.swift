@@ -379,6 +379,10 @@ public enum Limits {
     public static let habitEpochMs: UInt64 = 367_200_000
     public static let habitWeekMs: UInt64 = 604_800_000
     public static let habitCheckEvery: TimeInterval = 60
+    public static let habitPastMs: UInt64 = 14_400_000
+    public static let habitFutureMs: UInt64 = 28_800_000
+    public static let habitBucketMs: UInt64 = 600_000
+    public static let habitAxisMs: UInt64 = 7_200_000
     /// The `title` of a feedback, in UTF-8 bytes, after the trim
     /// (`FEEDBACK_TITLE_MAX_BYTES`).
     public static let feedbackTitleMaxBytes = 300

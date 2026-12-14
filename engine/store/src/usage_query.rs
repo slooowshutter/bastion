@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use prost::Message;
 use rusqlite::params;
 
-use bastion_core::limits::{LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
+use bastion_core::limits::{HABIT_BUCKET_MS, HABIT_PAST_MS, LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
 use bastion_protocol::pb;
 
 use crate::{Result, Store, StoreError};
@@ -682,6 +682,40 @@ fn cut_rows(rows: Vec<pb::UsageRow>) -> pb::UsageReport {
 }
 
 impl Store {
+    /// Completed calls across this Mac's retained non-Chief workspaces.
+    /// Anchor buckets at the start of the requested history, not at a wall-clock boundary.
+    pub fn habit_activity(&self, checked_ms: u64) -> Result<Vec<u64>> {
+        if checked_ms < HABIT_PAST_MS || i64::try_from(checked_ms).is_err() {
+            return Err(StoreError::Invalid("Invalid habit activity interval".into()));
+        }
+        let mut statement = self.conn().prepare(
+            "SELECT (a.ts_ms - ?1) / ?3 AS bucket, COUNT(*)
+             FROM tool_call a JOIN chat h ON h.chat_id = a.chat_id
+             JOIN workspace s ON s.workspace_id = h.workspace_id
+             JOIN project p ON p.project_id = s.project_id
+             WHERE a.ts_ms >= ?1 AND a.ts_ms < ?2 AND a.ts_ms >= s.created_ms
+               AND a.status = 'completed' AND p.chief = 0 AND s.state IN (?4, ?5)
+               AND s.moved_ms = 0 AND s.moved_to_host_id = '' AND s.move_id = ''
+             GROUP BY bucket",
+        )?;
+        let mut rows = statement.query(params![
+            clamp_i64(checked_ms - HABIT_PAST_MS),
+            clamp_i64(checked_ms),
+            clamp_i64(HABIT_BUCKET_MS),
+            pb::WorkspaceState::Ready as i32,
+            pb::WorkspaceState::Archived as i32,
+        ])?;
+        let mut calls = vec![0; (HABIT_PAST_MS / HABIT_BUCKET_MS) as usize];
+        while let Some(row) = rows.next()? {
+            let count = usize::try_from(row.get::<_, i64>(0)?)
+                .ok()
+                .and_then(|index| calls.get_mut(index))
+                .ok_or_else(|| StoreError::Corrupt("Invalid habit activity bucket".into()))?;
+            *count = u64_of(row.get(1)?, "calls")?;
+        }
+        Ok(calls)
+    }
+
     /// One project, its retained workspaces and its activity in [from_ms, to_ms).
     /// Keep the identity check and the counts in one snapshot. A turn may have
     /// several model rows, while a call has no workspace of its own.
@@ -1242,6 +1276,125 @@ mod tests {
             })?;
         }
         Ok(store)
+    }
+
+    fn activity_chat(store: &Store, id: &str, project: &str, state: pb::WorkspaceState) -> Result<()> {
+        let archived = state == pb::WorkspaceState::Archived;
+        store.insert_workspace(&pb::Workspace {
+            workspace_id: id.into(),
+            project_id: project.into(),
+            state: state as i32,
+            created_ms: if archived { T + 1 } else { T - MINUTE },
+            archived_ms: if archived { T + MINUTE } else { 0 },
+            moved_ms: if id == "moved-time" { T } else { 0 },
+            moved_to_host_id: if id == "moved-host" { "away".into() } else { String::new() },
+            move_id: if id == "move-id" { "transfer".into() } else { String::new() },
+            came_from_host_id: if id == "incoming" { "previous".into() } else { String::new() },
+            ..Default::default()
+        })?;
+        store.insert_chat(&crate::ChatRow {
+            chat_id: format!("chat-{id}"),
+            workspace_id: id.into(),
+            agent: "claude".into(),
+            account: String::new(),
+            title: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: String::new(),
+            last_seq: 0,
+            cuts: 0,
+            created_ms: T + 1,
+            active_ms: T + 1,
+        })
+    }
+
+    #[test]
+    fn e4094_completed_calls_fill_half_open_buckets_from_the_exact_host_time() -> Result<()> {
+        let store = habit_store()?;
+        activity_chat(&store, "active", "project", pb::WorkspaceState::Ready)?;
+        let start = T + 1;
+        let end = start + HABIT_PAST_MS;
+        let mut rows = UsageRows::default();
+        for at in [
+            start - 1,
+            start,
+            start + HABIT_BUCKET_MS - 1,
+            start + HABIT_BUCKET_MS,
+            end - 2,
+            end - 1,
+            end,
+            end + 1,
+        ] {
+            rows.tools.push(tool_row("chat-active", "Read", at));
+        }
+        rows.tools.push(tool_row("chat-active", "List", end - 1));
+        for status in ["failed", "declined", "cancelled", "pending", "unknown"] {
+            rows.tools.push(ToolCallRow {
+                status: status.into(),
+                ..tool_row("chat-active", status, start)
+            });
+        }
+        store.insert_usage(&rows)?;
+        let before = store.conn().total_changes();
+        let mut expected = vec![0; (HABIT_PAST_MS / HABIT_BUCKET_MS) as usize];
+        expected[0] = 2;
+        expected[1] = 1;
+        expected[(HABIT_PAST_MS / HABIT_BUCKET_MS) as usize - 1] = 3;
+        assert_eq!(store.habit_activity(end)?, expected);
+        assert_eq!(store.conn().total_changes(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn e4094_activity_includes_other_local_projects_but_excludes_chief_moved_and_pre_creation_calls() -> Result<()> {
+        use pb::WorkspaceState::{Archived, Moved, Moving, Ready};
+        let store = habit_store()?;
+        let mut rows = UsageRows::default();
+        for (id, project, state) in [
+            ("active", "project", Ready),
+            ("archived", "project", Archived),
+            ("incoming", "elsewhere", Ready),
+            ("private", "chief", Ready),
+            ("moving", "project", Moving),
+            ("moved", "project", Moved),
+            ("moved-time", "project", Ready),
+            ("moved-host", "project", Archived),
+            ("move-id", "project", Ready),
+        ] {
+            activity_chat(&store, id, project, state)?;
+            rows.tools.push(tool_row(&format!("chat-{id}"), "Read", T + 1));
+        }
+        rows.tools.push(tool_row("chat-archived", "Read", T));
+        rows.tools.push(tool_row("chat-deleted", "Read", T + 1));
+        store.insert_usage(&rows)?;
+        let calls = store.habit_activity(T + HABIT_PAST_MS)?;
+        assert_eq!(calls[0], 3);
+        assert!(calls[1..].iter().all(|count| *count == 0));
+        assert_eq!(habit_store()?.habit_activity(T + HABIT_PAST_MS)?, vec![0; calls.len()]);
+        Ok(())
+    }
+
+    #[test]
+    fn e4094_activity_rejects_bad_clocks_and_keeps_the_last_signed_millisecond_exact() -> Result<()> {
+        let store = habit_store()?;
+        activity_chat(&store, "active", "project", pb::WorkspaceState::Ready)?;
+        let last = i64::MAX as u64;
+        for end in [0, HABIT_PAST_MS - 1, last + 1, u64::MAX] {
+            assert!(matches!(store.habit_activity(end), Err(StoreError::Invalid(_))));
+        }
+        let buckets = (HABIT_PAST_MS / HABIT_BUCKET_MS) as usize;
+        assert_eq!(store.habit_activity(HABIT_PAST_MS)?, vec![0; buckets]);
+        store.insert_usage(&UsageRows {
+            tools: [last - HABIT_PAST_MS, last - 1, last]
+                .map(|at| tool_row("chat-active", "Read", at))
+                .to_vec(),
+            ..Default::default()
+        })?;
+        let calls = store.habit_activity(last)?;
+        assert_eq!(calls.len(), buckets);
+        assert_eq!(calls[0], 1);
+        assert_eq!(calls[buckets - 1], 1);
+        Ok(())
     }
 
     #[test]
