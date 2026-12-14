@@ -121,6 +121,7 @@ private struct DashboardTalksBody: View {
 // MARK: - The bar
 
 private struct TalksTop: View {
+    @State private var showingTalk = false
     @ObservedObject var model: DashboardModel
     @ObservedObject var talks: DashboardTalks
     let count: Int
@@ -136,6 +137,18 @@ private struct TalksTop: View {
                 headline(look)
             }
             Spacer(minLength: 12)
+            if !model.isFixture {
+                Button { showingTalk = true } label: {
+                    Label("Talk…", systemImage: "mic")
+                }
+                .accessibilityIdentifier("talk.show")
+                .sheet(isPresented: $showingTalk, onDismiss: {
+                    model.talkRoom.close()
+                    if model.page == .talks { talks.refresh(again: true) }
+                }) {
+                    MacTalkPanel(model: model, room: model.talkRoom)
+                }
+            }
             DashboardRefreshButton(look: look, isLoading: talks.lists.isLoading, id: DashboardTalksID.refresh) { talks.refresh(again: true) }
         }
         .frame(minHeight: 32)

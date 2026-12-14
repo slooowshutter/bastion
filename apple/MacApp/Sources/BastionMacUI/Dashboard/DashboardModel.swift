@@ -52,6 +52,7 @@ final class DashboardModel: ObservableObject {
     let savedWorkspaceViews: HomeSavedViews
     let announcements = DashboardAnnouncements()
     let habits = DashboardHabits()
+    let talkRoom = MacTalkRoom()
     @Published private(set) var look: DashboardLook
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID?
