@@ -9,6 +9,7 @@
 //! runs through a `MachineRunner`; a test gives its own.
 
 mod access;
+mod facts;
 mod load;
 mod read;
 mod restart;
@@ -889,6 +890,29 @@ mod tests {
             panic!("an agent read the access list");
         };
         assert_eq!(refused.message, "Use the app.");
+    }
+
+    #[tokio::test]
+    async fn e3707_facts_do_not_start_history_and_a_cli_cannot_read_them() -> Result<(), std::io::Error> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await;
+        let runner = charlot(false);
+        runner.said(PMSET, 0, "Now drawing from 'AC Power'", "");
+        engine.set_machine_runner(runner.clone(), short());
+        let read = || Body::ReadMachineFacts(pb::ReadMachineFacts {});
+        let Outcome::Error(error) = command(&engine, CLI_DEVICE_ID, read()).await else {
+            panic!("a CLI could read Mac details");
+        };
+        assert_eq!(error.message, "Use the app.");
+        assert!(!runner.log().iter().any(|line| line.ends_with("-g batt")));
+        let Outcome::MachineFacts(report) = command(&engine, "phone", read()).await else {
+            panic!("the phone did not get a reply");
+        };
+        assert_eq!(report.on_battery, Some(false));
+        assert!(report.battery_percent.is_none());
+        assert_eq!(runner.log().iter().filter(|line| line.ends_with("-g batt")).count(), 1);
+        assert!(crate::helpers::lock(&engine.machine().load).samples.is_empty());
+        Ok(())
     }
 
     #[tokio::test]

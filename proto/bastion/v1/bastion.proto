@@ -723,6 +723,8 @@ message Command {
     ChangeOwnerMemory change_owner_memory = 355;
     // Protocol 2, app only. Aggregate samples, scoped to this engine run.
     ReadMachineLoad read_machine_load = 356;
+    // Protocol 2, app only. A single Mac hardware and power reading.
+    ReadMachineFacts read_machine_facts = 357;
   }
 }
 
@@ -902,6 +904,7 @@ message CommandResult {
     // The complete collection on this Mac, never a partial list.
     OwnerMemories owner_memories = 220;
     MachineLoad machine_load = 221;
+    MachineFacts machine_facts = 222;
   }
 }
 
@@ -6052,4 +6055,18 @@ message MachineLoadSample {
   optional uint32 agents = 3; // Turns in progress, if available.
   optional uint32 memory_percent = 4;
   optional uint32 processor_percent = 5; // Estimate from changes in process CPU time.
+}
+
+// CONTRACTS-load.md. An explicit read, independent of load history.
+message ReadMachineFacts {}
+
+message MachineFacts {
+  uint64 measured_ms = 1;
+  string model_identifier = 2;
+  string processor = 3;
+  uint32 physical_cores = 4;
+  uint64 memory_bytes = 5;
+  string os_version = 6;
+  optional bool on_battery = 7; // False means AC, absent means unknown.
+  optional uint32 battery_percent = 8;
 }

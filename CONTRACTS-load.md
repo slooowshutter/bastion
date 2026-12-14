@@ -17,3 +17,11 @@ Protocol 2, app only, read alongside other commands, never stored. `ReadMachineL
 ## 4. Display
 
 The owner can explicitly open Load history from machine detail. Use the Hour, Day, Week and Month windows of testing-ui, anchored to the reporting host's clock. Identify the machine, coverage, age, three-minute sampling cadence, session lifetime and processor estimate. Show only real data. Gaps are empty, each value has its own sample count, and a point can show counts only for a sample that reported them. No extrapolation across gaps or naming unseen processes. No change to a machine's settings.
+
+## 5. Mac hardware and battery
+
+“Check Mac details” makes a one-time request on the selected paired Mac. Protocol 2, app only, alongside other commands, never stored. Command 357 is the empty `ReadMachineFacts read_machine_facts`. Result 222 is `MachineFacts machine_facts`. This read does not start load history. It sends no serial numbers, account names, terminal contents or process data. Never forward system output as an error.
+
+Read `/usr/sbin/sysctl -n hw.model machdep.cpu.brand_string hw.physicalcpu hw.memsize kern.osproductversion` and `/usr/bin/pmset -g batt` concurrently through the machine runner with `MACHINE_READ_TIMEOUT`. Report `model_identifier` as the exact hardware identifier, `processor` as the CPU brand, `physical_cores`, `memory_bytes` and `os_version`. Each label must fit `DEVICE_NAME_MAX`. Empty text and zero hardware measurements mean unavailable. Report optional `on_battery` only for AC or battery power. Optional `battery_percent` is the charge from a unique internal battery between 0 and 100 inclusive. Do not infer the lid position, charge or source from other fields. Use the host’s UTC clock for `measured_ms`. Allow partial answers. A non-Mac or no known facts gives FAILED_PRECONDITION.
+
+Show the reporting Mac, timestamp, known values and a warning that long jobs can run down a battery while on battery power. A refresh is an explicit new request. Keep the engine build from the matching welcome. Do not retain the result after disconnection, a change of identity or leaving the panel.
