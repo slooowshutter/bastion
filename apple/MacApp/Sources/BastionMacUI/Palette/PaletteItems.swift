@@ -153,6 +153,7 @@ extension PaletteController {
         case .root:
             break
         }
+        if let location = showLink() { return location }
         if text.hasPrefix(">") { return (commandItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)), nil) }
         if text.hasPrefix(":") { return lineItems() }
         if text.hasPrefix("@") { return symbolItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)) }
