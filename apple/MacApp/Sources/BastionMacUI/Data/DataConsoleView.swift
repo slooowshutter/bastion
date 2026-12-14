@@ -616,7 +616,12 @@ struct DataConsoleView: View {
         .onChange(of: model.structureID) { editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
         .onChange(of: model.gridID) { editor.closeHistory(); editor.cancelExplanation() }
         .onChange(of: editor.explanation?.id) { _, id in if id != nil { editor.closeHistory() } }
-        .onChange(of: model.busy) { editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
+        .onChange(of: model.busy) { _, busy in
+            editor.closeHistory()
+            editor.formatMessage = nil
+            // A new review can start as soon as the model goes idle, before this view catches up.
+            if busy && model.busy { editor.cancelExplanation() }
+        }
         .onChange(of: model.sql) {
             if let list = editor.history, !model.sql.utf8.elementsEqual(list.draft.utf8) { editor.closeHistory() }
             if editor.explanation?.statement.matchesDocument(model.sql) == false { editor.cancelExplanation() }
