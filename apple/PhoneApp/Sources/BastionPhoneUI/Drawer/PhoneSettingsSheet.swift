@@ -130,7 +130,10 @@ struct PhoneSettingsSheet<Voice: View>: View {
             case .usage:
                 PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker,
                     changes: toolsModel.map { model in
-                        (model, { [route = $showing] in self.shown && terminalVisible() && route.wrappedValue == .usage })
+                        let visible: @MainActor () -> Bool = { [route = $showing, active = self.shown, terminalVisible] in
+                            active && terminalVisible() && route.wrappedValue == .usage
+                        }
+                        return (model, visible)
                     })
             case .tools:
                 if let tools {
