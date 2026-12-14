@@ -396,6 +396,7 @@ actor FixtureWorld {
                 var git = PhoneShipSample.git(of: space.workspaceID)
                 git.branch = space.branch
                 if space.workspaceID == FixtureChanges.id {
+                    if FixtureChanges.historyEnabled { git.ahead = 2 }
                     git.linesAdded = UInt32(FixtureChanges.summary.added)
                     git.linesRemoved = UInt32(FixtureChanges.summary.removed)
                 }
@@ -1371,8 +1372,9 @@ enum FixtureContent {
         organization.gitLoginID = "login-fixture"
         snapshot.organizations = [organization]
         var project = BNProject()
-        project.projectID = turns ? BastionID.make() : "proj-fixture"
-        if turns { project.createdMs = firstTurnMs }
+        project.projectID = turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
+        if turns || FixtureChanges.historyEnabled { project.createdMs = firstTurnMs }
+        if FixtureChanges.historyEnabled { project.settings.baseBranch = "main" }
         project.name = "bastion"
         project.organizationID = organization.organizationID
         project.kind = .git
@@ -1423,7 +1425,7 @@ enum FixtureContent {
         // the host gives them, `created` days after a fixed day.
         for sample in PhoneSample.workspaces {
             var space = BNWorkspace()
-            space.workspaceID = sample.id
+            space.workspaceID = sample.id == FixtureChanges.sampleID ? FixtureChanges.id : sample.id
             space.projectID = project.projectID
             space.name = sample.name
             space.branch = sample.branch
@@ -1441,13 +1443,21 @@ enum FixtureContent {
                 let events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
                 stored[tab.id] = events
                 var record = chat(
-                    id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
+                    id: tab.id, workspace: space.workspaceID, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events)
                 record.account = account.name
                 if tab.id == "tab-review" && ProcessInfo.processInfo.arguments.contains("--fixture-agent-family") {
                     record.parentChatID = "tab-rule"
                 }
                 snapshot.chats.append(record)
             }
+        }
+        if FixtureChanges.historyEnabled,
+           var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == FixtureChanges.sampleID }) {
+            // This branch uses a real workspace ID. Keep its progress bound to that same ID.
+            progress.workspaceID = FixtureChanges.id
+            progress.linesAdded = UInt32(FixtureChanges.summary.added)
+            progress.linesRemoved = UInt32(FixtureChanges.summary.removed)
+            snapshot.workspaceProgress.append(progress)
         }
         if ProcessInfo.processInfo.arguments.contains("--fixture-checks-pending"),
            var progress = NeedsYouFixture.progress(nowMs: nowMs).first(where: { $0.workspaceID == "ws-f1" }) {
@@ -2046,6 +2056,13 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.organization = organization
             return [.message(reply)] + hostEvents([event])
+        case .readBranchCommits(let request) where FixtureChanges.historyEnabled:
+            guard request.workspaceID == FixtureChanges.id,
+                  let history = FixtureChanges.history(request, in: await world.hostState().snapshot) else {
+                return failed(command, .failedPrecondition, "The fixture branch changed.")
+            }
+            reply.commandResult.branchCommits = history
+            return [.message(reply)]
         case .diffWorkspace(let request):
             do {
                 reply.commandResult.diff = try await world.changes(request.workspaceID)

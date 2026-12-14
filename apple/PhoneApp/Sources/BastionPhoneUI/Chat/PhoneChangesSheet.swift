@@ -10,6 +10,7 @@ struct PhoneChangesSheet: View {
     var title = "Changes"
     @Environment(\.dismiss) private var dismiss
     @State private var refresh = UUID()
+    @State private var checking: PhoneBranchCheck?
 
     var body: some View {
         let source = entry?.source()
@@ -20,6 +21,23 @@ struct PhoneChangesSheet: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("changes.title")
                 Spacer(minLength: 0)
+                if let history = source?.history?(), source?.key == entry?.id {
+                    Button {
+                        guard checking == nil, history.current(in: entry) else { return }
+                        checking = history
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            Text("Commits").fixedSize()
+                            Image(systemName: "clock")
+                        }
+                        .phoneFont(S.actionSize, .medium)
+                        .frame(minWidth: M.tap, minHeight: M.tap)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Check commits")
+                    .accessibilityHint("Read local branch history on this Mac")
+                    .accessibilityIdentifier("changes.commits")
+                }
                 if source != nil {
                     Button { refresh = UUID() } label: {
                         Image(systemName: "arrow.clockwise")
@@ -58,6 +76,9 @@ struct PhoneChangesSheet: View {
         .presentationBackground(C.bg)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.changes")
+        .sheet(item: $checking) { check in
+            PhoneBranchCommits(check: check, entry: entry)
+        }
     }
 }
 

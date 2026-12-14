@@ -30,6 +30,7 @@ struct PhoneChangesEntry: Identifiable {
             guard target(key, on: model.hosts) == shown, let connection = model.connection(ofRecord: key.recordID) else { return nil }
             return PhoneChangesSource(
                 key: key, connectionID: ObjectIdentifier(connection), machine: PhoneRoot.hostName(of: model, recordID: key.recordID),
+                history: { PhoneBranchCheck.live(model, key) },
                 list: { try await connection.diffWorkspace(workspaceID: key.workspaceID) },
                 file: { path, oldPath in
                     try await connection.diffFile(workspaceID: key.workspaceID, path: path, oldPath: oldPath)
@@ -42,6 +43,7 @@ struct PhoneChangesSource: Sendable {
     let key: PhoneGitKey
     var connectionID: ObjectIdentifier?
     let machine: String
+    var history: (@MainActor @Sendable () -> PhoneBranchCheck?)?
     let list: @Sendable () async throws -> BNWorkspaceDiff
     let file: @Sendable (String, String) async throws -> BNFileDiff
 
