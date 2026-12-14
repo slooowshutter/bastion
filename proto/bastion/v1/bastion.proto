@@ -2569,6 +2569,11 @@ enum UsageKey {
   USAGE_KEY_TURN_STATUS = 14;
   USAGE_KEY_COST_REPORTED = 15;
   USAGE_KEY_DURATION_REPORTED = 16;
+  USAGE_KEY_TOOL_ITEM = 17;
+  USAGE_KEY_TOOL_TURN = 18;
+  USAGE_KEY_TOOL_STATUS = 19;
+  USAGE_KEY_TOOL_APPROVAL = 20;
+  USAGE_KEY_TOOL_DURATION_REPORTED = 21;
 }
 
 message UsageFilter {
@@ -2609,6 +2614,7 @@ message UsageRow {
   // Turns that overlapped a turn of another chat on the same account.
   uint64 shared_turns = 13;
   // For a row of one turn (TURN in group_by): its end, its chat and turn.
+  // CHAT and TOOL_ITEM together in group_by: call end and its chat and turn.
   uint64 ts_ms = 14;
   string chat_id = 15;
   string turn_id = 16;

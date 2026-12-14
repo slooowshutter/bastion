@@ -166,9 +166,13 @@ struct Filter {
     values: Vec<String>,
 }
 
-/// `TOOL` and `SOURCE` are the keys of the family tools (10.1).
+/// Keys specific to ended tool calls (10.1).
 fn is_tool_key(key: pb::UsageKey) -> bool {
-    matches!(key, pb::UsageKey::Tool | pb::UsageKey::Source)
+    use pb::UsageKey::*;
+    matches!(
+        key,
+        Tool | Source | ToolItem | ToolTurn | ToolStatus | ToolApproval | ToolDurationReported
+    )
 }
 
 /// The keys that only a row of `usage_turn` has.
@@ -502,6 +506,9 @@ fn turn_is_shared(index: &SharedIndex, turn: &TurnAgg) -> bool {
 /// chat has no row any more).
 struct QTool {
     chat_id: String,
+    turn_id: String,
+    item_id: String,
+    approval: Option<String>,
     ts_ms: u64,
     tool: String,
     source: String,
@@ -516,6 +523,9 @@ fn q_tool_of(row: &rusqlite::Row<'_>) -> Result<QTool> {
     let duration_ms: Option<i64> = row.get("duration_ms")?;
     let output_bytes: i64 = row.get("output_bytes")?;
     Ok(QTool {
+        turn_id: row.get("turn_id")?,
+        item_id: row.get("item_id")?,
+        approval: row.get("approval")?,
         chat_id: row.get("chat_id")?,
         ts_ms: u64_of(ts_ms, "ts_ms")?,
         tool: row.get("tool")?,
@@ -535,52 +545,23 @@ fn tool_value(row: &QTool, key: pb::UsageKey, utc_offset_minutes: i32) -> String
     match key {
         pb::UsageKey::Tool => row.tool.clone(),
         pb::UsageKey::Source => row.source.clone(),
+        pb::UsageKey::ToolItem => row.item_id.clone(),
+        pb::UsageKey::ToolTurn => row.turn_id.clone(),
+        pb::UsageKey::ToolDurationReported => if row.duration_ms.is_some() { "reported" } else { "missing" }.into(),
+        pb::UsageKey::ToolStatus => match row.status.as_str() {
+            status @ ("completed" | "failed" | "declined" | "cancelled") => status,
+            _ => "unknown",
+        }
+        .into(),
+        pb::UsageKey::ToolApproval => match row.approval.as_deref() {
+            None => "none",
+            Some(answer @ ("allow_once" | "deny" | "expired" | "cancelled")) => answer,
+            Some(_) => "unknown",
+        }
+        .into(),
         pb::UsageKey::Workspace => row.workspace_id.clone().unwrap_or_else(|| UNKNOWN_WORKSPACE.to_string()),
         pb::UsageKey::Chat => row.chat_id.clone(),
         _ => String::new(),
-    }
-}
-
-/// One group of a query of tools.
-struct ToolGroup {
-    keys: Vec<String>,
-    calls: u64,
-    failures: u64,
-    duration_ms: u64,
-    output_bytes: u64,
-}
-
-impl ToolGroup {
-    fn new(keys: Vec<String>) -> ToolGroup {
-        ToolGroup {
-            keys,
-            calls: 0,
-            failures: 0,
-            duration_ms: 0,
-            output_bytes: 0,
-        }
-    }
-
-    fn add(&mut self, row: &QTool) {
-        self.calls += 1;
-        if row.status == "failed" {
-            self.failures += 1;
-        }
-        if let Some(duration) = row.duration_ms {
-            self.duration_ms = self.duration_ms.saturating_add(duration);
-        }
-        self.output_bytes = self.output_bytes.saturating_add(row.output_bytes);
-    }
-
-    fn row(&self) -> pb::UsageRow {
-        pb::UsageRow {
-            keys: self.keys.clone(),
-            calls: self.calls,
-            failures: self.failures,
-            duration_ms: self.duration_ms,
-            output_bytes: self.output_bytes,
-            ..Default::default()
-        }
     }
 }
 
@@ -772,26 +753,38 @@ impl Store {
         from: i64,
         to: i64,
     ) -> Result<pb::UsageReport> {
-        let sql = "SELECT t.chat_id, t.ts_ms, t.tool, t.source, t.duration_ms, t.status, t.output_bytes, \
+        let sql = "SELECT t.chat_id, t.turn_id, t.item_id, t.approval, t.ts_ms, t.tool, t.source, t.duration_ms, t.status, t.output_bytes, \
                    c.workspace_id FROM tool_call t LEFT JOIN chat c ON c.chat_id = t.chat_id \
                    WHERE t.ts_ms >= ?1 AND t.ts_ms < ?2 ORDER BY t.ts_ms, t.chat_id, t.item_id";
         let mut statement = self.conn().prepare(sql)?;
-        let data: Vec<QTool> = statement.query_and_then(params![from, to], q_tool_of)?.collect::<Result<_>>()?;
-
-        let mut groups: BTreeMap<Vec<String>, ToolGroup> = BTreeMap::new();
-        for row in &data {
-            let passes = filters.iter().all(|filter| {
-                let value = tool_value(row, filter.key, utc_offset_minutes);
-                filter.values.iter().any(|wanted| wanted == &value)
-            });
-            if !passes {
+        let data = statement.query_and_then(params![from, to], q_tool_of)?;
+        // Item IDs are unique only inside one chat. Never attach a time
+        // or a turn to a group that could contain more than one call.
+        let single = group_by.contains(&pb::UsageKey::Chat) && group_by.contains(&pb::UsageKey::ToolItem);
+        let mut groups: BTreeMap<Vec<String>, pb::UsageRow> = BTreeMap::new();
+        for row in data {
+            let row = row?;
+            if !filters
+                .iter()
+                .all(|filter| filter.values.contains(&tool_value(&row, filter.key, utc_offset_minutes)))
+            {
                 continue;
             }
-            let keys: Vec<String> = group_by.iter().map(|key| tool_value(row, *key, utc_offset_minutes)).collect();
-            groups.entry(keys.clone()).or_insert_with(|| ToolGroup::new(keys)).add(row);
+            let keys = group_by.iter().map(|key| tool_value(&row, *key, utc_offset_minutes)).collect();
+            let group = groups.entry(keys).or_default();
+            group.calls += 1;
+            group.failures += u64::from(row.status == "failed");
+            if let Some(duration) = row.duration_ms {
+                group.duration_ms = group.duration_ms.saturating_add(duration);
+            }
+            group.output_bytes = group.output_bytes.saturating_add(row.output_bytes);
+            if single {
+                group.ts_ms = row.ts_ms;
+                group.chat_id = row.chat_id;
+                group.turn_id = row.turn_id;
+            }
         }
-
-        let rows: Vec<pb::UsageRow> = groups.into_values().map(|group| group.row()).collect();
+        let rows = groups.into_iter().map(|(keys, row)| pb::UsageRow { keys, ..row }).collect();
         Ok(cut_rows(rows))
     }
 
@@ -810,8 +803,8 @@ impl Store {
     ///
     /// # The family of the query
     ///
-    /// **Tools** when `group_by` holds `TOOL` or `SOURCE`, or a filter has
-    /// one of them as its key. Else **turns**. A query of turns reads the
+    /// **Tools** when any group or filter key belongs only to tools
+    /// (see `is_tool_key`). Else **turns**. A query of turns reads the
     /// table `usage_turn` only, a query of tools the table `tool_call`
     /// (and `chat`, for the workspace).
     ///
@@ -834,7 +827,10 @@ impl Store {
     /// - A row of `tool_call`: `TOOL` is `tool`, `SOURCE` is `source`,
     ///   `CHAT` is `chat_id`, `WORKSPACE` is the `workspace_id` of the row
     ///   of the table `chat` with that `chat_id`, and `UNKNOWN_WORKSPACE`
-    ///   when the chat has no row.
+    ///   when the chat has no row. `TOOL_ITEM` and `TOOL_TURN` are the raw
+    ///   IDs within a chat. `TOOL_STATUS` and `TOOL_APPROVAL` are the
+    ///   recognized outcomes. `TOOL_DURATION_REPORTED` distinguishes a
+    ///   missing duration from a reported one, including zero.
     ///
     /// # Filters
     ///
@@ -891,8 +887,9 @@ impl Store {
     ///   over the rows where it is not NULL. `output_bytes`: the sum of
     ///   the column.
     /// - `turns` and `shared_turns` are 0, the five sums of tokens are not
-    ///   set (`None`), `cost_reported_usd` is 0, `ts_ms` is 0, `chat_id`
-    ///   and `turn_id` are empty.
+    ///   set (`None`), `cost_reported_usd` is 0. Only grouping by both
+    ///   `CHAT` and `TOOL_ITEM` gives the call end in `ts_ms` and sets
+    ///   `chat_id` and `turn_id`. Else zero and empty.
     ///
     /// # The order and the cut
     ///
@@ -1488,6 +1485,103 @@ mod tests {
             assert!(matches!(store.usage_query(&ask(&[Tool, key])), Err(StoreError::Invalid(_))));
             let mut filtered = ask(&[Source]);
             filtered.filter.push(only(key, &["missing"]));
+            assert!(matches!(store.usage_query(&filtered), Err(StoreError::Invalid(_))));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e3813_item_and_chat_identify_one_call_without_time_or_name_matching() -> Result<()> {
+        use pb::UsageKey::{Chat, Tool, ToolApproval, ToolDurationReported, ToolItem, ToolStatus, ToolTurn};
+        let store = Store::open_in_memory(1_000)?;
+        let mut missing = tool_row("a", "Read", T);
+        missing.item_id = "same".into();
+        missing.duration_ms = None;
+        let mut zero = missing.clone();
+        zero.item_id = "other".into();
+        zero.duration_ms = Some(0);
+        zero.approval = Some("deny".into());
+        zero.status = "declined".into();
+        let mut other = missing.clone();
+        other.chat_id = "b".into();
+        other.status = "failed".into();
+        let mut next = missing.clone();
+        next.turn_id = "turn-2".into();
+        next.item_id = "second".into();
+        store.insert_usage(&UsageRows {
+            tools: vec![missing, zero, other, next],
+            ..Default::default()
+        })?;
+
+        let mut query = ask(&[Chat, ToolItem, Tool, ToolTurn, ToolStatus, ToolApproval, ToolDurationReported]);
+        query.filter = vec![only(Chat, &["a"]), only(ToolTurn, &["turn-1"])];
+        let answer = store.usage_query(&query)?;
+        assert!(!answer.cut);
+        assert_eq!(answer.rows.len(), 2);
+        let rows = answer.rows;
+        assert_eq!(rows[0].keys, ["a", "other", "Read", "turn-1", "declined", "deny", "reported"]);
+        assert_eq!(rows[1].keys, ["a", "same", "Read", "turn-1", "completed", "none", "missing"]);
+        for row in rows {
+            assert_eq!(row.calls, 1);
+            assert_eq!(row.duration_ms, 0);
+            assert_eq!(row.chat_id, "a");
+            assert_eq!(row.turn_id, "turn-1");
+            assert_eq!(row.ts_ms, T);
+        }
+        let mut cross = ask(&[ToolItem]);
+        cross.filter.push(only(ToolItem, &["same"]));
+        let answer = store.usage_query(&cross)?;
+        assert_eq!(answer.rows.len(), 1);
+        let row = &answer.rows[0];
+        assert_eq!((row.calls, row.failures), (2, 1));
+        assert_eq!(row.ts_ms, 0);
+        assert!(row.chat_id.is_empty() && row.turn_id.is_empty());
+
+        let legacy = store.usage_query(&ask(&[Tool]))?;
+        assert_eq!(legacy.rows.len(), 1);
+        let row = &legacy.rows[0];
+        assert_eq!((row.calls, row.failures, row.output_bytes), (4, 1, 8));
+        assert_eq!(row.ts_ms, 0);
+        assert!(row.chat_id.is_empty() && row.turn_id.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn e3813_tool_outcomes_and_approvals_use_only_known_words() -> Result<()> {
+        use pb::UsageKey::{ToolApproval, ToolDurationReported, ToolItem, ToolStatus, ToolTurn, Turn};
+        let store = Store::open_in_memory(1_000)?;
+        let mut tools = Vec::new();
+        for (number, (status, approval)) in [
+            ("completed", "allow_once"),
+            ("failed", "expired"),
+            ("cancelled", "cancelled"),
+            ("declined", "deny"),
+            ("other status", "other answer"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut row = tool_row("a", "Read", T);
+            row.item_id = number.to_string();
+            row.status = status.into();
+            row.approval = Some(approval.into());
+            tools.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            tools,
+            ..Default::default()
+        })?;
+        let answer = store.usage_query(&ask(&[ToolItem, ToolStatus, ToolApproval]))?;
+        assert_eq!(answer.rows.len(), 5);
+        assert_eq!(answer.rows[0].keys, ["0", "completed", "allow_once"]);
+        assert_eq!(answer.rows[1].keys, ["1", "failed", "expired"]);
+        assert_eq!(answer.rows[2].keys, ["2", "cancelled", "cancelled"]);
+        assert_eq!(answer.rows[3].keys, ["3", "declined", "deny"]);
+        assert_eq!(answer.rows[4].keys, ["4", "unknown", "unknown"]);
+        for key in [ToolItem, ToolStatus, ToolApproval, ToolDurationReported, ToolTurn] {
+            assert!(matches!(store.usage_query(&ask(&[key, Turn])), Err(StoreError::Invalid(_))));
+            let mut filtered = ask(&[Turn]);
+            filtered.filter.push(only(key, &["anything"]));
             assert!(matches!(store.usage_query(&filtered), Err(StoreError::Invalid(_))));
         }
         Ok(())
