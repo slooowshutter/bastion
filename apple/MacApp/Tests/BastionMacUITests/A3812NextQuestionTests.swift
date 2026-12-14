@@ -132,9 +132,12 @@ func a3812_failureOrReplacementCannotAdvanceOnALaterDisappearance(_ scenario: St
         model.refresh()
     } else if scenario == "covered" {
         let layer = NSView(frame: bench.window.root.bounds)
+        // This offscreen overlay has no click or resize event to trigger a cover check.
         bench.window.root.addSubview(layer)
+        model.needsYou.cover.look()
         try await bench.until("the overlay covers the page") { model.needsYou.cover.covered }
         layer.removeFromSuperview()
+        model.needsYou.cover.look()
         try await bench.until("the overlay is gone") { !model.needsYou.cover.covered }
     } else if scenario == "expired" {
         box.advance(NeedsYouModel.sendingHold + 1)
