@@ -60,7 +60,15 @@ final class DashboardController {
         watchWindow(owner.window)
         model.read = { [weak owner, reader] in Self.read(work: owner?.work, chat: owner?.chat, reader: reader) }
         model.openChat = { [weak owner] agent in Self.openChat(agent, in: owner) }
-        model.needsYou.send = { [weak owner] item, action, done in Self.send(action, for: item, chat: owner?.chat, done: done) }
+        reader.watches.changed = { [weak self] in self?.refresh() }
+        model.needsYou.send = { [weak self, weak owner] item, action, done in
+            if item.follow != nil {
+                guard let self else { return done("Dashboard closed.") }
+                self.sendFollowed(item, action: action, chat: owner?.chat, done: done)
+            } else {
+                Self.send(action, for: item, chat: owner?.chat, done: done)
+            }
+        }
         owner.dock.openDashboard = { [weak self] group in self?.open(in: group) }
         owner.dock.onPlace.append { [weak self] in self?.placed() }
         owner.dock.onUse.append { [weak self] panel in
@@ -127,7 +135,7 @@ final class DashboardController {
     /// through the chat's `run`, which checks it itself. Card A959b: `done` gets the error in the chat's words, or
     /// nil once the host took it.
     static func send(_ action: NeedsYouAction, for item: NeedsYouItem, chat: ChatController?, done: @escaping @MainActor (String?) -> Void) {
-        guard let chat else { return done("no chat") }
+        guard let chat, item.follow == nil else { return done("no chat") }
         let shown = ShownChat(hostID: item.agent.hostID, workspaceID: item.agent.workspaceID, chatID: item.agent.id)
         switch action {
         case .approval(let requestID, let answer):

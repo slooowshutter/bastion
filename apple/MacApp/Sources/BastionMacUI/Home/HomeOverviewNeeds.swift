@@ -124,7 +124,7 @@ private struct HomeNeedRow: View {
                     HomeDrawn(model: model, key: key, card: card) { token in
                         HomeAgentRow(model: model, item: item, key: key, token: token)
                     }
-                    .id(key)
+                    .id(item.drawingID(key))
                 } else {
                     HomeAgentRow(model: model, item: item, key: nil, token: nil)
                 }
