@@ -706,6 +706,35 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// One explicitly requested, workspace-scoped set of turn totals. Never retry
+    /// on a replacement host or relax the filter after a refusal.
+    public func workspaceTurns(
+        workspaceID: String, fromMs: UInt64, toMs: UInt64, generation: Int, expectedHostID: String
+    ) async throws -> WorkspaceTurnReport {
+        guard WorkspaceTurnReport.valid(workspaceID, fromMs: fromMs, toMs: toMs) else { throw Self.otherKind }
+        var filter = BNUsageFilter()
+        filter.key = .workspace
+        filter.values = [workspaceID]
+        var query = BNUsageQuery()
+        query.filter = [filter]
+        query.groupBy = [.workspace, .turn]
+        query.fromMs = fromMs
+        query.toMs = toMs
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The host could not read usage for this workspace.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard !report.cut else {
+            throw CommandError(code: .failedPrecondition, message: "The host returned only part of this workspace’s usage.")
+        }
+        guard let value = WorkspaceTurnReport(report, hostID: expectedHostID, workspaceID: workspaceID, fromMs: fromMs, toMs: toMs)
+        else { throw Self.otherKind }
+        return value
+    }
+
     /// A manual load read is for this exact paired machine and cannot follow a reconnect.
     public func machineLoad(generation: Int, expectedHostID: String) async throws -> MachineLoadSeries {
         try checkTarget(generation, expectedHostID)
