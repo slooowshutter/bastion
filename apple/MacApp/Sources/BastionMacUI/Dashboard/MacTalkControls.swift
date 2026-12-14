@@ -1,0 +1,61 @@
+import SwiftUI
+
+struct MacTalkControls: View {
+    let phase: MacTalkSession.Phase
+    let reduceMotion: Bool
+    let start: @MainActor () -> Void
+    let stop: @MainActor () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var listening: Bool { phase == .listening }
+
+    var status: String {
+        switch phase {
+        case .idle: "Ready"
+        case .connecting: "Connecting…"
+        case .listening: "Listening…"
+        case .waiting: "Mic off"
+        }
+    }
+
+    var body: some View {
+        HStack {
+            if phase == .idle {
+                Button(action: start) { label("Start conversation") }
+                    .accessibilityIdentifier("talk.start")
+            } else {
+                Button(role: .destructive, action: stop) { label("Stop") }
+                    .accessibilityIdentifier("talk.stop")
+            }
+            Spacer()
+            Label(status, systemImage: listening ? "waveform" : "mic.slash")
+                .font(.headline)
+                .accessibilityIdentifier("talk.status")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func label(_ action: String) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(listening ? Color.accentColor : Color(nsColor: .controlColor))
+                Image(systemName: listening ? "mic.fill" : "mic.slash")
+                    .font(.title3)
+                    .foregroundStyle(listening ? Color.white : .primary)
+                if listening {
+                    Image(systemName: "circle")
+                        .resizable()
+                        .fontWeight(.light)
+                        .padding(-6)
+                        .foregroundStyle(Color.accentColor)
+                        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && contrast != .increased)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .accessibilityHidden(true)
+            Text(verbatim: action).font(.headline)
+        }
+        .contentShape(Rectangle())
+    }
+}

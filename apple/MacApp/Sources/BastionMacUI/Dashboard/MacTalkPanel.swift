@@ -5,6 +5,7 @@ import SwiftUI
 struct MacTalkPanel: View {
     @ObservedObject var model: DashboardModel
     let room: MacTalkRoom
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -32,21 +33,10 @@ struct MacTalkPanel: View {
                 if let message = session.message {
                     Text(verbatim: message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                HStack {
-                    Label(status(session), systemImage: session.phase == .listening ? "waveform" : "mic")
-                        .accessibilityIdentifier("talk.status")
-                    Spacer()
-                    if session.phase == .idle {
-                        Button { room.start(session, held: false) } label: {
-                            Label("Start conversation", systemImage: "mic.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("talk.start")
-                    } else {
-                        Button("Stop", role: .destructive) { session.close() }
-                            .accessibilityIdentifier("talk.stop")
-                    }
-                }
+                MacTalkControls(phase: session.phase, reduceMotion: reduceMotion, start: {
+                    guard session.phase == .idle else { return }
+                    room.start(session, held: false)
+                }, stop: { session.close() })
                 MacTalkHold(enabled: room.ready, holding: session.holding, focus: room.ready,
                             press: { room.start(session, held: true) },
                             release: { session.release() }, cancel: { session.close() })
@@ -77,15 +67,6 @@ struct MacTalkPanel: View {
         .onReceive(DistributedNotificationCenter.default().publisher(for: MacPresence.screenLocked)) { _ in room.session.close() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("talk.panel")
-    }
-
-    private func status(_ session: MacTalkSession) -> String {
-        switch session.phase {
-        case .idle: "Ready"
-        case .connecting: "Connecting…"
-        case .listening: "Listening…"
-        case .waiting: "Mic off"
-        }
     }
 
     private var picker: some View {
