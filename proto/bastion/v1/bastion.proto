@@ -1010,6 +1010,7 @@ message RedisKey {
   optional bytes value = 5;
   bool cut = 6;
   optional uint64 element_count = 7;
+  optional uint64 string_bytes = 8;
 }
 
 // One explicitly requested page of an existing collection.

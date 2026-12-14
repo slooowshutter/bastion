@@ -360,6 +360,10 @@ async fn inspect(client: &mut Client, name: &[u8]) -> Result<pb::RedisKey, Engin
         };
         result.cut = bytes.len() > DATA_CELL_FULL_MAX_BYTES;
         bytes.truncate(DATA_CELL_FULL_MAX_BYTES);
+        if result.cut {
+            // A concurrent replacement can make STRLEN disagree with the prefix.
+            result.string_bytes = statistic(client, &[b"STRLEN", name]).await?.filter(|&n| n > bytes.len() as u64);
+        }
         result.value = Some(bytes);
     } else if result.kind == "ReJSON-RL" {
         let bytes = match request(client, &[b"JSON.GET", name]).await? {
@@ -429,6 +433,68 @@ mod tests {
     const MEMORY: &[&[u8]] = &[b"MEMORY", b"USAGE", NAME];
     const GET: &[&[u8]] = &[b"JSON.GET", NAME];
     const TTL: &[&[u8]] = &[b"PTTL", NAME];
+
+    fn string_reply(length: usize, rest: &str) -> Vec<u8> {
+        let mut reply = format!("+string\r\n:70\r\n${length}\r\n").into_bytes();
+        reply.resize(reply.len() + length, 0xff);
+        reply.extend_from_slice(b"\r\n");
+        reply.extend_from_slice(rest.as_bytes());
+        reply
+    }
+
+    #[tokio::test]
+    async fn e4048_only_a_truncated_binary_string_requests_its_length_before_expiry() -> TestResult {
+        let cap = DATA_CELL_FULL_MAX_BYTES;
+        let end = cap.to_string();
+        let range: &[&[u8]] = &[b"GETRANGE", NAME, b"0", end.as_bytes()];
+        for size in [0, cap - 1, cap] {
+            let key = read(&string_reply(size, ":-1\r\n"), &[TYPE, MEMORY, range, TTL]).await??;
+            assert!(!key.cut);
+            assert_eq!(key.string_bytes, None);
+            assert_eq!(key.value.as_ref().map(Vec::len), Some(size));
+        }
+        let commands = &[TYPE, MEMORY, range, &[b"STRLEN", NAME], TTL];
+        for size in [cap as u64 + 1, i64::MAX as u64] {
+            let wire = string_reply(cap + 1, &format!(":{size}\r\n:57\r\n"));
+            let key = read(&wire, commands).await??;
+            assert_eq!(key.kind, "string");
+            assert!(key.cut);
+            assert!(
+                key.value
+                    .is_some_and(|bytes| bytes.len() == cap && bytes.iter().all(|&b| b == 0xff))
+            );
+            assert_eq!(key.string_bytes, Some(size));
+            assert_eq!(key.element_count, None);
+            assert_eq!(key.memory_bytes, Some(70));
+            assert_eq!(key.ttl_ms, Some(57));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4048_expired_refused_changed_and_invalid_string_lengths() -> TestResult {
+        let cap = DATA_CELL_FULL_MAX_BYTES;
+        let end = cap.to_string();
+        let range: &[&[u8]] = &[b"GETRANGE", NAME, b"0", end.as_bytes()];
+        let size: &[&[u8]] = &[b"STRLEN", NAME];
+        for reply in [":0", &format!(":{}", cap - 1), &format!(":{cap}"), "$-1", "-ERR denied"] {
+            let wire = string_reply(cap + 1, &format!("{reply}\r\n:-1\r\n"));
+            let key = read(&wire, &[TYPE, MEMORY, range, size, TTL]).await??;
+            assert!(key.cut);
+            assert_eq!(key.value.as_ref().map(Vec::len), Some(cap));
+            assert_eq!(key.string_bytes, None);
+        }
+        for length in [0, cap + 1] {
+            let wire = string_reply(cap + 1, &format!(":{length}\r\n:-2\r\n"));
+            assert_eq!(read(&wire, &[TYPE, MEMORY, range, size, TTL]).await??, gone());
+        }
+        for bad in [":-1", "+0", ":9223372036854775808", "$1\r\n9"] {
+            let wire = string_reply(cap + 1, &format!("{bad}\r\n"));
+            assert!(read(&wire, &[TYPE, MEMORY, range, size]).await?.is_err());
+        }
+        assert!(read(&string_reply(cap + 2, ""), &[TYPE, MEMORY, range]).await?.is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn e4038_read_one_matching_size_before_expiry_without_reading_members() -> TestResult {
