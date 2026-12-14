@@ -8,6 +8,7 @@ private typealias M = PhoneTheme.Metric
 struct PhoneToolsSheet: View {
     let machines: [PhoneMachineRow]
     let source: @MainActor (String) -> PhoneToolsSnapshot?
+    var retry: PhoneHubRetry?
     @State var selectedID: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -35,7 +36,8 @@ struct PhoneToolsSheet: View {
                             switch machine.link == .connected ? source(machine.id) : nil {
                             case .waiting?: Text("Catching up…")
                             case .connected(let accounts, let servers)?:
-                                PhoneToolsContent(accounts: accounts, servers: servers)
+                                PhoneToolsContent(accounts: accounts, servers: servers, machine: machine, retry: retry,
+                                                  selected: { selectedID == machine.id })
                             case nil: Text("Reconnect to this Mac to see its tools.")
                             }
                         } else {
@@ -67,6 +69,9 @@ struct PhoneToolsSheet: View {
 struct PhoneToolsContent: View {
     let accounts: GitLoginAssignments
     let servers: [PhoneToolServer]
+    var machine: PhoneMachineRow?
+    var retry: PhoneHubRetry?
+    var selected: @MainActor () -> Bool = { false }
 
     var body: some View {
         heading("GitHub logins")
@@ -101,6 +106,24 @@ struct PhoneToolsContent: View {
                     }
                 }
                 if let problem = server.problem { Text(verbatim: problem) }
+                if let machine, let retry, let target = retry.target(machine, server) {
+                    if retry.sending == target || retry.waiting == target {
+                        ProgressView("Connecting…").tint(C.accent)
+                            .accessibilityIdentifier("tools.connecting")
+                    } else {
+                        if retry.refused == target { Text("Couldn’t reconnect. Check this server on your Mac.") }
+                        Button("Try again") {
+                            if selected() { retry.retry(target, on: machine) }
+                        }
+                        .frame(minHeight: M.tap)
+                        .foregroundStyle(C.accent)
+                        .accessibilityLabel("Try connecting to \(server.name) again")
+                        .accessibilityIdentifier("tools.retry." + server.id)
+                        .disabled(retry.sending != nil)
+                    }
+                } else if server.state == .connecting {
+                    ProgressView().tint(C.accent).accessibilityHidden(true)
+                }
             }
         }
     }
@@ -129,6 +152,6 @@ struct PhoneToolsContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(M.cardInside)
         .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: hub ? .contain : .combine)
     }
 }

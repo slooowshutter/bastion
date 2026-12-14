@@ -130,7 +130,7 @@ extension PhoneRoot {
             stop: { talk.stop() },
             save: { text in
                 guard let idea = PhoneIdea.typed(text, id: BastionID.make(), now: Date()) else { return false }
-                ideas.save(idea)
+                ideas.saveFromScreen(idea)
                 return true
             },
             open: open,

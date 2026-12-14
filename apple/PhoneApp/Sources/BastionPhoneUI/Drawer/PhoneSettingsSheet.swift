@@ -12,6 +12,8 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var usageSource: @MainActor (String) -> PhoneUsageSource?
     var limitsSource: @MainActor (String) -> PhoneUsageSource?
     var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
+    var hubRetry: PhoneHubRetry?
+    @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
     @State var selectedID: String? = nil
     @ViewBuilder var voice: () -> Voice
@@ -55,7 +57,8 @@ struct PhoneSettingsSheet<Voice: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PhoneTheme.Home.sectionTop) {
                     profile
-                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil, source: limitsSource, settings: nil)
+                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil, source: limitsSource,
+                                   settings: nil, accountPicker: accountPicker)
                         .environment(\.phoneUsageMachine, $selectedID)
                     VStack(spacing: 0) {
                         row("Usage", symbol: "chart.bar", id: "usage") { showing = .usage }
@@ -84,9 +87,9 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .presentationBackground(C.bg)
         .sheet(item: $showing) { shown in
             switch shown {
-            case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID)
+            case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker)
             case .tools:
-                if let tools { PhoneToolsSheet(machines: machines, source: tools, selectedID: selected?.id) }
+                if let tools { PhoneToolsSheet(machines: machines, source: tools, retry: self.shown ? hubRetry : nil, selectedID: selected?.id) }
             case .voice: voice()
             case .machines: MachinesSheet(machines: machines, actions: actions)
             case .network:

@@ -87,6 +87,7 @@ public final class WorkController: ObservableObject {
     var showTerminal: @MainActor (String) -> Void = { _ in }
     /// Gives the keyboard back to the terminal after a sheet.
     var focusTerminal: @MainActor () -> Void = {}
+    let machineTerminal = DashboardMachineTerminal()
     /// True while the chat has its own sheet over the window (card A23):
     /// this controller then leaves the sheet of the shell alone.
     var chatSheetIsOpen: @MainActor () -> Bool = { false }
@@ -396,6 +397,7 @@ public final class WorkController: ObservableObject {
         let state = work(of: currentHostID) ?? WorkState()
         view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
         view.sidebar.byOwner = groupByOwner
+        view.sidebar.groupUndo.refresh(host: currentHostID, connection: currentHostID.flatMap(connection), work: state)
         view.sidebar.ownerBusy = currentHostID.map(savingGroups.contains) ?? false
         let workspaces = state.workspaces
         let moveStates = Dictionary(
@@ -495,6 +497,18 @@ public final class WorkController: ObservableObject {
         // Card A3001: Chief's place is of one host; the list of another one leaves it.
         if chiefWorkspace?.hostID != hostID { replaceChief() }
         changed()
+    }
+
+    /// A machine shell, like a login terminal, lives outside every workspace.
+    func showMachineTerminal(_ terminalID: String, onHost hostID: String) {
+        replaceChief()
+        pickedHostID = hostID
+        selectedHostID = nil
+        selectedWorkspaceID = nil
+        isListOpen = false
+        showTerminal(terminalID)
+        changed()
+        focusTerminal()
     }
 
     // MARK: - Chief's place (part 30, card A3001)
@@ -1695,6 +1709,7 @@ public final class WorkController: ObservableObject {
     /// Only the host stream changes membership and order. The owner can switch hosts during a save.
     private func changeGroup(_ source: SidebarOwnerGroups, _ command: BNCommand.OneOf_Body) {
         guard let id = source.hostID, id == currentHostID, savingGroups.insert(id).inserted else { return }
+        panel?.sidebar.groupUndo.clear()
         panel?.sidebar.ownerBusy = true
         let target = connection(id)
         if source.creation != nil, case .upsertWorkspaceGroup(let request) = command {
@@ -1714,7 +1729,8 @@ public final class WorkController: ObservableObject {
                 if self.currentHostID == id { self.panel?.sidebar.ownerError = detail }
                 self.notice(created ? "\(self.name(of: id)): \(detail)" : "\(self.name(of: id)) did not save the group change: \(detail)")
             }
-            guard let connection = target, let version = await connection.connectionVersion else {
+            guard let connection = target, let version = await connection.connectionVersion,
+                  let generation = await connection.chatActionGeneration else {
                 failed("No connection to this host.")
                 return
             }
@@ -1747,9 +1763,22 @@ public final class WorkController: ObservableObject {
                 }
                 return
             }
-            switch await self.run(command, onHost: id) {
-            case .success(let result):
+            let undo: SidebarGroupUndo?
+            if case .removeWorkspaceGroup(let request) = command {
+                let latest = SidebarOwnerGroups(hostID: id, work: work)
+                guard latest.members == source.members else { failed("Workspaces changed. Review My groups."); return }
+                undo = SidebarGroupUndo(removing: request.groupID, on: id, work: work, connection: connection, generation: generation)
+            } else {
+                undo = nil
+            }
+            do {
+                let result = try await connection.runWorkspaceGroup(command, generation: generation)
                 guard SidebarOwnerGroups.matches(command, result) else { failed("Unexpected answer from the host."); return }
+                if let undo, self.currentHostID == id, self.connection(id) === connection, self.groupByOwner,
+                   let latest = self.work(of: id), let sidebar = self.panel?.sidebar {
+                    sidebar.groupUndo.begin(undo) { [weak self] in self?.restoreGroup($0) }
+                    sidebar.groupUndo.refresh(host: id, connection: connection, work: latest)
+                }
                 guard let creation = source.creation, case .upsertWorkspaceGroup(let request) = command,
                       case .workspaceGroup(let group) = result else { return }
                 guard group.name == request.group.name, group.glyph == request.group.glyph, group.color == request.group.color else {
@@ -1769,19 +1798,49 @@ public final class WorkController: ObservableObject {
                     return
                 }
                 let move = BNCommand.OneOf_Body.setWorkspaceGroup(.with { $0.workspaceID = workspaceID; $0.groupID = group.groupID })
-                switch await self.run(move, onHost: id) {
-                case .success(let answer):
+                do {
+                    let answer = try await connection.runWorkspaceGroup(move, generation: generation)
                     guard SidebarOwnerGroups.matches(move, answer), case .workspace(let workspace) = answer,
                           workspace.projectID == source.members[workspaceID]?.projectID,
                           workspace.createdMs == source.members[workspaceID]?.createdMs else {
                         failed("Unexpected workspace from the host.", created: true)
                         return
                     }
-                case .failure(let failure):
-                    failed(failure.message, created: true)
+                } catch {
+                    failed((error as? CommandError)?.message ?? AppModel.text(of: error), created: true)
                 }
-            case .failure(let failure):
-                failed(failure.message)
+            } catch {
+                failed((error as? CommandError)?.message ?? AppModel.text(of: error))
+            }
+        }
+    }
+
+    private func restoreGroup(_ undo: SidebarGroupUndo) {
+        let id = undo.host
+        guard currentHostID == id, connection(id) === undo.connection, groupByOwner,
+              let sidebar = panel?.sidebar, sidebar.ownerForm == nil, !sidebar.ownerBusy,
+              sidebar.workspacePress == nil, savingGroups.insert(id).inserted else {
+            panel?.sidebar.ownerError = "The Sidebar changed. Review My groups."
+            return
+        }
+        sidebar.ownerBusy = true
+        sidebar.ownerError = nil
+        Task {
+            defer {
+                savingGroups.remove(id)
+                if self.currentHostID == id { sidebar.ownerBusy = false }
+            }
+            do {
+                try await undo.restore {
+                    guard self.currentHostID == id, self.connection(id) === undo.connection,
+                          self.hosts().count(where: { $0.chip.id == id }) == 1 else { return nil }
+                    return self.work(of: id)
+                }
+            } catch {
+                let reason = (error as? CommandError)?.message ?? AppModel.text(of: error)
+                let detail = "Couldn’t confirm the whole restore. \(reason)"
+                if self.currentHostID == id { sidebar.ownerError = detail }
+                self.notice("\(self.name(of: id)): \(detail)")
             }
         }
     }

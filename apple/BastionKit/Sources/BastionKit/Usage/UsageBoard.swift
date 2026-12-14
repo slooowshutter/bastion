@@ -41,10 +41,17 @@ public struct UsageRowValue: Equatable, Sendable {
     public var buckets: [UInt64?] { [inputNew, cacheRead, cacheWrite, output, reasoning] }
 
     /// The sum of the buckets that are reported. `nil` when none is.
-    public var tokens: UInt64? {
-        let reported = buckets.compactMap { $0 }
-        guard !reported.isEmpty else { return nil }
-        return reported.reduce(0, +)
+    public var tokens: UInt64? { Self.sum(buckets) }
+
+    /// Missing buckets stay unknown. A malformed total must never wrap around.
+    public static func sum(_ values: [UInt64?]) -> UInt64? {
+        var sum: UInt64?
+        for case let value? in values {
+            let (next, overflow) = (sum ?? 0).addingReportingOverflow(value)
+            guard !overflow else { return nil }
+            sum = next
+        }
+        return sum
     }
 }
 

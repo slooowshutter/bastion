@@ -629,6 +629,7 @@ struct PhoneLiveRoot: View {
     @State private var ideaFlow: IdeaFlow
     /// Card A1903: the health of each paired Mac, and its restart.
     @State private var machineHealth: PhoneMachineHealth
+    @State private var hubRetry: PhoneHubRetry
     /// Part 20: the tailnet of each paired Mac, and its tests.
     @State private var network: PhoneNetwork
     /// Part 26: Phone Bridge manager for live Mac agent queries.
@@ -641,6 +642,7 @@ struct PhoneLiveRoot: View {
         _homeStart = State(initialValue: PhoneWorkspaceStart(model: model))
         _agentControls = State(initialValue: PhoneAgentControls(model))
         _machineHealth = State(initialValue: PhoneMachineHealth.live(model))
+        _hubRetry = State(initialValue: PhoneHubRetry(model))
         _network = State(initialValue: PhoneNetwork.live(model))
         let bridge = PhoneBridgeManager(deviceName: { model.names.name })
         model.attachPhoneBridge(bridge)
@@ -686,7 +688,6 @@ struct PhoneLiveRoot: View {
     @State private var homeStart: PhoneWorkspaceStart
     @State private var searchStart: PhoneWorkspaceStart?
     @State private var archiveUndo = PhoneArchiveUndo()
-    @State private var savedSearchIdea: PhoneIdea?
     @State private var railDraft = PhoneRailIdeaDraft()
     @State private var usageMachineID: String?
     @State private var agentControls: PhoneAgentControls
@@ -709,8 +710,7 @@ struct PhoneLiveRoot: View {
             } else {
                 VStack(spacing: 0) {
                     stack
-                    PhoneDrawerIdeaToast(saved: $savedSearchIdea)
-                        .onChange(of: ideas.x.hostVersion) { savedSearchIdea = nil }
+                    PhoneDrawerIdeaToast(notices: ideas.notices, owner: ideas.x.hostVersion, undo: archiveUndo)
                     PhoneArchiveUndoBar(undo: archiveUndo, actions: .live(model)) {
                         guard showing == nil else { return }
                         drawerOpen = false
@@ -733,7 +733,7 @@ struct PhoneLiveRoot: View {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             archiveUndo.active = phase == .active
-            if phase != .active { savedSearchIdea = nil }
+            ideas.notices.active = phase == .active
             PhoneRoot.scenePhaseChanged(phase, life: life)
             notifier.sceneChanged(active: phase == .active)
         }
@@ -805,6 +805,7 @@ struct PhoneLiveRoot: View {
         .onChange(of: ideas.x.hostVersion) { old, _ in
             // Detail IDs are local to the Mac selected when the row was opened.
             ideaPath = []
+            ideas.notices.clear()
             if old != 0 { railDraft.ownerChanged(pending: ideas.pending) }
         }
     }
@@ -867,7 +868,7 @@ struct PhoneLiveRoot: View {
         switch sheet {
         case .editor(let model):
             IdeaEditor(
-                model: model, save: { [ideas] in ideas.save($0) }, close: { [ideaFlow] in ideaFlow.closeSheet() },
+                model: model, save: { [ideas] in ideas.saveFromScreen($0) }, close: { [ideaFlow] in ideaFlow.closeSheet() },
                 fullTile: { pictures.tile($0, .full) }, loadPhoto: { await pictures.load($0, $1) })
         case .addTo(let shot):
             AddToIdeaSheet(
@@ -948,7 +949,7 @@ struct PhoneLiveRoot: View {
                                 workspaceStart: PhoneHomeStart(start: homeStart) {
                                     guard onDashboard, showing == nil, scenePhase == .active else { return }
                                     showing = .homeStart
-                                })
+                                }, memoryModel: model)
                             .environment(agentControls)
                             .environment(\.phoneUsageMachine, $usageMachineID)
                         }
@@ -1101,6 +1102,8 @@ struct PhoneLiveRoot: View {
                     usageSource: { PhoneUsageSource.live(recordID: $0, model: model) },
                     limitsSource: { PhoneUsageSource.live(recordID: $0, model: model, home: true) },
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
+                    hubRetry: hubRetry,
+                    accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active, selectedID: tab == .workspaces && path.isEmpty ? usageMachineID : model.chatRecordID
                 ) {
                     VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
@@ -1399,7 +1402,7 @@ struct PhoneLiveRoot: View {
                 },
                 confirm: { idea in
                     drawerOpen = false
-                    savedSearchIdea = idea
+                    ideas.notices.confirmed(idea, owner: ideas.x.hostVersion)
                 }),
             searchActions: PhoneDrawerActionSearch(
                 model: model, talkReady: { talk.phase == .idle && ideas.hostReady && !dictation.isRunning },
@@ -1792,7 +1795,8 @@ private struct PhoneChatLive: View {
                     values: values, actions: actions, focusOnOpen: madeFirst,
                     stage: PhoneRoot.chatStage(of: model, key, values: values),
                     ship: chips.ship, changes: changes, counts: chips.counts,
-                    preview: visible ? PhoneChangesPreview.live(model, entry: changes, values: values) : nil)
+                    preview: visible ? PhoneChangesPreview.live(model, entry: changes, values: values) : nil,
+                    agentCalls: { visible ? PhoneAgentCalls(model, values: values) : nil })
             } else if let values = PhoneRoot.startValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 WorkspaceStartScreen(
                     values: values, back: back, openTerminal: openTerminal, hostActions: hostRow,
@@ -2225,6 +2229,11 @@ extension PhoneRoot {
             values.workspace.projectFace = ProjectFace.of(host.work.projects.first { $0.projectID == space.projectID })
         }
         values.recordID = recordID
+        if current, state == .running, PhoneWorkingLine.label(for: values) != nil,
+           model.hosts.count(where: { $0.id == recordID }) == 1,
+           model.connection(ofRecord: recordID) != nil {
+            values.workingModel = PhoneWorkingModel.resolve(values, state: drawn, host: host, lists: model.modelLists)
+        }
         values.emptyForQuickStart = space.state == .ready && !thread && !host.catchingUp
             && (source.state == .idle || source.state == .exited) && (state == .idle || state == .exited)
             && source.queued == 0 && source.pendingApprovals == 0 && source.lastSeq == 0
@@ -2337,6 +2346,11 @@ extension PhoneRoot {
             choices: { [model] chatID in
                 guard let record = recordID ?? model.chatRecordID else { return PhoneChoices() }
                 return try await model.choices(ofChat: chatID, on: record)
+            },
+            choicesCurrent: { [model] source in
+                let route = source.route
+                return model.chatRecordID == route.recordID && model.chat?.chatID == route.chatID && !model.chatCatchingUp
+                    && model.choiceSource(route.chatID, on: route.recordID) == source
             },
             pick: { [model] chatID, picked, effort in
                 guard let record = recordID ?? model.chatRecordID else { throw PhoneCreateError.notConnected }
@@ -2944,9 +2958,11 @@ extension PhoneRoot {
             markdown = []
         }
         var approvals: [String: ChatCommandApproval] = [:]
-        if !chatID.isEmpty, state.chat.chatID == chatID {
+        let current = !chatID.isEmpty && state.chat.chatID.utf8.elementsEqual(chatID.utf8)
+        if current {
             for entry in state.entries where entry.commandApproval != nil { approvals[entry.id] = entry.commandApproval }
         }
+        var observed: LoadedToolCall.Observations?
         var steps = PhoneStepGroup()
         var outcomes: [String: ChatCommandApproval] = [:]
         func flushSteps() {
@@ -2970,7 +2986,8 @@ extension PhoneRoot {
                 for line in tools.lines where !line.command.isEmpty {
                     if let outcome = approvals[line.id] { outcomes[line.id] = outcome }
                 }
-                steps.add(tools)
+                if current, observed == nil { observed = .init(in: state) }
+                steps.add(tools, observed: observed)
                 continue
             case .working:
                 continue

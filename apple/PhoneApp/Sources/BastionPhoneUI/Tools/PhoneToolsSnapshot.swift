@@ -10,11 +10,18 @@ struct PhoneToolServer: Equatable, Sendable, Identifiable {
     let state: BNMcpServerState
     let count: UInt32?
     let problem: String?
+    // A replacement may have a different command despite the same public description.
+    private(set) var retryID: UUID?
 
     init(_ server: BNMcpServer) {
         id = server.serverID
         name = server.name.range(of: "^[a-z][a-z0-9-]*$", options: .regularExpression) == nil ? "Server" : server.name
         state = server.state
+        if server.enabled, state == .failed, name != "Server", !name.contains("\n"),
+           name.utf8.count <= Limits.mcpServerNameMax, BastionID.isValid(id),
+           server.transport == .http || server.transport == .stdio {
+            retryID = UUID()
+        }
         count = state == .ready ? server.toolCount : nil
         problem = Self.reason(server)
         switch server.transport {
@@ -35,6 +42,12 @@ struct PhoneToolServer: Equatable, Sendable, Identifiable {
             }
         default: origin = "Unknown transport"
         }
+    }
+
+    static func ambiguous(_ first: Self, _ latest: Self) -> Self {
+        var entry = latest
+        entry.retryID = nil
+        return entry
     }
 
     /// Only the fixed error vocabulary is safe here. A missing slot may name a private variable.
@@ -78,7 +91,7 @@ extension PhoneHost {
         case .resumeReset(let reset):
             guard case .host(let value) = reset.state else { return }
             toolServers = Dictionary(value.snapshot.mcpServers.map { ($0.serverID, PhoneToolServer($0)) },
-                                     uniquingKeysWith: { _, latest in latest })
+                                     uniquingKeysWith: PhoneToolServer.ambiguous)
         case .hostEvent(let event) where host.seq != previousSequence:
             switch event.event {
             case .mcpServerUpserted(let server): toolServers?[server.serverID] = PhoneToolServer(server)

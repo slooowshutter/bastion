@@ -67,8 +67,18 @@ struct DashboardBuildSheet: View {
                 } else {
                     menu(draft.project(draft.projectID), glyph: "folder", id: "build.project") {
                         ForEach(draft.projects, id: \.projectID) { project in
-                            choice(PairSheetModel.shown(project.name), on: project.projectID == draft.projectID) { draft.projectID = project.projectID }
+                            choice(PairSheetModel.shown(project.name), on: project.projectID == draft.projectID) { draft.choose(project) }
                         }
+                    }
+                    if let named = draft.suggestedProject, draft.retryOf == nil {
+                        Button { draft.choose(named) } label: {
+                            Text(verbatim: "Use \(PairSheetModel.shown(named.name))")
+                                .font(look.ui(12.5, .medium)).foregroundStyle(look.strong)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(started)
+                        .accessibilityIdentifier("build.useProject")
                     }
                 }
             }
@@ -142,6 +152,7 @@ struct DashboardBuildSheet: View {
         .padding(22)
         .frame(width: Self.width)
         .background(DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("build.sheet")
     }
 

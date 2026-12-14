@@ -44,6 +44,7 @@ enum PhoneToolActivity {
         let hostID: String
         let connection: ObjectIdentifier
         let generation: Int
+        var epoch: UInt32?
     }
 
     struct Source: Sendable {

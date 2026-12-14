@@ -23,7 +23,7 @@ struct DataHomeView: View {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     toolbar(compact: compact, stacked: box.size.width - inspectorWidth < compactWidth, current: current)
-                    if let error = model.error, error != current.flatMap({ model.failures[$0.connectionID] }) {
+                    if let error = model.error, !model.failures.values.contains(error) {
                         Text(verbatim: error).foregroundStyle(DataLook.mute).textSelection(.enabled).padding()
                     }
                     GeometryReader { area in
@@ -43,7 +43,9 @@ struct DataHomeView: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 DataSearchField(prompt: "Filter", text: $model.search, connectionLayout: appearance.layout)
-                    .onSubmit { if let current { open(current) } }
+                    .onSubmit { [revision = model.pickerID] in
+                        if let current { open(current, revision: revision) }
+                    }
                 if stacked { Spacer(minLength: 0) } else { connectionFilters }
                 if compact, let current {
                     Button { inspecting.toggle() } label: { Image(systemName: "sidebar.right") }
@@ -94,9 +96,11 @@ struct DataHomeView: View {
         }
     }
 
-    private func open(_ connection: BNDataConnection) {
-        guard !model.busy, !model.browsing, model.visibleConnections.contains(connection) else { return }
-        model.open(connection.connectionID)
+    private func open(_ connection: BNDataConnection, revision: UUID) {
+        let rows = connections
+        let current = rows.first(where: { $0.connectionID == model.selectedID }) ?? rows.first
+        guard current == connection else { return }
+        model.openFromHome(connection, revision: revision)
     }
 
     private func grid(_ rows: [BNDataConnection], current: BNDataConnection?, size: CGSize) -> some View {
@@ -104,21 +108,28 @@ struct DataHomeView: View {
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
-                        ForEach(rows, id: \.connectionID) { connection in
+                        ForEach(rows.indices, id: \.self) { index in
+                            let connection = rows[index]
                             let id = connection.connectionID
-                            let selected = id == current?.connectionID
+                            let unique = model.uniqueConnection(id)
+                            let selected = unique && id == current?.connectionID
+                            let revision = model.pickerID
                             row(connection)
                                 .background(selected ? DataLook.selected : hovered == id ? DataLook.wash : .clear)
                                 .contentShape(Rectangle())
                                 .onHover { hovered = $0 ? id : nil }
-                                .gesture(TapGesture(count: 2).onEnded { open(connection) }
+                                .gesture(TapGesture(count: 2).onEnded { model.openFromHome(connection, revision: revision) }
                                     .simultaneously(with: TapGesture().onEnded {
+                                        guard unique, revision == model.pickerID else { return }
                                         gridFocus = true
                                         model.select(id)
                                     }))
                                 .accessibilityElement(children: .combine)
+                                .accessibilityValue(Text(verbatim: state(connection)))
+                                .accessibilityIdentifier("data.connection.row.\(index)")
                                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                                .accessibilityAction { open(connection) }
+                                .accessibilityAction { model.openFromHome(connection, revision: revision) }
+                                .disabled(!unique)
                         }
                         footer(empty: rows.isEmpty)
                     } header: {
@@ -134,6 +145,7 @@ struct DataHomeView: View {
                                     }
                                     .homeColumn(i).frame(height: 40).contentShape(Rectangle())
                                 }
+                                .accessibilityIdentifier("data.connection.sort.\(i)")
                             }
                         }
                         .background(DataLook.work)
@@ -150,13 +162,13 @@ struct DataHomeView: View {
                 if rows.indices.contains(next) {
                     let id = rows[next].connectionID
                     model.select(id)
-                    reader.scrollTo(id)
+                    reader.scrollTo(next)
                 }
                 return .handled
             }
-            .onKeyPress(.return) {
+            .onKeyPress(.return) { [revision = model.pickerID] in
                 guard let current else { return .ignored }
-                open(current)
+                open(current, revision: revision)
                 return .handled
             }
         }
@@ -171,13 +183,16 @@ struct DataHomeView: View {
             Text(model.kindName(c)).foregroundStyle(DataLook.soft).homeColumn(1)
             DataTagMark(tag: c.tag).homeColumn(2)
             HStack(spacing: 8) {
-                if model.failures[c.connectionID] != nil {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(DataLook.red)
+                if model.openingID == c.connectionID {
+                    ProgressView().controlSize(.small)
                     Text(state(c))
+                } else if model.failures[c.connectionID] != nil {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(DataLook.red)
+                    Text(state(c)).foregroundStyle(DataLook.red)
                 } else {
                     Text(state(c)).foregroundStyle(DataLook.mute)
                 }
-            }.homeColumn(3)
+            }.homeColumn(3).accessibilityHidden(true)
             Text(holds(c)).foregroundStyle(DataLook.soft).homeColumn(4)
             HStack { DataSourceLabel(connection: c) }.homeColumn(5)
         }
@@ -202,7 +217,8 @@ struct DataHomeView: View {
     }
 
     func inspector(_ c: BNDataConnection) -> some View {
-        let failure = model.failures[c.connectionID]
+        let unique = model.uniqueConnection(c.connectionID)
+        let failure = unique ? model.failures[c.connectionID] : nil
         let radius: CGFloat = 12
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -213,20 +229,28 @@ struct DataHomeView: View {
                         Text(model.kindName(c)).foregroundStyle(DataLook.mute)
                     }
                 }
-                if let failure {
-                    Text(verbatim: failure).foregroundStyle(DataLook.mute).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: state(c)).font(DataLook.ui(13, .medium))
+                        .foregroundStyle(failure != nil && model.openingID != c.connectionID ? DataLook.red : DataLook.soft)
+                        .accessibilityIdentifier("data.connection.state")
+                    if let failure, model.openingID != c.connectionID {
+                        if model.repeatedFailureID == c.connectionID {
+                            Text("The last retry returned the same error.").accessibilityIdentifier("data.connection.repeated")
+                        }
+                        Text(verbatim: failure).foregroundStyle(DataLook.mute).textSelection(.enabled)
+                    }
                 }
-                Button { open(c) } label: {
+                Button { [revision = model.pickerID] in open(c, revision: revision) } label: {
                     Text(failure == nil ? "Open its tables" : "Try again")
                         .font(DataLook.ui(13, .medium)).foregroundStyle(DataLook.work)
                         .frame(maxWidth: .infinity, minHeight: 32)
                         .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .disabled(model.busy).keyboardShortcut(.return, modifiers: [])
+                .disabled(model.busy || !unique).keyboardShortcut(.return, modifiers: [])
                 .accessibilityIdentifier("data.open")
                 VStack(alignment: .leading, spacing: 12) {
                     fact("Holds", holds(c))
-                    fact("Server", model.schemas[c.connectionID]?.server ?? "")
+                    fact("Server", unique ? model.schemas[c.connectionID]?.server ?? "" : "")
                     fact("Found in", c.sources.map { DataSourceLabel.source($0) }.joined(separator: "\n"), code: true)
                     fact("Address", c.address, code: true)
                     fact("Runs on", model.hostName)
@@ -279,12 +303,11 @@ struct DataHomeView: View {
     }
 
     private func state(_ c: BNDataConnection) -> String {
-        if model.failures[c.connectionID] != nil { return "Could not connect" }
-        return model.schemas[c.connectionID] == nil ? "Not opened" : "Open"
+        model.uniqueConnection(c.connectionID) ? model.homeState(c.connectionID) : "Duplicate or missing ID"
     }
 
     private func holds(_ c: BNDataConnection) -> String {
-        guard let schema = model.schemas[c.connectionID] else { return "" }
+        guard model.uniqueConnection(c.connectionID), let schema = model.schemas[c.connectionID] else { return "" }
         let objects = schema.namespaces.flatMap(\.objects)
         let views = objects.filter { $0.kind == .view || $0.kind == .materializedView }.count
         let tables = objects.count - views

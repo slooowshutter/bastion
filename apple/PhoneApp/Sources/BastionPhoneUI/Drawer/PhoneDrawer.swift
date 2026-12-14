@@ -82,6 +82,7 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var activeMs: UInt64 = 0
     var unread: PhoneWorkspaceRead?
     var createdMs: UInt64 = 0
+    var agentID = ""
 }
 
 /// One workspace of the drawer, with its project and its chats.
@@ -99,6 +100,7 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     /// which project holds it.
     var face: ProjectFace? = nil
     var fromSyncedHost = false
+    var review: PhoneDrawerReview?
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -692,6 +694,8 @@ struct PhoneDrawer: View {
         let pinned = values.pinned.contains(row.id)
         let source = values.groupHosts.first { $0.recordID == row.recordID }
         let next = (grouping == .stages || project != nil) && source?.connectionID != nil ? row.stageAction : nil
+        let review = row.currentReview(in: values.groupHosts)
+        let badge = grouping == .groups && project == nil && values.hasGroups ? review : nil
         let detail = next.flatMap { $0.detail.isEmpty ? nil : $0.detail } ?? row.workspace.detail
         let below = next != nil && (textSize >= .xLarge || row.chats.count > 1)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
@@ -708,6 +712,7 @@ struct PhoneDrawer: View {
                                         .foregroundStyle(C.text)
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
+                                    if let badge { PhoneDrawerReviewMark(review: badge) }
                                     if marked {
                                         PhoneDrawerReturnMark()
                                     } else if next == nil {
@@ -726,7 +731,7 @@ struct PhoneDrawer: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(row.workspace.spoken(host: row.workspace.machine))
+                    .accessibilityLabel(Text(verbatim: row.workspace.spoken(host: row.workspace.machine) + (badge.map { ", " + $0.spoken } ?? "")))
                     .accessibilityHint(marked ? "Press Return to open" : "")
                     .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
                     if row.chats.count > 1 {
@@ -772,7 +777,7 @@ struct PhoneDrawer: View {
             .contextMenu {
                 workspaceMenu(row, pinned: pinned, source: source)
             } preview: {
-                PhoneWorkspacePreview(row: row, machine: source?.machine ?? row.workspace.machine.name)
+                PhoneWorkspacePreview(row: row, machine: source?.machine ?? row.workspace.machine.name, review: review)
             }
             .workspaceSwipes(row, source: source, pinned: pinned, open: $swiped, perform: actions.workspaceAction) {
                 workspaceMenu(row, pinned: pinned, source: source)

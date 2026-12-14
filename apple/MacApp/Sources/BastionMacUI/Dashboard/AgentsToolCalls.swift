@@ -22,87 +22,26 @@ struct AgentsToolSource {
     /// A streaming item can change without advancing the stored sequence. Read the current
     /// transcript only when a tile is open, independently of the monitor's six-step cache.
     @MainActor func calls(of kind: AgentsToolKind, model: DashboardModel) -> [AgentsToolCall] {
-        let entries = Dictionary(grouping: state.entries, by: \.id)
         let rows = ChatRows.make(state, timeZone: model.timeZone, locale: model.locale)
-        var calls: [AgentsToolCall] = []
-        for row in rows {
-            guard case .tools(let tools) = row else { continue }
-            for line in tools.lines where line.status != .waiting && AgentsToolKind(verb: line.verb, name: line.name) == kind {
-                guard !line.id.isEmpty, let matches = entries[line.id], matches.count == 1, let entry = matches.first,
-                      case .item(let item) = entry.body, item.itemID == line.id, item.kind == .toolCall else { continue }
-                calls.append(AgentsToolCall(line: line, when: entry.tsMs, inputCut: item.inputCut))
-            }
-        }
-        return calls.reversed()
+        return Self.loaded(in: state, rows: rows).reversed().filter { $0.kind == kind }
+    }
+
+    static func loaded(in state: ChatState, rows: [ChatRow]) -> [AgentsToolCall] {
+        LoadedToolCall.history(in: state, rows: rows)
     }
 }
 
-struct AgentsToolCall: Identifiable {
-    let line: ToolLine
-    let when: UInt64
-    let inputCut: Bool
-    var id: String { line.id }
-    var failed: Bool { line.status == .failed || line.status == .declined }
-    var status: String { line.status == .running ? "running" : line.status.label }
+typealias AgentsToolCall = LoadedToolCall
+
+extension LoadedToolCall {
+    var kind: AgentsToolKind { AgentsToolKind(verb: line.verb, name: line.name.isEmpty ? "Tool" : line.name) }
 
     static func name(_ kind: AgentsToolKind) -> String {
-        guard !kind.name.isEmpty, !sensitive(kind.name) else { return "Tool" }
+        guard !kind.name.isEmpty, !ToolCallText.sensitive(kind.name) else { return "Tool" }
         return String(kind.name.unicodeScalars.prefix(Limits.toolTitleMax))
     }
 
-    var brief: String {
-        let fallback = Self.name(AgentsToolKind(verb: line.verb, name: line.name))
-        guard !inputCut, !line.name.isEmpty, !Self.sensitive(line.name) else { return fallback }
-        return String(line.name.unicodeScalars.prefix(Limits.toolTitleMax))
-    }
-
-    var input: String {
-        guard !inputCut, line.inputJSON != #"{"cut":true}"# else { return "Input was cut by the host." }
-        guard !line.inputJSON.isEmpty else { return "No input recorded." }
-        return Self.safe(line.inputJSON)
-    }
-
-    var output: String {
-        if line.status == .running { return "Waiting for the result…" }
-        if line.outputCut { return "Output was cut by the host." }
-        guard !line.output.isEmpty else { return failed ? "No error details recorded." : "No output recorded." }
-        return Self.safe(line.output)
-    }
-
-    private static func sensitive(_ value: String) -> Bool {
-        DataExport.unsafeForChat(value) || DataExport.hasPrivateContent(value)
-            || value.contains(/(?i)(?:^|[^\w])\.env\b|(?:^|[\s"'-])(?:\w+[_-])?(?:pass(?:word|wd)?|pwd|token|key|auth|secret|credentials?|cookie|signature|dsn|api[_-]?key)\b/)
-    }
-
-    private static func safe(_ value: String) -> String {
-        guard value.count <= AgentsRequest.mostShown else { return "Too long to display here." }
-        let hidden = "Sensitive content hidden."
-        if sensitive(value) { return hidden }
-        let first = value.first { !$0.isWhitespace }
-        guard first == "{" || first == "[" else { return value }
-        // Check decoded fields as well, including escaped keys inside arrays.
-        var pending: [Any]
-        do {
-            pending = [try JSONSerialization.jsonObject(with: Data(value.utf8))]
-        } catch {
-            return "Incomplete or unreadable JSON."
-        }
-        while let node = pending.popLast() {
-            if let object = node as? [String: Any] {
-                for (key, child) in object {
-                    if EnvFile.shown(EnvVar(line: 1, end: 1, key: key, value: "value"), template: false).hidden || sensitive(key) {
-                        return hidden
-                    }
-                    pending.append(child)
-                }
-            } else if let list = node as? [Any] {
-                pending += list
-            } else if let text = node as? String, sensitive(text) {
-                return hidden
-            }
-        }
-        return value
-    }
+    var brief: String { shortName ?? Self.name(kind) }
 
     static func destination(_ key: KeyEquivalent, current: Int, count: Int) -> Int? {
         guard (0..<count).contains(current) else { return nil }
@@ -123,6 +62,7 @@ struct AgentsToolCalls: View {
     let back: () -> Void
     @State private var selected: String?
     @FocusState private var focus: String?
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var look: DashboardLook { model.look }
 
@@ -143,8 +83,7 @@ struct AgentsToolCalls: View {
             }
             if let call {
                 list(selected: call.id)
-                block("Input", text: call.input, time: call.when, id: "input")
-                block(call.failed ? "Error" : "Output", text: call.output, id: "output")
+                AgentsCallBlocks(model: model, call: call, prefix: "dashboard.agents.calls")
             } else {
                 Text("No calls for this tool in the loaded history.").foregroundStyle(look.muted)
             }
@@ -162,12 +101,16 @@ struct AgentsToolCalls: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(calls.enumerated()), id: \.element.id) { index, call in
+                        let activity = AgentsToolActivity(call)
+                        let status = activity.pending ? "pending" : call.statusWithDuration
                         Button {
                             selected = call.id
                             focus = call.id
                         } label: {
                             HStack(spacing: 8) {
-                                if call.line.status == .running {
+                                if activity.pending || (activity.running && (reduced || !Motion.moves)) {
+                                    Image(systemName: activity.pending ? "clock" : "circle.dotted").foregroundStyle(look.accent)
+                                } else if activity.running {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: call.failed ? "exclamationmark.circle" :
@@ -175,14 +118,14 @@ struct AgentsToolCalls: View {
                                 }
                                 Text(verbatim: call.brief).lineLimit(1)
                                 Spacer(minLength: 0)
-                                Text(verbatim: call.status).foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
+                                Text(verbatim: status).foregroundStyle(call.failed ? look.red : look.muted).fixedSize()
                             }
                             .padding(7)
                             .background(id == call.id ? look.accentWash : .clear, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(call.brief), \(call.status)")
+                        .accessibilityLabel("\(call.brief), \(status)")
                         .accessibilityAddTraits(id == call.id ? .isSelected : [])
                         .accessibilityIdentifier("dashboard.agents.call.\(index)")
                         .focused($focus, equals: call.id)
@@ -211,6 +154,20 @@ struct AgentsToolCalls: View {
         }
     }
 
+}
+
+/// Both entry points show the same inert, masked call and the same measured time.
+struct AgentsCallBlocks: View {
+    let model: DashboardModel
+    let call: AgentsToolCall
+    let prefix: String
+    private var look: DashboardLook { model.look }
+
+    var body: some View {
+        block("Input", text: call.input, time: call.when, id: "input")
+        block(call.resultTitle, text: call.output, id: "output")
+    }
+
     private func block(_ title: String, text: String, time: UInt64? = nil, id: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -226,11 +183,11 @@ struct AgentsToolCalls: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(9)
-                    .accessibilityIdentifier("dashboard.agents.calls.\(id)")
+                    .accessibilityIdentifier("\(prefix).\(id)")
             }
             .frame(minHeight: DashboardAgentsMetrics.toolTile, maxHeight: DashboardAgentsMetrics.boxMost)
             .background(look.well, in: RoundedRectangle(cornerRadius: 8))
-            .id(selected)
+            .id(call.id)
         }
     }
 }

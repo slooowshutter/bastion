@@ -781,6 +781,7 @@ private struct Timeline: View {
                 .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 14)
         }
         .dashboardCard(look)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardOverviewID.timeline)
     }
 
@@ -802,7 +803,7 @@ private struct LaneRow: View {
         let look = model.look
         HStack(spacing: 0) {
             HStack(spacing: 10) {
-                DashboardAgentMark(id: agent.id, look: look)
+                if names >= DashboardMetrics.laneNames { DashboardAgentMark(id: agent.id, look: look) }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(agent.name).font(look.ui(13.5, .medium)).foregroundStyle(look.strong).lineLimit(1).truncationMode(.tail)
@@ -816,7 +817,8 @@ private struct LaneRow: View {
                     }
                     Text(agent.taskIsCode ? agent.model : "\(agent.task)").font(look.ui(12)).foregroundStyle(look.muted).lineLimit(1).truncationMode(.tail)
                 }
-                Spacer(minLength: 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                DashboardOpenAgent(model: model, agent: agent)
             }
             .frame(width: names, alignment: .leading)
             ZStack(alignment: .leading) {

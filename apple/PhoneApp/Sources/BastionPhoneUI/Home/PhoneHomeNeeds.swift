@@ -11,6 +11,7 @@ struct PhoneHomeNeeds: Equatable, Sendable {
         case stopped = "Stops an agent"
         case test = "To test"
         case setup = "Setup failed"
+        case merge = "Ready to merge"
     }
 
     struct Item: Identifiable, Equatable, Sendable {
@@ -25,13 +26,24 @@ struct PhoneHomeNeeds: Equatable, Sendable {
     // CONTRACTS-22.md 7.2, the Overview's short list.
     private static let limit = 4
     let items: [Item]
-    let total: Int
+    let additional: [Item]
+    let counts: [NeedsYouFilter.Kind: Int]
     let stale: Bool
     let asks: [PhoneChatRef: NeedsYouAsk]
-    var more: Int { total - items.count - asks.count }
+    var total: Int { counts[.all, default: 0] }
+    var more: Int { additional.count }
 
-    init(_ needs: NeedsYouValues, machines: [PhoneMachineRow], attention: [PhoneHomeNeedsChat] = []) {
-        total = needs.count + needs.tests.count + needs.setups.count
+    init(_ queue: NeedsYouValues, machines: [PhoneMachineRow], attention: [PhoneHomeNeedsChat] = []) {
+        var needs = queue
+        var seen = Set<PhoneChatRef>()
+        var ambiguous = Set<PhoneChatRef>()
+        needs.asks = queue.asks.filter {
+            let ref = PhoneChatRef(recordID: $0.recordID, chatID: $0.chatID)
+            if seen.insert(ref).inserted { return true }
+            ambiguous.insert(ref)
+            return false
+        }
+        counts = NeedsYouFilter().apply(to: needs).counts
         stale = needs.stale || machines.contains { $0.link != .connected }
         let many = needs.manyMachines || machines.count > 1
 
@@ -41,7 +53,7 @@ struct PhoneHomeNeeds: Equatable, Sendable {
 
         // Each list already filters out answered or hidden items and keeps its oldest first.
         var rows: [Item] = []
-        for chief in needs.chief.prefix(Self.limit) {
+        for chief in needs.chief {
             let place = chief.place(manyMachines: many)
             rows.append(Item(kind: .chief, key: chief.id, title: chief.title, detail: place.isEmpty ? chief.machine.name : place))
         }
@@ -51,31 +63,39 @@ struct PhoneHomeNeeds: Equatable, Sendable {
             let ref = PhoneChatRef(recordID: ask.recordID, chatID: ask.chatID)
             if let card = direct.first(where: { $0.ref == ref && $0.id.workspaceID == ask.workspaceID }),
                card.row.workspace.name == ask.workspace {
-                shown[ref] = ask
+                if !ambiguous.contains(ref) { shown[ref] = ask }
+                continue
             }
-            // The other waiting chats remain in All. Keep the compact preview
-            // when no chat can be matched to a workspace.
-            if !direct.isEmpty { continue }
-            guard rows.count < Self.limit else { continue }
             rows.append(Item(
                 kind: .stopped, key: ask.id, title: ask.chat.isEmpty ? ask.line : ask.chat,
                 detail: context(ask.workspace, ask.machine, ask.chat.isEmpty ? "" : ask.line)))
         }
         asks = shown
-        for test in needs.tests.prefix(Self.limit - rows.count) {
+        for test in needs.tests {
             rows.append(Item(kind: .test, key: test.id, title: test.title, detail: context(test.workspace, test.machine)))
         }
-        for setup in needs.setups.prefix(Self.limit - rows.count) {
+        for setup in needs.setups {
             rows.append(Item(
                 kind: .setup, key: setup.id, title: "The setup of \(setup.workspace) failed",
                 detail: context(setup.project, setup.machine)))
         }
-        items = rows
+        for merge in needs.merges {
+            let key = PhoneStageChip.key(recordID: merge.id.recordID, workspaceID: merge.id.workspaceID)
+            rows.append(Item(kind: .merge, key: key, title: merge.target.name, detail: merge.detail))
+        }
+        // The two actionable chats are already visible. Other waits expand as
+        // ordinary links to Needs you, without reading any more commands.
+        let preview = rows.lazy.filter { direct.isEmpty || $0.kind != .stopped }
+        let visible = Array(preview.prefix(max(0, Self.limit - direct.count)))
+        items = visible
+        let included = Set(visible.map(\.id))
+        additional = rows.filter { !included.contains($0.id) }
     }
 }
 
 struct PhoneHomeNeedsHeader: View {
     let count: Int
+    let counts: [NeedsYouFilter.Kind: Int]
     let open: @MainActor () -> Void
 
     var body: some View {
@@ -94,35 +114,62 @@ struct PhoneHomeNeedsHeader: View {
         .accessibilityLabel("Open Needs you, \(count) items")
         .accessibilityIdentifier("home.needsYou")
         .padding(.top, H.talkTop)
+        ViewThatFits(in: .horizontal) {
+            HStack { tags }.fixedSize()
+            VStack(alignment: .leading) { tags }
+        }
+    }
+
+    @ViewBuilder private var tags: some View {
+        ForEach(NeedsYouFilter.Kind.allCases, id: \.self) { kind in
+            if kind != .all, let count = counts[kind], count > 0 {
+                let tone = kind == .decide ? C.orange : kind == .test ? C.blue : C.accent
+                Text("\(count) \(kind.rawValue.lowercased())")
+                    .phoneFont(H.detailSize, .medium)
+                    .foregroundStyle(tone)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(tone.opacity(0.12), in: Capsule())
+                    .accessibilityLabel("\(kind.rawValue), \(count)")
+                    .accessibilityIdentifier("home.needsYou.kind." + kind.rawValue.lowercased())
+            }
+        }
     }
 }
 
 struct PhoneHomeNeedsList: View {
     let needs: PhoneHomeNeeds
+    var expandInPlace = false
     let open: @MainActor () -> Void
+    @State private var expanded = false
 
     var body: some View {
+        let rows = expanded ? needs.items + needs.additional : needs.items
         VStack(spacing: 0) {
-            ForEach(needs.items) { item in
+            ForEach(rows) { item in
                 row(item)
-                if item.id != needs.items.last?.id || needs.more > 0 {
+                if item.id != rows.last?.id || needs.more > 0 {
                     Rectangle().fill(C.line).frame(height: PhoneTheme.Metric.hairline)
                         .padding(.leading, H.gap * 2 + H.needsSize)
                 }
             }
             if needs.more > 0 {
-                Button(action: open) {
-                    Text("\(needs.more) more").phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
+                Button {
+                    if expandInPlace { expanded.toggle() } else { open() }
+                } label: {
+                    Text(expanded ? "Show fewer" : "\(needs.more) more").phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
                         .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PhonePlainStyle())
+                .accessibilityHint(expandInPlace ? (expanded ? "Collapse the list" : "Show the rest here") : "Opens Needs you")
                 .accessibilityIdentifier("home.needsYou.more")
             }
         }
         .background(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).fill(C.surface))
         .overlay(RoundedRectangle(cornerRadius: H.cardRadius, style: .continuous).stroke(C.line))
         .padding(.top, H.gap)
+        .onChange(of: needs.additional.map(\.id)) { expanded = false }
     }
 
     private func row(_ item: PhoneHomeNeeds.Item) -> some View {
@@ -131,6 +178,7 @@ struct PhoneHomeNeedsList: View {
         case .stopped: ("hand.raised.fill", C.orange)
         case .test: ("checklist", C.soft)
         case .setup: ("exclamationmark.triangle", C.del)
+        case .merge: ("arrow.triangle.merge", C.blue)
         }
         return Button(action: open) {
             HStack(spacing: H.gap) {

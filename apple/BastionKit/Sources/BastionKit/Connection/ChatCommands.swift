@@ -132,12 +132,6 @@ extension Connection {
         try await done(.retryChat(retry))
     }
 
-    /// The host checks the displayed chat and turn under its lock. An older host must never get an unchecked retry.
-    public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
-        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
-        try await done(.checkedChatAction(request))
-    }
-
     /// The stored events that end just before `beforeSeq`, oldest first: one
     /// page for `ChatStore.prepend`. `firstSeq` 1: nothing is older.
     public func readEvents(_ chatID: String, beforeSeq: UInt64) async throws -> BNEventList {

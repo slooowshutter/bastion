@@ -6,7 +6,7 @@ import SwiftUI
 // a row of 48 with the eight pages as quiet words, then Ideas, Talks and
 // Feedback, which the web does not have (cards A1002 and A1102) (a short line
 // under the page in front, the count of what waits beside "Needs you") and,
-// from 820 wide, the pill of what works now; under it, the page in front,
+// the pill of what works now (compact below 820); under it, the page in front,
 // filling the tab.
 //
 // Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 6). In the Notion layout the
@@ -43,6 +43,7 @@ struct DashboardView: View {
 /// The page list and "At work".
 private struct DashboardHeader: View {
     @ObservedObject var model: DashboardModel
+    @Environment(\.accessibilityReduceMotion) private var reduced
     let width: CGFloat
     /// Card A2206. The Notion layout's row: the whole width, the web's insets.
     let notion: Bool
@@ -61,27 +62,67 @@ private struct DashboardHeader: View {
         // The web's `var(--theme-button-radius, 8px)` in the Notion layout; Classic keeps its 8.
         let radius = notion ? look.tokens.corner(look.tokens.spec.buttonRadius, height: DashboardMetrics.pageItemHeight) : PageWord.classicRadius
         return HStack(spacing: 12) {
-            // A tab too narrow for the eight words scrolls them sideways, as the web's list does.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(DashboardPage.shown) { page in
-                        PageWord(
-                            title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0, isOn: page.id == model.page, look: look,
-                            radius: radius
-                        ) { model.page = page.id }
-                    }
-                }
-                .fixedSize()
+            pages(look, radius: radius)
+                .padding(.leading, -DashboardMetrics.pageItemPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if width >= DashboardMetrics.atWorkFrom || !model.state.running.isEmpty || model.waitingCount > 0 {
+                AtWorkPill(model: model, compact: width < DashboardMetrics.atWorkFrom)
             }
-            .padding(.leading, -DashboardMetrics.pageItemPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if width >= DashboardMetrics.atWorkFrom { AtWorkPill(model: model) }
         }
         .frame(height: DashboardMetrics.header)
     }
+
+    private func pages(_ look: DashboardLook, radius: CGFloat) -> some View {
+        let selected = model.page
+        let moves = Motion.moves(AppearanceSettings.current.motion, systemReduces: reduced || Motion.systemReduces())
+        return ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(DashboardPage.shown) { page in
+                        PageWord(title: page.title, count: page.id == .needsYou ? model.needsYouPageCount : 0,
+                                 isOn: page.id == selected, look: look, radius: radius, moves: moves) {
+                            model.page = page.id
+                        }
+                        .accessibilityIdentifier("dash-nav-\(page.id.rawValue)")
+                        .anchorPreference(key: SelectedPageBounds.self, value: .bounds) { page.id == selected ? $0 : nil }
+                        .id(page.id)
+                    }
+                }
+                .fixedSize()
+                .overlayPreferenceValue(SelectedPageBounds.self) { bounds in
+                    if let bounds {
+                        GeometryReader { proxy in
+                            let word = proxy[bounds]
+                            let inset = DashboardMetrics.pageItemPadding
+                            Capsule().fill(look.strong)
+                                .frame(width: max(0, word.width - 2 * inset), height: DashboardMetrics.pageMarkHeight)
+                                .offset(x: word.minX + inset, y: word.maxY - DashboardMetrics.pageMarkBottom - DashboardMetrics.pageMarkHeight)
+                                .animation(moves ? .timingCurve(0.2, 0, 0, 1, duration: 0.22) : nil, value: word.minX)
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+            // Scroll only for navigation and a new viewport. A manual
+            // scroll, hover or refresh of the current page stays put.
+            .onChange(of: selected) { reader.scrollTo(selected) }
+            .onChange(of: model.forward) { reader.scrollTo(selected) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if width > 0 { reader.scrollTo(selected) }
+            }
+        }
+    }
 }
 
-/// One page in the list: its title, quiet unless in front, with the short line under the page in front.
+private struct SelectedPageBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// One page in the list: its title, quiet unless in front.
 private struct PageWord: View {
     /// The corner of a word's hover in the Classic layout.
     static let classicRadius: CGFloat = 8
@@ -91,6 +132,7 @@ private struct PageWord: View {
     let isOn: Bool
     let look: DashboardLook
     let radius: CGFloat
+    let moves: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -103,6 +145,8 @@ private struct PageWord: View {
                         .font(look.ui(DashboardMetrics.pageCountFont, .medium))
                         .monospacedDigit()
                         .foregroundStyle(look.amber)
+                        .contentTransition(moves ? .numericText(value: Double(count)) : .identity)
+                        .animation(moves ? .timingCurve(0.2, 0, 0, 1, duration: 0.5) : nil, value: count)
                         .padding(.horizontal, 5)
                         .frame(minWidth: DashboardMetrics.pageCount, minHeight: DashboardMetrics.pageCount)
                         .background(Capsule().fill(Color(DashboardLook.amber, alpha: 0.16)))
@@ -111,12 +155,6 @@ private struct PageWord: View {
             .padding(.horizontal, DashboardMetrics.pageItemPadding)
             .frame(height: DashboardMetrics.pageItemHeight)
             .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hovering && !isOn ? look.tint : Color.clear))
-            .overlay(alignment: .bottom) {
-                if isOn {
-                    Capsule().fill(look.strong).frame(height: DashboardMetrics.pageMarkHeight)
-                        .padding(.horizontal, DashboardMetrics.pageItemPadding).padding(.bottom, DashboardMetrics.pageMarkBottom)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -130,6 +168,7 @@ private struct PageWord: View {
 /// picked opens its chat.
 private struct AtWorkPill: View {
     @ObservedObject var model: DashboardModel
+    let compact: Bool
     @State private var hovering = false
     /// Card A955c. The pill's view: its menu opens under it.
     @State private var anchor = DashboardAnchor.Box()
@@ -141,7 +180,8 @@ private struct AtWorkPill: View {
         let waiting = model.waitingCount
         Button {
             // Card A955c: under the pill, its right edges aligned, as the web's.
-            let menu = menu()
+            let menu = model.makeAtWorkMenu()
+            defer { if model.activeAtWorkMenu === menu { model.activeAtWorkMenu = nil } }
             if let view = anchor.view {
                 let x = view.bounds.maxX - menu.size.width
                 menu.popUp(positioning: nil, at: NSPoint(x: x, y: view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4), in: view)
@@ -150,7 +190,10 @@ private struct AtWorkPill: View {
             }
         } label: {
             HStack(spacing: 7) {
-                if running == 0 && waiting == 0 {
+                if compact {
+                    Image(systemName: "person.2").foregroundStyle(waiting > 0 ? look.amber : look.accent)
+                    Text("\(running + waiting)").font(look.ui(DashboardMetrics.smallFont, .medium)).monospacedDigit()
+                } else if running == 0 && waiting == 0 {
                     Text("No agent at work").font(look.ui(12.5)).foregroundStyle(look.soft)
                 } else {
                     if running > 0 {
@@ -175,6 +218,8 @@ private struct AtWorkPill: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityLabel("At work: \(running) running, \(waiting) need you")
+        .accessibilityIdentifier("dash-at-work")
+        .onDisappear { model.activeAtWorkMenu = nil }
     }
 
     private func number(_ value: Int, _ word: String, _ look: DashboardLook) -> some View {
@@ -184,9 +229,13 @@ private struct AtWorkPill: View {
         }
     }
 
-    /// The agents that wait for the owner, then those that run; one picked opens its chat.
-    private func menu() -> NSMenu {
+}
+
+extension DashboardModel {
+    /// Keep a direct chat item and an indented Agents action beside each other.
+    func makeAtWorkMenu() -> NSMenu {
         let menu = NSMenu()
+        activeAtWorkMenu = menu
         menu.autoenablesItems = false
         menu.appearance = NSAppearance(named: .darkAqua)
         func section(_ title: String, _ agents: [DashboardAgent]) {
@@ -196,14 +245,28 @@ private struct AtWorkPill: View {
             head.isEnabled = false
             menu.addItem(head)
             for agent in agents {
-                let item = DockMenuAction.item("\(agent.taskIsCode ? agent.name : agent.task)") { [model] in model.openChat(agent) }
-                item.toolTip = agent.name
+                let target = destination(for: agent)
+                let title = agent.taskIsCode || agent.parentID != nil ? agent.name : agent.task
+                let item = DockMenuAction.item(title) { [weak self, weak menu] in
+                    guard let menu else { return }
+                    self?.openAgent(agent, target: target, atWork: menu, inChat: true)
+                }
+                item.isEnabled = target != nil
+                item.toolTip = "Open chat for \(agent.name)"
                 menu.addItem(item)
+                let depth = DockMenuAction.item("Open in Agents · \(agent.name)") { [weak self, weak menu] in
+                    guard let menu else { return }
+                    self?.openAgent(agent, target: target, atWork: menu)
+                }
+                depth.indentationLevel = 1
+                depth.isEnabled = target != nil
+                depth.identifier = NSUserInterfaceItemIdentifier("dash-open-agent-at-work-\(agent.id)")
+                menu.addItem(depth)
             }
         }
         // Card A955c: the same list as its count, the status bar's.
-        section("Needs you", model.state.waiting)
-        section("Running", model.state.running)
+        section("Needs you", state.waiting)
+        section("Running", state.running)
         if menu.items.isEmpty {
             let none = NSMenuItem(title: "No agent works right now.", action: nil, keyEquivalent: "")
             none.isEnabled = false

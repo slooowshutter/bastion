@@ -63,16 +63,18 @@ extension BuildItChoices {
     /// host still has them.
     static func of(_ work: WorkState, host: String, ready: Bool, lastProject: String?, lastAgent: String?) -> BuildItChoices {
         let projects = work.projects
-            .filter { $0.kind == .git }
+            .filter { $0.kind == .git && !$0.chief }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { BuildChoice(id: $0.projectID, name: $0.name) }
         var agents = AgentChoices.ordered(work.agents).map { BuildChoice(id: $0.agentID, name: $0.name.isEmpty ? $0.agentID : $0.name) }
         // A host that lists no agent starts its default one.
         if agents.isEmpty { agents = [BuildChoice(id: "", name: "Default agent")] }
+        let remembered = lastProject.flatMap { id in projects.first { $0.id.utf8.elementsEqual(id.utf8) } }
         return BuildItChoices(
             projects: projects, agents: agents,
-            project: projects.first { $0.id == lastProject }?.id ?? projects.first?.id ?? "",
-            agent: agents.first { $0.id == lastAgent }?.id ?? agents[0].id, host: host, ready: ready)
+            project: remembered?.id ?? projects.first?.id ?? "",
+            agent: agents.first { $0.id == lastAgent }?.id ?? agents[0].id, host: host, ready: ready,
+            rememberedProject: remembered != nil)
     }
 }
 

@@ -36,10 +36,18 @@ pub(crate) async fn request(
 }
 
 /// Snapshot one service and resource per talk. An empty list uses the original key alone.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Keys(Arc<[Secret]>);
 
 impl Keys {
+    pub(super) fn ordered(keys: Vec<Secret>) -> Self {
+        Self(keys.into())
+    }
+
+    pub(super) fn contains_secret(&self, text: &str) -> bool {
+        self.0.iter().any(|key| text.contains(key.expose()))
+    }
+
     pub(crate) fn for_provider(engine: &Engine, now: &Providers, id: &str) -> Result<Self, EngineError> {
         let (endpoint, primary) = match id {
             AZURE => now.azure.as_ref().map(|a| (a.endpoint.as_str(), a.key.as_str())),

@@ -1,5 +1,6 @@
 import AppKit
 import BastionKit
+import class SwiftUI.NSHostingView
 
 // Card A23 (lead). The views that join the chat views to the window: the
 // pane of the middle (the list of card A19 over the composer of card A21,
@@ -150,6 +151,63 @@ final class ChatPaneView: FlippedView {
     /// it starts at its end.
     private(set) var list = ChatListView()
     let composer = ComposerView(model: ComposerModel())
+    var refreshPage: (() -> Void)?
+    private var page: ChatPageSummary?
+    private var pageHeading: NSHostingView<ChatPageHeading>?
+    private var openPage: ((ChatPageSummary, DrawerKind) -> Void)?
+    private var wantsFacts = false
+
+    @objc private func pageLayoutChanged() { refreshPage?() }
+
+    func setPage(_ next: ChatPageSummary?, open: ((ChatPageSummary, DrawerKind) -> Void)? = nil) {
+        openPage = open
+        guard page != next else { return }
+        if next?.chat != page?.chat { wantsFacts = false }
+        page = next
+        if next == nil {
+            pageHeading?.removeFromSuperview()
+            pageHeading = nil
+        }
+        needsLayout = true
+    }
+
+    private func placePage(left: CGFloat, width: CGFloat, top: CGFloat, bottom: CGFloat) -> CGFloat {
+        guard let page else { return top }
+        let start = top + Theme.Stage.lineGap
+        let room = bottom - start - Theme.Chat.approvalButtonHeight - Theme.Chat.approvalTitleHeight
+        let height = ChatPageHeading.height(page, expanded: false)
+        guard room >= height, width >= NotionMetrics.factsLabel + NotionMetrics.factsGap + Theme.Chat.toolVerbWidth else {
+            pageHeading?.isHidden = true
+            return top
+        }
+        let full = ChatPageHeading.height(page, expanded: true)
+        let fits = room >= full
+        let expanded = fits && wantsFacts
+        let frame = NSRect(x: left, y: start, width: width, height: expanded ? full : height)
+        let heading = ChatPageHeading(page: page, tokens: Theme.style, expanded: expanded, canExpand: fits) { [weak self] in
+            guard let self, self.page == page, self.pageHeading?.isHidden == false else { return }
+            self.wantsFacts.toggle()
+            self.needsLayout = true
+        } open: { [weak self] drawer in
+            guard let self, self.page == page, self.pageHeading?.isHidden == false, self.pageHeading?.rootView.expanded == true else { return }
+            self.openPage?(page, drawer)
+        }
+        if let pageHeading {
+            let old = pageHeading.rootView
+            if old.page != page || old.expanded != expanded || old.canExpand != fits || old.tokens != Theme.style {
+                pageHeading.rootView = heading
+            }
+            pageHeading.isHidden = false
+        } else {
+            let host = NSHostingView(rootView: heading)
+            host.sizingOptions = []
+            host.identifier = NSUserInterfaceItemIdentifier("chat.page")
+            addSubview(host)
+            pageHeading = host
+        }
+        pageHeading?.frame = frame
+        return frame.maxY
+    }
 
     /// A file was dropped on the pane.
     var onDrop: (@MainActor ([URL]) -> Void)?
@@ -443,6 +501,7 @@ final class ChatPaneView: FlippedView {
     init() {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(ChatShellID.pane)
+        NotificationCenter.default.addObserver(self, selector: #selector(pageLayoutChanged), name: AppearanceSettings.layoutDidChange, object: nil)
         wantsLayer = true
         layer?.backgroundColor = Theme.Color.bg.cgColor
         addSubview(list)
@@ -500,6 +559,7 @@ final class ChatPaneView: FlippedView {
         limitView?.applyColors()
         composer.applyColors()
         list.applyColors()
+        if page != nil { needsLayout = true }
         applyOffScreen()
     }
 
@@ -642,6 +702,7 @@ final class ChatPaneView: FlippedView {
                 listTop = parentButton.frame.maxY
             }
         }
+        listTop = placePage(left: left, width: inner, top: listTop, bottom: listBottom)
         let frame = NSRect(x: 0, y: listTop, width: width, height: max(0, listBottom - listTop))
         if list.frame != frame {
             // The composer grew or the window changed: a list that showed

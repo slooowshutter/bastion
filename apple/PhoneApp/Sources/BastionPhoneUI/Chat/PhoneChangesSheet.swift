@@ -107,6 +107,27 @@ private struct PhoneChangedFiles: View {
 
     var body: some View {
         GeometryReader { proxy in
+            VStack(alignment: .leading, spacing: S.gap) {
+                files.frame(height: open == nil ? nil : proxy.size.height * 0.4)
+                if let open, diff.files.indices.contains(open) {
+                    let file = diff.files[open]
+                    PhoneChangesRead(machine: source.machine, read: { try await source.diff(file) }) { result in
+                        if result.cut { note("Only part of this diff is shown.") }
+                        if !result.hunks.isEmpty {
+                            PhoneDiffLines(changes: result, path: file.path, width: proxy.size.width)
+                        } else if !result.cut {
+                            note("No text changes remain. Refresh Changes to update the file list.")
+                        }
+                    }
+                    .id(open)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+        }
+    }
+
+    private var files: some View {
+        ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: S.gap) {
                     HStack(spacing: S.gap) {
@@ -121,24 +142,7 @@ private struct PhoneChangedFiles: View {
                         note("No changes in this workspace.")
                     }
                     ForEach(diff.files.indices, id: \.self) { index in
-                        let file = diff.files[index]
-                        VStack(alignment: .leading, spacing: 0) {
-                            row(file, index: index)
-                            if open == index {
-                                PhoneHairline()
-                                PhoneChangesRead(machine: source.machine, read: { try await source.diff(file) }) { result in
-                                    if result.cut { note("Only part of this diff is shown.") }
-                                    if result.hunks.isEmpty && !result.cut {
-                                        note("No text changes remain. Refresh Changes to update the file list.")
-                                    } else if !result.hunks.isEmpty {
-                                        PhoneDiffLines(changes: result, width: proxy.size.width)
-                                    }
-                                }
-                                .padding(.vertical, S.gap)
-                            }
-                        }
-                        .background(RoundedRectangle(cornerRadius: S.actionRadius).fill(C.surface))
-                        .clipShape(RoundedRectangle(cornerRadius: S.actionRadius))
+                        row(diff.files[index], index: index)
                     }
                     if !diff.skipped.isEmpty {
                         VStack(alignment: .leading, spacing: S.gap) {
@@ -156,101 +160,78 @@ private struct PhoneChangedFiles: View {
                 }
                 .padding(.bottom, M.side)
             }
+            .accessibilityIdentifier("changes.files")
+            .onChange(of: open) {
+                if let open { reader.scrollTo(open, anchor: .center) }
+            }
         }
     }
 
     private func row(_ file: BNDiffEntry, index: Int) -> some View {
+        let path = PhoneChangesSummary.Row(file)
+        let selected = open == index
+        let validOld = PhoneChangesSource.valid(file.oldPath)
+        let folder = file.status == .renamed ? "from " + (validOld ? file.oldPath : "Invalid path") : path.folder
         return Button {
-            open = open == index ? nil : index
+            open = selected ? nil : index
         } label: {
-            VStack(alignment: .leading, spacing: S.gap) {
-                Text(verbatim: file.path)
-                    .phoneFont(S.branchSize, .medium, mono: true)
-                    .foregroundStyle(C.text)
-                    .multilineTextAlignment(.leading)
-                HStack(spacing: S.gap) {
-                    Text(verbatim: file.phoneChangeStatus).phoneFont(S.subSize).foregroundStyle(C.soft).multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                    if file.binary {
-                        Text("Binary").phoneFont(S.subSize).foregroundStyle(C.soft)
-                    } else {
-                        if file.hasAdded && file.hasRemoved {
+            HStack(alignment: .firstTextBaseline, spacing: S.gap) {
+                Image(systemName: file.binary ? "doc" : "doc.text")
+                    .foregroundStyle(selected ? C.accent : C.soft)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading) {
+                    Text(verbatim: path.name)
+                        .phoneFont(S.chipSize, .semibold, mono: true)
+                        .foregroundStyle(C.text)
+                        .strikethrough(file.status == .deleted)
+                    if !folder.isEmpty {
+                        Text(verbatim: folder).phoneFont(S.branchSize, mono: true).foregroundStyle(C.soft)
+                    }
+                    HStack(spacing: S.gap) {
+                        Text(verbatim: file.phoneChangeTag).phoneFont(S.subSize).foregroundStyle(C.soft)
+                        Spacer(minLength: 0)
+                        if file.binary {
+                            Text("Binary").phoneFont(S.subSize).foregroundStyle(C.soft)
+                        } else if file.hasAdded && file.hasRemoved && !file.phoneMoveOnly {
                             PhoneChangeCounts(added: UInt64(file.added), removed: UInt64(file.removed))
                         }
-                        Image(systemName: open == index ? "chevron.down" : "chevron.right")
-                            .phoneFont(S.subSize).foregroundStyle(C.soft)
                     }
                 }
+                if !file.binary {
+                    Image(systemName: selected ? "chevron.up" : "chevron.right")
+                        .phoneFont(S.subSize).foregroundStyle(C.soft)
+                        .accessibilityHidden(true)
+                }
             }
+            .multilineTextAlignment(.leading)
             .padding(M.cardInside)
+            .background(selected ? C.accentSoft : C.surface, in: RoundedRectangle(cornerRadius: S.actionRadius))
             .contentShape(Rectangle())
         }
         .disabled(file.binary)
-        .accessibilityValue(file.binary ? "No text diff" : open == index ? "Expanded" : "Collapsed")
+        .accessibilityLabel(Text(verbatim: path.spoken))
+        .accessibilityValue(file.binary ? "No text diff" : selected ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("changes.file.\(index)")
     }
 
     private func note(_ text: String) -> some View {
-        Text(text)
+        Text(verbatim: text)
             .phoneFont(S.subSize)
             .foregroundStyle(C.soft)
             .padding(.horizontal, S.gap)
     }
 }
 
-private struct PhoneDiffLines: View {
-    let changes: PhoneFileChanges
-    let width: CGFloat
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(changes.hunks.indices, id: \.self) { index in
-                    let hunk = changes.hunks[index]
-                    Text(verbatim: hunk.header)
-                        .foregroundStyle(C.soft)
-                        .padding(.horizontal, S.gap)
-                        .fixedSize()
-                        .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
-                        .background(C.sunk)
-                    ForEach(hunk.lines.indices, id: \.self) { position in
-                        line(hunk.lines[position])
-                            .id("\(index).\(position)")
-                    }
-                }
-            }
-            .phoneFont(S.branchSize, mono: true, lineHeight: S.icon)
-        }
-        .accessibilityIdentifier("changes.diff")
-    }
-
-    private func line(_ value: DiffLine) -> some View {
-        let (prefix, color): (String, Color) = switch value.kind {
-        case .added: ("+", C.add)
-        case .removed: ("-", C.del)
-        case .note: ("\\ ", .clear)
-        case .context: (" ", .clear)
-        }
-        return HStack(spacing: S.gap) {
-            number(value.oldLine)
-            number(value.newLine)
-            Text(verbatim: prefix + value.text).foregroundStyle(C.body)
-        }
-        .padding(.horizontal, S.gap)
-        .fixedSize()
-        .frame(minWidth: width, maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.12))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func number(_ number: Int?) -> some View {
-        let text = number.map(String.init) ?? ""
-        return Text(verbatim: String(repeating: " ", count: changes.columns - text.count) + text)
-            .foregroundStyle(C.soft)
-    }
-}
-
 extension BNDiffEntry {
+    var phoneMoveOnly: Bool {
+        status == .renamed && PhoneChangesSource.valid(oldPath) && !binary
+            && hasAdded && hasRemoved && added == 0 && removed == 0
+    }
+
+    var phoneChangeTag: String {
+        status == .renamed ? (phoneMoveOnly ? "Moved" : "Renamed") : phoneChangeStatus
+    }
+
     var phoneChangeStatus: String {
         switch status {
         case .added: "Added"

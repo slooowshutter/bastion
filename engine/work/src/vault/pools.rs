@@ -482,6 +482,7 @@ impl Engine {
             })) => Some(save),
             _ => None,
         };
+        let mut discover = None;
         if let Some(save) = save
             && !save.value.trim().is_empty()
             && matches!(update.provider_id.as_str(), AZURE | OPENROUTER_ID | ELEVENLABS)
@@ -491,9 +492,16 @@ impl Engine {
             let check = update.clone();
             blocking("check key", move || change(&paths, check, false)).await?;
             voice_providers::check_backup(&update.provider_id, &update.endpoint, save.value.trim()).await?;
+            if update.provider_id == AZURE {
+                discover = Some(update.endpoint.clone());
+            }
         }
         let paths = self.paths().clone();
-        blocking("change key order", move || change(&paths, update, true)).await
+        let reply = blocking("change key order", move || change(&paths, update, true)).await?;
+        if let Some(endpoint) = discover {
+            voice_providers::refresh_azure_models(self.paths().clone(), endpoint).await;
+        }
+        Ok(reply)
     }
 }
 
@@ -535,7 +543,16 @@ pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> 
 }
 
 pub(crate) fn ordered_keys(paths: &Paths, provider: &str, endpoint: &str, primary: &str) -> Result<Vec<Secret>, EngineError> {
-    let _guard = lock();
+    ordered_keys_locked(&lock(), paths, provider, endpoint, primary)
+}
+
+pub(crate) fn ordered_keys_locked(
+    _guard: &MutexGuard<'_, ()>,
+    paths: &Paths,
+    provider: &str,
+    endpoint: &str,
+    primary: &str,
+) -> Result<Vec<Secret>, EngineError> {
     let vault = read(paths)?;
     // A provider probe can outlive a settings edit. Never combine an obsolete
     // original (or a removed resource) with another snapshot's alternatives.

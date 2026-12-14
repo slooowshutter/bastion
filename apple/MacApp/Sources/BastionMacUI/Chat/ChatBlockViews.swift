@@ -304,14 +304,21 @@ public enum ChatBlockViews {
         for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, off: String? = nil, chatSize: CGFloat = Theme.Chat.textSize,
         onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
+        makeView(for: row, width: width, expanded: expanded, host: host, off: off, chatSize: chatSize, notion: false, onAction: onAction)
+    }
+
+    static func makeView(
+        for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, off: String?, chatSize: CGFloat, notion: Bool,
+        onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
         let scale = chatSize / Theme.Chat.textSize
         switch row {
         case .tools(let tools):
-            return makeTools(tools, width: width, expanded: expanded, scale: scale, onAction: onAction)
+            return makeTools(tools, width: width, expanded: expanded, scale: scale, notion: notion, onAction: onAction)
         case .reasoning(let reasoning):
-            return makeReasoning(reasoning, width: width, expanded: expanded, scale: scale, onAction: onAction)
+            return makeReasoning(reasoning, width: width, expanded: expanded, scale: scale, notion: notion, onAction: onAction)
         case .approval(let approval):
-            let card = makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
+            let card = makeApproval(approval, width: width, expanded: expanded, host: host, notion: notion, onAction: onAction)
             if let off { turnOffButtons(in: card, reason: off) }
             return card
         default:
@@ -348,7 +355,7 @@ public enum ChatBlockViews {
     }
 
     static func makeTools(
-        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat,
+        _ tools: ToolsRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, notion: Bool = false,
         fileView: ((String, NSTextField) -> NSView)? = nil, onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
         let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
@@ -362,7 +369,7 @@ public enum ChatBlockViews {
         head.frame = NSRect(x: -inset, y: 0, width: width + inset, height: Theme.Chat.toolHeadHeight)
         head.wantsLayer = true
         head.layer?.cornerRadius = Theme.Chat.toolHeadRadius
-        layoutHead(head, tools: tools, open: open, scale: scale)
+        layoutHead(head, tools: tools, open: open, scale: scale, notion: notion)
         view.addSubview(head)
 
         guard open else { return view }
@@ -381,7 +388,7 @@ public enum ChatBlockViews {
         let column = verbColumn(tools.lines)
         var y = linesTop
         for line in tools.lines {
-            let (row, name) = makeToolLine(line, column: column, width: lineWidth, onAction: onAction)
+            let (row, name) = makeToolLine(line, column: column, width: lineWidth, notion: notion, onAction: onAction)
             row.frame.origin = NSPoint(x: lineX, y: y)
             view.addSubview(row)
             // The name is a sibling of the disclosure button so it works even
@@ -403,12 +410,19 @@ public enum ChatBlockViews {
         return view
     }
 
-    private static func layoutHead(_ head: HeadControl, tools: ToolsRow, open: Bool, scale: CGFloat) {
+    private static func disclosure(open: Bool, notion: Bool, inset: CGFloat, height: CGFloat) -> NSImageView {
+        let mark = notion ? (open ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill") : (open ? "chevron.down" : "chevron.right")
+        let size = notion ? NotionMetrics.caret : Theme.Chat.toolChevron
+        let image = symbol(mark, size: size, color: notion ? Theme.Color.soft : Theme.Color.mute)
+        image.frame.origin = NSPoint(x: inset + (Theme.Chat.toolChevron - size) / 2, y: (height - size) / 2)
+        image.setAccessibilityElement(false)
+        return image
+    }
+
+    private static func layoutHead(_ head: HeadControl, tools: ToolsRow, open: Bool, scale: CGFloat, notion: Bool) {
         let height = Theme.Chat.toolHeadHeight
         let inset = Theme.Chat.toolHeadInset
-        let chevron = symbol(open ? "chevron.down" : "chevron.right", size: Theme.Chat.toolChevron, color: Theme.Color.mute)
-        chevron.frame.origin = NSPoint(x: inset, y: (height - chevron.frame.height) / 2)
-        head.addSubview(chevron)
+        head.addSubview(disclosure(open: open, notion: notion, inset: inset, height: height))
 
         // The web's title is `soft` (456), `text` under the pointer. Card
         // A951: its size follows the chat text size.
@@ -494,7 +508,7 @@ public enum ChatBlockViews {
         return max(Theme.Chat.toolVerbWidth, widest)
     }
 
-    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) -> (NSView, NSTextField) {
+    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, notion: Bool, onAction: @escaping @MainActor (ChatListAction) -> Void) -> (NSView, NSTextField) {
         let height = Theme.Chat.toolLineHeight
         let control = BlockControl(id: ChatBlockID.toolLine(line.id))
         control.isEnabled = hasDetail(line)
@@ -502,11 +516,31 @@ public enum ChatBlockViews {
         control.frame = NSRect(x: 0, y: 0, width: width, height: height)
         control.wantsLayer = true
 
+        var status = lineStatus(line)
+        let markWidth = Theme.Chat.toolChevron + Theme.Chat.toolGap
+        let available = width - column - 2 * Theme.Chat.toolLineGap - (status?.frame.width ?? 0)
+        // The extra glyph gives way before a file name or its edit count.
+        let showMark = notion && available >= markWidth + Theme.Chat.toolVerbWidth
+        let verbX = showMark ? markWidth : 0
+        if showMark {
+            let kind = AgentsToolKind(verb: line.verb, name: line.name)
+            let icon = symbol(kind.symbol, size: Theme.Chat.toolChevron, color: Theme.Color.soft)
+            icon.setAccessibilityElement(false)
+            icon.frame.origin.y = (height - icon.frame.height) / 2
+            control.addSubview(icon)
+        }
         let verb = oneLineLabel(line.verb, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute)
-        verb.frame = NSRect(x: 0, y: (height - verb.fittingSize.height) / 2, width: verb.fittingSize.width, height: verb.fittingSize.height)
+        verb.frame = NSRect(x: verbX, y: (height - verb.fittingSize.height) / 2, width: verb.fittingSize.width, height: verb.fittingSize.height)
         control.addSubview(verb)
 
-        let status = lineStatus(line)
+        let nameX = verbX + column + Theme.Chat.toolLineGap
+        if line.status == .done, let count = line.editCount {
+            control.setAccessibilityLabel("\(line.verb) \(line.name), \(count.accessibilityLabel)")
+            // Keep the file link usable when there is no room for both.
+            if width - nameX - (status?.frame.width ?? 0) - Theme.Chat.toolLineGap < Theme.Chat.toolVerbWidth {
+                status = nil
+            }
+        }
         let statusWidth = status?.frame.width ?? 0
         let name: NSTextField
         if line.isPath {
@@ -516,7 +550,6 @@ public enum ChatBlockViews {
         } else {
             name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.text, truncating: true)
         }
-        let nameX = column + Theme.Chat.toolLineGap
         let nameWidth = max(0, width - nameX - statusWidth - Theme.Chat.toolLineGap)
         name.frame = NSRect(x: nameX, y: (height - name.fittingSize.height) / 2, width: nameWidth, height: name.fittingSize.height)
         control.addSubview(name)
@@ -530,9 +563,17 @@ public enum ChatBlockViews {
 
     private static func lineStatus(_ line: ToolLine) -> NSView? {
         if line.status == .running { return spinner(Theme.Chat.toolSpinner) }
-        // The web's line ends with its result in `mute` (427). A call that
-        // went well says nothing more: only the other states speak.
-        guard line.status != .done else { return nil }
+        if line.status == .done {
+            guard let count = line.editCount else { return nil }
+            let font = Theme.Font.mono(Theme.Chat.toolMetaSize)
+            let field = oneLineLabel("", font: font, color: Theme.Color.add)
+            let text = NSMutableAttributedString(string: count.addedText + " ", attributes: [.font: font, .foregroundColor: Theme.Color.add])
+            text.append(NSAttributedString(string: count.removedText, attributes: [.font: font, .foregroundColor: Theme.Color.del]))
+            field.attributedStringValue = text
+            field.setAccessibilityLabel(count.accessibilityLabel)
+            field.frame.size = field.fittingSize
+            return field
+        }
         return oneLineLabel(line.status.label, font: Theme.Font.ui(Theme.Chat.toolMetaSize), color: lineColor(line.status))
     }
 
@@ -662,7 +703,7 @@ public enum ChatBlockViews {
     }
 
     private static func makeReasoning(
-        _ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void
+        _ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, scale: CGFloat, notion: Bool, onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
         let height = Theme.Chat.reasoningLineHeight * scale
         let font = Theme.Font.ui(Theme.Chat.reasoningSize * scale)
@@ -675,17 +716,20 @@ public enum ChatBlockViews {
         toggle.onClick = { onAction(.toggle(reasoning.id)) }
         toggle.frame = NSRect(x: 0, y: 0, width: width, height: height)
 
-        // Card A912. The web's thought is a sentence with no icon (555):
-        // "Thought." in `soft`, then the text in `mute`.
+        let showsCaret = notion && toggle.isEnabled
+        if showsCaret {
+            toggle.addSubview(disclosure(open: open, notion: true, inset: 0, height: height))
+        }
+        let titleX = showsCaret ? Theme.Chat.toolChevron + Theme.Chat.toolGap : 0
         let titleText = reasoning.title.hasSuffix(".") ? reasoning.title : reasoning.title + "."
         let title = oneLineLabel(titleText, font: font, color: Theme.Color.soft)
         let titleWidth = title.fittingSize.width
-        title.frame = NSRect(x: 0, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
+        title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         toggle.addSubview(title)
 
         if !open {
             let preview = oneLineLabel(reasoning.preview, font: font, color: Theme.Color.mute, truncating: true)
-            let previewX = titleWidth + Theme.Chat.reasoningGap
+            let previewX = title.frame.maxX + Theme.Chat.reasoningGap
             preview.frame = NSRect(x: previewX, y: (height - preview.fittingSize.height) / 2, width: max(0, width - previewX), height: preview.fittingSize.height)
             toggle.addSubview(preview)
         }
@@ -762,14 +806,14 @@ public enum ChatBlockViews {
     /// title in `text` after a warm dot, "on <machine>" in `soft`; the box on
     /// `approvalBoxFill` with no line; "Allow" a light pill at the left and
     /// "Deny" a plain word at the right end. No hint of the keys.
-    private static func makeApproval(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+    private static func makeApproval(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>, host: HostChip?, notion: Bool, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
         let summary = shownSummary(approval.summary)
         let height = approvalHeight(approval, width: width, expanded: expanded)
         let cardWidth = min(width, Theme.Chat.approvalMaxWidth)
         // The row is as wide as the column; the card sits at its left.
         let row = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let card = BlockFlipView(frame: NSRect(x: 0, y: 0, width: cardWidth, height: height))
-        let warm = Theme.Chat.approvalWarm
+        let warm = notion ? NotionTone.orange.dot.rgb.color() : Theme.Chat.approvalWarm
         let radius = Theme.Chat.approvalRadius
         card.wantsLayer = true
         card.layer?.cornerRadius = radius
@@ -778,7 +822,8 @@ public enum ChatBlockViews {
         // The wash is laid on the chat's color, so the card is opaque. The
         // web's warm shadow under the card (506) is not drawn: a row of the
         // list draws nothing outside its bounds.
-        let wash = WashView(frame: card.bounds, top: Theme.mix(warm, Theme.Color.bg, 0.105), bottom: Theme.mix(warm, Theme.Color.bg, 0.06), radius: radius)
+        let top = Theme.mix(warm, Theme.Color.bg, notion ? NotionTone.orange.wash.alpha : 0.105)
+        let wash = WashView(frame: card.bounds, top: top, bottom: notion ? top : Theme.mix(warm, Theme.Color.bg, 0.06), radius: radius)
         card.addSubview(wash)
         row.addSubview(card)
 

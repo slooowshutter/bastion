@@ -139,11 +139,13 @@ struct PhoneDrawerSearchIdeaRow: View {
 }
 
 struct PhoneDrawerIdeaToast: View {
-    @Binding var saved: PhoneIdea?
+    let notices: PhoneIdeaNotices
+    let owner: Int
+    let undo: PhoneArchiveUndo
 
     var body: some View {
-        if let idea = saved {
-            let text = "Saved “\(idea.title)” to Ideas"
+        if let notice = notices.visible(owner: owner, undo: undo) {
+            let text = notice.text
             HStack(spacing: PhoneTheme.Home.gap) {
                 Image(systemName: "checkmark.circle").accessibilityHidden(true)
                 Text(verbatim: text).lineLimit(2)
@@ -157,7 +159,7 @@ struct PhoneDrawerIdeaToast: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: text))
             .accessibilityIdentifier("drawer.savedIdea")
-            .task(id: idea.ideaID) {
+            .task(id: notice.id) {
                 #if os(iOS)
                 UIAccessibility.post(notification: .announcement, argument: text)
                 #endif
@@ -165,7 +167,7 @@ struct PhoneDrawerIdeaToast: View {
                 do { try await Task.sleep(for: .milliseconds(2200)) }
                 catch is CancellationError { return }
                 catch { ideasLog.error("The confirmation could not expire: \(error.localizedDescription)") }
-                if saved?.ideaID == idea.ideaID { saved = nil }
+                notices.expire(notice.id)
             }
         }
     }

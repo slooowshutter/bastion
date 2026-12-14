@@ -160,7 +160,7 @@ public struct McpServerForm: Equatable, Sendable {
         return problems
     }
 
-    private static func isServerName(_ name: String) -> Bool {
+    static func isServerName(_ name: String) -> Bool {
         let scalars = Array(name.unicodeScalars)
         guard (1...Limits.mcpServerNameMax).contains(scalars.count), let first = scalars.first else { return false }
         guard ("a"..."z").contains(first) else { return false }

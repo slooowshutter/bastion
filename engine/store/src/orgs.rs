@@ -291,6 +291,21 @@ impl Store {
         Ok(())
     }
 
+    /// Update the limit policy without replacing the organization's account rows.
+    pub fn set_account_change(&self, id: &str, previous: &str, value: &str) -> Result<()> {
+        if !matches!(value, "manual" | "automatic") {
+            return Err(StoreError::Invalid("choose automatic or manual".into()));
+        }
+        let changed = self.conn().execute(
+            "UPDATE organization SET account_change = ?3 WHERE organization_id = ?1 AND account_change = ?2",
+            [id, previous, value],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::Refused("the limit setting changed, review it again".into()));
+        }
+        Ok(())
+    }
+
     /// Every login, in the order of `created_ms`, then of the ID.
     pub fn git_logins(&self) -> Result<Vec<GitLoginRow>> {
         let mut stmt = self

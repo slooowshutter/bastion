@@ -53,10 +53,13 @@ private typealias M = SidebarMetrics
 /// layout, and only while it shows.
 @MainActor
 final class SidebarView: FlippedView {
+    var groupLook: SidebarGroupLook?
     var hostID: String? {
         didSet {
             guard hostID != oldValue else { return }
+            groupLook?.dismiss()
             projectID = nil
+            groupUndo.clear()
             foldedGroups.removeAll()
             createdWorkspaceID = nil
             revealingCreation = nil
@@ -74,6 +77,7 @@ final class SidebarView: FlippedView {
     private(set) var projectID: String? {
         didSet {
             guard projectID != oldValue else { return }
+            groupLook?.dismiss()
             if ownerForm?.creationSource != nil { ownerForm = nil }
             createdGroupID = nil
             creatingGroupID = nil
@@ -88,6 +92,7 @@ final class SidebarView: FlippedView {
     var owner = SidebarOwnerGroups() {
         didSet {
             guard owner != oldValue else { return }
+            groupLook?.refresh()
             if let source = ownerForm?.creationSource, !source.permitsCreation(now: owner, projectID: projectID) {
                 ownerForm = nil
                 ownerError = "Groups or workspace changed. Open the menu again."
@@ -120,10 +125,12 @@ final class SidebarView: FlippedView {
     var byOwner = false {
         didSet {
             guard byOwner != oldValue else { return }
+            groupLook?.dismiss()
             ownerForm = nil
             ownerError = nil
             createdGroupID = nil
             creatingGroupID = nil
+            if !byOwner { groupUndo.clear() }
             onGrouping?(byOwner)
             invalidate()
         }
@@ -145,12 +152,18 @@ final class SidebarView: FlippedView {
                 cancelWorkspacePress()
                 if ownerForm?.rename != nil { ownerForm = nil }
             }
-            if ownerBusy != oldValue { needsLayout = true }
+            if ownerBusy != oldValue {
+                groupLook?.refresh()
+                needsLayout = true
+            }
         }
     }
     var ownerForm: SidebarOwnerForm? {
         didSet {
-            if ownerForm != nil { cancelWorkspacePress() }
+            if ownerForm != nil {
+                groupLook?.dismiss()
+                cancelWorkspacePress()
+            }
             oldValue?.rename?.detach()
             oldValue?.removeFromSuperview()
             if let ownerForm {
@@ -162,12 +175,14 @@ final class SidebarView: FlippedView {
     }
     var ownerError: String? {
         didSet {
+            if ownerError != oldValue { groupLook?.refresh() }
             ownerMessage.stringValue = ownerError ?? ""
             ownerMessage.toolTip = ownerError
             ownerMessage.isHidden = ownerError == nil
             needsLayout = true
         }
     }
+    let groupUndo = SidebarGroupUndoView()
     private let grouping = SidebarOwnerHeading()
     private let ownerMessage = shellLabel("", font: SidebarColors.font(M.headingSize), color: SidebarColors.red)
 
@@ -319,7 +334,7 @@ final class SidebarView: FlippedView {
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
         content.onLeave = { [weak self] in self?.hover(nil) }
-        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, footer].forEach(addSubview)
+        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, groupUndo, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -588,6 +603,10 @@ final class SidebarView: FlippedView {
             block.view.removeFromSuperview()
         }
         blocks = []
+        if let project, !archived.contains(where: { archivedProjects[$0.id] == project.id }),
+           let link = emptyProjectLink(project) {
+            add(link, key: "emptyProject", height: M.headingHeight * 2, gap: 0)
+        }
         if byOwner {
             let rows = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
             let buckets = Dictionary(grouping: rows) { owner.members[$0.row.id]?.groupID ?? "" }
@@ -739,7 +758,9 @@ final class SidebarView: FlippedView {
         footer.isHidden = footer.name == nil
         let footTop = footer.isHidden ? bounds.height : bounds.height - M.inset - M.footerHeight
         footer.frame = NSRect(x: M.inset, y: footTop, width: inner, height: M.footerHeight)
-        scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, footTop - y))
+        let listEnd = groupUndo.isHidden ? footTop : footTop - groupUndo.height
+        groupUndo.frame = NSRect(x: M.inset, y: listEnd, width: inner, height: groupUndo.height)
+        scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, listEnd - y))
         placeList()
     }
 

@@ -1,4 +1,5 @@
 import BastionKit
+import Combine
 import SwiftUI
 
 // Card A3101 (docs/TODO.md 3.1, "Where the list opens"; owner, 25 Nov 2026):
@@ -176,14 +177,7 @@ struct MachinesSheetList: View {
                 // Card A1903: a Mac gone while it restarts says so, not "Not connected".
                 let track = actions.machineHealth?.entry(mac.recordID).track
                 let restarting = track?.leftAt != nil && track?.backHealth == nil
-                MachineRowView(
-                    glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
-                    stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
-                    workLine: mac.workLine, note: mac.updateLine
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(mac.spoken)
-                .accessibilityIdentifier("machines.row.\(mac.recordID)")
+                MachineHostRow(mac: mac, restarting: restarting, health: actions.machineHealth)
                 // Card A1702: a Mac that needs an update can be tried again, in the place of the row of its problem.
                 // Card A1903: a Mac that went away while it restarts shows its restart, not "Can't reach".
                 if mac.needsUpdate {
@@ -231,6 +225,37 @@ struct MachinesSheetList: View {
                 .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
                 .accessibilityIdentifier("machines.thisPhone")
             }
+        }
+    }
+}
+
+private struct MachineHostRow: View {
+    let mac: PhoneMachineRow
+    let restarting: Bool
+    let health: PhoneMachineHealth?
+    @State private var measured: PhoneMachineLatency?
+
+    private var current: PhoneMachineLatency? { restarting ? nil : health?.latency?(mac) }
+
+    var body: some View {
+        // The connection owns freshness. Never display a value merely because the view remembers it.
+        let fresh = current
+        let reading = fresh == measured ? fresh : nil
+        MachineRowView(
+            glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
+            stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
+            workLine: mac.workLine, note: mac.updateLine ?? reading?.title
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: [mac.spoken, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityIdentifier("machines.row.\(mac.recordID)")
+        .onAppear { measured = current }
+        .onChange(of: fresh) { if fresh == nil { measured = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: Connection.roundTripChanged)) { event in
+            guard let link = event.object as? Connection else { return }
+            let id = ObjectIdentifier(link)
+            if let value = current, value.source.connection == id { measured = value }
+            else if measured?.source.connection == id { measured = nil }
         }
     }
 }

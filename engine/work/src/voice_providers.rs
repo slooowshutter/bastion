@@ -15,7 +15,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bastion_agent::codex::side::CodexModel;
 use bastion_agent::decode::AgentKind;
+mod azure_models;
 pub(crate) mod requests;
+pub(crate) use azure_models::refresh as refresh_azure_models;
 use bastion_core::EngineError;
 use bastion_core::limits::{MODEL_LIST_FRESH, VOICE_AZURE_WAIT, VOICE_BRAIN_START_WAIT, VOICE_DEFAULT_AZURE_VOICE};
 use bastion_net::azure_speech::{self, SpeechKey, SpeechSite};
@@ -136,7 +138,7 @@ struct ProvidersFile {
     legacy_off: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct AzureProvider {
     /// Such as `https://blendai-east-us-2.cognitiveservices.azure.com`. Empty
     /// for the legacy key, which knows its region only.
@@ -222,8 +224,7 @@ pub(crate) fn stored_endpoint(endpoint: &str) -> bool {
     normal_endpoint(endpoint).is_ok_and(|normalized| normalized == endpoint)
 }
 
-/// Checks Azure: its token service for the endpoint gives the region of the
-/// key; the deployments of the resource give the brains.
+/// Only the candidate may prove its own access. Discovery runs with the ordered keys after the save.
 async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String> {
     let endpoint = normal_endpoint(endpoint)?;
     let headers = [("ocp-apim-subscription-key", key), ("content-length", "0")];
@@ -246,12 +247,11 @@ async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String>
     }
     let token = String::from_utf8_lossy(&answer.body).to_string();
     let region = token_region(&token).ok_or("Azure gave a token with no region.")?;
-    let deployments = deployments(&endpoint, key).await;
     Ok(AzureProvider {
         endpoint,
         key: key.to_string(),
         region,
-        deployments,
+        deployments: Vec::new(),
         set_ms: now_ms() as i64,
     })
 }
@@ -263,44 +263,6 @@ fn token_region(token: &str) -> Option<String> {
     let claims: Value = serde_json::from_slice(&bytes).ok()?;
     let region = claims.get("region")?.as_str()?;
     (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric())).then(|| region.to_string())
-}
-
-/// The chat models deployed on the resource of `endpoint`. None when the
-/// endpoint names no resource or the list cannot be read (named in the log).
-async fn deployments(endpoint: &str, key: &str) -> Vec<Deployment> {
-    let host = endpoint.trim_start_matches("https://");
-    let Some(resource) = [".cognitiveservices.azure.com", ".openai.azure.com"]
-        .iter()
-        .find_map(|tail| host.strip_suffix(tail))
-        .filter(|name| !name.is_empty() && !name.contains('.'))
-    else {
-        return Vec::new();
-    };
-    let url = format!("https://{resource}.openai.azure.com/openai/deployments?api-version=2022-12-01");
-    let answer = match mcp_http::request("GET", &url, &[("api-key", key)], None, 1_000_000, http_waits(), false).await {
-        Ok(answer) if answer.status == 200 => answer,
-        Ok(answer) => {
-            tracing::warn!(status = answer.status, "the deployments of Azure could not be listed");
-            return Vec::new();
-        }
-        Err(error) => {
-            tracing::warn!(?error, "the deployments of Azure could not be listed");
-            return Vec::new();
-        }
-    };
-    let listed: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
-    listed
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let name = item.get("id")?.as_str()?.to_string();
-            let model = item.get("model").and_then(Value::as_str).unwrap_or(&name).to_string();
-            let lower = model.to_lowercase();
-            (!NOT_CHAT.iter().any(|word| lower.contains(word))).then_some(Deployment { name, model })
-        })
-        .collect()
 }
 
 /// Checks a key of OpenRouter with its own key endpoint.
@@ -791,15 +753,18 @@ impl Engine {
         }
         match set.provider_id.as_str() {
             AZURE => {
-                let azure = check_azure(&set.endpoint, key).await.map_err(EngineError::invalid)?;
+                let mut azure = check_azure(&set.endpoint, key).await.map_err(EngineError::invalid)?;
+                let endpoint = azure.endpoint.clone();
                 let engine = self.clone();
                 crate::helpers::blocking(move || {
                     let _guard = crate::vault::guard_primary(engine.paths(), AZURE, &azure.endpoint, &azure.key)?;
                     let mut file = ProvidersFile::for_update(engine.paths())?;
+                    azure_models::retain_list(&mut azure, file.azure.take());
                     file.azure = Some(azure);
                     file.write(engine.paths())
                 })
                 .await?;
+                refresh_azure_models(self.paths().clone(), endpoint).await;
             }
             OPENROUTER_ID => {
                 check_openrouter(key).await.map_err(EngineError::invalid)?;

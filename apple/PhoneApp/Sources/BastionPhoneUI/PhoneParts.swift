@@ -458,6 +458,8 @@ struct ChatValues: Equatable, Sendable {
     /// True while the state of the chat is `STARTING`, `RUNNING` or
     /// `COMPACTING` (9.1): the stop button shows in place of Send.
     var running: Bool
+    /// Only for a current, fully caught-up running turn.
+    var workingModel: PhoneWorkingModel?
     /// The chat has events older than the first block (`ChatState.hasOlder`):
     /// the top of the list asks `actions.loadOlder`.
     var hasOlder: Bool
@@ -536,6 +538,7 @@ struct ChatActions: Sendable {
     /// What the model and effort menus of a chat offer
     /// (`PhoneModel.choices`). Throws a `PhoneCreateError`.
     var choices: @MainActor @Sendable (_ chatID: String) async throws -> PhoneChoices = { _ in PhoneChoices() }
+    var choicesCurrent: @MainActor @Sendable (PhoneChoices.Source) -> Bool = { _ in false }
     /// A pick of a menu: `update_chat` with the model or the effort
     /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
     var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }

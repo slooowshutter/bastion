@@ -129,12 +129,14 @@ extension PhoneDrawerRow {
 struct PhoneWorkspacePreview: View {
     let row: PhoneDrawerRow
     let machine: String
+    var review: PhoneDrawerReview?
 
     var body: some View {
         let space = row.workspace
         let count = row.chats.count
         let changes = row.menu?.changes ?? ""
-        let pull = row.menu?.pull.map { "PR #\($0)" } ?? ""
+        let number = row.group == .inReview ? review?.number : row.menu?.pull
+        let pull = review?.title ?? number.map { "PR #\($0)" } ?? ""
         let summary = ["\(count) \(count == 1 ? "chat" : "chats")", changes, pull].filter { !$0.isEmpty }.joined(separator: " · ")
         VStack(alignment: .leading, spacing: PhoneTheme.Drawer.placeGap) {
             HStack {
@@ -146,8 +148,8 @@ struct PhoneWorkspacePreview: View {
                     }
                 }
             }
-            if row.fromSyncedHost, row.menu?.canShip == true,
-               let progress = PhoneCompactProgress(row.stage, number: row.menu?.pull) {
+            if row.fromSyncedHost, row.menu?.canShip == true, row.group != .inReview || review != nil,
+               let progress = PhoneCompactProgress(row.stage, number: number) {
                 PhoneCompactTrack(progress: progress)
             }
             Text(verbatim: space.detail).phoneFont(PhoneTheme.Drawer.detailSize)

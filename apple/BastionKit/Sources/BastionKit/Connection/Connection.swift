@@ -1,6 +1,28 @@
 import Foundation
 import os
 
+extension BNPreferClaudeAccount {
+    /// Keep every other agent's position and the order of the remaining Claude accounts.
+    public var preferredOrder: [BNAgentAccount]? {
+        guard BastionID.isValid(organizationID), !organizationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              BastionID.isValid(accountID) else { return nil }
+        var ids = Set<String>(), names = Set<String>()
+        var positions = [Int]()
+        for (index, account) in expectedAccounts.enumerated() {
+            guard BastionID.isValid(account.accountID), ids.insert(account.accountID).inserted else { return nil }
+            if account.agent == AgentKinds.claude.id {
+                let name = account.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !name.isEmpty, names.insert(name).inserted else { return nil }
+                positions.append(index)
+            }
+        }
+        guard let chosen = positions.firstIndex(where: { expectedAccounts[$0].accountID == accountID }) else { return nil }
+        var order = expectedAccounts
+        for index in (0..<chosen).reversed() { order.swapAt(positions[index], positions[index + 1]) }
+        return order
+    }
+}
+
 // Card A4 (lead). One connection to one host, on any transport: the
 // handshake, the pings, the positions, resume and the "catching up" mark.
 // CONTRACTS.md sections 4, 6.3 and 12.
@@ -476,6 +498,32 @@ public actor Connection {
     private var hostOffset: TimeInterval = 0
     private var unansweredPings = 0
     private var pongCount = 0
+    // Measure the most recent probe only. Older replies still count for liveness.
+    private var measuredPing: (nonce: UInt64, sent: ContinuousClock.Instant, pauses: Int)?
+    private let roundTrip = OSAllocatedUnfairLock<(ms: Int, at: ContinuousClock.Instant, pauses: Int)?>(initialState: nil)
+
+    public static let roundTripChanged = Notification.Name("BastionKit.Connection.roundTripChanged")
+
+    /// Application round trip, including queueing at both ends. Zero means less than a millisecond.
+    public nonisolated var roundTripMilliseconds: Int? {
+        guard let sample = roundTrip.withLock({ $0 }), sample.pauses == hold.pauses,
+              sample.at.duration(to: .now) <= .seconds(timing.pingInterval) else { return nil }
+        return sample.ms
+    }
+
+    private func publishRoundTrip(_ ms: Int?) {
+        let pauses = hold.pauses
+        let changed = roundTrip.withLock { previous in
+            let old = previous?.ms
+            previous = ms.map { ($0, .now, pauses) }
+            return ms != nil || old != nil
+        }
+        if changed {
+            Task { @MainActor in
+                NotificationCenter.default.post(name: Self.roundTripChanged, object: self)
+            }
+        }
+    }
     /// The pauses of the read loop that the last ping tick knew of.
     private var readPausesAtLastTick = 0
 
@@ -602,6 +650,146 @@ public actor Connection {
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
 
+    /// Settings passes the pinned remote identity, or nil for the local socket.
+    /// A draft belongs to the ready connection that supplied its list.
+    public func runVaultCommand(
+        _ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String?
+    ) async throws -> BNCommandResult {
+        switch command {
+        case .listVault, .setVaultKey, .removeVaultKey, .listVoiceProviders, .setVoiceProvider, .removeVoiceProvider,
+             .readXAccount, .beginXLogin, .finishXLogin, .signOutX:
+            break
+        case .changeVaultPool(let change):
+            if case .configureElevenlabs = change.action, expectedHostID != nil {
+                throw CommandError(code: .invalidArgument, message: "Configure ElevenLabs on this Mac.")
+            }
+        default:
+            throw CommandError(code: .invalidArgument, message: "Choose a Vault command.")
+        }
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        return reply
+    }
+
+    /// The browser callback and any reconnect belong to the same server on the same socket.
+    public func runHubCommand(
+        _ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String?
+    ) async throws -> BNCommandResult.OneOf_Result {
+        let serverID: String
+        switch command {
+        case .reconnectMcpServer(let request):
+            serverID = request.serverID
+        case .beginMcpLogin(let request) where request.redirectPort > 0 && UInt16(exactly: request.redirectPort) != nil:
+            serverID = request.serverID
+        case .finishMcpLogin(let request) where BastionID.isValid(request.flowID):
+            serverID = request.serverID
+        default:
+            throw CommandError(code: .invalidArgument, message: "Invalid MCP server action.")
+        }
+        guard BastionID.isValid(serverID) else {
+            throw CommandError(code: .invalidArgument, message: "Invalid MCP server ID.")
+        }
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac refused the MCP server action.")
+        }
+        if case .beginMcpLogin = command {
+            guard case .mcpLogin(let login) = reply.result, BastionID.isValid(login.flowID),
+                  !login.authorizeURL.isEmpty else { throw Self.otherKind }
+            return .mcpLogin(login)
+        }
+        guard case .mcpServer(let server) = reply.result,
+              server.serverID.utf8.elementsEqual(serverID.utf8) else { throw Self.otherKind }
+        return .mcpServer(server)
+    }
+
+    public func ownerMemories(generation: Int, expectedHostID: String?) async throws -> BNOwnerMemories {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.listOwnerMemories(.init()), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read Memory. Check that Bastion is up to date.")
+        }
+        guard case .ownerMemories(let book) = reply.result, try OwnerMemoryBook.valid(book) else { throw Self.otherKind }
+        return book
+    }
+
+    /// The receipt carries no note text. A new read supplies the saved words and revision.
+    public func changeOwnerMemory(_ change: BNChangeOwnerMemory, generation: Int, expectedHostID: String?) async throws {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.changeOwnerMemory(change), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let message: String
+            switch error.code {
+            case .limitExceeded: message = "Memory is full on this Mac."
+            case .failedPrecondition, .notFound, .alreadyExists: message = "Memory may have changed. Reload and review your edit."
+            default: message = "The Mac did not save this change. Check Memory before trying again."
+            }
+            throw CommandError(code: error.code, message: message)
+        }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
+    private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if let expectedHostID {
+            guard !expectedHostID.isEmpty, !expectedHostID.contains(where: \.isWhitespace),
+                  expectedHostID.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
+        }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "This command needs protocol 2.")
+        }
+    }
+
+    /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.
+    public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        let reply = try await enqueue(.checkedChatAction(request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
+    public func setAccountChange(_ policy: AccountSwitch, generation: Int) async throws -> BNOrganization {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "Update Bastion on the Mac to change account switching.")
+        }
+        let reply = try await enqueue(.setAccountChange(policy.request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the change. Review the current account order.")
+        }
+        guard case .organization(let updated) = reply.result, policy.matches(updated) else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested switching policy.")
+        }
+        return updated
+    }
+
+    public func preferClaudeAccount(_ request: BNPreferClaudeAccount, generation: Int) async throws -> BNOrganization {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .failedPrecondition, message: "Update Bastion on the Mac to choose an account.")
+        }
+        guard let expected = request.preferredOrder else {
+            throw CommandError(code: .invalidArgument, message: "Choose an account from the current list.")
+        }
+        let reply = try await enqueue(.preferClaudeAccount(request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac declined the account change. Check the latest list.")
+        }
+        guard case .organization(let updated) = reply.result, updated.organizationID == request.organizationID,
+              updated.name.utf8.elementsEqual(request.organizationName.utf8), updated.accounts == expected else {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested order. Check the latest list.")
+        }
+        return updated
+    }
+
     /// Data consent expires on disconnect, including for a part awaiting its acknowledgement.
     public func uploadDataAttachment(_ part: BNUploadAttachment, generation: Int) async throws -> BNUploadStatus {
         let reply = try await enqueue(.uploadAttachment(part), id: BastionID.make(), boundTo: generation)
@@ -621,6 +809,81 @@ public actor Connection {
             throw CommandError(code: .internal, message: "The Mac did not confirm the requested prompt.")
         }
         return status
+    }
+
+    /// A delayed edit of a group could otherwise recreate it after removal.
+    public func runWorkspaceGroup(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult.OneOf_Result {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .invalidArgument, message: "Update this host to use workspace groups.")
+        }
+        switch command {
+        case .upsertWorkspaceGroup, .removeWorkspaceGroup, .reorderWorkspaceGroups, .setWorkspaceGroup:
+            break
+        default:
+            throw CommandError(code: .invalidArgument, message: "This command cannot edit a workspace group.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard let result = reply.result else { throw CommandError(code: .internal, message: "The host sent no group result.") }
+        if case .error(let error) = result { throw CommandError(code: error.code, message: error.message) }
+        return result
+    }
+
+    /// A Keep awake change is only valid on the connection that supplied the displayed health.
+    public func machineHealth(setting: BNKeepAwake?, generation: Int) async throws -> BNMachineHealth {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .invalidArgument, message: "Update this host to check its sleep settings.")
+        }
+        let command: BNCommand.OneOf_Body
+        if let setting {
+            guard MachineHealthWords.keepAwakeChoices.contains(where: { $0.value == setting }) else {
+                throw CommandError(code: .invalidArgument, message: "Choose an available Keep awake setting.")
+            }
+            command = .setKeepAwake(.with { $0.keepAwake = setting })
+        } else {
+            command = .readMachineHealth(BNReadMachineHealth())
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .machineHealth(let health) = reply.result else {
+            throw CommandError(code: .internal, message: "The host sent no machine health report.")
+        }
+        if let setting, health.os != "macos" || health.keepAwake != setting {
+            throw CommandError(code: .internal, message: "The Mac did not confirm the requested Keep awake setting.")
+        }
+        return health
+    }
+
+    /// An execution plan must run only on the connection the owner confirmed.
+    public func runDataQuery(_ request: BNRunDataQuery, generation: Int) async throws -> BNDataResult {
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        guard connectionVersion == Limits.protocolVersion else {
+            throw CommandError(code: .invalidArgument, message: "This command needs protocol 2.")
+        }
+        let reply = try await enqueue(.runDataQuery(request), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .dataResult(let result) = reply.result else {
+            throw CommandError(code: .internal, message: "The host returned an unexpected database result.")
+        }
+        return result
+    }
+
+    /// The shell requested in Machines belongs to this visit and this connection.
+    /// Its home folder is the host's default, never a path supplied by the app.
+    public func openMachineTerminal(generation: Int) async throws -> BNTerminalInfo {
+        let reply = try await enqueue(.openTerminal(BNOpenTerminal()), id: BastionID.make(), boundTo: generation)
+        guard generation == chatActionGeneration else { throw ConnectionError.stopped }
+        if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
+        guard case .terminal(let terminal) = reply.result, BastionID.isValid(terminal.terminalID),
+              terminal.state == .running, terminal.workspaceID.isEmpty, terminal.name.isEmpty, terminal.folder.isEmpty,
+              !terminal.hasExit, terminal.restarts == 0, terminal.createdMs > 0 else {
+            throw CommandError(code: .internal, message: "The host did not confirm a new terminal.")
+        }
+        return terminal
     }
 
     /// The first-message flow opts out of replay for these commands.
@@ -669,13 +932,19 @@ public actor Connection {
                 let delivery: PendingCommand.Delivery
                 switch command {
                 case .setVaultKey, .removeVaultKey, .changeVaultPool, .setVoiceProvider, .removeVoiceProvider:
-                    guard state == .ready else { return waiter.resume(throwing: VaultWriteError.offline) }
+                    guard state == .ready, expected == nil || generation == expected else {
+                        return waiter.resume(throwing: VaultWriteError.offline)
+                    }
                     delivery = .vaultWrite
                 case .runDataQuery, .stopDataRun:
-                    guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
+                    guard state == .ready, expected == nil || generation == expected else {
+                        return waiter.resume(throwing: ConnectionError.stopped)
+                    }
                     delivery = .connectionBound
                 case .checkedChatAction:
-                    guard state == .ready else { return waiter.resume(throwing: ConnectionError.stopped) }
+                    guard state == .ready, expected == nil || generation == expected else {
+                        return waiter.resume(throwing: ConnectionError.stopped)
+                    }
                     guard connectionVersion == Limits.protocolVersion else {
                         return waiter.resume(throwing: CommandError(code: .invalidArgument, message: "Update Bastion on the host to control agents here."))
                     }
@@ -1083,6 +1352,8 @@ public actor Connection {
     /// closes it afterwards.
     @discardableResult
     private func endConnection() -> (any Transport)? {
+        measuredPing = nil
+        publishRoundTrip(nil)
         pinger?.cancel()
         pinger = nil
         outbox?.finish()
@@ -1475,6 +1746,8 @@ public actor Connection {
     private func sendPing() {
         var message = BNClientMessage()
         message.ping.nonce = UInt64.random(in: 1...UInt64.max)
+        if measuredPing != nil || hold.isPaused { publishRoundTrip(nil) }
+        measuredPing = hold.isPaused ? nil : (message.ping.nonce, .now, hold.pauses)
         send(message)
     }
 
@@ -1583,9 +1856,18 @@ public actor Connection {
 
     private func received(_ message: BNHostMessage) {
         switch message.body {
-        case .pong:
+        case .pong(let pong):
             unansweredPings = 0
             pongCount += 1
+            if let probe = measuredPing, probe.nonce == pong.nonce {
+                measuredPing = nil
+                let elapsed = probe.sent.duration(to: .now)
+                guard probe.pauses == hold.pauses, elapsed <= .seconds(timing.pingInterval) else {
+                    publishRoundTrip(nil)
+                    return
+                }
+                publishRoundTrip(Int(exactly: (elapsed / .milliseconds(1)).rounded(.down)))
+            }
         case .commandResult(let result):
             commands.removeValue(forKey: result.commandID)?.waiter.resume(returning: result)
         case .resumeCurrent(let current):

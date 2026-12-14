@@ -165,7 +165,49 @@ struct DataSQLFormatter {
         return ""
     }
 
-    private mutating func scan(_ bounds: Range<Int>) throws -> [Token] {
+    // Eligibility for the plan action, not authorization. The host still applies
+    // both Postgres lexical modes and the read-only transaction to the query.
+    static func explain(_ document: String, selection: NSRange) throws -> DataStatement {
+        guard document.utf8.count <= Limits.dataSqlMaxBytes, !document.utf8.contains(0),
+              let statement = DataStatement(document, selection: selection), let range = Range(statement.range, in: document),
+              DataExplainRequest.prefix.utf8.count + statement.sql.utf8.count <= Limits.dataSqlMaxBytes,
+              !statement.sql.unicodeScalars.contains(where: {
+                  $0.properties.isBidiControl || ($0.properties.generalCategory == .control && !$0.properties.isWhitespace)
+              }) else { throw Failure.selection }
+        let scalars = document.unicodeScalars
+        let start = scalars.distance(from: scalars.startIndex, to: range.lowerBound)
+        let end = start + statement.sql.unicodeScalars.count
+        var scanner = Self(text: Array(scalars), sqlite: false)
+        let tokens = try scanner.scan(start..<end, raw: true)
+        let reads: Set<String> = ["SELECT", "TABLE", "VALUES"]
+        guard let first = tokens.first, reads.contains(first.key) || first.key == "WITH" else { throw Failure.unsupported }
+        var read = false
+        var brackets: [String] = []
+        for (index, token) in tokens.enumerated() {
+            switch token.key {
+            case ";", "INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "COPY", "LOCK", "SHARE",
+                 "SET", "RESET", "EXPLAIN", "EXECUTE", "CALL", "DO", "CREATE", "ALTER", "DROP":
+                throw Failure.unsupported
+            case "(": brackets.append(")")
+            case "[": brackets.append("]")
+            case ")", "]": guard brackets.popLast() == token.key else { throw Failure.incomplete }
+            default:
+                if reads.contains(token.key), brackets.isEmpty {
+                    guard index + 1 < tokens.count else { throw Failure.incomplete }
+                    if read {
+                        let skip = ["ALL", "DISTINCT"].contains(tokens[index - 1].key) ? 2 : 1
+                        guard index >= skip, ["UNION", "INTERSECT", "EXCEPT"].contains(tokens[index - skip].key)
+                        else { throw Failure.unsupported }
+                    }
+                    read = true
+                }
+            }
+        }
+        guard read, brackets.isEmpty else { throw Failure.incomplete }
+        return statement
+    }
+
+    private mutating func scan(_ bounds: Range<Int>, raw: Bool = false) throws -> [Token] {
         var tokens: [Token] = []
         // Start at the document's beginning so a selection inside a multiline
         // literal or comment can never turn its contents into executable syntax.
@@ -173,12 +215,20 @@ struct DataSQLFormatter {
             if c.isASCII && c.properties.isWhitespace { cursor += 1; continue }
             let start = cursor
             let key = try read(c)
+            // A plain backslash string can have different boundaries with
+            // standard_conforming_strings off. Also reject a dollar tag
+            // swallowed by a parameter token, even before the selection.
+            if raw && ((c == "'" && text[start..<cursor].contains("\\"))
+                || ((c == "@" || c == "?" || c == ":") && text[start..<cursor].contains("$"))) {
+                throw Failure.unsupported
+            }
             if cursor <= bounds.lowerBound { continue }
             guard start >= bounds.lowerBound, cursor <= bounds.upperBound else { throw Failure.boundary }
             if let key { tokens.append(Token(range: start..<cursor, key: key)) }
         }
         if tokens.last?.key == ";" { tokens.removeLast() }
         guard !tokens.isEmpty else { throw Failure.selection }
+        if raw { return tokens }
         for i in tokens.indices {
             let previous = i > 0 ? tokens[i - 1].key : ""
             let next = i + 1 < tokens.count ? tokens[i + 1].key : ""
@@ -196,6 +246,173 @@ struct DataSQLFormatter {
         "INTERVAL", "CAST", "EXPLAIN", "ANALYZE", "CONFLICT", "DO", "NOTHING", "LATERAL", "FILTER", "OVER",
         "PARTITION", "WINDOW", "FETCH", "NEXT", "ROWS", "ONLY", "ARRAY", "MATERIALIZED", "GLOB", "REGEXP",
     ]
+
+    static func bareTableName(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first, !("0"..."9").contains(first),
+              name.unicodeScalars.allSatisfy({ $0.isASCII && ($0 == "_" || $0.properties.isAlphabetic || ("0"..."9").contains($0)) })
+        else { return false }
+        let word = name.uppercased()
+        return !words.contains(word) && !["TABLE", "USER", "VIEW", "INDEX", "TABLESAMPLE"].contains(word)
+    }
+
+    static func suggestion(
+        _ document: String, selection: NSRange, kind: BNDataKind, catalog: DataSQLSuggestion.Catalog
+    ) throws -> DataSQLSuggestion.Edit? {
+        try advice(document, selection: selection, kind: kind, catalog: catalog, complete: false)?.correction
+    }
+
+    struct Advice {
+        let correction: DataSQLSuggestion.Edit?
+        let choices: DataSQLCompletion.Choices?
+    }
+
+    static func advice(
+        _ document: String, selection: NSRange, kind: BNDataKind, catalog: DataSQLSuggestion.Catalog,
+        complete: Bool = true, explicit: Bool = false
+    ) throws -> Advice? {
+        guard kind == .postgres || kind == .sqlite, document.utf8.count <= Limits.dataSqlMaxBytes,
+              !document.utf8.contains(0), !document.unicodeScalars.contains(where: { $0.properties.isBidiControl }),
+              let statement = DataStatement(document, selection: selection), let range = Range(statement.range, in: document),
+              document[..<range.lowerBound].allSatisfy(\.isWhitespace), document[range.upperBound...].allSatisfy(\.isWhitespace)
+        else { return nil }
+        let scalars = document.unicodeScalars
+        let start = scalars.distance(from: scalars.startIndex, to: range.lowerBound)
+        var scanner = Self(text: Array(scalars), sqlite: kind == .sqlite)
+        let tokens = try scanner.scan(start..<(start + statement.sql.unicodeScalars.count), raw: true)
+        var choices: DataSQLCompletion.Choices?
+        if complete, selection.length == 0, let cursor = Range(selection, in: document)?.lowerBound {
+            choices = scanner.completion(tokens, caret: scalars.distance(from: scalars.startIndex, to: cursor),
+                                         location: selection.location, explicit: explicit, index: catalog.completions)
+        }
+        let edit = choices == nil ? scanner.correction(tokens, document: document, catalog: catalog) : nil
+        return Advice(correction: edit, choices: choices)
+    }
+
+    /// One conservative SELECT. The caret must end a bare prefix or be
+    /// just after a dot. An explicit request also accepts FROM/JOIN + space.
+    private func completion(
+        _ tokens: [Token], caret: Int, location: Int, explicit: Bool, index: DataSQLCompletion.Index
+    ) -> DataSQLCompletion.Choices? {
+        guard tokens.first?.key == "SELECT", let previous = tokens.lastIndex(where: { $0.range.upperBound <= caret }) else { return nil }
+        let last = tokens[previous]
+        let gap = text[last.range.upperBound..<caret]
+        guard gap.allSatisfy({ $0.isASCII && $0.properties.isWhitespace }),
+              previous + 1 == tokens.count || tokens[previous + 1].range.lowerBound > caret else { return nil }
+        let typed = gap.isEmpty && Self.bareTableName(last.key)
+        guard typed || (gap.isEmpty && last.key == ".") || (explicit && !gap.isEmpty) else { return nil }
+        let prefix = typed ? last.key : ""
+        let slot = typed ? previous : previous + 1
+        var words = tokens.map(\.key)
+        if !typed { words.insert("", at: slot) }
+        func key(_ i: Int) -> String { words.indices.contains(i) ? words[i] : "" }
+        let dotted = key(slot - 1) == "."
+        let introducer = key(slot - (dotted ? 3 : 1))
+        let qualifier = dotted ? key(slot - 2) : nil
+        if let qualifier, !Self.bareTableName(qualifier) { return nil }
+        let table = introducer == "FROM" || introducer == "JOIN"
+        guard table || (dotted && ["SELECT", "DISTINCT", ",", "WHERE", "AND", "OR", "ON", "=", ">", "<", "BY", "HAVING"].contains(introducer))
+        else { return nil }
+        // Never reinterpret another scope, a CTE, a function or a compound
+        // statement. Quoted and parameter operands remain opaque tokens.
+        let boundaries: Set<String> = ["JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL",
+                                       "ON", "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT"]
+        var aliases: [String: String] = [:]
+        var from = false
+        var ended = false
+        for i in words.indices.dropFirst() {
+            switch key(i) {
+            case ";", "(", ")", "[", "]", "SELECT", "WITH", "UNION", "INTERSECT", "EXCEPT",
+                 "INTO", "INSERT", "DELETE", "UPDATE", "RETURNING", "VALUES", "LATERAL": return nil
+            case "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT": ended = true
+            case "," where from && !ended: return nil
+            case "FROM", "JOIN":
+                guard !ended, i > 1, key(i - 1) != "DISTINCT", key(i) == "FROM" ? !from : from else { return nil }
+                from = true
+                var name = i + 1
+                var space: String?
+                if key(name + 1) == "." {
+                    guard Self.bareTableName(key(name)) else { return nil }
+                    space = key(name)
+                    name += 2
+                }
+                if name == slot, table {
+                    guard name == words.count - 1 else { return nil }
+                    continue
+                }
+                guard Self.bareTableName(key(name)), let relation = index.relation(key(name), in: space) else { return nil }
+                var alias = key(name)
+                var next = name + 1
+                if key(next) == "AS" || Self.bareTableName(key(next)) {
+                    if key(next) == "AS" { next += 1 }
+                    guard Self.bareTableName(key(next)) else { return nil }
+                    alias = key(next)
+                    next += 1
+                }
+                guard aliases[alias] == nil, next == words.count || boundaries.contains(key(next)) else { return nil }
+                aliases[alias] = relation
+            default: break
+            }
+        }
+        guard from else { return nil }
+        let relation = qualifier.flatMap { aliases[$0] }
+        guard table || relation != nil else { return nil }
+        let length = prefix.utf16.count
+        return index.choices(namespace: table ? qualifier : nil, relation: table ? nil : relation,
+                             prefix: prefix, range: NSRange(location: location - length, length: length))
+    }
+
+    private func correction(
+        _ tokens: [Token], document: String, catalog: DataSQLSuggestion.Catalog
+    ) -> DataSQLSuggestion.Edit? {
+        let scalars = document.unicodeScalars
+        func key(_ i: Int) -> String { tokens.indices.contains(i) ? tokens[i].key : "" }
+        guard key(0) == "SELECT",
+              !["WHERE", "JOIN", "ON", "GROUP", "ORDER", "HAVING", "AND", "OR", "AS", "LIMIT", "=", ",", "."]
+                .contains(key(tokens.count - 1)) else { return nil }
+        var unknown: (name: String, space: String?, token: Token)?
+        var stack: [String] = []
+        var from = false
+        var ended = false
+        for i in tokens.indices.dropFirst() {
+            switch tokens[i].key {
+            case ";", "SELECT", "WITH", "UNION", "INTERSECT", "EXCEPT", "INTO", "INSERT", "DELETE", "UPDATE": return nil
+            case "(": stack.append(")")
+            case "[": stack.append("]")
+            case ")", "]": guard stack.popLast() == key(i) else { return nil }
+            case "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT":
+                if stack.isEmpty { ended = true }
+            case "," where stack.isEmpty && from && !ended: return nil
+            case "FROM", "JOIN":
+                guard stack.isEmpty else { continue }
+                guard !ended, i > 1, key(i - 1) != "DISTINCT", key(i) == "FROM" ? !from : from else { return nil }
+                from = true
+                var nameIndex = i + 1
+                var space: String?
+                guard Self.bareTableName(key(nameIndex)) else { return nil }
+                if key(nameIndex + 1) == "." {
+                    space = key(nameIndex)
+                    nameIndex += 2
+                }
+                guard Self.bareTableName(key(nameIndex)) else { return nil }
+                if nameIndex + 1 < tokens.count {
+                    let next = key(nameIndex + 1)
+                    guard Self.bareTableName(next) || ["AS", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "NATURAL",
+                                                   "ON", "USING", "WHERE", "GROUP", "HAVING", "ORDER", "OFFSET", "FETCH", "LIMIT"].contains(next)
+                    else { return nil }
+                }
+                let name = string(tokens[nameIndex].range)
+                guard !catalog.contains(name, in: space) else { continue }
+                guard unknown == nil else { return nil }
+                unknown = (name, space, tokens[nameIndex])
+            default: break
+            }
+        }
+        guard stack.isEmpty, let unknown else { return nil }
+        let lower = scalars.index(scalars.startIndex, offsetBy: unknown.token.range.lowerBound)
+        let upper = scalars.index(lower, offsetBy: unknown.token.range.count)
+        let edit = NSRange(lower..<upper, in: document)
+        return catalog.replacement(for: unknown.name, in: unknown.space, range: edit)
+    }
 
     private mutating func layout(_ bounds: Range<Int>) throws -> String {
         let tokens = try scan(bounds)

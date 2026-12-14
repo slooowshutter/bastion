@@ -57,6 +57,7 @@ struct ChatScreen: View {
     var changes: PhoneChangesEntry? = nil
     var counts: PhoneShipTrack.Changes? = nil
     var preview: PhoneChangesPreview? = nil
+    var agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
 
@@ -240,7 +241,7 @@ struct ChatScreen: View {
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
             failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes,
-            projectID: live?.values.projectID, counts: counts)
+            projectID: live?.values.projectID, counts: counts, agentCalls: agentCalls)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -347,7 +348,8 @@ extension ChatScreen {
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
         editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
-        counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil
+        counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil,
+        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -357,6 +359,7 @@ extension ChatScreen {
         self.changes = changes
         self.counts = counts
         self.preview = preview
+        self.agentCalls = agentCalls
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -1278,9 +1281,17 @@ private struct Composer: View {
     @State private var slashDismissed = false
     @State private var slashSheet: PhoneSlashSheet?
     /// What the two menus offer for the chat on screen: nil while it loads.
-    @State private var choices: PhoneChoices?
+    @State private var loadedChoices: PhoneChoices?
+    private var choices: PhoneChoices? {
+        guard let source = loadedChoices?.source else { return loadedChoices }
+        return live?.actions.choicesCurrent(source) == true ? loadedChoices : nil
+    }
     /// Why the list of the menus did not come.
-    @State private var choicesFailure: String?
+    @State private var loadFailure: String?
+    private var choicesFailure: String? {
+        if loadedChoices != nil && choices == nil { return "The conversation or Mac changed" }
+        return loadFailure
+    }
     /// A pick on its way: the menu shows it until the host has it.
     @State private var pickedModel: String?
     @State private var pickedEffort: String?
@@ -1669,25 +1680,29 @@ private struct Composer: View {
     private func loadChoices() async {
         guard let live else { return }
         let requestedChat = live.values.chatID
-        choices = nil
-        choicesFailure = nil
+        loadedChoices = nil
+        loadFailure = nil
         do {
             let loaded = try await live.actions.choices(requestedChat)
             guard !Task.isCancelled, chat == requestedChat else { return }
-            choices = loaded
+            loadedChoices = loaded
         } catch {
             // Another chat, or the screen went: the command was dropped, no failure to show.
             if Task.isCancelled { return }
-            choicesFailure = PhoneCreateError.of(error).message
+            loadFailure = PhoneCreateError.of(error).message
         }
     }
 
     private func startChat(_ choice: NewChatModel) {
         guard let live, !startingChat else { return }
+        let source = choices?.source
         startingChat = true
         pickFailure = nil
         Task {
-            do { try await live.actions.startModelChat(choice) }
+            do {
+                if let source, !live.actions.choicesCurrent(source) { throw PhoneCreateError.notConnected }
+                try await live.actions.startModelChat(choice)
+            }
             catch { pickFailure = ChatScreen.newChatFailedLine(PhoneCreateError.of(error).message) }
             startingChat = false
         }
@@ -1696,6 +1711,7 @@ private struct Composer: View {
     /// A pick of a menu: `update_chat`; the menu shows the pick until then.
     private func pick(model: String? = nil, effort: String? = nil, from slash: PhoneSlashTarget? = nil) {
         guard let live else { return }
+        let source = choices?.source
         let chatID = live.values.chatID
         if let model { pickedModel = model }
         if let effort { pickedEffort = effort }
@@ -1703,6 +1719,7 @@ private struct Composer: View {
         Task {
             do {
                 if let slash, live.actions.slashTarget(live.values) != slash { throw PhoneCreateError.notConnected }
+                if let source, !live.actions.choicesCurrent(source) { throw PhoneCreateError.notConnected }
                 try await live.actions.pick(chatID, model, effort)
             } catch {
                 pickFailure = ChatScreen.pickFailedLine(model: model != nil, PhoneCreateError.of(error).message)
@@ -1889,7 +1906,17 @@ private struct Composer: View {
                 .accessibilityLabel(Text(verbatim: name + ", " + title))
         } else {
             Menu {
-                if let list {
+                if let list, name == "Model", !list.isEmpty {
+                    let agent = choices?.currentAgentName ?? ""
+                    Section(agent.isEmpty ? "Model" : agent) {
+                        ForEach(list) { row in
+                            modelButton(row.name, note: row.note, selected: row.id == selected) {
+                                guard row.id != selected, choices?.models.contains(row) == true else { return }
+                                pick(row.id)
+                            }
+                        }
+                    }
+                } else if let list {
                     Picker(name, selection: Binding(get: { selected }, set: { if $0 != selected { pick($0) } })) {
                         ForEach(list) { Text($0.name).tag($0.id) }
                     }
@@ -1905,7 +1932,10 @@ private struct Composer: View {
                     ForEach(NewChatModel.byAgent(choices.newChatModels.filter { $0.agent != choices.currentAgent }), id: \.first?.agent) { group in
                         Section("New \(group.first?.agentName ?? "") chat") {
                             ForEach(group) { choice in
-                                Button(choice.name) { startChat(choice) }
+                                modelButton(choice.name, note: choices.note(for: choice)) {
+                                    guard self.choices?.newChatModels.contains(choice) == true else { return }
+                                    startChat(choice)
+                                }
                                     .disabled(startingChat || live.map { ChatScreen.isWaiting($0.values) } == true)
                                     .accessibilityIdentifier("composer.newChat.\(choice.id)")
                             }
@@ -1931,6 +1961,17 @@ private struct Composer: View {
             .accessibilityLabel(Text(verbatim: name + ", " + title))
             .accessibilityIdentifier("composer.\(name.lowercased())")
         }
+    }
+
+    private func modelButton(_ name: String, note: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: name)
+            if !note.isEmpty { Text(verbatim: note) }
+            if selected { Image(systemName: "checkmark") }
+        }
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityValue(Text(verbatim: note))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func menuLabel(_ title: String, weight: Font.Weight, color: Color, shrinks: Bool) -> some View {

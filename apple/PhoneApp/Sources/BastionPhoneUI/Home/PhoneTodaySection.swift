@@ -8,6 +8,7 @@ private typealias M = PhoneTheme.Metric
 struct PhoneTodaySection: View {
     let hosts: [PhoneToolActivity.Host]
     let now: Date
+    var publish: @MainActor ([String: PhoneToday.Spend]) -> Void = { _ in }
     @Environment(\.timeZone) private var zone
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var window: PhoneToday.Window?
@@ -68,13 +69,16 @@ struct PhoneTodaySection: View {
     }
 
     @ViewBuilder private func reports(_ window: PhoneToday.Window) -> some View {
-        let complete = hosts.compactMap { host -> PhoneToday.Totals? in
+        let complete = hosts.compactMap { host -> (id: PhoneToolActivity.Identity, totals: PhoneToday.Totals)? in
             guard let source = host.source, source.today != nil, let reading = readings[host.id],
                 reading.request == Request(identity: source.identity, end: window.toMs, zone: zone),
                 case .success(let totals) = reading.result else { return nil }
-            return totals
+            return (source.identity, totals)
         }
-        if let total = PhoneToday.Totals.sum(complete) {
+        let spending = complete.reduce(into: [String: PhoneToday.Spend]()) { result, item in
+            result[item.id.recordID] = .init(id: item.id, window: window, totals: item.totals)
+        }
+        if let total = PhoneToday.Totals.sum(complete.map(\.totals)) {
             tiles(total, compare: complete.count == hosts.count)
         } else if !complete.isEmpty {
             note("The combined totals are too large to show.")
@@ -109,6 +113,8 @@ struct PhoneTodaySection: View {
                 }
             }
         }
+        .onChange(of: spending, initial: true) { _, value in publish(value) }
+        .onDisappear { publish([:]) }
     }
 
     private func status(_ host: PhoneToolActivity.Host, _ request: Request, _ date: Date) -> some View {

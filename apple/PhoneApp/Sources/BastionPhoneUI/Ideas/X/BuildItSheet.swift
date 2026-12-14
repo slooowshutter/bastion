@@ -22,6 +22,8 @@ struct BuildItSheet: View {
     var draft = ""
 
     @Environment(\.dismiss) private var dismiss
+    private let namedProject: BuildChoice?
+    @State private var version: Int?
     @State private var project: String
     @State private var agent: String
     @State private var note: String
@@ -38,24 +40,31 @@ struct BuildItSheet: View {
         self.choices = choices
         self.start = start
         self.draft = draft
-        _project = State(initialValue: choices.project)
+        let named = choices.namedProject(for: source)
+        namedProject = named
+        _version = State(initialValue: choices.version)
+        _project = State(initialValue: choices.initialProject(named: named))
         _agent = State(initialValue: choices.agent)
         _note = State(initialValue: draft)
     }
 
     private var tooLong: Bool { Self.trimmed(note).utf8.count > Limits.buildNoteMaxBytes }
-    private var canStart: Bool { !sending && !tooLong && Self.canStart(choices, project: project, agent: agent) }
+    private var canStart: Bool {
+        version == choices.version && !sending && !tooLong && Self.canStart(choices, project: project, agent: agent)
+    }
 
     /// Start needs a connected host, and a project and an agent it offers.
     nonisolated static func canStart(_ choices: BuildItChoices, project: String, agent: String) -> Bool {
-        choices.ready && choices.projects.contains { $0.id == project } && choices.agents.contains { $0.id == agent }
+        choices.ready && choices.projects.count(where: { $0.id == project }) == 1
+            && choices.projects.contains { $0.id.utf8.elementsEqual(project.utf8) }
+            && choices.agents.contains { $0.id.utf8.elementsEqual(agent.utf8) }
     }
 
     /// What stays picked when the host's choices change under the sheet (the
     /// projects or agents came after it opened): the pick while it is still
     /// offered, else the host's first pick.
     nonisolated static func kept(_ picked: String, in items: [BuildChoice], else first: String) -> String {
-        items.contains { $0.id == picked } ? picked : first
+        items.contains { $0.id.utf8.elementsEqual(picked.utf8) } ? picked : first
     }
 
     var body: some View {
@@ -67,6 +76,22 @@ struct BuildItSheet: View {
                     group("Where") {
                         VStack(spacing: 0) {
                             picker("Project", symbol: "folder", items: choices.projects, chosen: $project, id: "build.project")
+                            if let namedProject, version == choices.version, choices.rememberedProject,
+                               project == choices.project, project != namedProject.id {
+                                Button {
+                                    project = namedProject.id
+                                } label: {
+                                    Text(verbatim: "Use \(namedProject.name)")
+                                        .phoneFont(15, .medium)
+                                        .foregroundStyle(C.accent)
+                                        .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                                        .padding(.horizontal, PhoneTheme.Metric.cardInside)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PhonePlainStyle())
+                                .disabled(sending)
+                                .accessibilityIdentifier("build.useProject")
+                            }
                             PhoneHairline().padding(.leading, PhoneTheme.Metric.cardInside + 30)
                             picker("Agent", symbol: "sparkles", items: choices.agents, chosen: $agent, id: "build.agent")
                         }
@@ -94,7 +119,10 @@ struct BuildItSheet: View {
         .presentationCornerRadius(N.radius)
         .interactiveDismissDisabled(sending)
         .onChange(of: choices) { _, offered in
-            project = Self.kept(project, in: offered.projects, else: offered.project)
+            guard version == offered.version else { return }
+            if project.isEmpty || version == nil {
+                project = Self.kept(project, in: offered.projects, else: offered.initialProject(named: namedProject))
+            }
             agent = Self.kept(agent, in: offered.agents, else: offered.agent)
         }
         .accessibilityElement(children: .contain)
@@ -102,7 +130,8 @@ struct BuildItSheet: View {
     }
 
     private var footnote: String {
-        Self.footnote(choices, project: project, agent: agent, source: source, failure: failure, tooLong: tooLong)
+        guard version == choices.version else { return "The Mac or source changed. Reopen Build it." }
+        return Self.footnote(choices, project: project, agent: agent, source: source, failure: failure, tooLong: tooLong)
     }
 
     /// Under the note: the host's refusal, why Start cannot run, or what it does.
@@ -259,7 +288,9 @@ struct BuildItSheet: View {
         typing = false
         sending = true
         failure = nil
-        let request = BuildRequest(source: source.command, projectID: project, agent: agent, note: Self.trimmed(note))
+        let request = BuildRequest(
+            source: source.command, projectID: project, agent: agent, note: Self.trimmed(note), version: version,
+            projectName: version == nil ? nil : choices.projects.first { $0.id == project }?.name)
         Task {
             do {
                 try await start(request, askID)

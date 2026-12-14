@@ -707,6 +707,7 @@ public final class AppModel {
             guard confirmQuitMoved(files, !rest.isEmpty) == .discard else {
                 quitLeaves = []
                 work.show(workspaceID: asked[0].item.key.workspaceID, onHost: asked[0].item.key.hostID)
+                review.revealUnsaved(asked[0].item)
                 return false
             }
             quitLeaves.formUnion(asked.map { identity($0.item) })
@@ -734,6 +735,7 @@ public final class AppModel {
                 quitLeaves = []
                 notice("Bastion did not quit: \((left.path as NSString).lastPathComponent) was not saved")
                 work.show(workspaceID: left.key.workspaceID, onHost: left.key.hostID)
+                review.revealUnsaved(left)
             }
             return false
         }
@@ -1061,7 +1063,12 @@ public final class AppModel {
         case .host(let message):
             // Card A725. Drawn by the `render` at the end.
             newerHosts.received(message, from: hostID)
+            let previous = host.state.seq
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
+            if host.state.seq != previous, case .hostEvent(let event) = message.body,
+               case .terminalRemoved(let gone) = event.event {
+                work.machineTerminal.removed(gone.terminalID, hostID: hostID, connection: host.connection)
+            }
             if effect == .subscribeAgain {
                 // The connection follows the `host` stream by itself: a gap
                 // there ends with a new snapshot at the next connection.
@@ -1910,7 +1917,11 @@ public final class AppModel {
         }
         if !tabs.contains(where: { $0.id == selectedTabID }) {
             // Back in a workspace: the tab that was selected there last.
-            selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last?.id
+            // A machine shell can reach the list before its command reply. Its
+            // action decides whether to focus it once both have arrived.
+            selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last {
+                !work.machineTerminal.awaiting($0, on: hosts[$0.hostID])
+            }?.id
         }
         lastTabs[workspaceID] = selectedTabID
         let selected = tabs.first { $0.id == selectedTabID }

@@ -97,6 +97,15 @@ struct NeedsYouTestFront: View {
                 NeedsYouTestCardView(model: model, work: work, test: test, token: token)
             }
             .id(test.id)
+            // The test record supplies no account or check names. Keep the
+            // machine fact below the watched request and its answers.
+            if model.layout() == .notion, !test.hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                NotionFacts([NotionFact("Runs on", test.hostName)])
+                    .environment(\.notionTokens, look.tokens)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Runs on, \(test.hostName)")
+                    .padding(.top, NeedsYouMetrics.frontInset)
+            }
         }
         .padding(.horizontal, NeedsYouMetrics.frontInset)
         .padding(.top, NeedsYouOwnMetrics.frontTop)
@@ -434,11 +443,9 @@ private struct NeedsYouToDoCardView: View {
 // MARK: - The parts of both
 
 extension View {
-    /// A card in front: the card's fill, a hairline, the soft shadow (the chat card's, as the Permission Request).
+    /// Keep the same shape and controls for each approval and test.
     func needsYouOwnCard(_ look: DashboardLook) -> some View {
-        background(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.cardRadius, style: .continuous).fill(look.card))
-            .overlay(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.cardRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-            .shadow(color: look.shade(0.4), radius: 1, y: 1)
+        modifier(NeedsYouCardSurface(look: look))
     }
 }
 
@@ -530,13 +537,14 @@ struct NeedsYouOwnCardHead: View {
 
 /// A tile with a symbol, as the Approval Card's icon.
 struct NeedsYouOwnIcon: View {
+    @Environment(\.needsYouTone) private var tone
     let look: DashboardLook
     let symbol: String
 
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: NeedsYouOwnMetrics.iconGlyph, weight: .regular))
-            .foregroundStyle(look.strong)
+            .foregroundStyle(tone?.dot.color ?? look.strong)
             .frame(width: NeedsYouOwnMetrics.icon, height: NeedsYouOwnMetrics.icon)
             .background(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.iconRadius, style: .continuous).fill(look.wash))
             .overlay(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.iconRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
@@ -569,6 +577,7 @@ struct NeedsYouOwnTooShort: View {
 /// One button: the light pill, a soft one, or a plain word on the card, 30 high (the web's `ui-apcc__btn`); `arrow`: a
 /// link out.
 struct NeedsYouOwnButton: View {
+    @Environment(\.needsYouTone) private var tone
     let title: String
     let look: DashboardLook
     let style: NeedsYouButton.Look
@@ -579,13 +588,7 @@ struct NeedsYouOwnButton: View {
     @State private var hovering = false
 
     var body: some View {
-        let fill: Color =
-            switch style {
-            case .solid: hovering && isOn ? look.strong : look.ink
-            case .soft: hovering && isOn ? Color(look.tokens.text, alpha: 0.12) : look.wash
-            case .plain: look.card
-            }
-        let ink = style == .solid ? DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet) : look.strong
+        let (fill, ink) = style.colors(look, tone: tone, hover: hovering && isOn)
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(title).font(look.ui(NeedsYouOwnMetrics.buttonFont, .medium)).lineLimit(1).truncationMode(.middle)

@@ -230,9 +230,49 @@ final class DockGroupView: NSView {
         }
     }
 
+    struct TabHint: Equatable {
+        let rect: CGRect
+        let text: String
+    }
+
+    private(set) var tabHints: [TabHint] = []
+
+    /// Stop at the visible strip. The X sits over the end of a background tab on hover.
+    private func hints() -> [TabHint] {
+        guard let dock, dock.draggedPanel == nil, dock.renameField?.superview !== self else { return [] }
+        var result: [TabHint] = []
+        func add(_ rect: CGRect, _ text: String) {
+            let clipped = rect.intersection(bounds)
+            if !clipped.isEmpty { result.append(TabHint(rect: clipped, text: text)) }
+        }
+        let art = DockTabArt(tokens: tokens)
+        for (index, rect) in tabRects.enumerated() where !rect.isEmpty {
+            guard let panel = dock.panel(group.tabs[index]) else { continue }
+            if panel.isProjectTab {
+                add(rect, DockProjectTab.help)
+                continue
+            }
+            let close = art.closeRect(in: tabFrames[index])
+            add(rect.intersection(close), "Close")
+            if let label = panel.filePath ?? panel.mark?.label {
+                var title = rect
+                title.size.width = max(0, min(rect.maxX, close.minX) - rect.minX)
+                add(title, label)
+            }
+        }
+        add(plusRect, "New chat, or open a tool or a closed tab")
+        return result
+    }
+
     /// The arcs follow the pointer and a drag, which draw the bar again.
     override func viewWillDraw() {
         showSpinners()
+        let next = hints()
+        if next != tabHints {
+            removeAllToolTips()
+            tabHints = next
+            for hint in tabHints { addToolTip(hint.rect, owner: hint.text as NSString, userData: nil) }
+        }
         super.viewWillDraw()
     }
 
@@ -341,6 +381,7 @@ final class DockGroupView: NSView {
     private func spot(at point: CGPoint, hovering: Bool = false) -> Spot? {
         if plusRect.contains(point) { return .plus }
         guard point.x >= 0, point.x < tabsEnd, let index = tabFrames.firstIndex(where: { $0.contains(point) }) else { return nil }
+        if group.tabs[index] == DockProjectTab.id { return .tab(index) }
         let shows = hovering || group.tabs[index] == group.active || hover == .tab(index) || hover == .close(index)
         return shows && DockTabArt(tokens: tokens).closeRect(in: tabFrames[index]).contains(point) ? .close(index) : .tab(index)
     }
@@ -517,6 +558,11 @@ final class DockGroupView: NSView {
             holder.dock === dock
         {
             dock.strips.front = holder.group.id
+            if holder === self, let panel = dock.panel(group.active), panel.filePath != nil,
+               responder.isDescendant(of: panel.view), let owner = window?.windowController as? DockWindowController,
+               owner.dock === dock {
+                owner.reviewHost?.editorFocused(panel)
+            }
         }
         if drawnInFront != isInFront { needsDisplay = true }
     }
@@ -562,8 +608,15 @@ final class DockGroupView: NSView {
                 controller.open()
             }
         }
+        var settings: (@MainActor () -> Void)?
+        if let tab = homeOwner?.projectTab, let target = tab.target {
+            settings = { [weak self, weak tab] in
+                guard let self, self.group.id == id else { return }
+                tab?.show(target, in: self)
+            }
+        }
         return DockPlusMenu.make(
-            tokens: tokens, closed: dock.closedPanels, agents: source?.agents(), machines: source?.machines(),
+            tokens: tokens, closed: dock.closedPanels.filter { !$0.isProjectTab }, agents: source?.agents(), machines: source?.machines(),
             newChat: { [weak dock] agent in
                 dock?.expectTab(in: id)
                 source?.newChat(agent)
@@ -578,7 +631,7 @@ final class DockGroupView: NSView {
             },
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
             reset: { [weak dock] in dock?.reset() },
-            dashboard: dashboard, home: home, data: data)
+            dashboard: dashboard, home: home, data: data, projectSettings: settings)
     }
 
     private func showMenu() {
@@ -588,6 +641,18 @@ final class DockGroupView: NSView {
     /// Card A919. The menu of a tab: "Rename…" on a chat's, which shows
     /// the field over its title. `nil` for a tab that has none.
     func tabMenu(for panel: String) -> NSMenu? {
+        if let dock, let file = dock.panel(panel), let path = file.filePath, let editor = file.view as? EditorView,
+           let keep = editor.onKeepOpen, file.id.utf8.elementsEqual(panel.utf8) {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.addItem(DockMenuAction.item("Keep Open") { [weak dock, weak editor] in
+                guard let dock, let editor, let current = dock.panel(panel), current.view === editor,
+                      current.filePath?.utf8.elementsEqual(path.utf8) == true,
+                      dock.model.group(holding: panel) != nil else { return }
+                keep()
+            })
+            return menu
+        }
         guard let dock, dock.canRename(panel) else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false

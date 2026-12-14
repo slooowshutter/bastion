@@ -429,9 +429,7 @@ private struct PermissionCard: View {
             .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(look.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-        .shadow(color: look.shade(0.4), radius: 1, y: 1)
+        .needsYouOwnCard(look)
     }
 
     /// "run a command", "write a file", "use search": the chat card's title, as the web's verb.
@@ -515,9 +513,7 @@ private struct StoppedCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(look.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-        .shadow(color: look.shade(0.4), radius: 1, y: 1)
+        .needsYouOwnCard(look)
     }
 
     /// The words beside its badge.
@@ -575,6 +571,7 @@ private struct NeedsYouButtons: View {
 
 /// One button: the light pill, a soft one, or a plain word on the card, 30 high (the web's `ui-prqc__btn`).
 private struct NeedsYouButtonView: View {
+    @Environment(\.needsYouTone) private var tone
     let title: String
     let look: DashboardLook
     let style: NeedsYouButton.Look
@@ -585,16 +582,11 @@ private struct NeedsYouButtonView: View {
     @State private var hovering = false
 
     var body: some View {
-        let fill: Color =
-            switch style {
-            case .solid: hovering && isOn ? look.strong : look.ink
-            case .soft: hovering && isOn ? Color(look.tokens.text, alpha: 0.12) : look.wash
-            case .plain: look.card
-            }
+        let (fill, ink) = style.colors(look, tone: tone, hover: hovering && isOn)
         Button(action: action) {
             Text(title)
                 .font(look.ui(14, .medium))
-                .foregroundStyle(style == .solid ? DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet) : look.strong)
+                .foregroundStyle(ink)
                 .lineLimit(1)
                 .padding(.horizontal, 12)
                 .frame(height: 30)

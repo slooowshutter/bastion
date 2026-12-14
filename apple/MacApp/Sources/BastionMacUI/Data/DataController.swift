@@ -136,6 +136,11 @@ final class DataController {
             else { return nil }
             return (owner, review, key)
         }
+        model.explainConnection = { [weak next] in
+            guard let (_, review, key) = current(), next?.hostID == key.hostID,
+                  next?.workspaceID == key.workspaceID else { return nil }
+            return review.connection(key.hostID)
+        }
         model.codeSource = {
             guard let (_, review, key) = current() else { return nil }
             return DataStructureCode.Source(key: key, listing: review.chatFiles(for: key), open: review.openChatFile)

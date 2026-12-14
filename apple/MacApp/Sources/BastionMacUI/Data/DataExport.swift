@@ -82,21 +82,11 @@ struct DataExport: Sendable {
     }
 
     static func unsafeForChat(_ text: String) -> Bool {
-        text.contains("://") || text.contains(/(?i)\b(?:password|passwd|secret|token|key|host|dbname|authorization)\s*[:=]/)
-            || text.unicodeScalars.contains {
-                $0.properties.isBidiControl || ($0.properties.generalCategory == .control && !$0.properties.isWhitespace)
-            }
+        ToolCallText.unsafeForChat(text)
     }
 
     static func hasPrivateContent(_ text: String) -> Bool {
-        // The console's Postgres columns have no types. Check the string
-        // representations of bytea and SQLite blobs as well as file signatures.
-        if text.contains(/(?i)^\s*(?:\\x[0-9a-f]*|x'[0-9a-f]*'?)\s*$/) { return true }
-        if text.contains(/(?i)data:[^,\s]*,|<svg\b|-----BEGIN |(?:^|\s)(?:bearer|basic)\s+\S+/) { return true }
-        if text.contains(/iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB/) { return true }
-        if text.contains(/(?i)(?:password|passwd|secret|token|(?:api|access|private)[_-]?key|authorization|credentials?)["']?\s*[:=]/) { return true }
-        if text.contains(/(?:^|[\s"'])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[\w-]+\.)/) { return true }
-        return text.contains("://") && text.contains(/(?i)[a-z][a-z0-9+.-]*:\/\/[^\s]*@/)
+        ToolCallText.hasPrivateContent(text)
     }
 
     private static func csv(_ field: String) -> String {

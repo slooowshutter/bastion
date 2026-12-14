@@ -25,6 +25,41 @@ public struct ChatCommandApproval: Equatable, Sendable {
     public let by: BNApprovalBy
 }
 
+/// The same two stored item_completed events used by the host usage fold.
+/// A page may contain only one endpoint until an older page is prepended.
+private struct ToolTimes: Equatable, Sendable {
+    var start: UInt64?
+    var end: UInt64?
+    var invalid = false
+
+    init() {}
+
+    init(item: BNItem, event: BNAgentEvent) {
+        guard event.seq > 0, item.kind == .toolCall, case .itemCompleted = event.body else { return }
+        guard !item.redacted, !item.itemID.isEmpty, !event.turnID.isEmpty,
+              event.itemID.utf8.elementsEqual(item.itemID.utf8) else { invalid = true; return }
+        switch item.status {
+        case .running: start = event.tsMs
+        case .completed, .failed, .declined, .cancelled: end = event.tsMs
+        default: break
+        }
+    }
+
+    mutating func append(_ later: Self, sameIdentity: Bool) {
+        if invalid || later.invalid || !sameIdentity || (end != nil && (later.start != nil || later.end != nil)) {
+            invalid = true
+            return
+        }
+        start = later.start ?? start
+        end = later.end ?? end
+    }
+
+    var elapsed: UInt64? {
+        guard !invalid, let start, let end, start > 0, end >= start else { return nil }
+        return end - start
+    }
+}
+
 /// One row of a chat.
 public struct ChatEntry: Equatable, Sendable, Identifiable {
     public enum Body: Equatable, Sendable {
@@ -54,6 +89,16 @@ public struct ChatEntry: Equatable, Sendable, Identifiable {
     /// still streams, and it is dropped when the turn ends without it.
     public var isStreaming = false
     public fileprivate(set) var commandApproval: ChatCommandApproval?
+    fileprivate var toolTimes = ToolTimes()
+
+    var toolDurationMs: UInt64? { toolTimes.elapsed }
+
+    fileprivate func timing(through later: Self) -> ToolTimes {
+        var times = toolTimes
+        times.append(later.toolTimes, sameIdentity: id.utf8.elementsEqual(later.id.utf8)
+                     && turnID.utf8.elementsEqual(later.turnID.utf8))
+        return times
+    }
     /// Part 30 (CONTRACTS-30.md 2.1): who wrote the prompt, for the row of a
     /// message (`prompt-<prompt_id>`), from the stored `prompt` events of
     /// that prompt. `owner` for every other row, and for a message whose
@@ -488,6 +533,7 @@ public enum ChatStore {
     private static func put(_ state: inout ChatState, _ item: BNItem, _ event: BNAgentEvent) {
         var entry = ChatEntry(id: item.itemID, turnID: event.turnID, tsMs: event.tsMs, body: .item(item))
         entry.isStreaming = event.seq == 0
+        entry.toolTimes = ToolTimes(item: item, event: event)
         if item.kind == .userMessage, let promptID = Self.promptID(ofMessage: item.itemID) {
             entry.author = state.promptAuthors[promptID] ?? .owner
         }
@@ -525,6 +571,7 @@ public enum ChatStore {
                 entry.body = .item(kept)
             }
             if sameCommand(old, entry) { entry.commandApproval = old.commandApproval }
+            if item.kind == .toolCall { entry.toolTimes = old.timing(through: entry) }
             entry.turnID = old.turnID
             entry.tsMs = old.tsMs
             state.entries[index] = entry
@@ -667,6 +714,7 @@ public enum ChatStore {
         entry.held = newer.held
         switch (older.body, newer.body) {
         case (.item(let held), .item(var item)):
+            if item.kind == .toolCall { entry.toolTimes = older.timing(through: newer) }
             if item.inputJson.isEmpty {
                 item.inputJson = held.inputJson
                 item.inputCut = held.inputCut

@@ -6,6 +6,7 @@ import SwiftUI
 struct DataResultGrid: View {
     let result: BNDataResult
     private let model: DataModel?
+    private let columns: [BNDataColumn]?
     private let selectedRow: Int?
     private let selectedColumn: Int?
     private let busy: Bool
@@ -21,6 +22,7 @@ struct DataResultGrid: View {
     init(result: BNDataResult, model: DataModel? = nil, inspecting: Binding<Bool>? = nil) {
         self.result = result
         self.model = model
+        columns = model?.rows?.columns == result.columns ? model?.rowColumns : nil
         selectedRow = model?.rowIndex
         selectedColumn = model?.columnIndex
         busy = model?.busy == true
@@ -40,9 +42,21 @@ struct DataResultGrid: View {
                             row(i).frame(width: width, alignment: .leading)
                         }
                         if result.rows.isEmpty {
-                            Text("No rows").foregroundStyle(DataLook.mute).padding(16)
+                            if let model, !model.filters.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("No rows match this filter").foregroundStyle(DataLook.mute)
+                                    Button("Clear the filter") {
+                                        guard revision == model.gridID, !model.busy else { return }
+                                        model.apply([])
+                                    }
+                                    .disabled(busy).accessibilityIdentifier("data.filter.reset")
+                                }
+                                .padding(16)
+                            } else {
+                                Text("No rows").foregroundStyle(DataLook.mute).padding(16)
+                            }
                         } else if let model, result.more {
-                            Button("More") { model.more() }
+                            Button("More") { if revision == model.gridID { model.more() } }
                                 .disabled(busy).padding(12)
                                 .accessibilityIdentifier("data.more")
                         }
@@ -79,8 +93,15 @@ struct DataResultGrid: View {
             ForEach(result.columns.indices, id: \.self) { i in
                 let column = result.columns[i]
                 if let model {
-                    Button { model.sort(column.name) } label: { title(column) }
-                        .help("Sort by \(column.name)")
+                    let comment = columns?[i].comment ?? ""
+                    let resetting = model.sortColumn == column.name && model.descending
+                    let action = resetting ? "Restore default order" : "Sort by \(column.name)"
+                    Button {
+                        guard revision == model.gridID else { return }
+                        model.sort(column.name)
+                    } label: { title(column, primary: (columns?[i].keyPosition ?? 0) > 0) }
+                    .help(comment.isEmpty ? action : "\(comment)\n\(action)")
+                    .accessibilityIdentifier("data.sort.\(i)")
                 } else {
                     title(column)
                 }
@@ -90,10 +111,10 @@ struct DataResultGrid: View {
         .overlay(alignment: .bottom) { DataLook.line.frame(height: 1) }
     }
 
-    private func title(_ column: BNDataResultColumn) -> some View {
+    private func title(_ column: BNDataResultColumn, primary: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                if model?.object?.columns.contains(where: { $0.name == column.name && $0.keyPosition != 0 }) == true {
+                if primary {
                     Image(systemName: "key").font(.system(size: 10)).foregroundStyle(DataLook.amber)
                         .accessibilityLabel("Primary key")
                 }
@@ -145,18 +166,23 @@ struct DataResultGrid: View {
     private func spokenCell(_ i: Int, _ j: Int) -> String {
         let cells = result.rows[i].cells
         guard cells.indices.contains(j) else { return "Unavailable" }
-        return cells[j].isNull ? "NULL" : DataCellLabel.singleLine(cells[j])
+        if cells[j].isNull { return "NULL" }
+        if !cells[j].cut && cells[j].text.isEmpty { return "Empty string" }
+        return DataCellLabel.singleLine(cells[j])
     }
 
     private func value(_ i: Int, _ j: Int) -> some View {
         let cells = result.rows[i].cells
+        let cell = cells.indices.contains(j) ? cells[j] : nil
+        let type = columns?[j].type ?? ""
+        let numeric = cell.map { DataCellPresentation.numeric($0, type: type) } ?? false
         return HStack {
-            if cells.indices.contains(j) {
-                DataCellLabel(cell: cells[j], type: result.columns[j].type)
+            if let cell {
+                DataCellLabel(cell: cell, type: result.columns[j].type, time: DataCellPresentation.time(cell, type: type))
             }
         }
         .padding(.horizontal, 8)
-        .frame(width: DataLook.column, height: DataLook.row, alignment: .leading)
+        .frame(width: DataLook.column, height: DataLook.row, alignment: numeric ? .trailing : .leading)
         .contentShape(Rectangle())
     }
 }
@@ -164,10 +190,13 @@ struct DataResultGrid: View {
 struct DataCellLabel: View {
     let cell: BNDataCell
     let type: String
+    var time: DataCellPresentation.Time?
 
     var body: some View {
         if cell.isNull {
             Text("NULL").italic().foregroundStyle(DataLook.faint)
+        } else if let time {
+            Text(verbatim: time.local).lineLimit(1).help("UTC \(time.utc)\nOriginal \(cell.text)")
         } else {
             let code = ["uuid", "json", "jsonb", "boolean"].contains(type.lowercased())
             Text(verbatim: Self.singleLine(cell))

@@ -281,6 +281,8 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
     /// `input_json` of the item, as it is. `ChatStore` keeps the input that
     /// a call had when a newer item has none (CONTRACTS-3.md 5.10 rule 1).
     public var inputJSON: String
+    /// Changes confirmed by this call, independent of the workspace's diff.
+    public fileprivate(set) var editCount: EditCount?
 
     public init(id: String, verb: String, name: String, isPath: Bool, status: ToolLineStatus, command: String, output: String, outputCut: Bool, inputJSON: String) {
         self.id = id
@@ -702,7 +704,8 @@ public enum ChatRows {
                         flush()
                         rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
                     } else {
-                        var line = toolLine(item)
+                        let recorded = !entry.isStreaming && !entry.turnID.isEmpty && !entry.id.isEmpty && entry.id == item.itemID
+                        var line = toolLine(item, recorded: recorded)
                         // Some agents send only the basename. A title cut at the host's
                         // limit could also happen to name a different file.
                         if fileReferences, line.isPath, line.status == .done, item.title.contains("/"),
@@ -1042,13 +1045,18 @@ public enum ChatRows {
         return (String(path), line)
     }
 
-    private static func toolLine(_ item: BNItem) -> ToolLine {
+    private static func toolLine(_ item: BNItem, recorded: Bool) -> ToolLine {
         let input = jsonObject(item.inputJson)
         let isExecute = item.toolKind == .execute
         let command = isExecute ? (input?["command"] as? String ?? "") : ""
-        return ToolLine(
+        var line = ToolLine(
             id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
             status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
+        if recorded, item.toolKind == .edit, item.status == .completed, !item.redacted,
+           !item.inputCut, !item.textCut, !item.outputCut, item.inputJson.utf8.count <= Limits.toolInputEventMaxBytes, let input {
+            line.editCount = EditCount(tool: item.name, input: input)
+        }
+        return line
     }
 
     private static func toolName(item: BNItem, input: [String: Any]?) -> String {
@@ -1091,7 +1099,7 @@ public enum ChatRows {
         }
     }
 
-    private static func status(_ status: BNToolStatus) -> ToolLineStatus {
+    static func status(_ status: BNToolStatus) -> ToolLineStatus {
         switch status {
         case .pending, .running: return .running
         case .completed: return .done

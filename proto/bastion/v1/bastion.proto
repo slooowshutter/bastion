@@ -713,6 +713,14 @@ message Command {
     ChangeVaultPool change_vault_pool = 350;
     // Dashboard actions must never fall back to an unchecked command on an older host.
     CheckedChatAction checked_chat_action = 351;
+    // Protocol 2, app only. Returns the organization with its new account order.
+    PreferClaudeAccount prefer_claude_account = 352;
+    // Change the switch at a limit, preserving account order and login settings.
+    SetAccountChange set_account_change = 353;
+    // Protocol 2, app only. A complete owner_memories read and a checked
+    // change returning done. CONTRACTS-memory.md.
+    ListOwnerMemories list_owner_memories = 354;
+    ChangeOwnerMemory change_owner_memory = 355;
   }
 }
 
@@ -889,6 +897,8 @@ message CommandResult {
     // held by parts of other workspaces).
     ProjectIconList project_icons = 210;
     ProjectIconFile project_icon_file = 211;
+    // The complete collection on this Mac, never a partial list.
+    OwnerMemories owner_memories = 220;
   }
 }
 
@@ -1021,6 +1031,26 @@ message CreateOrganization {
 // Replaces every field of the organization except its ID and `created_ms`.
 message UpdateOrganization {
   Organization organization = 1;
+}
+
+// Only change the order of the Claude slots, while the user-confirmed list
+// is still current. Never send update_organization as a fallback.
+message PreferClaudeAccount {
+  string organization_id = 1;
+  string organization_name = 2;
+  repeated AgentAccount expected_accounts = 3;
+  string account_id = 4;
+}
+
+// Compare the organization and account order accepted by the user.
+// Only the account_change field changes. Replies with Organization.
+message SetAccountChange {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  repeated AgentAccount expected_accounts = 4;
+  string expected_account_change = 5;
+  string account_change = 6;
 }
 
 // ------------------------------------------------------------ GitHub logins
@@ -2053,12 +2083,13 @@ message InterruptChat {
   bool cancel_queued = 2;
 }
 
-// Applied only to the same turn or failure under the host's chat lock.
+// Applied only to the same turn, failure or limit wait under the host's chat lock.
 message CheckedChatAction {
   Chat expected = 1;
   oneof action {
     InterruptChat interrupt = 2;
     RetryChat retry = 3;
+    bool continue_at_reset = 4;
   }
 }
 
@@ -5964,4 +5995,42 @@ message StartPlan {
 message StopPlan {
   string plan_id = 1;
   string lane_id = 2;
+}
+
+// ---------------------------------------------------------------- owner memories
+// Only the app reads and changes the owner's notes. CONTRACTS-memory.md.
+message ListOwnerMemories {}
+
+enum OwnerMemoryKind {
+  OWNER_MEMORY_KIND_UNSPECIFIED = 0;
+  OWNER_MEMORY_KIND_RULE = 1;
+  OWNER_MEMORY_KIND_FACT = 2;
+  OWNER_MEMORY_KIND_DECISION = 3;
+  OWNER_MEMORY_KIND_BRIEF = 4;
+  OWNER_MEMORY_KIND_IDEA = 5;
+}
+
+message OwnerMemory {
+  string memory_id = 1;
+  OwnerMemoryKind kind = 2;
+  string words = 3;
+  // Host time. Zero on a request to create or revise a note.
+  uint64 learned_ms = 4;
+}
+
+message OwnerMemories {
+  // A fresh UUID for each committed change. Empty only before the first change.
+  string revision = 1;
+  repeated OwnerMemory entries = 2;
+}
+
+message ChangeOwnerMemory {
+  string expected_revision = 1;
+  // Only for remember. Empty puts a new memory first.
+  string after_id = 2;
+  oneof action {
+    OwnerMemory remember = 3;
+    OwnerMemory revise = 4;
+    string forget_id = 5;
+  }
 }

@@ -581,6 +581,7 @@ public final class DockWindowController: NSWindowController {
     /// The chat whose panes sit in the chat tabs (cards A907, A924). The
     /// window keeps it, and gives its panes the colors of each new theme.
     public internal(set) var chat: ChatController?
+    var projectTab: DockProjectTab?
     /// The review whose views sit in the tabs Changes, Files and Checks
     /// (card A908). The window keeps it; its host gets the colors of each
     /// new theme.
@@ -698,6 +699,7 @@ public final class DockWindowController: NSWindowController {
         workShell?.applyColors()
         search?.view.applyColors()
         data?.applyColors()
+        projectTab?.refresh()
         root.applyColors()
     }
 

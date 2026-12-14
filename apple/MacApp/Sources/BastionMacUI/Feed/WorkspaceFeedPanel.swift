@@ -5,12 +5,21 @@ import SwiftUI
 @MainActor
 final class WorkspaceFeedPanel: NSObject, ObservableObject {
     nonisolated static let id = "workspace.feed"
+    nonisolated static let layoutKey = "workspace-feed.variant"
     private weak var owner: DockWindowController?
+    private let defaults: UserDefaults
     @Published private(set) var feed: WorkspaceFeed?
     @Published private(set) var visible = false
+    @Published var layout: WorkspaceFeed.Layout {
+        didSet { defaults.set(layout.preferenceID, forKey: Self.layoutKey) }
+    }
 
-    init(owner: DockWindowController) {
+    init(owner: DockWindowController, defaults: UserDefaults? = nil) {
         self.owner = owner
+        let store = defaults ?? (owner.chat?.defaults == nil ? MemoryDefaults() : SettingsDefaults.app())
+        self.defaults = store
+        let saved = store.object(forKey: Self.layoutKey) as? String
+        layout = WorkspaceFeed.Layout.allCases.first { $0.preferenceID == saved } ?? .timeline
         super.init()
         for name in [NSWindow.didChangeOcclusionStateNotification, HomeEvents.didChange, ChiefEvents.didChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: owner.window)
@@ -86,7 +95,8 @@ private struct WorkspaceFeedView: View {
     var body: some View {
         Group {
             if let feed = panel.feed {
-                WorkspaceTimeline(feed: feed, show: panel.show, openTest: { panel.needsYou($0, in: feed.key) }, live: panel.visible)
+                WorkspaceTimeline(feed: feed, show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
+                                  live: panel.visible, selection: $panel.layout)
                     .id(feed.key)
             } else {
                 Text("Choose a ready workspace to see its feed.")
@@ -105,15 +115,19 @@ struct WorkspaceTimeline: View {
     let openTest: (WorkspaceFeed.Event) -> Void
     let live: Bool
     @State private var filter: WorkspaceFeed.Filter
-    @State private var layout: WorkspaceFeed.Layout
+    @State private var localLayout: WorkspaceFeed.Layout
+    private let selection: Binding<WorkspaceFeed.Layout>?
+    private var layout: WorkspaceFeed.Layout { selection?.wrappedValue ?? localLayout }
 
     init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
-         live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all) {
+         live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all,
+         selection: Binding<WorkspaceFeed.Layout>? = nil) {
         self.feed = feed
         self.show = show
         self.openTest = openTest
         self.live = live
-        _layout = State(initialValue: layout)
+        self.selection = selection
+        _localLayout = State(initialValue: layout)
         _filter = State(initialValue: filter)
     }
 
@@ -187,7 +201,7 @@ struct WorkspaceTimeline: View {
                     .font(look.ui(12)).foregroundStyle(look.soft)
                     .lineLimit(2).truncationMode(.middle).help(feed.context)
                 Spacer(minLength: 0)
-                Picker("Feed view", selection: $layout) {
+                Picker("Feed view", selection: selection ?? $localLayout) {
                     ForEach(WorkspaceFeed.Layout.allCases, id: \.self) { view in
                         Text(view.rawValue).tag(view)
                     }

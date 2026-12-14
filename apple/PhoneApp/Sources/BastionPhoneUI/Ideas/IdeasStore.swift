@@ -129,6 +129,7 @@ final class IdeasStore {
     private var listedTalks: [PhoneTalk] = []
     private var talksState: IdeasListState = .notLoaded
 
+    @ObservationIgnored let notices = PhoneIdeaNotices()
     @ObservationIgnored let host: IdeasHost
     @ObservationIgnored private let file: PendingIdeasFile
     /// Card A1501: `idea-photos/`, next to the pending file.
@@ -223,6 +224,13 @@ final class IdeasStore {
     }
 
     var hostName: String { host.name() }
+
+    func saveFromScreen(_ idea: PhoneIdea) {
+        save(idea)
+        if let sent = pending.last, sent.ideaID == idea.ideaID {
+            notices.expectSave(sent, owner: x.hostVersion)
+        }
+    }
 
     /// Saves an idea (5.2), cut to the limits of a host
     /// (`PhoneIdea.cutToLimits`): into the file first, then the whole file
@@ -506,7 +514,10 @@ final class IdeasStore {
             writeFile()
         }
         refused[sent.ideaID] = nil
-        if owner == x.hostVersion { list(stored) }
+        if owner == x.hostVersion {
+            list(stored)
+            if waiting == sent { notices.answered(stored, sent: sent, owner: owner) }
+        }
         // The files of the photos that an edit took out, unless a version
         // that still waits has them again.
         let inUse = Set(stored.photos.map(\.photoID) + (pending.first { $0.ideaID == sent.ideaID }?.photos.map(\.photoID) ?? []))

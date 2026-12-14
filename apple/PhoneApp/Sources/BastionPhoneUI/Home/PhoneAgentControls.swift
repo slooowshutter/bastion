@@ -9,6 +9,9 @@ struct PhoneAgentTurn: Equatable {
     let retry: PhoneAgentRetry?
     let workspace: String
     private let project: String
+    let projectCreated: UInt64
+    let organization: String
+    let agentKind: Int?
     private let branch: String
     private let workspaceCreated: UInt64
 
@@ -42,8 +45,11 @@ struct PhoneAgentTurn: Equatable {
               projects.count == 1, let project = projects.first, !project.chief,
               chats.count == 1, let record = chats.first, record.workspaceID == space.workspaceID, record.parentChatID.isEmpty,
               record.createdMs == chat.createdMs, record.activeMs == chat.activeMs,
+              record.agent.utf8.elementsEqual(chat.agentID.utf8),
               (record.title.isEmpty ? "New chat" : record.title) == chat.title,
               record.lastSeq > 0, record.pendingApprovals == 0 else { return nil }
+        let matches = host.work.agents.filter { $0.agentID == record.agent }
+        guard matches.count <= 1 else { return nil }
         var expected = record
         if let retry {
             guard chat.state != .working, chat.state != .needsYou, retry.published == record,
@@ -58,6 +64,9 @@ struct PhoneAgentTurn: Equatable {
         self.expected = expected
         self.workspace = space.label
         self.project = space.projectID
+        self.projectCreated = project.createdMs
+        self.organization = project.organizationID
+        self.agentKind = matches.first?.kind.rawValue
         self.branch = space.branch
         self.workspaceCreated = space.createdMs
     }
@@ -81,6 +90,39 @@ final class PhoneAgentControls {
     }
 
     init(_ model: PhoneModel) { self.model = model }
+
+    func details(in home: PhoneHomeValues) -> PhoneAgentDetails {
+        var retries = model.previousStarts
+        if let id = model.chatRecordID, let chat = model.chat?.chatID {
+            retries[PhoneChatRef(recordID: id, chatID: chat)] = model.watchedRetry()
+        }
+        return PhoneAgentDetails(home: home, hosts: model.hosts, sources: PhoneDrawerGroups.live(model),
+                                 generations: model.modelListsConnection, retries: retries)
+    }
+
+    func modelLabel(_ agent: PhoneAgentDetails.Agent) -> String {
+        let label = model.modelLists.name(of: agent.modelID, agent: agent.target.chat.agent, host: agent.id.recordID)
+        guard !ToolCallText.sensitive(label), !label.unicodeScalars.contains(where: {
+            $0.properties.generalCategory == .control || $0.properties.isBidiControl
+        }) else { return "Unavailable" }
+        return label
+    }
+
+    func action(_ agent: PhoneAgentDetails.Agent) -> (item: PhoneAgentsTreeRow, turn: PhoneAgentTurn)? {
+        let identity = agent.target
+        guard let item = PhoneAgentsTreeRow.tree(in: agent.row, matches: [agent.chat], folded: [:]).first,
+              item.id == identity.id, let turn = target(item),
+              turn.source.hostID == identity.pairing, turn.source.connectionID == identity.connection,
+              turn.source.epoch == identity.epoch, turn.generation == identity.generation,
+              turn.projectCreated == identity.projectCreated, turn.organization == identity.organization,
+              turn.agentKind == identity.chat.kind,
+              turn.source.machine == agent.machine, turn.expected.nativeSessionID == identity.chat.native,
+              turn.expected.agent.utf8.elementsEqual(identity.chat.agent.utf8),
+              turn.expected.queued == agent.queued, turn.expected.pendingApprovals == agent.approvals,
+              turn.expected.model == agent.modelID, turn.retry.map(PhoneAgentDetails.Start.init) == identity.start
+        else { return nil }
+        return (item, turn)
+    }
 
     func target(_ item: PhoneAgentsTreeRow) -> PhoneAgentTurn? {
         let row = item.workspace

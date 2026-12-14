@@ -116,6 +116,7 @@ struct LoginState {
 
 pub(crate) struct Inner {
     pub(crate) options: EngineOptions,
+    pub(crate) owner_memories: Mutex<()>,
     tokens: Mutex<FolderTokens>,
     /// The commands that run now, by their ID: a second command with the
     /// same ID waits for the result of the first.
@@ -519,6 +520,7 @@ impl Engine {
                 role,
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
+                owner_memories: Mutex::new(()),
                 lines: Mutex::new(HashMap::new()),
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
@@ -1249,6 +1251,14 @@ impl Engine {
             Body::UpdateOrganization(update) => self
                 .update_organization(update.organization.unwrap_or_default())
                 .map(Outcome::Organization),
+            Body::PreferClaudeAccount(request) => self
+                .store_blocking(move |engine| engine.prefer_claude_account(request))
+                .await
+                .map(Outcome::Organization),
+            Body::SetAccountChange(request) => self
+                .store_blocking(move |engine| engine.set_account_change(request))
+                .await
+                .map(Outcome::Organization),
             Body::CreateGitLogin(create) => self.create_git_login(&create.name).await.map(Outcome::GitLogin),
             Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
             Body::OpenTerminal(open) => self.open_terminal(open, local).await.map(Outcome::Terminal),
@@ -1361,6 +1371,11 @@ impl Engine {
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
             Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
+            Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
+            Body::ChangeOwnerMemory(change) => self
+                .store_blocking(move |engine| engine.change_owner_memory(change))
+                .await
+                .map(done),
             Body::ReadIdea(read) => self.read_idea(&read.idea_id).map(Outcome::Idea),
             Body::PutIdeaPhoto(put) => self.put_idea_photo(put, caller).map(Outcome::IdeaPhoto),
             Body::ReadIdeaPhoto(read) => self.read_idea_photo(&read.photo_id).map(Outcome::IdeaPhotoData),
@@ -1692,6 +1707,94 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    fn set_account_change(&self, request: pb::SetAccountChange) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id)
+            || request.organization_name.trim().is_empty()
+            || !matches!(request.expected_account_change.as_str(), "" | "automatic" | "manual")
+            || !matches!(request.account_change.as_str(), "automatic" | "manual")
+        {
+            return Err(EngineError::invalid("choose an organization and automatic or manual switching"));
+        }
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.created_ms != request.created_ms
+                || org.name != request.organization_name
+                || org.accounts != request.expected_accounts
+                || org.account_change != request.expected_account_change
+            {
+                return Err(StoreError::Refused(
+                    "the organization or switching order changed, review it again".into(),
+                ));
+            }
+            let mut ids = HashSet::new();
+            let mut names = HashSet::new();
+            for account in &org.accounts {
+                let name = account.name.trim().to_lowercase();
+                if !is_valid_id(&account.account_id)
+                    || !ids.insert(&account.account_id)
+                    || bastion_agent::decode::AgentKind::from_name(&account.agent).is_none()
+                    || name.is_empty()
+                    || !names.insert((&account.agent, name))
+                {
+                    return Err(StoreError::Refused("the organization needs distinct, valid accounts".into()));
+                }
+            }
+            if org.account_change != request.account_change {
+                store.set_account_change(&org.organization_id, &org.account_change, &request.account_change)?;
+                org.account_change = request.account_change;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
+    }
+
+    fn prefer_claude_account(&self, request: pb::PreferClaudeAccount) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id) || !is_valid_id(&request.account_id) {
+            return Err(EngineError::invalid("the organization and account must have valid IDs"));
+        }
+        // Compare and move under the same store lock. Never write back the
+        // phone's copy of the organization's settings or Git identity.
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.name != request.organization_name || org.accounts != request.expected_accounts {
+                return Err(StoreError::Refused("the account list changed, review it again".into()));
+            }
+            let mut ids = HashSet::new();
+            let mut names = HashSet::new();
+            let mut slots = Vec::new();
+            for (index, account) in org.accounts.iter().enumerate() {
+                if !is_valid_id(&account.account_id) || !ids.insert(&account.account_id) {
+                    return Err(StoreError::Refused("the organization has invalid account IDs".into()));
+                }
+                if account.agent == "claude" {
+                    let name = account.name.trim().to_lowercase();
+                    if name.is_empty() || !names.insert(name) {
+                        return Err(StoreError::Refused("Claude accounts need distinct names".into()));
+                    }
+                    slots.push(index);
+                }
+            }
+            let place = slots
+                .iter()
+                .position(|&i| org.accounts[i].account_id == request.account_id)
+                .ok_or_else(|| StoreError::Invalid("choose a Claude account in this organization".into()))?;
+            for pair in slots[..=place].windows(2).rev() {
+                org.accounts.swap(pair[0], pair[1]);
+            }
+            if place != 0 {
+                store.update_organization(&org)?;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
     }
 
     fn update_organization(&self, mut organization: pb::Organization) -> Result<pb::Organization, EngineError> {

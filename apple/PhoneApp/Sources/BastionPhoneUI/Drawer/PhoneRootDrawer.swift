@@ -11,12 +11,18 @@ extension PhoneRoot {
         var rows: [PhoneDrawerRow] = []
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
-            let projects = Dictionary(host.work.projects.filter { !$0.projectID.isEmpty }.map { ($0.projectID, $0) }) { first, _ in first }
+            let projects = Dictionary(grouping: host.work.projects.filter { !$0.projectID.isEmpty }, by: \.projectID)
+            let organizations = Dictionary(grouping: host.work.organizations.filter { !$0.organizationID.isEmpty }, by: \.organizationID)
+            let workspaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
             let synced = PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
             let terminals = Dictionary(grouping: host.host.terminals, by: \.workspaceID)
             for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
                 let own = chats[space.workspaceID] ?? []
                 let progress = host.work.progress[space.workspaceID].flatMap { $0.workspaceID == space.workspaceID ? $0 : nil }
+                let menu = PhoneWorkspaceMenu(space, on: host, terminal: terminals[space.workspaceID]?.first, progress: progress)
+                let project = projects[space.projectID]?.first
+                let valid = synced && workspaces[space.workspaceID]?.count == 1 && projects[space.projectID]?.count == 1
+                    && project.flatMap { organizations[$0.organizationID] }?.count == 1
                 rows.append(
                     PhoneDrawerRow(
                         recordID: host.id,
@@ -30,10 +36,10 @@ extension PhoneRoot {
                                 age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)),
                                 agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID,
                                 activeMs: chat.activeMs, unread: state == .unread ? PhoneWorkspaceRead(chat) : nil,
-                                createdMs: chat.createdMs)
+                                createdMs: chat.createdMs, agentID: chat.agent)
                         }, archive: space.state == .ready ? PhoneArchiveTarget(space, on: host) : nil, groupID: space.groupID,
-                        menu: PhoneWorkspaceMenu(space, on: host, terminal: terminals[space.workspaceID]?.first, progress: progress),
-                        face: ProjectFace.of(projects[space.projectID]), fromSyncedHost: synced))
+                        menu: menu, face: ProjectFace.of(project), fromSyncedHost: synced,
+                        review: valid ? PhoneDrawerReview(progress, menu: menu, project: project, epoch: host.host.epoch) : nil))
             }
         }
         rows.sort { before(($0.recordID, $0.workspace), ($1.recordID, $1.workspace)) }

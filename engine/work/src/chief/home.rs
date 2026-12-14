@@ -431,6 +431,10 @@ impl Engine {
             Body::CheckedChatAction(request) => match &request.action {
                 Some(pb::checked_chat_action::Action::Interrupt(interrupt)) => &interrupt.chat_id,
                 Some(pb::checked_chat_action::Action::Retry(retry)) => &retry.chat_id,
+                Some(pb::checked_chat_action::Action::ContinueAtReset(_)) => match &request.expected {
+                    Some(chat) => &chat.chat_id,
+                    None => return Ok(false),
+                },
                 None => return Ok(false),
             },
             Body::StopChat(stop) => &stop.chat_id,

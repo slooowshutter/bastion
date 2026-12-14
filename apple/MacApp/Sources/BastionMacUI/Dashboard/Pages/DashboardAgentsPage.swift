@@ -44,7 +44,8 @@ enum DashboardAgentsMetrics {
     static let toolWidth: CGFloat = 150
     static let toolGap: CGFloat = 12
     static let toolCenter: CGFloat = 184
-    /// The least width of the agent's card in the tool graph: a narrower graph takes from the tools' tiles.
+    static let toolBridge: CGFloat = 24
+    /// Below this card width the tools stack so a status and count still fit.
     static let centerLeast: CGFloat = 120
 }
 
@@ -73,7 +74,8 @@ struct DashboardAgentsPage: View {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                         AgentsHead(model: model, link: link, state: state) { choose($0) }
                         if state.all.isEmpty {
-                            AgentsEmpty(look: model.look)
+                            AgentsEmpty(look: model.look, link: link,
+                                        project: state.emptyProjects.first(where: { $0.id == link.projectID }))
                         } else if !stacked {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                                 tree(front, in: state)
@@ -109,9 +111,9 @@ struct DashboardAgentsPage: View {
                 moved: { [link] in link.pageMoved() },
                 shows: { [link] shows in if shows { link.cameBack() } else { link.disappeared() } })
         )
-        .onAppear {
-            link.appeared()
-            guard let run = link.runToReveal else { return }
+        .onAppear { link.appeared() }
+        .onChange(of: link.runToReveal, initial: true) { _, run in
+            guard let run else { return }
             link.runToReveal = nil
             if let front, AgentsLink.shown(front) == run { reveal(front) }
         }
@@ -120,16 +122,16 @@ struct DashboardAgentsPage: View {
     }
 
     /// Puts an agent in front.
-    private func choose(_ agent: DashboardAgent) {
+    private func choose(_ agent: DashboardAgent, scroll: Bool = true) {
         guard link.pin(agent, in: model.state) else { return }
-        reveal(agent)
+        reveal(agent, scroll: scroll)
     }
 
-    private func reveal(_ agent: DashboardAgent) {
+    private func reveal(_ agent: DashboardAgent, scroll: Bool = true) {
         let current = folded ?? AgentsData.foldedAtFirst(model.state)
         let revealed = AgentsData.revealing(agent.id, in: model.state, folded: current)
         if revealed != current { folded = revealed }
-        clicks += 1
+        if scroll { clicks += 1 }
     }
 
     private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
@@ -150,7 +152,8 @@ struct DashboardAgentsPage: View {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                 AgentsMonitor(model: model, link: link, detail: detail, visible: visible)
-                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0) }
+                // Keyboard navigation stays in the tool group, even in a stacked page.
+                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0, scroll: false) }
             }
         }
     }
@@ -293,12 +296,28 @@ final class AgentsWindowView: NSView {
 /// With no chat at all.
 private struct AgentsEmpty: View {
     let look: DashboardLook
+    let link: AgentsLink
+    let project: AgentsProject?
 
     var body: some View {
-        Text("No agent yet: each chat is one, with the agents it starts under it.")
-            .font(look.ui(DashboardMetrics.bodyFont))
-            .foregroundStyle(look.muted)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 24)
+        VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
+            if let project {
+                Text(verbatim: "No agents are currently listed for \(project.name) on \(project.machine).")
+                    .accessibilityIdentifier("dashboard.agents.empty.project")
+                Button("All projects") {
+                    if link.projectID == project.id { link.focus(nil) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(look.accent)
+                .accessibilityIdentifier("dashboard.agents.empty.all")
+            } else {
+                Text("No agents are currently listed. Each chat appears with the agents it starts.")
+            }
+        }
+        .font(look.ui(DashboardMetrics.bodyFont))
+        .foregroundStyle(look.muted)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 24)
     }
 }

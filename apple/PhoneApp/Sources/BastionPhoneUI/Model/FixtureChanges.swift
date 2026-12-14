@@ -1,5 +1,6 @@
 import BastionKit
 
+#if DEBUG || targetEnvironment(simulator)
 /// The two sample series behind the Admin charts. Both replies and the watched
 /// counts use the same rows as the existing PhoneSample workspace.
 enum FixtureChanges {
@@ -49,3 +50,4 @@ enum FixtureChanges {
         return result
     }
 }
+#endif

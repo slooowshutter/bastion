@@ -118,6 +118,9 @@ public final class ChatController {
     public var model: ChatModel? { frontSlot?.model }
     /// The selected chat of each workspace.
     private var selected: [String: String] = [:]
+    /// An explicit choice, even of the same chat, takes precedence over a
+    /// file that was in front when the owner left this workspace.
+    private(set) var chatChoices: [String: UUID] = [:]
     /// A chat that this app just made, until its host lists it.
     private var made: [BNChat] = []
     private var expanded: [String: Set<String>] = [:]
@@ -584,7 +587,17 @@ public final class ChatController {
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
         if list.offReason != moved { list.offReason = moved }
-        let name = selection().map { WorkspaceHeader.title($0.workspace) } ?? ""
+        let place = selection().flatMap { item in
+            item.hostID == shown.hostID && item.workspace.workspaceID == shown.workspaceID ? item : nil
+        }
+        let name = place.map { WorkspaceHeader.title($0.workspace) } ?? ""
+        if !thread, !name.isEmpty, let host, host.id == shown.hostID, ChatStarter.empty(record, in: shown),
+           !host.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !host.name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control }) {
+            list.emptyMachineName = host.name
+        } else {
+            list.emptyMachineName = nil
+        }
         let empty = name.isEmpty ? "Ask for a change." : "New chat in \(name). Ask for a change."
         if list.emptyText != empty { list.emptyText = empty }
         let open = expanded[shown.chatID] ?? []
@@ -669,6 +682,12 @@ public final class ChatController {
         pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
         // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
         renderChief(slot, work: work)
+        if slot === frontSlot {
+            pane.refreshPage = { [weak self] in self?.refreshChatPage() }
+            refreshChatPage()
+        } else {
+            pane.setPage(nil)
+        }
         updateStarters(slot, record: record, state: state)
     }
 
@@ -1030,6 +1049,7 @@ public final class ChatController {
 
     private func forgetSelected(ofWorkspace workspaceID: String) {
         selected[workspaceID] = nil
+        chatChoices[workspaceID] = nil
         defaults?.removeObject(forKey: Self.selectedKey(workspaceID))
     }
 
@@ -1087,6 +1107,7 @@ public final class ChatController {
 
     func select(_ chatID: String, inWorkspace workspaceID: String) {
         selected[workspaceID] = chatID
+        chatChoices[workspaceID] = UUID()
         defaults?.set(chatID, forKey: Self.selectedKey(workspaceID))
     }
 

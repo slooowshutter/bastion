@@ -110,6 +110,7 @@ final class VoiceTalk {
     @ObservationIgnored private let makeSound: (@MainActor () -> any VoiceSound)?
 
     @ObservationIgnored private var number = 0
+    @ObservationIgnored private var talkOwner: Int?
     @ObservationIgnored private var link: TalkLink?
     @ObservationIgnored private var sound: (any VoiceSound)?
     @ObservationIgnored private var whenIdle: [@MainActor () -> Void] = []
@@ -170,6 +171,7 @@ final class VoiceTalk {
         number += 1
         let current = number
         self.talkID = talkID
+        talkOwner = store.x.hostVersion
         self.title = title
         lines = []
         end = nil
@@ -211,7 +213,11 @@ final class VoiceTalk {
         case .event(.interruption):
             sound?.flush()
         case .event(.ideaSaved(let idea)):
+            let isNew = store.version(idea.ideaID) == nil
             store.keep(talkIdea: idea)
+            if isNew, let talkOwner, talkOwner == store.x.hostVersion, let saved = store.version(idea.ideaID) {
+                store.notices.fromTalk(saved, talkID: talkID, owner: talkOwner)
+            }
         case .event(.ended(let ended)):
             finish(current, VoiceTalkEnd(ended))
         case .failed(_, let message):

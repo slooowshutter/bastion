@@ -43,6 +43,20 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
 
     subscript(_ project: PhoneProject) -> Project? { projects[project.recordID]?[project.projectID] }
 
+    /// Keep a selected repository tied to its owner and pairing, even when
+    /// All is selected. Going offline changes its label but not its identity.
+    struct Repository: Hashable {
+        let id: String
+        let pairing: String?
+        let owner: ID?
+        let created: UInt64?
+    }
+
+    func repository(_ project: PhoneProject) -> Repository {
+        let known = self[project]
+        return Repository(id: project.id, pairing: pairings[project.recordID], owner: known?.owner, created: known?.created)
+    }
+
     init(_ hosts: [PhoneHost] = [], rows: [PhoneDrawerRow] = []) {
         let sources = Dictionary(grouping: hosts, by: \.id)
         let labels = Self.labels(hosts.map(\.record.name), fallback: "Mac")
@@ -110,6 +124,7 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
 struct PhoneHomeOrganizationPicker: View {
     let choices: [PhoneHomeOrganizations.Choice]
     @Binding var selection: PhoneHomeOrganizations.ID?
+    var agents: String?
 
     var body: some View {
         Section("Organizations") {
@@ -122,7 +137,12 @@ struct PhoneHomeOrganizationPicker: View {
                 }
             }
             .scrollIndicators(.hidden)
-            if let choice = choices.first(where: { $0.id == selection }) {
+            if let agents {
+                Text(verbatim: agents)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("agents.summary")
+            } else if let choice = choices.first(where: { $0.id == selection }) {
                 VStack(alignment: .leading, spacing: PhoneTheme.Drawer.rowInset) {
                     Text(verbatim: choice.name + " · " + choice.machine).font(.headline)
                     if !choice.online {

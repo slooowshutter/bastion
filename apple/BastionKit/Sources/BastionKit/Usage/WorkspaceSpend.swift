@@ -13,27 +13,10 @@ public struct WorkspaceSpend: Equatable, Sendable {
     public let partial: Bool
 
     public init(rows: [UsageRowValue], cut: Bool) {
-        var seen = Set<String>()
-        var priced: [Part] = []
-        var missing = cut
-        var sum = 0.0
-        for row in rows {
-            guard row.keys.count == 1, let id = row.keys.first, seen.insert(id).inserted,
-                  row.costUsd.isFinite, row.costUsd >= 0, (sum + row.costUsd).isFinite else {
-                parts = []
-                total = nil
-                partial = true
-                return
-            }
-            guard row.costUsd > 0 else { missing = true; continue }
-            sum += row.costUsd
-            priced.append(Part(workspaceID: id, count: 1, amount: row.costUsd))
-        }
-        total = sum > 0 ? sum : nil
-        partial = missing
-        priced.sort { left, right in
-            left.amount != right.amount ? left.amount > right.amount : (left.workspaceID ?? "") < (right.workspaceID ?? "")
-        }
+        let report = ReportedSpend(rows: rows, cut: cut)
+        total = report.total
+        partial = report.partial
+        let priced = report.amounts.map { Part(workspaceID: $0.key, count: 1, amount: $0.value) }
         // Overview groups the tail only when it would replace more than one row.
         let top = 6
         if priced.count > top + 1 {
@@ -81,5 +64,66 @@ public struct WorkspaceSpend: Equatable, Sendable {
         }
         guard let from = shift(start), let to = shift(end), from < to, to <= start else { return nil }
         return from..<to
+    }
+}
+
+/// A cut report can still show individual prices, but a fraction of that
+/// subset would be misleading as the model's share of the total.
+public struct ModelSpend: Equatable, Sendable {
+    public struct Part: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let amount: Double
+        public let share: Double?
+        public var title: String {
+            id.isEmpty || id == "unknown" || id.rangeOfCharacter(from: .controlCharacters) != nil ? "Unknown model" : id
+        }
+    }
+
+    public let parts: [Part]
+    public let total: Double?
+    public let partial: Bool
+    public let cut: Bool
+
+    public init(_ report: BNUsageReport) {
+        let spend = ReportedSpend(rows: report.rows.map(UsageRowValue.init), cut: report.cut)
+        total = spend.total
+        partial = spend.partial
+        cut = report.cut
+        parts = spend.amounts.map { entry in
+            Part(id: entry.key, amount: entry.value, share: report.cut ? nil : spend.total.map { entry.value / $0 })
+        }
+    }
+}
+
+struct ReportedSpend {
+    let valid: Bool
+    let amounts: [(key: String, value: Double)]
+    let total: Double?
+    let partial: Bool
+
+    init(rows: [UsageRowValue], cut: Bool) {
+        var seen = Set<String>()
+        var priced: [(key: String, value: Double)] = []
+        var missing = cut
+        var sum = 0.0
+        for row in rows {
+            guard row.keys.count == 1, let id = row.keys.first, seen.insert(id).inserted,
+                  row.costUsd.isFinite, row.costUsd >= 0, (sum + row.costUsd).isFinite else {
+                valid = false
+                amounts = []
+                total = nil
+                partial = true
+                return
+            }
+            guard row.costUsd > 0 else { missing = true; continue }
+            sum += row.costUsd
+            priced.append((id, row.costUsd))
+        }
+        valid = true
+        total = sum > 0 ? sum : nil
+        partial = missing
+        amounts = priced.sorted { left, right in
+            left.value != right.value ? left.value > right.value : left.key < right.key
+        }
     }
 }
