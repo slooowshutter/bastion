@@ -951,13 +951,16 @@ struct PhoneDrawerAccount: View {
     var body: some View {
         let now = Date()
         let reading = usage?.reading(loader.report, now: now)
-        // A reset removes the ring locally, without another host request.
-        TimelineView(.explicit(reading.map { [now, $0.reset] } ?? [now])) { time in
-            if let reading, time.date < reading.reset { button(reading.used) }
-            else { button(!rail && usage == nil ? values.usage : nil) }
+        let week = rail ? usage?.reading(loader.report, now: now, window: .week) : nil
+        let resets = [now, reading?.reset, week?.reset].compactMap { $0 }.sorted()
+        // Expire the two windows independently without another host request.
+        TimelineView(.explicit(resets)) { time in
+            let five = reading.flatMap { time.date < $0.reset ? $0.used : nil }
+            let weekly = week.flatMap { time.date < $0.reset ? $0.used : nil }
+            button(five ?? (!rail && usage == nil ? values.usage : nil), week: weekly)
         }
         .task {
-            guard let usage else { return }
+            guard !Task.isCancelled, let usage, usage.source.currentLimits(on: usage.id.recordID) else { return }
             // Home borrows this account's existing read only while the rail is visible.
             meter?.wrappedValue = loader
             await loader.load(usage.request, source: usage.source)
@@ -967,16 +970,25 @@ struct PhoneDrawerAccount: View {
         }
     }
 
-    private func button(_ used: Double?) -> some View {
-        let label = ["Settings", values.accountName, values.accountDetail, used.map(PhoneUsageRing.spoken) ?? ""]
+    private func button(_ used: Double?, week: Double?) -> some View {
+        let weekly = week.map { ($0 * 100).formatted() }
+        let label = ["Settings", values.accountName, values.accountDetail, used.map(PhoneUsageRing.spoken) ?? "",
+                     weekly.map { "\($0) percent of this week used" } ?? ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
         return Button(action: open) {
             if rail {
-                ZStack {
-                    if let used { PhoneUsageRing(used: used, aroundAvatar: true) }
-                    avatar
+                VStack(spacing: PhoneTheme.Rail.dotGap) {
+                    ZStack {
+                        if let used { PhoneUsageRing(used: used, aroundAvatar: true) }
+                        avatar
+                    }
+                    .frame(width: PhoneTheme.Rail.account, height: PhoneTheme.Rail.account)
+                    if let weekly {
+                        Text(verbatim: "Week \(weekly)%").phoneFont(D.badgeSize, .medium)
+                            .monospacedDigit().foregroundStyle(C.soft)
+                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .frame(width: PhoneTheme.Rail.account, height: PhoneTheme.Rail.account)
                 .contentShape(Rectangle())
             } else {
                 HStack(spacing: D.placeGap) {

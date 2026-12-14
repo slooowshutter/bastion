@@ -12,16 +12,21 @@ struct PhoneRailHome: View {
         private let project: PhoneRailProject.ID
         private let place: PhoneDrawerPlace
         private let generation: Int?
+        let scope: PhoneRailProject.ID
+        private let scopeGeneration: Int?
 
-        @MainActor init(_ origin: PhoneRailProject, place: PhoneDrawerPlace, model: PhoneModel) {
+        @MainActor init(_ origin: PhoneRailProject, place: PhoneDrawerPlace, model: PhoneModel, selected: PhoneRailProject? = nil) {
             project = origin.id
             self.place = place
             generation = model.modelListsConnection[origin.id.record]
+            scope = selected?.id ?? origin.id
+            scopeGeneration = model.modelListsConnection[scope.record]
         }
 
         @MainActor func current(_ origin: PhoneRailProject, place: PhoneDrawerPlace, model: PhoneModel) -> Bool {
             origin.selected && origin.id == project && self.place == place
                 && model.modelListsConnection[project.record] == generation && origin.current(model)
+                && model.modelListsConnection[scope.record] == scopeGeneration
         }
     }
 
@@ -156,12 +161,9 @@ struct PhoneRailHome: View {
         .accessibilityIdentifier("rail.home.machine.\(machine.id)")
     }
 
-    var account: PhoneHomeUsageAccount? {
-        guard let usage, let meter, meter.request == usage.request, let report = meter.report,
-              usage.source.currentLimits(on: usage.id.recordID) else { return nil }
-        return PhoneUsageWarning.homeAccounts(report, host: usage.source).first {
-            $0.id.kind == usage.id.window.kind && $0.id.name.utf8.elementsEqual(usage.id.window.account.utf8)
-        }
+    private var account: PhoneHomeUsageAccount? {
+        guard let usage, let meter, meter.request == usage.request else { return nil }
+        return usage.checkedAccount(meter.report)
     }
 
     private let captured = Date()
@@ -180,7 +182,15 @@ struct PhoneRailHome: View {
             TimelineView(.explicit(([captured] + resets + [midnight].compactMap { $0 }).sorted())) { time in
                 let now = time.date.addingTimeInterval(offset)
                 if let account, account.organization != nil {
-                    note(account.title)
+                    VStack(alignment: .leading, spacing: D.sectionBottom) {
+                        if let project = usage.id.project, let mac = values.machines.first(where: { $0.id == project.record }) {
+                            note("\(project.name) · \(mac.machine.name)")
+                        }
+                        note(account.title)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("rail.home.account")
                     ForEach(PhoneAccountWindow.allCases, id: \.rawValue) { window in
                         if let allowance = account.matchedAllowance(for: window.rawValue, now: now),
                            let limit = account.windows.first(where: { $0.id.name == window.rawValue }) {
