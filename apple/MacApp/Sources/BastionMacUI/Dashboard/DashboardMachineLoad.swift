@@ -29,13 +29,16 @@ final class DashboardMachineLoad: ObservableObject {
         let connection: ObjectIdentifier
         let connectionGeneration: Int
         let clockOffset: TimeInterval
-        let dashboard: ObjectIdentifier
-        let appGeneration: Int
-        let forward: Int
-        let home: Bool
+        enum Page: Equatable {
+            case dashboard(ObjectIdentifier, appGeneration: Int, forward: Int, home: Bool)
+            case settings(ObjectIdentifier, app: ObjectIdentifier)
+        }
+        let page: Page
     }
 
     private weak var source: DashboardMachinesSource?
+    private weak var settings: SettingsModel?
+    private var app: AppModel? { settings?.app ?? source?.app }
     private var selected: String?
     private var target: Target?
     private var generation: Int?
@@ -60,21 +63,47 @@ final class DashboardMachineLoad: ObservableObject {
         refresh()
     }
 
+    func show(_ id: String?, in settings: SettingsModel) {
+        guard source == nil else { return }
+        self.settings = id == nil ? nil : settings
+        selected = id
+        refresh()
+    }
+
     private func live() -> Target? {
-        guard let selected, let source, let host = source.verifiedHost(selected),
-              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
-              let connectionGeneration = source.app?.dashboardGeneration(selected),
-              let controller = (source.app?.host as? DockAppHost)?.controller,
-              let dashboard = controller.dashboard, dashboard.model === source.owner,
-              dashboard.isInHome || dashboard.isInFront else { return nil }
+        guard let selected, let app, let connectionGeneration = app.dashboardGeneration(selected) else { return nil }
+        let host: AppModel.Host
+        let page: Target.Page
+        if let settings {
+            guard settings.page == .machines, settings.query.isEmpty,
+                  let verified = LiveMachineTarget.resolve(selected, in: app),
+                  let current = app.hosts[selected], verified.connection === current.connection else { return nil }
+            host = current
+            page = .settings(ObjectIdentifier(settings), app: ObjectIdentifier(app))
+        } else {
+            guard let source, let current = source.verifiedHost(selected),
+                  let controller = (app.host as? DockAppHost)?.controller,
+                  let dashboard = controller.dashboard, dashboard.model === source.owner,
+                  dashboard.isInHome || dashboard.isInFront else { return nil }
+            host = current
+            page = .dashboard(ObjectIdentifier(dashboard), appGeneration: dashboard.model.appGeneration,
+                              forward: dashboard.model.forward, home: dashboard.isInHome)
+        }
+        guard let epoch = host.state.epoch, !host.welcomeHostID.isEmpty,
+              !host.welcomeHostID.contains(where: \.isWhitespace) else { return nil }
         return Target(record: host.record, welcome: host.welcomeHostID, system: host.welcomeOS,
                       build: host.welcomeBuild, epoch: epoch,
                       connection: ObjectIdentifier(host.connection), connectionGeneration: connectionGeneration,
-                      clockOffset: host.clockOffset, dashboard: ObjectIdentifier(dashboard),
-                      appGeneration: dashboard.model.appGeneration, forward: dashboard.model.forward, home: dashboard.isInHome)
+                      clockOffset: host.clockOffset, page: page)
     }
 
     private var uncovered: Bool {
+        if let settings {
+            guard let app, !settings.confirmingRestore, !app.anySheetOpen(), NSApp.modalWindow == nil else { return false }
+            return !NSApp.windows.contains { window in
+                (window.windowController as? SettingsWindowController)?.model === settings && window.attachedSheet != nil
+            }
+        }
         guard let app = source?.app, let controller = (app.host as? DockAppHost)?.controller,
               controller.window != nil else { return false }
         return !app.anySheetOpen() && !controller.root.hasSheet && !controller.palette.isOpen &&
@@ -100,7 +129,7 @@ final class DashboardMachineLoad: ObservableObject {
         generation = nil
         visit = UUID()
         phase = .unavailable
-        guard let next, let connection = source?.app?.hosts[next.record.id]?.connection else { return }
+        guard let next, let connection = app?.hosts[next.record.id]?.connection else { return }
         let ticket = visit
         request = Task { [weak self] in
             let version = await connection.connectionVersion
@@ -124,7 +153,7 @@ final class DashboardMachineLoad: ObservableObject {
 
     private func checked(_ id: String) -> (Target, Int, Connection)? {
         guard let generation, let target, target.record.id.utf8.elementsEqual(id.utf8),
-              live() == target, uncovered, let connection = source?.app?.hosts[id]?.connection else { return nil }
+              live() == target, uncovered, let connection = app?.hosts[id]?.connection else { return nil }
         return (target, generation, connection)
     }
 
@@ -169,7 +198,7 @@ final class DashboardMachineLoad: ObservableObject {
 
     func meter(for id: String, at now: Date) -> (reading: MachineMeterReading, localDate: Date, dates: [Date])? {
         guard let reading, let (target, _, _) = checked(id),
-              let host = LiveMachineTarget.resolve(id, in: source?.app),
+              let host = LiveMachineTarget.resolve(id, in: app),
               host.welcome.utf8.elementsEqual(target.welcome.utf8) else { return nil }
         let dates = reading.schedule(from: now, offset: target.clockOffset)
         guard !dates.isEmpty else { return nil }
@@ -225,40 +254,41 @@ final class DashboardMachineLoad: ObservableObject {
 }
 
 struct DashboardMachineLoadPanel: View {
-    let machine: DashboardMachine
+    let hostID: String
+    let name: String
     let look: DashboardLook
     @ObservedObject var load: DashboardMachineLoad
 
     var body: some View {
-        let state = load.state(for: machine.id)
+        let state = load.state(for: hostID)
         let visit = load.visit
         let enabled = state != .unavailable && state != .unsupported
         let title = state.expanded ? "Close history" : "Load history"
         VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
             HStack {
                 DashboardSmallButton(title: title, look: look) {
-                    if state.expanded { load.close(visit) } else { load.read(machine.id, visit: visit) }
+                    if state.expanded { load.close(visit) } else { load.read(hostID, visit: visit) }
                 }
                 .disabled(!enabled)
                 .opacity(enabled ? 1 : 0.6)
-                .accessibilityLabel("\(title) for \(machine.name)")
+                .accessibilityLabel("\(title) for \(name)")
                 .accessibilityIdentifier("dashboard.machines.load")
                 if state.expanded {
-                    DashboardSmallButton(title: "Refresh", look: look) { load.read(machine.id, visit: visit) }
+                    DashboardSmallButton(title: "Refresh", look: look) { load.read(hostID, visit: visit) }
                         .disabled(state == .reading)
-                        .accessibilityLabel("Refresh load history for \(machine.name)")
+                        .accessibilityLabel("Refresh load history for \(name)")
                         .accessibilityIdentifier("dashboard.machines.load.refresh")
                 }
             }
             if state.expanded {
-                Text("Load history for \(machine.name)")
+                Text("Load history for \(name)")
                     .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
                     .accessibilityAddTraits(.isHeader)
             }
             switch state {
             case .unavailable: note("Connect to a verified machine to read its load history.")
             case .unsupported: note("Update Bastion on this machine to read load history.")
-            case .closed: note("The first read starts sampling on \(machine.name). Samples stay in memory until its engine stops.")
+            case .closed: note("The first read starts sampling on \(name). Samples stay in memory until its engine stops.")
             case .reading: note("Reading load history…")
             case .failed(let reason): note(reason)
             case .report(let series):
@@ -277,5 +307,11 @@ struct DashboardMachineLoadPanel: View {
             .foregroundStyle(look.soft)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("dashboard.machines.load.status")
+    }
+}
+
+extension DashboardMachineLoadPanel {
+    init(machine: DashboardMachine, look: DashboardLook, load: DashboardMachineLoad) {
+        self.init(hostID: machine.id, name: machine.name, look: look, load: load)
     }
 }
