@@ -42,17 +42,73 @@ public struct WorkspaceTurnReport: Equatable, Sendable {
         public let costUSD: Double?
         public let tokens: UInt64?
         public let partialTokens: Bool
+        fileprivate let identifier: Data
+        fileprivate let source: Data
+        fileprivate let workspace: String
+    }
+
+    /// An exact row of the current workspace report. A timestamp alone can match
+    /// several independent turns, including multiple turns of the same chat.
+    public struct Inspection: Equatable, Sendable {
+        let hostID: String
+        let request: AgentTurnReport.Request
+        private let entry: Turn
+        private let record: Record
+
+        public init?(record: Record, report: WorkspaceTurnReport, chat: BNChat) {
+            guard report.turns.indices.contains(record.id),
+                  report.record(at: record.id) == record,
+                  record.chatID.utf8.elementsEqual(chat.chatID.utf8),
+                  report.workspaceID.utf8.elementsEqual(chat.workspaceID.utf8),
+                  chat.createdMs >= report.fromMs, chat.createdMs <= record.endMs,
+                  let request = AgentTurnReport.Request(chat: chat, fromMs: report.fromMs, toMs: report.toMs),
+                  ChatToolAccess.validID(report.hostID) else { return nil }
+            hostID = report.hostID
+            self.request = request
+            self.record = record
+            entry = report.turns[record.id]
+        }
+
+        var query: BNUsageQuery {
+            var query = request.query
+            var selected = BNUsageFilter()
+            selected.key = .turn
+            selected.values = entry.value.keys
+            query.filter.append(selected)
+            return query
+        }
+
+        func verified(_ response: BNUsageReport) -> AgentTurnReport? {
+            guard let report = AgentTurnReport(response, request: request, hostID: hostID),
+                  report.turns.count == 1, let turn = report.turns.first,
+                  turn.id.utf8.elementsEqual(entry.value.turnID.utf8),
+                  turn.endMs == record.endMs, turn.outcome != .unknown,
+                  (turn.durationMs ?? 0) == entry.value.durationMs,
+                  (turn.costUSD ?? 0) == entry.value.costUsd else { return nil }
+            // Only a single presence grouping can be joined to all measured
+            // buckets without inferring which model supplied missing prices.
+            guard response.rows.count == 1, let raw = response.rows.first else { return nil }
+            var value = UsageRowValue(raw)
+            value.keys = entry.value.keys
+            guard value == entry.value,
+                  WorkspaceBreakdown.partialTokens(response) == entry.partialTokens else { return nil }
+            return report
+        }
+    }
+
+    private func record(at position: Int) -> Record {
+        let turn = turns[position]
+        let row = turn.value
+        return Record(id: position, chatID: row.chatID, endMs: row.tsMs,
+                      durationMs: row.durationMs > 0 ? row.durationMs : nil,
+                      costUSD: row.costUsd > 0 ? row.costUsd : nil,
+                      tokens: row.tokens, partialTokens: turn.partialTokens,
+                      identifier: Data(row.turnID.utf8), source: Data(hostID.utf8), workspace: workspaceID)
     }
 
     /// Newest first. Keep equal timestamps in the host's order.
     public var records: [Record] {
-        turns.enumerated().map { position, turn in
-            let row = turn.value
-            return Record(id: position, chatID: row.chatID, endMs: row.tsMs,
-                          durationMs: row.durationMs > 0 ? row.durationMs : nil,
-                          costUSD: row.costUsd > 0 ? row.costUsd : nil,
-                          tokens: row.tokens, partialTokens: turn.partialTokens)
-        }.sorted { $0.endMs > $1.endMs }
+        turns.indices.map(record(at:)).sorted { $0.endMs > $1.endMs }
     }
 
     fileprivate struct Turn: Equatable, Sendable {

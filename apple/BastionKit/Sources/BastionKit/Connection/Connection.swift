@@ -857,6 +857,25 @@ public actor Connection {
         return counts
     }
 
+    /// Resolve one inspected Feed row before any private content is requested.
+    public func recordedTurn(
+        _ inspection: WorkspaceTurnReport.Inspection, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnReport {
+        guard inspection.hostID.utf8.elementsEqual(expectedHostID.utf8) else { throw ConnectionError.stopped }
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(inspection.query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not inspect the selected turn.")
+        }
+        guard case .usageReport(let response) = reply.result, let report = inspection.verified(response) else {
+            throw CommandError(code: .failedPrecondition, message: "The recorded turn changed. Refresh usage to check it again.")
+        }
+        return report
+    }
+
     /// One explicitly requested, workspace-scoped set of turn totals. Never retry
     /// on a replacement host or relax the filter after a refusal.
     public func workspaceTurns(
@@ -904,6 +923,22 @@ public actor Connection {
             throw Self.otherKind
         }
         return snapshot
+    }
+
+    /// Read peers once on the selected host. A reconnect needs a new request.
+    public func tailnetMacs(generation: Int, expectedHostID: String) async throws -> [BNTailnetDevice] {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readTailnet(BNReadTailnet()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not list devices on its tailnet.")
+        }
+        guard case .tailnet(let report) = reply.result,
+              let peers = report.selectableMacs(endpoint: dialer.endpoint) else {
+            throw CommandError(code: .failedPrecondition, message: "This Mac could not verify its tailnet list.")
+        }
+        return peers
     }
 
     /// One explicit read on the Mac that supplied this welcome.
