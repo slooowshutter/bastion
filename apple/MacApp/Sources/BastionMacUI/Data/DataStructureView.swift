@@ -30,7 +30,9 @@ struct DataStructureView: View {
 
     var body: some View {
         if let table = model.currentStructure {
-            DataStructureDocument(model: model, table: table, target: model.structureTarget, writeDefinition: writeDefinition)
+            DataStructureDocument(model: model, table: table, target: model.structureTarget,
+                                  activity: DataIndexActivity(table, kind: model.selected?.kind),
+                                  writeDefinition: writeDefinition)
                 .id(model.structureID)
         } else if let object = model.object, model.structure?.object == object {
             // Workspace search uses the current selection, not the previous host’s metadata.
@@ -73,6 +75,7 @@ private struct DataStructureDocument: View {
     @ObservedObject var model: DataModel
     let table: BNDataStructure
     let target: DataModel.StructureTarget?
+    let activity: DataIndexActivity
     let writeDefinition: @MainActor (String) -> Bool
     @State private var current: DataStructureSection?
     @State private var lastHeight: CGFloat = 0
@@ -111,10 +114,16 @@ private struct DataStructureDocument: View {
                                                 Text("\(part.count(table))").foregroundStyle(DataLook.mute)
                                             }
                                         }
-                                        if part.count(table) == 0 {
+                                        let keyless = part == .keys && DataIndexActivity.noPrimary(table)
+                                        if keyless {
+                                            Text("No primary key is declared. The grid is read only.").foregroundStyle(DataLook.mute)
+                                                .accessibilityIdentifier("data.structure.primary.none")
+                                        }
+                                        if part.count(table) > 0 {
+                                            let wraps = part == .definition || part == .keys || part == .indexes
+                                            content(part, width: wraps ? min(width, available) : width)
+                                        } else if !keyless {
                                             Text("No entries in \(part.rawValue).").foregroundStyle(DataLook.mute)
-                                        } else {
-                                            content(part, width: part == .definition ? min(width, available) : width)
                                         }
                                     }
                                     .id(part)
@@ -242,7 +251,7 @@ private struct DataStructureDocument: View {
             }
             .foregroundStyle(DataLook.mute)
             if let source = model.selected {
-                DataStructureNotes(table: table, namespace: model.namespace, kind: source.kind) {
+                DataStructureNotes(table: table, namespace: model.namespace, kind: source.kind, activity: activity) {
                     [grid = model.gridID, revision = model.structureID] part in
                     model.showStructureFact(part, grid: grid, revision: revision)
                 }
@@ -256,7 +265,7 @@ private struct DataStructureDocument: View {
         case .columns:
             columns(width: width)
         case .keys:
-            keys
+            keys.frame(width: width, alignment: .leading)
         case .indexes:
             ForEach(table.indexes.indices, id: \.self) { i in
                 let index = table.indexes[i]
@@ -266,8 +275,14 @@ private struct DataStructureDocument: View {
                         if index.primary { Text("Primary").foregroundStyle(DataLook.mute) }
                         if index.unique { Text("Unique").foregroundStyle(DataLook.mute) }
                     }
+                    if let entry = activity.entries[i] {
+                        DataIndexActivityView(entry: entry, fraction: activity.fraction(at: i), index: i)
+                    } else if model.selected?.kind == .postgres {
+                        Text("Index activity not reported.").foregroundStyle(DataLook.mute)
+                    }
                     if !index.definition.isEmpty { sql(index.definition) }
                 }
+                .frame(width: width, alignment: .leading)
             }
         case .checks, .triggers:
             let items = part == .checks ? table.checks : table.triggers
@@ -452,9 +467,17 @@ private struct DataStructureDocument: View {
             if !primary.isEmpty {
                 GridRow {
                     Text("Primary key").foregroundStyle(DataLook.mute)
-                    HStack {
-                        Text(verbatim: primary.map(\.name).joined(separator: ", ")).font(DataLook.mono())
-                        Text(verbatim: table.primaryKeyName).foregroundStyle(DataLook.mute)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(verbatim: primary.map(\.name).joined(separator: ", ")).font(DataLook.mono())
+                            Text(verbatim: table.primaryKeyName).foregroundStyle(DataLook.mute)
+                        }
+                        if let index = activity.primary, index.scans != nil {
+                            Text(verbatim: "Its index recorded \(index.scanSummary).")
+                                .foregroundStyle(DataLook.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("data.structure.primary.scans")
+                        }
                     }
                 }
             }
@@ -480,6 +503,11 @@ private struct DataStructureDocument: View {
                 }
                 Text(verbatim: "ON UPDATE \(key.onUpdate)   ON DELETE \(key.onDelete)")
                     .font(DataLook.mono(11.5)).foregroundStyle(DataLook.mute)
+                if let effect = DataKeyEffects.deletion(key, outgoing: outgoing, table: table, namespace: model.namespace) {
+                    Text(verbatim: effect).foregroundStyle(DataLook.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(outgoing ? "data.keys.outgoing.delete" : "data.keys.incoming.delete")
+                }
             }
             .help(key.name)
         }

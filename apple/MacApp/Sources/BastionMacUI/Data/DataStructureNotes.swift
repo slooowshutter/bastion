@@ -5,6 +5,7 @@ struct DataStructureNotes: View {
     let table: BNDataStructure
     let namespace: String
     let kind: BNDataKind
+    var activity: DataIndexActivity? = nil
     let jump: (DataStructureSection) -> Void
 
     struct Note: Identifiable {
@@ -15,16 +16,25 @@ struct DataStructureNotes: View {
 
     var notes: [Note] {
         let object = table.object
-        guard table.hasObject, object.kind == .table, kind == .postgres || kind == .sqlite,
+        guard table.hasObject, kind == .postgres || kind == .sqlite,
               !namespace.isEmpty, !object.name.isEmpty else { return [] }
         var result: [Note] = []
+        if kind == .postgres {
+            let indexes = activity ?? DataIndexActivity(table, kind: kind)
+            let count = indexes.entries.values.count { $0.scans == 0 }
+            if count > 0 {
+                let subject = count == 1 ? "One index" : "\(count.formatted()) indexes"
+                result.append(Note(id: "data.structure.indexes.zero", part: .indexes,
+                    text: "\(subject) recorded 0 scans in the statistics period. Earlier use is unknown."))
+            }
+        }
+        guard object.kind == .table else { return result }
         if kind == .postgres && !table.rowSecurity {
             result.append(Note(id: "data.structure.rls.warning", part: .policies,
                 text: "Row level security is off. Depending on their grants, roles may be able to read or change every row."))
         }
-        if !object.columns.isEmpty, table.primaryKeyName.isEmpty, !table.indexes.contains(where: \.primary),
-           object.columns.allSatisfy({ !$0.name.isEmpty && $0.keyPosition == 0 }) {
-            result.append(Note(id: "data.structure.noKey", part: .keys, text: "No primary key is declared."))
+        if DataIndexActivity.noPrimary(table) {
+            result.append(Note(id: "data.structure.noKey", part: .keys, text: "No primary key is declared. The grid is read only."))
         }
         let cascades = table.keysIn.contains { key in
             key.onDelete == "CASCADE" && key.toName.utf8.elementsEqual(object.name.utf8)
