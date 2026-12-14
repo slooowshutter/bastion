@@ -412,7 +412,20 @@ public final class GetStartedView: NSView {
             let trail: NSView?
             var foot: NSView?
             switch state {
-            case .ready: trail = GSDone()
+            case .ready:
+                if tool == .claude, let target = model.facts.claudeLogin {
+                    words.append(GSSpace(6))
+                    words.append(gsParagraph("Sign-in status unknown. To log in, type \(tool.login) in the terminal on \(mac).",
+                                             12.5, color: GS.mute, line: 18.75))
+                    let login = GSButton(GetStartedText.logIn, kind: .secondary, size: .small, id: GetStartedID.logIn(tool))
+                    login.onPress = { [weak self, weak login] in
+                        guard let self, let login, login.isDescendant(of: self), login.isEnabled else { return }
+                        self.owner?.offerClaudeLogin(target)
+                    }
+                    trail = login
+                } else {
+                    trail = GSDone()
+                }
             case .checking, .inTerminal: trail = GSStatus(state == .checking ? GetStartedText.checking : "Waiting", dot: GSSpinner(size: 12))
             case .signedOut: trail = button(GetStartedText.logIn, .secondary, id: GetStartedID.logIn(tool), .logIn(tool)).small()
             case .failed:
