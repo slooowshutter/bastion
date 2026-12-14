@@ -305,7 +305,7 @@ struct NeedsYouValues: Equatable, Sendable {
     /// item; one that moves has no chat that asks (the move stopped them).
     @MainActor
     static func of(hosts: [PhoneHost], facts: [String: PhoneChatFacts], answers: NeedsYouAnswerState, now: Date,
-                   proposals: [NeedsYouShipping] = []) -> NeedsYouValues {
+                   proposals: [NeedsYouShipping] = [], shipping: [PhoneGitKey: NeedsYouShipping]? = nil) -> NeedsYouValues {
         let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
         func age(since ms: UInt64) -> String { PhoneFormat.age(seconds: Int((nowMs > ms ? nowMs - ms : 0) / 1000)) }
         var asks: [(since: UInt64, ask: NeedsYouAsk)] = []
@@ -358,7 +358,13 @@ struct NeedsYouValues: Equatable, Sendable {
         asks.sort { ($0.since, $0.ask.id) < ($1.since, $1.ask.id) }
         tests.sort { ($0.created, $0.test.recordID, $0.test.workspaceID, $0.place) < ($1.created, $1.test.recordID, $1.test.workspaceID, $1.place) }
         setups.sort { ($0.created, $0.setup.id) < ($1.created, $1.setup.id) }
-        let merges = hosts.flatMap(NeedsYouMerge.rows)
+        let merges = hosts.flatMap(NeedsYouMerge.rows).filter { row in
+            guard let shipping else { return true }
+            return shipping[row.id]?.row.stage == .readyToMerge
+        }
+        let proposals = shipping.map { targets in
+            targets.values.filter { $0.row.stage == .readyForPr }.sorted { $0.row.id < $1.row.id }
+        } ?? proposals
         let first = hosts.first
         let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs)
         let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
@@ -701,7 +707,9 @@ struct NeedsYouScreen: View {
         if !values.merges.isEmpty {
             WorkspaceGroupHead(title: "Ready to merge", count: values.merges.count, first: !chief && !heads.contains(true))
             ForEach(Array(values.merges.enumerated()), id: \.element.id) { index, row in
-                Button { actions.showShip?(row) } label: { NeedsYouMergeRow(row: row) }
+                Button {
+                    if noting == nil { actions.showShip?(row) }
+                } label: { NeedsYouMergeRow(row: row) }
                     .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == values.merges.count - 1))
                     .disabled(actions.showShip == nil)
                     .accessibilityHint("Opens the review sheet before merging")
@@ -1433,6 +1441,7 @@ enum NeedsYouFixture {
     /// the engine of card E1712 computes it (CONTRACTS-17.md 7.2, 7.3).
     static func progress(nowMs: UInt64) -> [BNWorkspaceProgress] {
         let early = (row("agent_done", .done), row("committed", .done), row("questions", .done))
+        let ready = PhoneShipSample.git(of: PhoneShipSample.readyID).pullRequest.url
         return [
             make(
                 "ws-tie", .building, .you, next: "next: the agent finishes",
@@ -1500,8 +1509,8 @@ enum NeedsYouFixture {
             make(
                 "ws-glossary", .readyToMerge, .you, next: "next: you merge",
                 left: [
-                    early.0, early.1, early.2, row("pr_open", .done, url: pr + "199"), row("ci", .done, url: pr + "199/checks"),
-                    row("tested", .done), row("up_to_date", .done), row("merge", .notDone, .you, "Merge it", url: pr + "199"),
+                    early.0, early.1, early.2, row("pr_open", .done, url: ready), row("ci", .done, url: ready + "/checks"),
+                    row("tested", .done), row("up_to_date", .done), row("merge", .notDone, .you, "Merge it", url: ready),
                 ],
                 tests: [item("search", "Search a term in French", url: "/glossary?q=garde%20%C3%A0%20vue", steps: [], expect: "", answer: .works)]),
             make(

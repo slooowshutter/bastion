@@ -930,8 +930,9 @@ struct PhoneLiveRoot: View {
     /// Dashboard.
     private var stack: some View {
         let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
+        let shipping = NeedsYouShipping.live(rows, model: model)
         let needs = NeedsYouValues.of(hosts: model.hosts, facts: model.chatFacts, answers: answers.state, now: Date(),
-                                      proposals: rows.compactMap { NeedsYouShipping.current($0, model: model) })
+                                      shipping: shipping)
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
         let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
@@ -956,7 +957,7 @@ struct PhoneLiveRoot: View {
                             let home = PhoneHomeValues.of(
                                 rows: rows, needsYou: needs, machines: values.machines, talking: talk.phase != .idle,
                                 projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
-                                attention: PhoneHomeNeedsChat.live(rows, model: model))
+                                attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
                             PhoneHomeScreen(
                                 values: home,
                                 actions: PhoneHomeActions(
@@ -969,7 +970,10 @@ struct PhoneLiveRoot: View {
                                     },
                                     current: { [model] in $0.current(model) },
                                     openMachines: { showing = .machines },
-                                    ship: { showing = .ship(PhoneGitKey(recordID: $0.recordID, workspaceID: $0.workspace.id)) },
+                                    ship: { row in
+                                        guard onDashboard, let id = row.archive?.id, let target = shipping[id], target.row == row else { return }
+                                        showShipping(target)
+                                    },
                                     reviewSources: contents.groupHosts,
                                     viewReview: { [versions = model.modelListsConnection] review in
                                         let row = review.row
@@ -1025,7 +1029,7 @@ struct PhoneLiveRoot: View {
                 .phoneTab(shown: tab == .chief)
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
-                        values: needs, actions: needsActions,
+                        values: needs, actions: needsActions(shipping),
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen ? notifier : nil,
                         review: { ref, workspaceID in
                             let route = PhoneLiveRoute.chat(recordID: ref.recordID, workspaceID: workspaceID)
@@ -1489,10 +1493,17 @@ struct PhoneLiveRoot: View {
         drawerOpen = false
     }
 
+    private func showShipping(_ target: NeedsYouShipping) {
+        guard scenePhase == .active, !drawerOpen, showing == nil,
+              ideaFlow.sheet == nil, ideaFlow.viewing == nil, let sheet = target.sheet(in: model) else { return }
+        opening.cancel()
+        showing = sheet
+    }
+
     /// A chat opens over the Needs you tab, watched first as a notification
     /// opens one; a workspace whose setup failed opens its screen; an answer
     /// goes to the item's Mac.
-    private var needsActions: NeedsYouActions {
+    private func needsActions(_ shipping: [PhoneGitKey: NeedsYouShipping]) -> NeedsYouActions {
         NeedsYouActions(
             openChat: { [model, $needsPath, $chiefPath, $tab] ask in
                 guard PhoneRoot.canOpen(workspaceID: ask.workspaceID, recordID: ask.recordID, in: model.hosts) else { return }
@@ -1516,14 +1527,14 @@ struct PhoneLiveRoot: View {
                 guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }
                 $needsPath.wrappedValue = [.chat(recordID: recordID, workspaceID: workspaceID)]
             },
-            showShip: { [model, $showing] row in
-                guard row.current(on: model.hosts), $showing.wrappedValue == nil else { return }
-                $showing.wrappedValue = .ship(row.id)
+            showShip: { row in
+                guard tab == .needsYou, needsPath.isEmpty, let target = shipping[row.id], target.row.stage == .readyToMerge,
+                      target.row.archive == row.target, target.row.review?.number == row.number else { return }
+                showShipping(target)
             },
             showProposal: { item in
-                guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen, showing == nil,
-                      ideaFlow.sheet == nil, ideaFlow.viewing == nil, let sheet = item.sheet(in: model) else { return }
-                showing = sheet
+                guard tab == .needsYou, needsPath.isEmpty, shipping[item.id] == item else { return }
+                showShipping(item)
             })
     }
 
