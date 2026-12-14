@@ -51,6 +51,7 @@ struct PhoneAgentElapsed: View {
 struct PhoneAgentContext: View {
     let agent: PhoneAgentDetails.Agent
     let model: String?
+    var openProject: (@MainActor () -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -66,7 +67,23 @@ struct PhoneAgentContext: View {
             }
             Divider()
             field("Workspace", agent.row.workspace.name)
-            field("Project", agent.project)
+            if let openProject {
+                Button(action: openProject) {
+                    HStack(spacing: PhoneTheme.Home.gap) {
+                        field("Project", agent.project)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Project")
+                .accessibilityValue(Text(verbatim: agent.project))
+                .accessibilityHint(Text(verbatim: "Shows this project on " + agent.machine))
+                .accessibilityIdentifier("inspect.project.open")
+            } else {
+                field("Project", agent.project)
+            }
             field("Mac", agent.machine)
             Text(verbatim: agent.pending)
                 .foregroundStyle(agent.approvals > 0 ? Color.accentColor : Color.secondary)
@@ -99,6 +116,7 @@ struct PhoneAgentDetailView: View {
     let agent: PhoneAgentDetails.Agent
     let family: PhoneAgentFamily?
     let access: PhoneToolAccess.Source?
+    var openProject: (@MainActor () -> Void)?
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     let open: @MainActor () -> Void
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
@@ -136,7 +154,7 @@ struct PhoneAgentDetailView: View {
         let children = team.filter { $0.target.parent == agent.target.chat }
         return List {
             Section {
-                PhoneAgentContext(agent: agent, model: controls?.modelLabel(agent))
+                PhoneAgentContext(agent: agent, model: controls?.modelLabel(agent), openProject: openProject)
                 if agent.approvals == 1, let approvalRoute, let access,
                    let review = PhoneAgentApproval(approvalRoute, access: access), review.id.agent.target == agent.target {
                     PhoneAgentApprovalButton(review: review)
