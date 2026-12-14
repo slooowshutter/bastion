@@ -151,6 +151,31 @@ public final class Notifier {
         return answer
     }
 
+    private var reviews = MacReviewAlerts()
+
+    func reviewDisconnected(_ recordID: String) {
+        reviews.disconnect(recordID)
+    }
+
+    func reviewSnapshot(_ source: MacReviewAlerts.Source, work: WorkState, progress: [BNWorkspaceProgress]) {
+        reviews.snapshot(source, work: work, progress: progress)
+    }
+
+    func reviewChanged(
+        _ source: MacReviewAlerts.Source, work: WorkState, progress: BNWorkspaceProgress, appActive: Bool, now: Date
+    ) {
+        let eligible = isOn && !(appActive && settings.isOn(.background))
+        guard let note = reviews.update(source, work: work, progress: progress,
+                                        enabled: eligible ? settings.reviewAlerts : BNReviewAlerts(), now: now)
+        else { return }
+        guard let poster = (poster ?? makePosterOnce()) as? any MacReviewPoster else {
+            NSLog("Bastion notifications: this poster cannot deliver review alerts")
+            return
+        }
+        poster.postReview(id: "review.\(BastionID.make())",
+                          message: note.message, sound: settings.sound)
+    }
+
     /// The count on the Dock icon as `settings` and the last `update` say. `showBadge` is called only for a
     /// label that differs from the one it got last.
     private func showCount() {
@@ -207,7 +232,7 @@ public final class Notifier {
 ///   (`willPresent`), a notification still shows as a banner with its
 ///   sound: `NotifyRule` already left out the chat that the owner looks at.
 @MainActor
-public final class SystemNotificationPoster: NSObject, NotificationPoster {
+public final class SystemNotificationPoster: NSObject, MacReviewPoster {
     public var onOpen: (@MainActor (_ chatID: String, _ workspaceID: String) -> Void)?
 
     public override init() {
@@ -240,6 +265,18 @@ public final class SystemNotificationPoster: NSObject, NotificationPoster {
         if !notification.body.isEmpty { content.body = notification.body }
         content.sound = sound
         content.userInfo = ["chat": notification.chatID, "workspace": notification.workspaceID]
+        deliver(id: id, content: content)
+    }
+
+    func postReview(id: String, message: String, sound: NotificationSound) {
+        let content = UNMutableNotificationContent()
+        content.title = "Bastion"
+        content.body = message
+        content.sound = sound.name.map { UNNotificationSound(named: UNNotificationSoundName($0)) }
+        deliver(id: id, content: content)
+    }
+
+    private func deliver(id: String, content: UNMutableNotificationContent) {
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error {

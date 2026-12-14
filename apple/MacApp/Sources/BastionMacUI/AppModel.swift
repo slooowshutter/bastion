@@ -864,6 +864,7 @@ public final class AppModel {
         // second connect while the read waited, "Connect again", a machine
         // added again) ends first; no wait between the last look and the insert.
         while let old = hosts.removeValue(forKey: id) {
+            notifier.reviewDisconnected(id)
             await end(old)
         }
         guard !stopping else {
@@ -1014,6 +1015,41 @@ public final class AppModel {
 
     // MARK: - What a connection tells
 
+    /// Only accepted frames of the verified host stream reach the alert rule.
+    private func reviewNotification(_ message: BNHostMessage, from id: String, previous: UInt64) {
+        let progress: BNWorkspaceProgress?
+        let snapshot: [BNWorkspaceProgress]?
+        switch message.body {
+        case .resumeReset(let reset):
+            guard case .host(let initial) = reset.state else { return }
+            snapshot = initial.snapshot.workspaceProgress
+            progress = nil
+        case .hostEvent(let event):
+            guard event.seq > previous, event.seq - previous == 1, hosts[id]?.state.seq == event.seq else {
+                notifier.reviewDisconnected(id)
+                return
+            }
+            guard case .workspaceProgressUpserted(let value) = event.event else { return }
+            progress = value
+            snapshot = nil
+        default: return
+        }
+        guard let live = LiveMachineTarget.resolve(id, in: self), !live.welcome.isEmpty,
+              let host = hosts[id], let epoch = host.state.epoch, let generation = connections[id]
+        else {
+            notifier.reviewDisconnected(id)
+            return
+        }
+        let source = MacReviewAlerts.Source(
+            recordID: id, hostID: live.welcome, connection: ObjectIdentifier(live.connection),
+            generation: generation, epoch: epoch)
+        if let snapshot {
+            notifier.reviewSnapshot(source, work: host.work, progress: snapshot)
+        } else if let progress {
+            notifier.reviewChanged(source, work: host.work, progress: progress, appActive: appIsActive(), now: Date())
+        }
+    }
+
     private func handle(_ event: ConnectionEvent, from hostID: String) {
         guard var host = hosts[hostID] else { return }
         switch event {
@@ -1030,6 +1066,7 @@ public final class AppModel {
                 chat.reconnected(hostID)
             }
             if state != .ready {
+                notifier.reviewDisconnected(hostID)
                 presence.hostGone(hostID)
                 // The reason of the last failure, for the "+" menu.
                 let (connection, name) = (host.connection, host.record.name)
@@ -1080,6 +1117,7 @@ public final class AppModel {
             // A snapshot after a start or a reconnect: what changed while
             // the app did not look notifies nothing (CONTRACTS-6.md section 8).
             if case .resumeReset? = message.body { notifier.reset() }
+            reviewNotification(message, from: hostID, previous: previous)
             chat.receive(message, from: hostID)
             followTerminals(of: hostID)
             if case .resumeReset(let reset)? = message.body { hostStream(of: hostID, epoch: reset.epoch) }
@@ -2287,6 +2325,7 @@ extension AppModel {
         // The record of the app, not the one read at Check time: its switches may be newer.
         let current = hosts[record.id]?.record ?? record
         if let old = hosts[record.id] {
+            notifier.reviewDisconnected(record.id)
             hosts[record.id] = nil
             old.updateRetry?.cancel()
             await old.connection.stop()
