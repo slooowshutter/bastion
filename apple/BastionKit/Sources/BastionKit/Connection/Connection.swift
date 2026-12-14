@@ -1261,6 +1261,29 @@ public actor Connection {
         return reply
     }
 
+    /// The user confirmed one revision on one Mac. Losing the connection
+    /// means we must check the list again before offering another attempt.
+    public func deleteIdea(_ request: BNDeleteIdea, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let revision = BNDeleteIdea(savedID: request.ideaID, createdMs: request.createdMs, editedMs: request.editedMs),
+              revision == request else {
+            throw CommandError(code: .invalidArgument, message: "Check the latest saved idea on this Mac.")
+        }
+        let reply = try await enqueue(.deleteIdea(revision), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let reason = switch error.code {
+            case .notFound: "This idea is no longer available on this Mac."
+            case .failedPrecondition: "The idea changed or a build is starting. Refresh and check again."
+            default: "The Mac could not confirm deletion. Refresh to check the saved idea."
+            }
+            throw CommandError(code: error.code, message: reason)
+        }
+        guard case .done = reply.result else { throw Self.otherKind }
+    }
+
     /// Pin decisions apply to the observed revision on this connection only.
     public func setWorkspacePin(
         _ expected: BNWorkspace, pinned: Bool, generation: Int, expectedHostID: String
@@ -1607,7 +1630,10 @@ public actor Connection {
     /// `command_id`: a caller that follows the command's live steps (part 17,
     /// `HostState.commandSteps`) makes it first.
     public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
-        try await enqueue(command, id: id, boundTo: nil)
+        if case .deleteIdea = command {
+            throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
+        }
+        return try await enqueue(command, id: id, boundTo: nil)
     }
 
     private func enqueue(_ command: BNCommand.OneOf_Body, id: String, boundTo expected: Int?) async throws -> BNCommandResult {
