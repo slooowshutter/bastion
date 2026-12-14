@@ -17,12 +17,9 @@ struct HabitBoardDetail: View {
                     Text(verbatim: row.habit.task.note).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if row.project != nil {
-                Button { action(.runNow(row.id)) } label: {
-                    Label("Run now", systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("habits.run")
+            ViewThatFits(in: .horizontal) {
+                HStack { actions }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading) { actions }
             }
             Text("Each report counts the preceding week of activity saved on this Mac. A manual run keeps the schedule unchanged.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -37,9 +34,11 @@ struct HabitBoardDetail: View {
             } else {
                 Text("No reports yet.").foregroundStyle(.secondary)
             }
-            if !row.paused && row.project != nil {
-                Divider()
-                Text("Upcoming").font(.headline)
+            Divider()
+            Text("Upcoming").font(.headline)
+            if let upcomingMessage {
+                Text(verbatim: upcomingMessage).foregroundStyle(.secondary)
+            } else {
                 ForEach(row.slots, id: \.self) { at in
                     time(at)
                 }
@@ -52,22 +51,78 @@ struct HabitBoardDetail: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    @ViewBuilder private var actions: some View {
+        if row.project != nil {
+            Button(action: runNow) {
+                Label("Run now", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("habits.run")
+        }
+        if canChangeSchedule {
+            Button(action: changeSchedule) {
+                Label(row.paused ? "Resume" : "Pause", systemImage: row.paused ? "play" : "pause")
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("\(row.paused ? "Resume" : "Pause") \(row.name)")
+            .accessibilityIdentifier(row.paused ? "habits.detail.resume" : "habits.detail.pause")
+        }
+    }
+
+    var canChangeSchedule: Bool { !row.paused || row.project != nil }
+
+    func changeSchedule() {
+        guard canChangeSchedule else { return }
+        action(row.paused ? .resume(row.id) : .pause(row.id))
+    }
+
+    func runNow() {
+        guard row.project != nil else { return }
+        action(.runNow(row.id))
+    }
+
+    var upcomingMessage: String? {
+        if row.paused { return "Paused" }
+        guard row.project != nil, row.slots.contains(where: { $0 > checked }) else { return "Nothing coming" }
+        return nil
+    }
+
+    func slotAction(_ at: UInt64) -> BNChangeHabit.OneOf_Action? {
+        guard row.project != nil, at > checked, row.slots.contains(at) else { return nil }
+        var slot = BNHabitSlot()
+        slot.habitID = row.id
+        slot.atMs = at
+        return row.habit.skippedMs.contains(at) ? .restore(slot) : .skip(slot)
+    }
+
+    private static let relative: RelativeDateTimeFormatter = {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = .gmt
+        let formatter = RelativeDateTimeFormatter()
+        formatter.calendar = calendar
+        return formatter
+    }()
+
+    func slotStatus(_ at: UInt64) -> String {
+        if row.habit.skippedMs.contains(at) { return "Skipped" }
+        guard at > checked else { return "Pending" }
+        return Self.relative.localizedString(for: Date(timeIntervalSince1970: Double(at) / 1_000),
+                                             relativeTo: Date(timeIntervalSince1970: Double(checked) / 1_000))
+    }
+
     private func time(_ at: UInt64) -> some View {
         let skipped = row.habit.skippedMs.contains(at)
         return HStack {
-            Text(verbatim: HabitRow.date(at)).strikethrough(skipped)
-            Spacer()
-            if at > checked {
-                Button(skipped ? "Restore" : "Skip") {
-                    var slot = BNHabitSlot()
-                    slot.habitID = row.id
-                    slot.atMs = at
-                    action(skipped ? .restore(slot) : .skip(slot))
-                }
-                .accessibilityLabel("\(skipped ? "Restore" : "Skip") \(HabitRow.date(at))")
-                .accessibilityIdentifier("habits.\(skipped ? "restore" : "skip").\(at)")
-            } else {
-                Text(skipped ? "Skipped" : "Pending").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: HabitRow.date(at)).strikethrough(skipped)
+                Text(verbatim: slotStatus(at)).font(.caption).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            if let command = slotAction(at) {
+                Button(skipped ? "Restore" : "Skip") { action(command) }
+                    .accessibilityLabel("\(skipped ? "Restore" : "Skip") \(HabitRow.date(at))")
+                    .accessibilityIdentifier("habits.\(skipped ? "restore" : "skip").\(at)")
             }
         }
         .font(.callout)
