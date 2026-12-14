@@ -83,8 +83,7 @@ struct AgentsToolCalls: View {
             }
             if let call {
                 list(selected: call.id)
-                block("Input", text: call.input, time: call.when, id: "input")
-                block(call.resultTitle, text: call.output, id: "output")
+                AgentsCallBlocks(model: model, call: call, prefix: "dashboard.agents.calls")
             } else {
                 Text("No calls for this tool in the loaded history.").foregroundStyle(look.muted)
             }
@@ -155,6 +154,20 @@ struct AgentsToolCalls: View {
         }
     }
 
+}
+
+/// Both entry points show the same inert, masked call and the same measured time.
+struct AgentsCallBlocks: View {
+    let model: DashboardModel
+    let call: AgentsToolCall
+    let prefix: String
+    private var look: DashboardLook { model.look }
+
+    var body: some View {
+        block("Input", text: call.input, time: call.when, id: "input")
+        block(call.resultTitle, text: call.output, id: "output")
+    }
+
     private func block(_ title: String, text: String, time: UInt64? = nil, id: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -170,11 +183,11 @@ struct AgentsToolCalls: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(9)
-                    .accessibilityIdentifier("dashboard.agents.calls.\(id)")
+                    .accessibilityIdentifier("\(prefix).\(id)")
             }
             .frame(minHeight: DashboardAgentsMetrics.toolTile, maxHeight: DashboardAgentsMetrics.boxMost)
             .background(look.well, in: RoundedRectangle(cornerRadius: 8))
-            .id(selected)
+            .id(call.id)
         }
     }
 }

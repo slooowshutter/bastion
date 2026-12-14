@@ -370,47 +370,29 @@ struct AgentsMonitor: View {
 
     @ViewBuilder
     private func steps(_ look: DashboardLook) -> some View {
+        let source = link.toolSource(detail.agent)
         if link.chat == nil {
             // Before the page finds its window's chats (its first drawing): no word that may not hold.
             EmptyView()
-        } else if !detail.known || link.toolSource(detail.agent) == nil {
+        } else if !detail.known || source == nil {
             Text("Its steps show here while its chat shows in a group beside this tab: the app follows only those.")
                 .font(look.ui(12.5))
                 .foregroundStyle(look.muted)
                 .fixedSize(horizontal: false, vertical: true)
         } else if detail.steps.isEmpty {
             Text("No tool calls in the loaded history.").font(look.ui(12.5)).foregroundStyle(look.muted)
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(detail.steps) { step in
-                    HStack(spacing: 10) {
-                        AgentsStepMark(step: step, look: look)
-                        Text(step.label)
-                            .font(look.ui(DashboardMetrics.bodyFont))
-                            .foregroundStyle(step.activity.failed ? look.red : look.body)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 8)
-                        if !step.activity.running, step.status != .done {
-                            Text(step.activity.word.lowercased()).font(look.ui(12)).foregroundStyle(look.muted)
-                        }
-                        if let duration = step.activity.duration {
-                            Text(verbatim: duration).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
-                        } else if let at = step.atMs {
-                            Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000))).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
-                        }
-                    }
-                    .frame(height: 26)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(step.label), \(step.activity.label)")
-                }
-            }
+        } else if let source {
+            AgentsSteps(model: model, link: link, detail: detail, choices: detail.steps.map {
+                AgentsStepChoice(step: $0, source: source, visit: link.accessVisit)
+            })
+                .id(source.id)
+                .id(link.accessVisit)
         }
     }
 }
 
 /// A step's mark: its tool, or a turning arc while it runs.
-private struct AgentsStepMark: View {
+struct AgentsStepMark: View {
     let step: AgentsStep
     let look: DashboardLook
 
