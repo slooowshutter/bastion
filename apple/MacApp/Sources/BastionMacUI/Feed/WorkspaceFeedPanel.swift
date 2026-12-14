@@ -584,6 +584,10 @@ struct WorkspaceTimeline: View {
                     .accessibilityIdentifier("feed.summary")
             }
             if let review { review }
+            if figures != nil || commits != nil {
+                FeedHeaderFigures(feed: feed, layout: layout, look: look, usage: figures?.report,
+                                  history: commits?.report, now: now)
+            }
             if let figures { FeedFigureHeader(figures: figures, look: look) }
             if let commits { FeedCommitHeader(display: commits, look: look) }
         }
