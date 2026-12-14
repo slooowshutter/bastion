@@ -730,6 +730,27 @@ public actor Connection {
         return value
     }
 
+    /// Fetch only the ended calls of a turn selected on this host and connection.
+    public func agentTurnCalls(
+        _ request: AgentTurnCalls.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentTurnCalls {
+        guard request.hostID.utf8.elementsEqual(expectedHostID.utf8) else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.usageQuery(request.query), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let message = error.code == .invalidArgument
+                ? "This Mac does not support recorded tool calls."
+                : "This Mac could not read recorded tool calls."
+            throw CommandError(code: error.code, message: message)
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let value = AgentTurnCalls(report, request: request) else {
+            throw CommandError(code: .failedPrecondition, message: "The tool call report was incomplete.")
+        }
+        return value
+    }
+
     /// One on-demand chart for the same Usage period, pairing and connection.
     public func dailyAccountSpend(
         _ request: DailyAccountSpend.Request, generation: Int, expectedHostID: String
