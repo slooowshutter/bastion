@@ -101,8 +101,8 @@ extension NeedsYouWorkSource {
         guard let connection else { return "no connection to this host" }
         do {
             switch try await connection.run(command).result {
-            case .done?: return nil
-            case .chiefItem? where Self.isChief(command): return nil
+            case .done? where !Self.isChief(command): return nil
+            case .chiefItem(let item)? where Self.matches(item, command): return nil
             case .error(let error)?: return error.message
             default: return "the host answered with a result of another kind"
             }
@@ -138,6 +138,12 @@ extension NeedsYouWorkSource {
             case nil: return "the forward did not open: \(error)"
             }
         }
+    }
+
+    static func matches(_ item: BNChiefItem, _ command: BNCommand.OneOf_Body) -> Bool {
+        guard case .answerChiefItem(let sent) = command else { return false }
+        return !sent.itemID.isEmpty && item.answeredMs > 0 && item.itemID.utf8.elementsEqual(sent.itemID.utf8)
+            && item.choiceID.utf8.elementsEqual(sent.choiceID.utf8) && item.note.utf8.elementsEqual(sent.note.utf8)
     }
 
     /// Card A3003. True for the answer to an item of Chief.
@@ -444,15 +450,16 @@ final class NeedsYouWork: ObservableObject {
         model.needsYou.picked = key
         model.objectWillChange.send()
         let source = source
+        let receipt = model.announcements.receipt(for: entry, in: model)
         Task { [weak self] in
             let error = await source.run(hostID, command)
-            self?.finish(key, tag: mine, error: error)
+            self?.finish(key, tag: mine, error: error, receipt: receipt)
         }
     }
 
     /// The host answered the send `tag` of `key`: done, it goes to "Done today" and the next line comes in front;
     /// an error puts its card back with the error, waiting its delay again. The reply of an older send is dropped.
-    private func finish(_ key: String, tag: Int, error: String?) {
+    private func finish(_ key: String, tag: Int, error: String?, receipt: (@MainActor () -> Void)?) {
         guard let sent = sending[key], sent.tag == tag, let model else { return }
         let next = NeedsYouEntry.next(after: key, in: NeedsYouEntry.all(model: model, work: self))
         if let error {
@@ -473,6 +480,7 @@ final class NeedsYouWork: ObservableObject {
         } else {
             sending[key] = nil
             notes[key] = nil
+            receipt?()
             if case .test(let test) = sent.entry {
                 let workspace = NeedsYouStageRow.key(test.hostID, test.workspaceID)
                 answered[key] = (workspace, state.progress[workspace]?.updatedMs ?? 0)
