@@ -1,3 +1,4 @@
+import BastionKit
 import Foundation
 
 /// A chat has one active_ms. It can contribute to one hour, however many
@@ -23,8 +24,8 @@ struct PhoneActivity {
         var summary: String { "\(label), " + (updates.count == 1 ? "1 chat" : "\(updates.count) chats") }
     }
 
-    static let hourMs: UInt64 = 60 * 60 * 1000
-    static let hourCount = 24
+    static let hourMs = HourlyToolActivity.hourMs
+    static let hourCount = HourlyToolActivity.hourCount
     let hours: [Hour]
     let count: Int
     let stale: Bool

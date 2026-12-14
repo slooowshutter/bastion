@@ -747,6 +747,30 @@ public actor Connection {
         return value
     }
 
+    /// One explicitly requested, complete report on the current host connection.
+    public func hourlyToolActivity(
+        _ window: HourlyToolActivity.Window, generation: Int, expectedHostID: String
+    ) async throws -> HourlyToolActivity.Counts {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        var query = BNUsageQuery()
+        query.fromMs = window.fromMs
+        query.toMs = window.toMs
+        query.groupBy = [.dayHour, .source]
+        query.utcOffsetMinutes = Int32(clamping: window.offsetMinutes)
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not read tool activity.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let counts = HourlyToolActivity.Counts(report, window: window) else {
+            throw CommandError(code: .failedPrecondition, message: "The Mac returned an incomplete tool activity report.")
+        }
+        return counts
+    }
+
     /// One explicitly requested, workspace-scoped set of turn totals. Never retry
     /// on a replacement host or relax the filter after a refusal.
     public func workspaceTurns(
