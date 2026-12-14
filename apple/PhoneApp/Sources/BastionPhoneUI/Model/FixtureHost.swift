@@ -1438,7 +1438,9 @@ enum FixtureContent {
             snapshot.workspaces.append(space)
             let lead = BastionID.make()
             for (id, title) in [(lead, "Recorded run"), (BastionID.make(), "Recorded helper")] {
-                var events = try events(id: id, state: .unread, detail: title, nowMs: nowMs, ageMs: recordedReadMs)
+                let reply = id != lead && ProcessInfo.processInfo.arguments.contains("--fixture-chat-previews")
+                    ? "The activity chart is ready to review." : title
+                var events = try events(id: id, state: .unread, detail: reply, nowMs: nowMs, ageMs: recordedReadMs)
                 if id == lead, nowMs > recordedReadMs {
                     var item = BNItem()
                     item.itemID = "one"
@@ -2222,6 +2224,20 @@ actor FixtureTransport: Transport {
         case .limitHistory(let query):
             guard let usage = world.usage else { return failed(command, .internal, "The fixture has no account usage.") }
             reply.commandResult.limitSamples = usage.limits(query)
+            return [.message(reply)]
+        case .readChatPreview(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-chat-previews"):
+            guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,
+                  chat.createdMs == request.chatCreatedMs, chat.lastSeq == request.throughSeq,
+                  let events = await world.events(chat: request.chatID) else {
+                return failed(command, .failedPrecondition, "The fixture history changed.")
+            }
+            var preview = BNChatPreview()
+            preview.target = request
+            if let text = events.last(where: { $0.itemCompleted.item.kind == .assistantText }) {
+                preview.replySeq = text.seq
+                preview.line = text.itemCompleted.item.text
+            }
+            reply.commandResult.chatPreview = preview
             return [.message(reply)]
         case .readRecentTools(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns"):
             guard let chat = await world.record(chat: request.chatID), chat.workspaceID == request.workspaceID,

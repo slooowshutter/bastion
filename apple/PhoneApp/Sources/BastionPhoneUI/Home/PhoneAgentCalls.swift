@@ -34,6 +34,7 @@ struct PhoneAgentCalls {
     private let agents: [BNAgent]
     let agentName: String
     let modelName: String
+    let replySource: @MainActor () -> PhoneChatReplies?
     // Rechecking the watch before and after a read needs only its identity.
     var calls: [Call] { Self.loaded(in: state) }
 
@@ -104,6 +105,11 @@ struct PhoneAgentCalls {
                 parent: row.parentChatID, agent: row.agent, agentKind: agents.first?.kind.rawValue,
                 agentRevision: agents.first?.hashValue, model: row.model,
                 organization: project.organizationID, session: row.nativeSessionID, chatCreated: row.createdMs)
+        let current = id
+        replySource = { [weak model, tabs = values.tabs] in
+            guard let model else { return nil }
+            return PhoneChatReplies(model, current: current, connection: connection, tabs: tabs)
+        }
         clock = state.sessionState == .running && state.lastSeq > 0
             ? PhoneToolClock(model, owner: id, sequence: state.lastSeq, generation: host.commandGeneration) : nil
     }
