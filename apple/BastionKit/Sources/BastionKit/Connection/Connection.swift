@@ -751,6 +751,26 @@ public actor Connection {
         return value
     }
 
+    /// Read only the local refs of the observed workspace on the selected Mac.
+    public func branchHistory(
+        _ request: BranchHistory.Request, generation: Int, expectedHostID: String
+    ) async throws -> BranchHistory {
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.readBranchCommits(request.target), id: BastionID.make(), boundTo: generation)
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            let reason = error.code == .invalidArgument
+                ? "This Mac does not support branch history."
+                : "This Mac could not verify the current branch."
+            throw CommandError(code: error.code, message: reason)
+        }
+        guard case .branchCommits(let commits) = reply.result else { throw Self.otherKind }
+        guard let report = try BranchHistory(commits, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The branch history did not match this workspace.")
+        }
+        return report
+    }
+
     /// One on-demand chart for the same Usage period, pairing and connection.
     public func dailyAccountSpend(
         _ request: DailyAccountSpend.Request, generation: Int, expectedHostID: String

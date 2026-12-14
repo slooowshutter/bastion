@@ -6,6 +6,8 @@ import Foundation
 public enum Limits {
     /// Rows per usage report, CONTRACTS-6 §14.
     public static let usageRowsMax = 5_000
+    /// Encoded report budget shared with local commit history, CONTRACTS-6 §14.
+    public static let usageReportBytes = 786_432
 
     /// Machine load reuses the hot process check of CONTRACTS-8 §19.
     public static let hotSampleEvery: TimeInterval = 180
