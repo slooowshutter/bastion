@@ -62,6 +62,9 @@ struct PhoneAgentContext: View {
                 field("Model", model).accessibilityIdentifier("inspect.model")
             }
             field("State", agent.state).accessibilityIdentifier("inspect.state")
+            if let outcome = agent.lastTurn?.outcomeLine {
+                field("Last turn", outcome).accessibilityIdentifier("inspect.lastTurn")
+            }
             if let start = agent.turnStarted {
                 PhoneAgentElapsed(start: start).accessibilityIdentifier("inspect.elapsed")
             }

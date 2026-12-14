@@ -62,6 +62,7 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     public var catchingUp: Bool
     // Two machines can list identical chat IDs. A manual read belongs only to this record.
     var drawerReads: [String: PhoneWorkspaceRead] = [:]
+    var sessionTurns: [String: PhoneLastTurn] = [:]
 
     public var id: String { record.id }
 
@@ -356,8 +357,7 @@ public final class PhoneModel {
     public private(set) var chatFacts: [String: PhoneChatFacts] = [:]
     // A verified failed start can still be offered after leaving that chat for Agents.
     private(set) var previousStarts: [PhoneChatRef: PhoneAgentRetry] = [:]
-    /// Two Macs may report the same chat ID. Only a turn seen on this record
-    /// can put a failed chat on its Dashboard.
+    /// Failures observed on a session stream for hosts without recorded outcomes.
     private(set) var dashboardFailures: [PhoneChatRef: PhoneWorkspaceRead] = [:]
 
     /// The answers of approvals that are on their way (card A716,
@@ -1140,9 +1140,10 @@ extension PhoneModel {
                                 generation: modelListsConnection[recordID, default: 0])
         }
         if case .hostEvent(let event)? = message.body, case .chatRemoved? = event.event { gone = true }
-        if gone, !host.drawerReads.isEmpty {
+        if gone, !host.drawerReads.isEmpty || !host.sessionTurns.isEmpty {
             let known = Set(host.work.chats.map(\.chatID))
             host.drawerReads = host.drawerReads.filter { known.contains($0.key) }
+            host.sessionTurns = host.sessionTurns.filter { known.contains($0.key) }
         }
         hosts[index] = host
         if chatRecordID == recordID, let chat {
@@ -1301,6 +1302,11 @@ extension PhoneModel {
     private func chatApplied(_ chat: ChatModel, _ event: BNAgentEvent, stored: Bool) {
         if stored, let recordID = chatRecordID {
             let key = PhoneChatRef(recordID: recordID, chatID: chat.chatID)
+            if let index = hosts.firstIndex(where: { $0.id == recordID }),
+               let link = connection(ofRecord: recordID), chat.holdsCurrentTranscript(on: link),
+               let boundary = PhoneLastTurn(event, chat: chat.state.chat, on: hosts[index]) {
+                hosts[index].sessionTurns[chat.chatID] = boundary
+            }
             switch event.body {
             case .turnCompleted(let turn) where turn.status == .failed:
                 var latest = chat.state.chat
@@ -1316,6 +1322,8 @@ extension PhoneModel {
             }
         }
         switch event.body {
+        case .turnStarted? where stored:
+            updateFacts(of: chat) { facts, _ in facts.lastTurnFailed = false }
         case .turnCompleted(let completed)? where stored:
             updateFacts(of: chat) { facts, _ in facts.lastTurnFailed = completed.status == .failed }
         case .approvalRequested?, .approvalResolved?, .sessionExited?:

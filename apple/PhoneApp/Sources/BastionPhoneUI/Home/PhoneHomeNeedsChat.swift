@@ -1,7 +1,7 @@
 import BastionKit
 import SwiftUI
 
-/// The host reports pending work. Only a watched session can confirm a failed turn.
+/// Waiting work takes precedence over recorded outcomes and older hosts’ session evidence.
 struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
     enum Status: Equatable, Sendable {
         case approval(UInt32), answer, limit, failed
@@ -51,12 +51,13 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
         return current.contains(self)
     }
 
-    private static func status(_ chat: BNChat, failure: PhoneWorkspaceRead?) -> Status? {
+    private static func status(_ chat: BNChat, outcome: BNChatTurnOutcome?, failure: PhoneWorkspaceRead?) -> Status? {
         if chat.pendingApprovals > 0 { return .approval(chat.pendingApprovals) }
         switch chat.state {
         case .requiresAction: return .answer
         case .limitWait where chat.continuesAtMs == 0: return .limit
         case .idle, .exited:
+            if chat.hasLastTurn { return outcome?.status == .failed ? .failed : nil }
             guard let failure, failure.workspaceID == chat.workspaceID, failure.createdMs == chat.createdMs,
                 failure.lastSeq >= chat.lastSeq, chat.queued == 0, !chat.hasRetry else { return nil }
             return .failed
@@ -97,7 +98,14 @@ struct PhoneHomeNeedsChat: Equatable, Sendable, Identifiable {
                 else { continue }
                 for chat in chats[id, default: []] where !chat.chatID.isEmpty && byID[chat.chatID]?.count == 1 {
                     let ref = PhoneChatRef(recordID: host.id, chatID: chat.chatID)
-                    guard let status = status(chat, failure: failed[ref]) else { continue }
+                    let outcome = host.displayTurn(chat, in: space)
+                    guard let status = status(chat, outcome: outcome, failure: failed[ref]) else { continue }
+                    if status == .failed && chat.hasLastTurn {
+                        guard source.current, source.connectionID != nil, row.fromSyncedHost,
+                              row.chats.contains(where: {
+                                  $0.id.utf8.elementsEqual(chat.chatID.utf8) && $0.createdMs == chat.createdMs && $0.outcome == outcome
+                              }) else { continue }
+                    }
                     let card = Self(row: row, source: source, project: project.name, chatID: chat.chatID,
                                     status: status, chat: PhoneWorkspaceRead(chat), activeMs: chat.activeMs)
                     cards[ref] = card

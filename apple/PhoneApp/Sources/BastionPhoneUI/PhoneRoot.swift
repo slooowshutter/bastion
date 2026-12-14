@@ -2437,11 +2437,8 @@ extension PhoneRoot {
     /// newest `active_ms` of its chats, else the `created_ms` of the
     /// workspace); the dot of
     /// each by `AgentDot.of(chat:seenSeq:lastTurnFailed:)` over its chats, as
-    /// the Mac app computes it, with `facts` (`PhoneModel.chatFacts`) for a
-    /// chat watched in this run: such a chat whose last turn failed shows
-    /// "failed"; a chat not watched in this run with a pending approval
-    /// shows "needs you" with the line "Needs you", and never "failed"; a
-    /// chat read up to its `last_seq` shows idle. The organization of the
+    /// the Mac app computes it. Recorded failures show even for an unopened
+    /// chat. Older hosts use only facts from a watched session. The organization of the
     /// first host and its account (`WorkspacesValues.account`), the host
     /// pill of the first record; `catchingUp` when any
     /// host catches up; one `PairedHostRow` for each host whose `row` is
@@ -2475,15 +2472,14 @@ extension PhoneRoot {
         var rows: [(recordID: String, workspace: PhoneWorkspace)] = []
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
+            let outcomes = host.displayTurns()
             // Card A3011 (CONTRACTS-30.md 11.1 rule 2): Chief's own workspace is the Chief tab, not a row.
             for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
-                rows.append(
-                    (
-                        host.id,
-                        workspace(
-                            space, on: host, chats: chats[space.workspaceID] ?? [], facts: facts, now: now,
-                            progress: host.work.progress[space.workspaceID])
-                    ))
+                let own = chats[space.workspaceID] ?? []
+                let progress = host.work.progress[space.workspaceID]
+                let item = workspace(space, on: host, chats: own, facts: facts, now: now, progress: progress)
+                let turns = own.compactMap { outcomes[$0.chatID] }
+                rows.append((host.id, item.displaying(turns, singleChat: own.count == 1, hasNextStep: progress?.next.isEmpty == false)))
             }
         }
         rows.sort { before($0, $1) }
@@ -3077,13 +3073,13 @@ extension PhoneRoot {
         PhoneMachine(name: record.name, shortName: record.shortName, color: PhoneTheme.color(hex: record.colorHex))
     }
 
-    /// The dot of one chat, as the Mac app computes it: `seenSeq` and
-    /// `lastTurnFailed` are known only for a chat that the phone watched in
-    /// this run, so no other chat ever shows "failed" (9.1).
+    /// The underlying dot drives actions and read receipts. A host-reported
+    /// outcome supersedes the older watched flag and is applied only for display.
     static func dot(of chat: BNChat, facts: [String: PhoneChatFacts], on host: PhoneHost? = nil) -> AgentDot {
         let known = facts[chat.chatID]
         let marked = host?.drawerReads[chat.chatID].flatMap { $0.matches(chat) ? $0.lastSeq : nil }
-        return AgentDot.of(chat: chat, seenSeq: max(known?.seenSeq ?? 0, marked ?? 0), lastTurnFailed: known?.lastTurnFailed ?? false)
+        let watchedFailure = known?.lastTurnFailed == true && (!chat.hasLastTurn || chat.recordedTurnOutcome?.status == .failed)
+        return AgentDot.of(chat: chat, seenSeq: max(known?.seenSeq ?? 0, marked ?? 0), lastTurnFailed: watchedFailure)
     }
 
     /// The Mac app lists every workspace but an archived one and one that is

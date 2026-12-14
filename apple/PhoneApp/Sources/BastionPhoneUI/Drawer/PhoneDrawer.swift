@@ -84,6 +84,7 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var createdMs: UInt64 = 0
     var agentID = ""
     var replySequence: UInt64 = 0
+    var outcome: BNChatTurnOutcome?
 }
 
 /// One workspace of the drawer, with its project and its chats.
@@ -102,6 +103,7 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     var face: ProjectFace? = nil
     var fromSyncedHost = false
     var review: PhoneDrawerReview?
+    var hasNextStep = false
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -780,9 +782,8 @@ struct PhoneDrawer: View {
         let badge = grouping == .groups && project == nil && values.hasGroups ? review : nil
         let pending = row.pendingChecks(review)
         let subtitle = next?.subtitle(pending: pending) ?? ""
-        let detail = subtitle.isEmpty ? row.workspace.detail : subtitle
-        var spoken = row.workspace
-        spoken.detail = detail
+        var spoken = row.displayWorkspace
+        if !subtitle.isEmpty && spoken.state != .failed { spoken.detail = subtitle }
         let chip = stage.flatMap(PhoneStageChip.word).map { PhoneStageChip(word: $0, tone: .plain) }
         let below = next != nil && (project != nil || textSize >= .xLarge || row.chats.count > 1)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
@@ -791,7 +792,7 @@ struct PhoneDrawer: View {
                 HStack(spacing: D.placeGap) {
                     Button { actions.openWorkspace(row, nil) } label: {
                         HStack(spacing: D.placeGap) {
-                            PhoneProjectBadge(face: row.face, size: D.project, state: row.workspace.state)
+                            PhoneProjectBadge(face: row.face, size: D.project, state: spoken.state)
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(alignment: .firstTextBaseline, spacing: D.rowInset) {
                                     PhoneDrawerMatch(text: row.workspace.name)
@@ -816,8 +817,8 @@ struct PhoneDrawer: View {
                                             .foregroundStyle(PhoneStageChip.color(stage))
                                             .accessibilityHidden(true)
                                     }
-                                    PhoneDrawerMatch(text: detail)
-                                        .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
+                                    PhoneDrawerMatch(text: spoken.detail)
+                                        .foregroundStyle(PhoneDrawer.detailColor(spoken.state))
                                         .lineLimit(1)
                                 }
                                 .phoneFont(D.detailSize)
@@ -967,7 +968,7 @@ struct PhoneDrawer: View {
                 HStack(spacing: 0) {
                     Button { actions.openWorkspace(row, chat.id) } label: {
                         HStack(spacing: D.placeGap - 2) {
-                            Circle().fill(chat.state.color).frame(width: D.chatDot, height: D.chatDot)
+                            Circle().fill(chat.displayState.color).frame(width: D.chatDot, height: D.chatDot)
                             PhoneDrawerMatch(text: chat.title)
                                 .phoneFont(D.chatSize)
                                 .foregroundStyle(C.text)
@@ -981,7 +982,7 @@ struct PhoneDrawer: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel("\(chat.state.spoken), \(chat.title)")
+                    .accessibilityLabel("\(chat.displayState.spoken), \(chat.title)")
                     .accessibilityIdentifier("drawer.chat.\(chat.id)")
                     if let target {
                         let shown = reply?.target == target

@@ -183,8 +183,13 @@ struct PhoneAgentsFilter {
             let results = workspaces.compactMap { row -> PhoneDrawerRow? in
                 let full = projectMatch || matches(row.workspace.name) || matches(row.workspace.branch)
                 var result = row
-                result.chats = row.chats.filter { chat in
-                    (state == nil || chat.state == state) && (full || matches(chat.title) || matches(chat.agent))
+                result.chats = row.chats.compactMap { chat in
+                    guard (state == nil || chat.displayState == state), full || matches(chat.title) || matches(chat.agent)
+                    else { return nil }
+                    // A read failure must keep its parent branch unfolded.
+                    var visible = chat
+                    visible.state = chat.displayState
+                    return visible
                 }
                 guard !result.chats.isEmpty else { return nil }
                 agents += PhoneAgentsTreeRow.tree(in: row, matches: result.chats, folded: folded)
@@ -477,9 +482,10 @@ struct PhoneAgentsTree: View {
                         Text([chat.agent, row.workspace.name].filter { !$0.isEmpty }.joined(separator: " · "))
                             .phoneFont(PhoneTheme.Home.detailSize)
                         HStack {
-                            Circle().fill(chat.state.color).frame(width: PhoneTheme.Drawer.chatDot, height: PhoneTheme.Drawer.chatDot)
+                            Circle().fill(chat.displayState.color).frame(width: PhoneTheme.Drawer.chatDot, height: PhoneTheme.Drawer.chatDot)
                                 .accessibilityHidden(true)
-                            Text(chat.state.spoken)
+                            Text(verbatim: chat.outcome?.outcomeLine ?? chat.state.spoken)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                             if match?.turnStarted == nil { Text(chat.age).foregroundStyle(.secondary) }
                         }

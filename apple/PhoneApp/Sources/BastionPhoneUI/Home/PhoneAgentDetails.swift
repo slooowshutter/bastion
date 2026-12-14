@@ -54,6 +54,7 @@ struct PhoneAgentDetails {
         let approvals: UInt32
         let queued: UInt32
         var turnStarted: Date?
+        var lastTurn: BNChatTurnOutcome?
 
         var pending: String {
             let requests = approvals == 1 ? "1 pending approval" : "\(approvals) pending approvals"
@@ -155,7 +156,8 @@ struct PhoneAgentDetails {
                     let agent = Agent(target: target, row: row, chat: chat, project: project.name, machine: source.machine,
                                       state: state, isWorking: active, modelID: record.model,
                                       approvals: record.pendingApprovals, queued: record.queued,
-                                      turnStarted: timed ? clock?.start(record) : nil)
+                                      turnStarted: timed ? clock?.start(record) : nil,
+                                      lastTurn: start == nil ? host.displayTurn(record, in: space) : nil)
                     workspaces[PhoneGitKey(recordID: host.id, workspaceID: id), default: []].append(agent)
                     if active { working[host.id, default: []].append(agent) }
                 }
