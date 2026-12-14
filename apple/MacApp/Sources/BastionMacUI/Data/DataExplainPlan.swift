@@ -9,6 +9,7 @@ struct DataExplainPlan: Identifiable {
     private(set) var planning: String?
     private(set) var execution: String?
     private(set) var slowest: Int?
+    private(set) var longest: Double?
     private(set) var fallback: String?
 
     struct Step {
@@ -19,6 +20,9 @@ struct DataExplainPlan: Identifiable {
         let loops: UInt64?
         let elapsed: String?
         let inclusive: Double?
+        var parent: Int?
+        var firstChild: Int?
+        var lastChild: Int?
         var details: [String] = []
 
         var scan: String? {
@@ -51,13 +55,14 @@ struct DataExplainPlan: Identifiable {
         }
         let measured = steps.indices.compactMap { i in steps[i].inclusive.map { (i, $0) } }
         if let largest = measured.map(\.1).max(), largest > 0 {
+            longest = largest
             let peaks = measured.filter { $0.1 == largest }
             if peaks.count == 1 { slowest = peaks.first?.0 }
         }
     }
 
     private mutating func read(_ rows: [BNDataRow]) -> Bool {
-        var levels: [Int] = []
+        var levels: [(indent: Int, index: Int)] = []
         for row in rows {
             guard row.cells.count == 1, let cell = row.cells.first, !cell.isNull, !cell.text.isEmpty,
                   cell.text.utf8.count <= Limits.dataCellMaxBytes, execution == nil else { return false }
@@ -80,9 +85,9 @@ struct DataExplainPlan: Identifiable {
                       let estimate = UInt64(metric.1) else { return false }
                 let title = line.dropFirst(steps.isEmpty ? 0 : 2).prefix(upTo: boundary.lowerBound).trimmingCharacters(in: .whitespaces)
                 guard !title.isEmpty else { return false }
-                while let last = levels.last, last >= indent { levels.removeLast() }
+                while let last = levels.last, last.indent >= indent { levels.removeLast() }
                 let level = levels.count
-                levels.append(indent)
+                let index = steps.count
                 if metric.2 == "(never executed)" {
                     steps.append(Step(title: title, level: level, estimate: estimate, actual: nil, loops: nil, elapsed: nil, inclusive: nil))
                 } else {
@@ -93,6 +98,12 @@ struct DataExplainPlan: Identifiable {
                     steps.append(Step(title: title, level: level, estimate: estimate, actual: String(info.3), loops: loops,
                                       elapsed: String(info.2), inclusive: end * Double(loops)))
                 }
+                if let parent = levels.last?.index {
+                    steps[index].parent = parent
+                    if steps[parent].firstChild == nil { steps[parent].firstChild = index }
+                    steps[parent].lastChild = index
+                }
+                levels.append((indent, index))
             } else {
                 guard !steps.isEmpty, indent > 0, !line.hasPrefix("->"), !line.contains("(cost="), !line.isEmpty else { return false }
                 steps[steps.count - 1].details.append(line)

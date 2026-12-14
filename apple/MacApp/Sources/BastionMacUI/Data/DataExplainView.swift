@@ -101,44 +101,70 @@ struct DataExplainView: View {
                 DataResultGrid(result: result)
             }
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: [plan.planning.map { "Planning \($0) ms" }, plan.execution.map { "Execution \($0) ms" }]
-                    .compactMap { $0 }.joined(separator: " · "))
-                    .monospacedDigit()
-                    .accessibilityIdentifier("data.explain.timing")
-                Text("Step times include child steps. Bars compare time across all loops.")
-                    .foregroundStyle(DataLook.soft)
-                list
+            ScrollViewReader { reader in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(verbatim: [plan.planning.map { "Planning \($0) ms" }, plan.execution.map { "Execution \($0) ms" }]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .monospacedDigit()
+                            .accessibilityIdentifier("data.explain.timing")
+                        Spacer()
+                        navigation(reader)
+                    }
+                    Text("Step times include child steps. Bars compare time across all loops.")
+                        .foregroundStyle(DataLook.soft)
+                    list(reader)
+                }
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 16)
         }
     }
 
-    private var list: some View {
-        let longest = plan.steps.compactMap(\.inclusive).max()
-        return ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(plan.steps.indices, id: \.self) { i in
-                        step(plan.steps[i], index: i, longest: longest)
-                            .focused($focused, equals: i)
-                            .id(i)
-                    }
+    private func navigation(_ reader: ScrollViewProxy) -> some View {
+        HStack {
+            Button("Parent step", systemImage: "arrow.left") { move(.leftArrow, from: selected, using: reader) }
+                .disabled(Self.destination(for: .leftArrow, from: selected, in: plan) == selected)
+                .help("Go to parent step (←)")
+                .accessibilityIdentifier("data.explain.parent")
+            Button("First child step", systemImage: "arrow.right") { move(.rightArrow, from: selected, using: reader) }
+                .disabled(Self.destination(for: .rightArrow, from: selected, in: plan) == selected)
+                .help("Go to first child step (→)")
+                .accessibilityIdentifier("data.explain.child")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    private func list(_ reader: ScrollViewProxy) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(plan.steps.indices, id: \.self) { i in
+                    step(plan.steps[i], index: i)
+                        .focused($focused, equals: i)
+                        .id(i)
                 }
             }
-            .onKeyPress(keys: [.upArrow, .downArrow, .home, .end]) { key in
-                guard let focused, key.modifiers.intersection([.command, .option, .control]).isEmpty else { return .ignored }
-                let destination = Self.destination(for: key.key, from: focused, in: plan)
-                selected = destination
-                reader.scrollTo(destination)
-                self.focused = destination
-                return .handled
-            }
         }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end]) { key in
+            guard let focused, key.modifiers.intersection([.command, .option, .control]).isEmpty else { return .ignored }
+            move(key.key, from: focused, using: reader)
+            return .handled
+        }
+    }
+
+    private func move(_ key: KeyEquivalent, from index: Int, using reader: ScrollViewProxy) {
+        let destination = Self.destination(for: key, from: index, in: plan)
+        selected = destination
+        reader.scrollTo(destination)
+        focused = destination
     }
 
     static func destination(for key: KeyEquivalent, from index: Int, in plan: DataExplainPlan) -> Int {
-        switch key {
+        guard plan.steps.indices.contains(index) else { return index }
+        return switch key {
+        case .leftArrow: plan.steps[index].parent ?? index
+        case .rightArrow: plan.steps[index].firstChild ?? index
         case .upArrow: max(0, index - 1)
         case .downArrow: min(plan.steps.count - 1, index + 1)
         case .home: 0
@@ -147,7 +173,8 @@ struct DataExplainView: View {
         }
     }
 
-    private func step(_ step: DataExplainPlan.Step, index: Int, longest: Double?) -> some View {
+    private func step(_ step: DataExplainPlan.Step, index: Int) -> some View {
+        let indent = min(CGFloat(step.level) * (DataLook.row / 2), DataLook.header)
         let slowest = index == plan.slowest
         let warning = step.estimateWarning
         let details = selected == index ? step.explainedDetails : []
@@ -166,7 +193,7 @@ struct DataExplainView: View {
                 if let operation = step.operation { Text(verbatim: operation).foregroundStyle(DataLook.soft) }
                 if let warning { Text(verbatim: warning).foregroundStyle(DataLook.amber) }
                 Text(verbatim: step.facts).monospacedDigit().foregroundStyle(DataLook.soft)
-                if let elapsed = step.inclusive, let longest, longest > 0 {
+                if let elapsed = step.inclusive, let longest = plan.longest {
                     GeometryReader { proxy in
                         Rectangle().fill(slowest ? DataLook.amber : DataLook.green)
                             .frame(width: proxy.size.width * CGFloat(elapsed / longest))
@@ -185,9 +212,41 @@ struct DataExplainView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.leading, min(CGFloat(step.level) * (DataLook.row / 2), DataLook.header))
+        .padding(.leading, indent)
+        .padding(.top, index == 0 ? 0 : 5)
+        .background(alignment: .leading) {
+            if indent > 0 { branches(to: index).frame(width: indent) }
+        }
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(selected == index ? .isSelected : [])
         .accessibilityIdentifier("data.explain.step.\(index)")
+    }
+
+    private func branches(to index: Int) -> some View {
+        GeometryReader { proxy in
+            Path { path in
+                let unit = DataLook.row / 2
+                let size = proxy.size
+                var x = (size.width / unit).rounded(.down) * unit - unit / 2
+                var child = index
+                // Only walk the levels that fit in the capped gutter.
+                while x > 0, let parent = plan.steps[child].parent {
+                    let continues = plan.steps[parent].lastChild != child
+                    if child == index || continues {
+                        path.move(to: CGPoint(x: x, y: 0))
+                        path.addLine(to: CGPoint(x: x, y: continues ? size.height : size.height / 2))
+                    }
+                    if child == index {
+                        path.move(to: CGPoint(x: x, y: size.height / 2))
+                        path.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+                    }
+                    child = parent
+                    x -= unit
+                }
+            }
+            .stroke(DataLook.mute)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
