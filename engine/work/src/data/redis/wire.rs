@@ -1,5 +1,7 @@
-//! RESP2 for fixed read-only commands. Only a scan has a nested array;
-//! the command, never the input, chooses its shape.
+//! RESP2 for fixed read-only commands. The command, never the input,
+//! chooses the shape of a nested array.
+
+pub(super) mod stream;
 
 use bastion_core::EngineError;
 use bastion_core::limits::{DATA_PAGE_ROWS, DATA_RESULT_BYTES, DATA_SCHEMA_OBJECTS_MAX};

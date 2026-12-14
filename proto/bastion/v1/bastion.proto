@@ -755,6 +755,7 @@ message Command {
     ScanRedis scan_redis = 377;
     ReadRedisKey read_redis_key = 378;
     ReadRedisEntries read_redis_entries = 379;
+    ReadRedisStream read_redis_stream = 380;
   }
 }
 
@@ -947,6 +948,7 @@ message CommandResult {
     RedisBatch redis_batch = 232;
     RedisKey redis_key = 233;
     RedisEntries redis_entries = 234;
+    RedisStreamPage redis_stream_page = 235;
   }
 }
 
@@ -1026,6 +1028,40 @@ message RedisEntries {
   uint64 count = 2;
   uint64 next_cursor = 3;
   repeated RedisEntry entries = 4;
+}
+
+message RedisStreamId {
+  uint64 milliseconds = 1;
+  uint64 sequence = 2;
+}
+
+message ReadRedisStream {
+  ReadRedisKey source = 1;
+  RedisStreamId before = 2;
+}
+
+message RedisStreamGroup {
+  bytes name = 1;
+  uint64 consumers = 2;
+  uint64 pending = 3;
+  RedisStreamId last_delivered = 4;
+  optional uint64 lag = 5;
+}
+
+message RedisStreamField {
+  bytes name = 1;
+  bytes value = 2;
+}
+
+message RedisStreamEntry {
+  RedisStreamId id = 1;
+  repeated RedisStreamField fields = 2;
+}
+
+message RedisStreamPage {
+  ReadRedisStream request = 1;
+  repeated RedisStreamGroup groups = 2;
+  repeated RedisStreamEntry entries = 3;
 }
 
 // Starts the login shell of the host user.

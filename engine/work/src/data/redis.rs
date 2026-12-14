@@ -3,6 +3,7 @@
 
 mod entries;
 mod sources;
+mod stream;
 mod wire;
 
 use std::collections::HashMap;
