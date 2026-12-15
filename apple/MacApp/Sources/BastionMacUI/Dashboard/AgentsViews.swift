@@ -102,7 +102,9 @@ struct AgentsTree: View {
 
     var body: some View {
         let rows = AgentsData.tree(state, folded: folded)
-        let turns = DashboardRunningTurn.readings(rows.map(\.agent), in: model)
+        let agents = rows.map(\.agent)
+        let turns = DashboardRunningTurn.readings(agents, in: model)
+        let stopped = DashboardLastTurn.stopped(agents, in: model, link: link)
         let report = model.branchUsage.flatMap {
             $0.request.rootID == front && $0.matches(in: model, link: link) ? $0.report : nil
         }
@@ -118,7 +120,7 @@ struct AgentsTree: View {
                         }
                         .frame(width: CGFloat(row.branches.count) * indent)
                     }
-                    AgentsCard(model: model, agent: row.agent, turn: turns[row.id],
+                    AgentsCard(model: model, agent: row.agent, turn: turns[row.id], stopped: stopped.contains(row.id),
                                usage: report?.summary(for: row.id, includingChildren: row.childCount > 0),
                                isFront: row.id == front, children: row.childCount, open: !folded.contains(row.id),
                                keys: AgentsTreeKeys(row.agent, in: model, link: link),
@@ -168,6 +170,7 @@ struct AgentsCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let turn: DashboardRunningTurn?
+    let stopped: Bool
     let usage: String?
     let isFront: Bool
     let children: Int
@@ -181,6 +184,7 @@ struct AgentsCard: View {
 
     var body: some View {
         let look = model.look
+        let status = stopped ? "Stopped" : agent.status.word
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: agent.id, look: look)
@@ -189,7 +193,17 @@ struct AgentsCard: View {
                     Text(agent.model).font(look.ui(12)).foregroundStyle(look.muted).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                DashboardBadge(status: agent.status, look: look)
+                if stopped {
+                    Text(verbatim: status)
+                        .font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.body)
+                        .padding(.horizontal, DashboardAgentsMetrics.cardGap)
+                        .frame(height: DashboardMetrics.badgeHeight)
+                        .background(look.wash, in: RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous))
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                } else {
+                    DashboardBadge(status: agent.status, look: look)
+                }
             }
             Text(agent.task)
                 .font(agent.taskIsCode ? look.mono(12) : look.ui(DashboardMetrics.bodyFont))
@@ -269,7 +283,7 @@ struct AgentsCard: View {
             focus = nil
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: "\(agent.name), \(agent.status.word)"))
+        .accessibilityLabel(Text(verbatim: "\(agent.name), \(status)"))
         .accessibilityAddTraits(isFront ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default) { keys.press(visible: visible, select: select) }
         .accessibilityIdentifier(AgentsID.card(agent.id))

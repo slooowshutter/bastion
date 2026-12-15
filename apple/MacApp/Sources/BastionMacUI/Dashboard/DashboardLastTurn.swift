@@ -80,6 +80,32 @@ struct DashboardLastTurn: Equatable, Sendable {
         return reports
     }
 
+    /// The detail is pinned to one chat. The tree checks the same recorded
+    /// turn against a single live snapshot for all its unfolded rows.
+    @MainActor static func stopped(
+        _ agents: [DashboardAgent], in model: DashboardModel, link: AgentsLink
+    ) -> Set<String> {
+        guard model.page == .agents, link.arming.onScreen, link.accessCover?.covered == false,
+              let owner = model.owner, let board = owner.dashboard, board.model === model, board.belongs(to: owner),
+              board.presentationWindow != nil, board.isInHome || board.isInFront,
+              let chat = link.chat, owner.chat === chat, let work = owner.work,
+              let app = model.registeredApp(), app.chat === chat, app.work === work else { return [] }
+        let candidates = agents.filter {
+            ($0.status == .idle || $0.status == .done) && $0.lastTurn?.outcome.status == .interrupted
+        }
+        guard !candidates.isEmpty else { return [] }
+        let drawn = Dictionary(grouping: model.state.all, by: \.id)
+        let reports = read(work.hosts(), chat: chat)
+        let hosts = Set(candidates.map(\.hostID)).filter { LiveMachineTarget.resolve($0, in: app) != nil }
+        return Set(candidates.compactMap { agent in
+            guard hosts.contains(agent.hostID), link.projectID == nil || link.projectID == agent.project?.id,
+                  let rows = drawn[agent.id], rows.count == 1, rows.first == agent,
+                  let turn = agent.lastTurn, model.destination(for: agent) == turn.target,
+                  reports[agent.id] == turn else { return nil }
+            return agent.id
+        })
+    }
+
     @MainActor func line(for agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) -> String? {
         guard model.page == .agents, link.arming.onScreen, link.isPinned(target.shown),
               let chat = link.chat, model.owner?.chat === chat, model.destination(for: agent) == target,
