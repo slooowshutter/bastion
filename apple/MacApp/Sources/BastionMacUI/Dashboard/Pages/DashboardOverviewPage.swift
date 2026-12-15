@@ -7,8 +7,7 @@ import SwiftUI
 // Mission Control (mission-control-clean.tsx): the day and the time, one filter,
 // "Since you looked", every lead agent as a card joined to its sub-agents, and
 // what needs an answer (a click opens that chat). Under it, the lanes of the
-// last three hours (agent-lanes-clean.tsx) with what the app knows of time:
-// when each chat last changed, not when each turn ran, and the page says so.
+// last three hours (agent-lanes-clean.tsx) share verified turn times with the cards.
 // Spend shows only the costs agents reported, and compares periods on request.
 
 extension DashboardPage {
@@ -61,7 +60,8 @@ struct DashboardOverviewPage: View {
     }
 
     private var classic: some View {
-        GeometryReader { proxy in
+        let turns = DashboardRunningTurn.onOverview(in: model)
+        return GeometryReader { proxy in
             let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
             NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
@@ -69,11 +69,11 @@ struct DashboardOverviewPage: View {
                     SinceYouLooked(model: model)
                     if inner >= DashboardMetrics.rowFrom {
                         HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                            Fleet(model: model, visit: model.overviewVisit, width: inner - DashboardMetrics.inboxWidth - DashboardMetrics.gap)
+                            Fleet(model: model, visit: model.overviewVisit, turns: turns, width: inner - DashboardMetrics.inboxWidth - DashboardMetrics.gap)
                             Inbox(model: model).frame(width: DashboardMetrics.inboxWidth)
                         }
                     } else {
-                        Fleet(model: model, visit: model.overviewVisit, width: inner)
+                        Fleet(model: model, visit: model.overviewVisit, turns: turns, width: inner)
                         Inbox(model: model)
                     }
                     if model.filter == .all, !model.isFixture, let controller = model.owner?.work,
@@ -82,11 +82,11 @@ struct DashboardOverviewPage: View {
                     }
                     if proxy.size.width >= DashboardMetrics.lanesFrom {
                         HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                            Timeline(model: model, width: inner - DashboardMetrics.spendWidth - DashboardMetrics.gap)
+                            Timeline(model: model, turns: turns, width: inner - DashboardMetrics.spendWidth - DashboardMetrics.gap)
                             DashboardSpend(model: model, usage: DashboardUsage.of(model)).frame(width: DashboardMetrics.spendWidth)
                         }
                     } else {
-                        Timeline(model: model, width: inner)
+                        Timeline(model: model, turns: turns, width: inner)
                         DashboardSpend(model: model, usage: DashboardUsage.of(model))
                     }
                     DashboardHourlyActivity(model: model)
@@ -396,9 +396,22 @@ private struct CardFrames: PreferenceKey {
     }
 }
 
+extension DashboardRunningTurn {
+    /// The timeline and the cards use the same snapshot. Only the open lead shows its children.
+    @MainActor static func onOverview(in model: DashboardModel) -> [String: Self] {
+        guard model.page == .overview, model.layout() == .classic, !model.showingProjects,
+              !model.needsYou.windowHidden, let owner = model.owner, let board = owner.dashboard,
+              board.model === model, board.belongs(to: owner), board.isInHome || board.isInFront,
+              !board.view.isHiddenOrHasHiddenAncestor, board.presentationWindow != nil else { return [:] }
+        let children = model.openLead.map { model.subAgents(of: $0) } ?? []
+        return readings(model.shownLeads + children, in: model)
+    }
+}
+
 private struct Fleet: View {
     @ObservedObject var model: DashboardModel
     let visit: UUID
+    let turns: [String: DashboardRunningTurn]
     /// The width of the block: narrower than `treeFrom`, sub-agents go under their lead.
     let width: CGFloat
 
@@ -445,14 +458,14 @@ private struct Fleet: View {
             } else if side, !leads.contains(where: { !model.subAgents(of: $0).isEmpty }) {
                 // No lead here started a sub-agent: the leads fill both columns, none of them dimmed.
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top), GridItem(.flexible(), spacing: 8, alignment: .top)], spacing: 8) {
-                    ForEach(leads) { lead in LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), isOpen: true) }
+                    ForEach(leads) { lead in LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: true) }
                 }
                 .padding(16)
             } else if side {
                 HStack(alignment: .top, spacing: DashboardMetrics.treeGap) {
                     VStack(spacing: 8) {
                         ForEach(leads) { lead in
-                            LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), isOpen: lead.id == open?.id)
+                            LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: lead.id == open?.id)
                                 .anchorPreference(key: CardFrames.self, value: .bounds) { ["lead:\(lead.id)": $0] }
                         }
                     }
@@ -466,7 +479,7 @@ private struct Fleet: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 24)
                         } else {
                             ForEach(kids) { kid in
-                                SubCard(model: model, agent: kid, stopped: stopped.contains(kid.id))
+                                SubCard(model: model, agent: kid, stopped: stopped.contains(kid.id), turn: turns[kid.id])
                                     .anchorPreference(key: CardFrames.self, value: .bounds) { ["sub:\(kid.id)": $0] }
                             }
                         }
@@ -486,11 +499,11 @@ private struct Fleet: View {
             } else {
                 VStack(spacing: 8) {
                     ForEach(leads) { lead in
-                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), isOpen: lead.id == open?.id)
+                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: lead.id == open?.id)
                         let kids = model.subAgents(of: lead)
                         if lead.id == open?.id, !kids.isEmpty {
                             VStack(spacing: 8) {
-                                ForEach(kids) { SubCard(model: model, agent: $0, stopped: stopped.contains($0.id)) }
+                                ForEach(kids) { SubCard(model: model, agent: $0, stopped: stopped.contains($0.id), turn: turns[$0.id]) }
                             }
                             .padding(.leading, 20)
                             .overlay(alignment: .leading) { Rectangle().fill(look.accent).frame(width: 1.5) }
@@ -608,6 +621,37 @@ struct DashboardAgentBody: View {
     }
 }
 
+private extension DashboardAgentBody {
+    @ViewBuilder func timing(_ turn: DashboardRunningTurn?, in model: DashboardModel) -> some View {
+        if let turn {
+            VStack(alignment: agent.parentID == nil ? .trailing : .leading, spacing: 0) {
+                Text(verbatim: "Turn \(turn.elapsed)")
+                    .foregroundStyle(look.body)
+                    .help(turn.label)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: turn.label))
+                    .accessibilityIdentifier("dashboard.elapsed." + agent.id)
+                if let at = agent.changedMs {
+                    let ago = model.ago(at)
+                    let label = "Last change \(ago)"
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: label).fixedSize()
+                        Text(verbatim: ago)
+                    }
+                    .foregroundStyle(look.muted)
+                    .help(label)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: label))
+                    .accessibilityIdentifier("dashboard.activity." + agent.id)
+                }
+            }
+            .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit().lineLimit(1)
+        } else if let at = agent.changedMs {
+            Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
+        }
+    }
+}
+
 /// Selecting the lead and pressing its Open button are separate keyboard destinations.
 @MainActor
 struct OverviewLeadKeys {
@@ -663,6 +707,7 @@ private struct LeadCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let stopped: Bool
+    let turn: DashboardRunningTurn?
     let isOpen: Bool
     @State private var hovering = false
     @State private var visible = false
@@ -679,9 +724,7 @@ private struct LeadCard: View {
             HStack(spacing: 8) {
                 note(kids, look)
                 Spacer(minLength: 0)
-                if let at = agent.changedMs {
-                    Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
-                }
+                header.timing(turn, in: model)
                 DashboardSmallButton(title: "Open", look: look) { [visit = model.overviewVisit] in
                     if model.acceptsOverviewAction(visit) { model.openChat(agent) }
                 }
@@ -762,15 +805,15 @@ private struct SubCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let stopped: Bool
+    let turn: DashboardRunningTurn?
 
     var body: some View {
         let look = model.look
+        let header = DashboardAgentBody(agent: agent, look: look, stopped: stopped)
         VStack(alignment: .leading, spacing: 0) {
-            DashboardAgentBody(agent: agent, look: look, stopped: stopped)
+            header
             HStack(spacing: 8) {
-                if let at = agent.changedMs {
-                    Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
-                }
+                header.timing(turn, in: model)
                 Spacer(minLength: 0)
                 if agent.status.needsOwner {
                     DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { [visit = model.overviewVisit] in
@@ -785,6 +828,7 @@ private struct SubCard: View {
         }
         .dashboardCard(look, radius: look.innerRadius)
         .overlay { DashboardCurveAccent(agent: agent, look: look) }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.sub.\(agent.id)")
     }
 }
@@ -979,12 +1023,12 @@ private struct InboxItem: View {
 
 private struct Timeline: View {
     @ObservedObject var model: DashboardModel
+    let turns: [String: DashboardRunningTurn]
     let width: CGFloat
 
     var body: some View {
         let look = model.look
         let leads = model.shownLeads
-        let turns = DashboardRunningTurn.readings(leads, in: model)
         let moments = OverviewLaneMoment.readings(leads, in: model)
         // Card A955c. The agents this view shows, as the Agents block counts them.
         let shown = leads + leads.flatMap { model.subAgents(of: $0) }
@@ -1222,10 +1266,10 @@ private struct LaneRow: View {
             .frame(width: lane, height: DashboardMetrics.laneRow, alignment: .leading)
             .overlay(alignment: .bottomTrailing) {
                 if let turn {
-                    let start = Date(timeIntervalSince1970: Double(model.spanStartMs) / 1000)
+                    let start = turn.measured.addingTimeInterval(-DashboardMetrics.laneSpan)
                     Capsule()
                         .fill(look.tone(.running).text)
-                        .frame(width: lane * turn.fraction(from: start, to: model.now), height: 3)
+                        .frame(width: lane * turn.fraction(from: start, to: turn.measured), height: 3)
                         .padding(.bottom, 3)
                         .accessibilityLabel(Text(verbatim: turn.label))
                         .accessibilityIdentifier("overview.turn." + agent.id)
