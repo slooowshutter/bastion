@@ -88,6 +88,7 @@ struct BuildItSheet: View {
 
     var body: some View {
         let request = self.request
+        let host = choices.runsOn(version: version, review: review)
         VStack(spacing: 0) {
             head
             ScrollView {
@@ -95,7 +96,7 @@ struct BuildItSheet: View {
                     BuildItSourceCard(source: source)
                     group("Where") {
                         VStack(spacing: 0) {
-                            picker("Project", symbol: "folder", items: choices.projects, chosen: $project, id: "build.project")
+                            picker("Project", symbol: "folder", items: choices.displayProjects, chosen: $project, id: "build.project")
                             if let namedProject, version == choices.version, choices.rememberedProject,
                                project == choices.project, project != namedProject.id {
                                 Button {
@@ -114,6 +115,11 @@ struct BuildItSheet: View {
                             }
                             PhoneHairline().padding(.leading, PhoneTheme.Metric.cardInside + 30)
                             picker("Agent", symbol: "sparkles", items: choices.agents, chosen: $agent, id: "build.agent")
+                            PhoneHairline().padding(.leading, PhoneTheme.Metric.cardInside + 30)
+                            field("Runs on", symbol: "desktopcomputer", value: host, menu: false)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text(verbatim: "Runs on \(host)"))
+                                .accessibilityIdentifier("build.host")
                         }
                     }
                     group("Note") { noteField }
@@ -165,10 +171,10 @@ struct BuildItSheet: View {
     ) -> String {
         if let failure { return "Not started: \(failure)" }
         if tooLong { return "The note is too long: at most \(Limits.buildNoteMaxBytes / 1024) KB." }
-        let host = choices.host.isEmpty ? "your Mac" : choices.host
+        let host = choices.displayHost ?? "your Mac"
         if !choices.ready { return "\(host) is not connected. Build it can start once it is." }
         if choices.projects.isEmpty { return "\(host) has no git project yet. Add one on your Mac, then come back." }
-        guard let projectName = choices.projects.first(where: { $0.id == project })?.name else { return "Pick a project." }
+        guard let projectName = choices.displayProjects.first(where: { $0.id == project })?.name else { return "Pick a project." }
         guard let agentName = choices.agents.first(where: { $0.id == agent })?.name else { return "Pick an agent." }
         return "\(host) makes a new workspace in \(projectName), puts \(source.what) in its .context folder, and starts \(agentName) with your note."
     }
@@ -221,27 +227,7 @@ struct BuildItSheet: View {
                 }
             }
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .phoneFont(15)
-                    .foregroundStyle(C.soft)
-                    .frame(width: 18)
-                Text(title)
-                    .phoneFont(16)
-                    .foregroundStyle(C.text)
-                Spacer(minLength: 12)
-                Text(verbatim: name ?? "None")
-                    .phoneFont(16)
-                    .foregroundStyle(name == nil ? C.mute : C.soft)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Image(systemName: "chevron.up.chevron.down")
-                    .phoneFont(12, .semibold)
-                    .foregroundStyle(C.mute)
-            }
-            .padding(.horizontal, PhoneTheme.Metric.cardInside)
-            .frame(maxWidth: .infinity, minHeight: N.rowHeight - 6)
-            .contentShape(Rectangle())
+            field(title, symbol: symbol, value: name, menu: true)
         }
         .menuStyle(.button)
         .buttonStyle(PhonePlainStyle())
@@ -249,6 +235,39 @@ struct BuildItSheet: View {
         .accessibilityLabel(title)
         .accessibilityValue(name ?? "None")
         .accessibilityIdentifier(id)
+    }
+
+    private func field(_ title: String, symbol: String, value: String?, menu: Bool) -> some View {
+        let label = Text(title).phoneFont(16).foregroundStyle(C.text)
+        let name = Text(verbatim: value ?? "None").phoneFont(16).foregroundStyle(value == nil ? C.mute : C.soft)
+        return HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .phoneFont(15)
+                .foregroundStyle(C.soft)
+                .frame(width: 18)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    label.fixedSize()
+                    Spacer(minLength: 12)
+                    name.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: W.rowLineGap) {
+                    label
+                    name.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, W.rowVertical)
+            }
+            if menu {
+                Image(systemName: "chevron.up.chevron.down")
+                    .phoneFont(12, .semibold)
+                    .foregroundStyle(C.mute)
+            }
+        }
+        .padding(.horizontal, PhoneTheme.Metric.cardInside)
+        .frame(maxWidth: .infinity, minHeight: N.rowHeight - 6)
+        .contentShape(Rectangle())
     }
 
     private var noteField: some View {
