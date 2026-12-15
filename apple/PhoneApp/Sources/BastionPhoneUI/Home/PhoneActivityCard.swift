@@ -53,6 +53,9 @@ struct PhoneActivityCard: View {
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityHint("Shows these chats by hour")
                 .accessibilityIdentifier("home.activity.chats")
+                if activity.completed > 0 || activity.waiting > 0 || activity.failed > 0 {
+                    latestStates
+                }
                 if toolHosts == nil { chart }
             } else {
                 Text("No recorded updates in the last 24 hours.")
@@ -67,6 +70,29 @@ struct PhoneActivityCard: View {
         .overlay(RoundedRectangle(cornerRadius: H.cardRadius).stroke(C.line))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.activity")
+    }
+
+    private var latestStates: some View {
+        VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+            Text("Latest chat states from synced Macs").foregroundStyle(C.soft)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: H.gap) { counts }.fixedSize()
+                VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) { counts }
+            }
+        }
+        .phoneFont(H.detailSize, .medium)
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "Latest states of chats updated in the last 24 hours on synced Macs, "
+            + "\(activity.completed) completed, \(activity.waiting) waiting, \(activity.failed) failed"))
+        .accessibilityIdentifier("home.activity.states")
+    }
+
+    @ViewBuilder private var counts: some View {
+        Text("\(activity.completed) completed").foregroundStyle(C.add)
+        Text("\(activity.waiting) waiting").foregroundStyle(C.orange)
+        Text("\(activity.failed) failed").foregroundStyle(C.del)
     }
 
     private var chart: some View {

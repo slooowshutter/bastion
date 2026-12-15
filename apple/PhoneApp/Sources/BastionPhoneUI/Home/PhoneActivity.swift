@@ -32,9 +32,13 @@ struct PhoneActivity {
     let count: Int
     let stale: Bool
     let invalidTimes: Bool
+    private(set) var completed = 0
+    private(set) var waiting = 0
+    private(set) var failed = 0
 
     init(home: PhoneHomeValues, now: Date, clocks: [String: PhoneModel.HostClock] = [:]) {
-        stale = home.waiting?.stale == true || home.machines.contains { $0.link != .connected }
+        let offline = Set(home.machines.lazy.filter { $0.link != .connected }.map(\.recordID))
+        stale = home.waiting?.stale == true || !offline.isEmpty
         let end = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
         // Use elapsed hours, even on a day when the local clock changes.
         var buckets = (0..<Self.hourCount).map { Hour(id: $0) }
@@ -53,9 +57,26 @@ struct PhoneActivity {
         }
         invalidTimes = invalid
         count = latest.count
+        let span = UInt64(Self.hourCount) * Self.hourMs
+        let start = end > span ? end - span : 0
         for update in latest.values {
             let age = Int((end - update.localMs) / Self.hourMs)
             buckets[age].updates.append(update)
+            let row = update.row, chat = update.chat
+            guard row.fromSyncedHost, !offline.contains(row.recordID),
+                  home.syncedRecordIDs?.contains(row.recordID) != false, chat.failureSetAside != true else { continue }
+            switch chat.displayState {
+            case .needsYou: waiting += 1
+            case .failed: failed += 1
+            case .working: break
+            case .idle, .unread:
+                // A later update can bring an old result into view. The gap
+                // between the two Mac timestamps is independent of clock skew.
+                guard let turn = chat.outcome, turn.status == .completed,
+                      turn.completedMs > 0, turn.completedMs <= chat.activeMs,
+                      chat.activeMs - turn.completedMs < update.localMs - start else { continue }
+                completed += 1
+            }
         }
         for index in buckets.indices {
             buckets[index].updates.sort { a, b in
