@@ -177,6 +177,14 @@ struct PhoneAgentsFilter {
         rows: [PhoneDrawerRow], projects: [PhoneProject], page: PhoneAgentsPage,
         organizations: PhoneHomeOrganizations = PhoneHomeOrganizations(), models: [PhoneAgentsTreeRow.ID: String] = [:]
     ) -> [Group] {
+        results(rows: rows, projects: projects, page: page, organizations: organizations, models: models).groups
+    }
+
+    func results(
+        rows: [PhoneDrawerRow], projects: [PhoneProject], page: PhoneAgentsPage,
+        organizations: PhoneHomeOrganizations, models: [PhoneAgentsTreeRow.ID: String]
+    ) -> (groups: [Group], counts: StateCounts) {
+        var counts = StateCounts()
         var all = Self.uniqueProjects(projects)
         var known = Set(all.map(\.id))
         var byProject: [String: [PhoneDrawerRow]] = [:]
@@ -187,7 +195,7 @@ struct PhoneAgentsFilter {
         }
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ name: String) -> Bool { search.isEmpty || name.localizedStandardContains(search) }
-        return all.compactMap { project in
+        let groups: [Group] = all.compactMap { project in
             guard includes(project, in: organizations) else { return nil }
             let detail = organizations[project]
             let workspaces = workspaces(byProject[project.id] ?? [])
@@ -204,12 +212,15 @@ struct PhoneAgentsFilter {
                 result.chats = row.chats.compactMap { chat in
                     let id = PhoneAgentsTreeRow.ID(recordID: row.recordID, projectID: row.projectID,
                                                   workspaceID: row.workspace.id, chatID: chat.id)
-                    guard (state == nil || chat.displayState == state),
-                          full || matches(chat.title) || matches(chat.agent) || models[id].map(matches) == true
-                    else { return nil }
+                    guard full || matches(chat.title) || matches(chat.agent) || models[id].map(matches) == true else { return nil }
+                    // Count each search hit before narrowing by state or folding its branch.
+                    let effective = chat.displayState
+                    counts.states[effective, default: 0] += 1
+                    if !row.fromSyncedHost || detail?.online == false { counts.lastKnown = true }
+                    guard state == nil || effective == state else { return nil }
                     // A read failure must keep its parent branch unfolded.
                     var visible = chat
-                    visible.state = chat.displayState
+                    visible.state = effective
                     return visible
                 }
                 guard !result.chats.isEmpty else { return nil }
@@ -218,6 +229,7 @@ struct PhoneAgentsFilter {
             }
             return results.isEmpty ? nil : Group(project: project, rows: results, agents: agents)
         }
+        return (groups, counts)
     }
 }
 
@@ -245,8 +257,8 @@ struct PhoneAgentsScreen: View {
     var body: some View {
         let details = controls?.details(in: home) ?? PhoneAgentDetails()
         let models = page == .agents ? controls?.treeModels(in: home, details: details) ?? [:] : [:]
-        let matches = filter.groups(rows: home.rows, projects: home.projects, page: page,
-                                    organizations: home.organizations, models: models)
+        let (matches, counts) = filter.results(rows: home.rows, projects: home.projects, page: page,
+                                               organizations: home.organizations, models: models)
         let dashboard = page == .projects && layout == .dashboard
             ? PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization) : nil
         let presentation = page == .agents ? agentOrder.showing(matches, in: home.rows) : nil
@@ -272,7 +284,7 @@ struct PhoneAgentsScreen: View {
                         searchingProjects: searchingProjects)
                 }
                 if page == .agents {
-                    PhoneAgentFilters(home: home, filter: $filter)
+                    PhoneAgentFilters(home: home, filter: $filter, counts: counts)
                     if let controls, let openChief, inspecting == nil {
                         PhoneChiefAgentsCard(controls: controls) { target in
                             guard page == .agents, inspecting == nil, !unavailable else { return }
