@@ -233,7 +233,7 @@ extension PaletteController {
 
     private func commandItems(_ query: String) -> [PaletteItem] {
         var all: [(item: PaletteItem, score: Double, order: Int)] = []
-        let commands = commands()
+        let commands = standardCommands()
         for command in commands {
             // Keep the native Usage command and its rank for existing queries.
             // The palette spells out whose usage the command shows.
@@ -280,7 +280,9 @@ extension PaletteController {
             all.append((item, score, all.count))
         }
         if !query.isEmpty {
-            return all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
+            let ranked = all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
+            guard ranked.count < Self.fileLimit else { return ranked }
+            return ranked + shippingItems().prefix(Self.fileLimit - ranked.count)
         }
         let recent = recentCommands.compactMap { id in all.first { $0.item.key == id }?.item }
         let rest = all.map(\.item).filter { !recentCommands.contains($0.key) }.sorted { $0.label.localizedCompare($1.label) == .orderedAscending }
@@ -314,6 +316,11 @@ extension PaletteController {
     /// cannot run now (no workspace, no file in front, no chat that waits)
     /// is left out, as the web's `when`.
     func commands() -> [PaletteCommand] {
+        // VoiceOver rechecks live command IDs before pressing a result.
+        standardCommands() + shippingItems().map { PaletteCommand(id: $0.key, title: $0.label, keepOpen: true, run: $0.run) }
+    }
+
+    private func standardCommands() -> [PaletteCommand] {
         guard let owner else { return [] }
         let actions = owner.paletteActions
         let plus = owner.dock.plusSource

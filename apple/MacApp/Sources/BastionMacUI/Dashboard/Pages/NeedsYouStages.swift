@@ -37,6 +37,7 @@ struct NeedsYouStages: View {
         let look = model.look
         let groups = work.state.stages
         if !groups.isEmpty {
+            let reviews = Dictionary(grouping: OverviewShippingRow.rows(in: model, work: work, on: .needsYou), by: \.id)
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Workspaces by stage").font(look.ui(NeedsYouStagesMetrics.headFont, .medium)).foregroundStyle(look.strong)
@@ -52,7 +53,7 @@ struct NeedsYouStages: View {
                         NeedsYouGroupHead(title: NeedsYouStageWords.name(group.stage), count: group.rows.count, look: look)
                             .padding(.top, group.id == groups.first?.id ? 0 : NeedsYouStagesMetrics.groupGap)
                         ForEach(group.rows) { row in
-                            NeedsYouStageRowView(model: model, work: work, row: row)
+                            NeedsYouStageRowView(model: model, work: work, row: row, shipping: reviews[row.id]?.first)
                         }
                     }
                 }
@@ -79,6 +80,7 @@ private struct NeedsYouStageRowView: View {
     @ObservedObject var model: DashboardModel
     let work: NeedsYouWork
     let row: NeedsYouStageRow
+    let shipping: OverviewShippingRow?
     @State private var hovering = false
 
     var body: some View {
@@ -117,14 +119,14 @@ private struct NeedsYouStageRowView: View {
         .onHover { hovering = $0 }
         .help(row.project.isEmpty ? "On \(row.hostName)" : "\(row.project), on \(row.hostName)")
         .accessibilityIdentifier(NeedsYouID.stage(row.id))
-        if let title = row.reviewTitle, let review = row.review {
+        if let shipping, shipping.row == row, let title = shipping.title {
             HStack(spacing: NeedsYouStagesMetrics.rowGap) {
-                Text(verbatim: review.workspace.branch)
+                Text(verbatim: shipping.selection.workspace.branch)
                     .font(look.ui(NeedsYouStagesMetrics.lineFont))
                     .foregroundStyle(look.soft)
                     .lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button(title) { work.review(row) }
+                Button(title) { shipping.open(in: model, work: work) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .tint(look.accent)
