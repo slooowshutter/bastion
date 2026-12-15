@@ -75,6 +75,10 @@ struct DashboardOverviewPage: View {
                         Fleet(model: model, width: inner)
                         Inbox(model: model)
                     }
+                    if model.filter == .all, !model.isFixture, let controller = model.owner?.work,
+                       let work = NeedsYouWork.of(model) {
+                        OverviewShipping(model: model, work: work, controller: controller, wide: inner >= DashboardMetrics.rowFrom)
+                    }
                     if proxy.size.width >= DashboardMetrics.lanesFrom {
                         HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                             Timeline(model: model, width: inner - DashboardMetrics.spendWidth - DashboardMetrics.gap)
