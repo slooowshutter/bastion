@@ -68,6 +68,10 @@ public enum TourText {
     public static func destination(project: String, mac: String?) -> String {
         mac.map { "It starts in \(project), on \($0)." } ?? "It starts in \(project)."
     }
+    static func reviewWorkspace(project: String, mac: String?) -> String {
+        let whereToStart = mac.map { "\(project) on \($0)" } ?? project
+        return "Review a new workspace in \(whereToStart)."
+    }
     /// The word the command bar is given, and the file it finds.
     public static let search = "standings"
     /// The command typed in the terminal: the one the agent ran.
