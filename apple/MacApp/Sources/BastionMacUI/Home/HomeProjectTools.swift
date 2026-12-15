@@ -76,7 +76,8 @@ struct HomeProjectTools: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.project.tools")
         .onAppear { source.hub?.watchProject(item.id, visit: visit) }
-        .onChange(of: model.forward) { source.hub?.refresh() }
+        .onChange(of: model.overviewVisit) { source.hub?.refresh() }
+        .onChange(of: model.owner?.dashboard?.placement) { source.hub?.refresh() }
         .onDisappear { source.hub?.watchProject(nil, visit: visit) }
     }
 }

@@ -240,7 +240,7 @@ struct HomeProjects<Row: View>: View {
                 }
                 .id(item.id)
             }
-            if model.layout() == .notion, !model.isFixture, !item.unavailable, !item.ambiguous,
+            if model.offersProjectTools, !item.unavailable, !item.ambiguous,
                let source = DashboardToolsSource.of(model), source.hub != nil {
                 HomeProjectTools(model: model, source: source, item: item) { stillSelected(item) }
                     .id(item.id)

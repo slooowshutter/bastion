@@ -81,6 +81,8 @@ final class DashboardHub {
         let organization: String
         let created: UInt64
         let visit: UUID
+        let overview: UUID
+        let placement: UUID
     }
 
     struct Server: Identifiable {
@@ -98,13 +100,22 @@ final class DashboardHub {
     }
 
     private func projectMac() -> ProjectMac? {
-        guard let (key, visit) = project, let owner, owner.page == .overview, owner.layout() == .notion,
-              owner.owner?.chief.isOn != true, owner.titleProject == nil || owner.titleProject == key,
+        guard let (key, visit) = project, let owner, owner.offersProjectTools,
+              let board = owner.owner?.dashboard, owner.titleProject == nil || owner.titleProject == key,
               let target = verified(key.hostID), let work = app?.hosts[key.hostID]?.work,
               AgentsProject.ordered(source?.hosts() ?? []).contains(where: { $0.id == key }),
               let record = work.projects.first(where: { $0.projectID.utf8.elementsEqual(key.projectID.utf8) }),
               !record.chief else { return nil }
-        return ProjectMac(target: target, organization: record.organizationID, created: record.createdMs, visit: visit)
+        return ProjectMac(target: target, organization: record.organizationID, created: record.createdMs,
+                          visit: visit, overview: owner.overviewVisit, placement: board.placement)
+    }
+
+    private var canReviewProjectTools: Bool {
+        guard let owner, !owner.needsYou.windowHidden, !owner.needsYou.cover.covered,
+              let window = owner.owner, !window.root.hasSheet, !window.palette.isOpen, window.window?.attachedSheet == nil,
+              let board = window.dashboard, board.allowsPresentationAction, board.presentationWindow != nil,
+              !board.view.isHiddenOrHasHiddenAncestor else { return false }
+        return true
     }
 
     func report(_ key: AgentsProject.ID, visit: UUID) -> [Server]? {
@@ -162,9 +173,7 @@ final class DashboardHub {
     func reviewAccess(_ item: HomeProjectSummary, visit: UUID) -> (@MainActor () -> Void)? {
         guard let target = access(item, visit: visit), let ref = item.organizationKey else { return nil }
         return { [weak self, version] in
-            guard let self, self.version == version, let app = self.app, let owner = self.owner, owner.allowsDashboardAction,
-                  let window = owner.owner, !owner.needsYou.windowHidden, !owner.needsYou.cover.covered,
-                  !window.root.hasSheet, window.window?.attachedSheet == nil, !window.palette.isOpen,
+            guard let self, self.version == version, let app = self.app, self.canReviewProjectTools,
                   self.access(item, visit: visit) == target else { return }
             app.work.send(OrganizationSettingsAction.choose(ref))
             guard app.work.settingsOrganization == ref, self.settingsApp() === app else { return }
@@ -173,8 +182,7 @@ final class DashboardHub {
     }
 
     private func review(_ name: String, key: AgentsProject.ID, visit: UUID, version: UUID) {
-        guard self.version == version, let owner, let source, let captured,
-              !owner.needsYou.windowHidden, !owner.needsYou.cover.covered, owner.owner?.window?.attachedSheet == nil,
+        guard self.version == version, let owner, let source, let captured, canReviewProjectTools,
               report(key, visit: visit) != nil, let server = eligible(name, on: key.hostID) else { return }
         reveal = (captured.target, server)
         source.chosenHost = key.hostID

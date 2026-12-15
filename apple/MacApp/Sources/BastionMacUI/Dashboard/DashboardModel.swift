@@ -61,6 +61,10 @@ final class DashboardModel: ObservableObject {
     @Published private var directProjects = false
     var showingProjects: Bool { directProjects || titleProject != nil }
 
+    var offersProjectTools: Bool {
+        page == .overview && !isFixture && (layout() == .notion || showingProjects) && owner?.chief.isOn != true
+    }
+
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID? {
         didSet {
