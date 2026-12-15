@@ -54,7 +54,7 @@ struct DashboardBuildSource: Equatable {
     }
 }
 
-/// Destination identity while the retry sheet is open. The app advances
+/// Destination identity while the Build it sheet is open. The app advances
 /// the host generation on every welcome, even on the same connection.
 fileprivate struct DashboardRetryTarget: Equatable {
     let owner: ObjectIdentifier
@@ -139,8 +139,23 @@ enum DashboardAskRetry: Equatable {
 @MainActor
 final class DashboardAsks: ObservableObject {
     @Published private(set) var retries: [DashboardRowKey: DashboardAskRetry] = [:]
-    // The failed Ask's project can differ from the one chosen for the retry.
-    private var retryProjects: [DashboardRowKey: String] = [:]
+    // A lost reply can outlive the sheet. Keep only the destination the owner chose.
+    private struct ReviewedProject: Equatable {
+        let id: Data
+        let name: Data
+        let organization: Data
+        let kind: BNProjectKind
+        let created: UInt64
+
+        init(_ project: BNProject) {
+            id = Data(project.projectID.utf8)
+            name = Data(project.name.utf8)
+            organization = Data(project.organizationID.utf8)
+            kind = project.kind
+            created = project.createdMs
+        }
+    }
+    private var retryProjects: [DashboardRowKey: (project: ReviewedProject, machine: Data?)] = [:]
     @Published private(set) var lists = DashboardHostLists<BNAsk>()
     /// The last Build it of each item, while the page lives.
     @Published private(set) var builds: [DashboardIdeasItem.ID: DashboardBuildState] = [:]
@@ -189,8 +204,7 @@ final class DashboardAsks: ObservableObject {
 
     private func draft(source: DashboardBuildSource, matching item: DashboardIdeasItem? = nil) -> DashboardBuildDraft {
         let work = work(on: source.hostID) ?? WorkState()
-        // Part 30, card A3001: Chief's project is in no picker of a project.
-        let projects = WorkController.withoutChief(work).projects
+        let projects = Self.buildProjects(work)
         let preferred = dashboard?.registeredApp()?.chat.chatSettings.newChatAgent
         let agents = Self.agents(work.agents, preferred: preferred)
         let lastProject = defaults.string(forKey: Self.projectKey(source.hostID))
@@ -210,7 +224,8 @@ final class DashboardAsks: ObservableObject {
             projectID: prior?.projectID ?? named?.projectID ?? projects.first?.projectID ?? "",
             agentID: agents.first { $0.agentID == lastAgent }?.agentID ?? agents.first?.agentID ?? "claude",
             suggestedProject: prior != nil && prior?.projectID != named?.projectID ? named : nil,
-            connection: commands?.connectionID(source.hostID))
+            connection: commands?.connectionID(source.hostID),
+            retryTarget: commands.flatMap { retryTarget(source.hostID, commands: $0) })
     }
 
     /// The agents of a host, the default first: `preferred` when the host has it, else Claude Code. A host of an older
@@ -261,16 +276,20 @@ final class DashboardAsks: ObservableObject {
         return .init(owner: owner, appGeneration: dashboard.appGeneration, machine: machine, generation: generation)
     }
 
-    private func retryChoices(_ work: WorkState) -> (projects: [BNProject], agents: [BNAgent]) {
-        // Count raw IDs before hiding Chief or moving the default agent
-        // first. Neither transformation should hide an ambiguous destination.
+    private static func buildProjects(_ work: WorkState) -> [BNProject] {
+        // Count identities before filtering. A folder must not hide a duplicate Git ID.
         let projects = WorkController.withoutChief(work).projects
         let projectIDs = Dictionary(grouping: work.projects, by: \.projectID)
         let projectNames = Dictionary(grouping: projects) { PairSheetModel.shown($0.name) }
-        let uniqueProjects = projects.filter {
+        return projects.filter {
+            // Original snapshots omitted the project kind.
+            guard $0.kind == .git || $0.kind == .unspecified else { return false }
             let name = PairSheetModel.shown($0.name)
             return !$0.projectID.isEmpty && !name.isEmpty && projectIDs[$0.projectID]?.count == 1 && projectNames[name]?.count == 1
         }
+    }
+
+    private func retryChoices(_ work: WorkState) -> (projects: [BNProject], agents: [BNAgent]) {
         let preferred = dashboard?.registeredApp()?.chat.chatSettings.newChatAgent
         let agents = Self.agents(work.agents, preferred: preferred)
         let registry = work.agents.isEmpty ? agents : work.agents
@@ -279,7 +298,7 @@ final class DashboardAsks: ObservableObject {
         let uniqueAgents = agents.filter {
             !$0.agentID.isEmpty && agentIDs[$0.agentID]?.count == 1 && agentNames[Self.agentName($0)]?.count == 1
         }
-        return (uniqueProjects, uniqueAgents)
+        return (Self.buildProjects(work), uniqueAgents)
     }
 
     func retryDraft(for row: DashboardAskRow) -> DashboardBuildDraft? {
@@ -289,9 +308,10 @@ final class DashboardAsks: ObservableObject {
             return nil
         }
         let choices = retryChoices(work)
+        let selected = choices.projects.first { $0.projectID.utf8.elementsEqual(row.ask.projectID.utf8) }
         return DashboardBuildDraft(
             source: DashboardBuildSource(retrying: row), askID: BastionID.make(), projects: choices.projects, agents: choices.agents,
-            projectID: row.ask.projectID, agentID: row.ask.agent.isEmpty ? "claude" : row.ask.agent,
+            projectID: selected?.projectID ?? "", agentID: row.ask.agent.isEmpty ? "claude" : row.ask.agent,
             note: row.ask.note, retryOf: row, connection: commands.connectionID(row.id.hostID), retryTarget: target)
     }
 
@@ -305,9 +325,7 @@ final class DashboardAsks: ObservableObject {
         let choices = retryChoices(work)
         guard let project = choices.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
               let previous = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
-              project.createdMs == previous.createdMs, project.kind == previous.kind,
-              project.name.utf8.elementsEqual(previous.name.utf8),
-              project.organizationID.utf8.elementsEqual(previous.organizationID.utf8),
+              ReviewedProject(project) == ReviewedProject(previous),
               let agent = choices.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) }),
               let original = draft.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) })
         else { return false }
@@ -315,19 +333,17 @@ final class DashboardAsks: ObservableObject {
             && agent.command.elementsEqual(original.command) { $0.utf8.elementsEqual($1.utf8) }
     }
 
-    private func valid(_ row: DashboardAskRow, project: String, agent: String) -> Bool {
-        guard let work = live(row) else { return false }
-        return WorkController.withoutChief(work).projects.contains { $0.projectID == project }
-            && Self.agents(work.agents, preferred: nil).contains { $0.agentID == agent }
-    }
-
     func resend(_ row: DashboardAskRow) {
         guard case .unconfirmed(let start, _) = retries[row.id], let commands else { return }
-        guard let label = retryProjects[row.id], valid(row, project: start.projectID, agent: start.agent) else {
+        guard let saved = retryProjects[row.id], let work = live(row),
+              let target = retryTarget(row.id.hostID, commands: commands), target.machine.map({ Data($0.welcome.utf8) }) == saved.machine,
+              let project = Self.buildProjects(work).first(where: { $0.projectID.utf8.elementsEqual(start.projectID.utf8) }),
+              ReviewedProject(project) == saved.project,
+              Self.agents(work.agents, preferred: nil).contains(where: { $0.agentID == start.agent }) else {
             retries[row.id] = .unconfirmed(start, "Check the Mac, project and agent. Refresh before retrying.")
             return
         }
-        send(start, source: DashboardBuildSource(retrying: row), project: label, retry: row, commands: commands)
+        send(start, source: DashboardBuildSource(retrying: row), project: PairSheetModel.shown(project.name), retry: row, commands: commands)
     }
 
     /// Start: `start_build` to the source's host with the sheet's ask ID; the project and agent are kept as the ones
@@ -345,14 +361,15 @@ final class DashboardAsks: ObservableObject {
         if case .starting? = builds[draft.source.item] { return }
         let askID = draft.askID
         let hostID = draft.source.hostID
-        if draft.retryOf == nil {
-            let current = work(on: hostID)?.projects.filter { $0.projectID == draft.projectID } ?? []
+        guard let previous = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }) else { return }
+        if let retry = draft.retryOf {
+            retryProjects[retry.id] = (ReviewedProject(previous), draft.retryTarget?.machine.map { Data($0.welcome.utf8) })
+        } else {
             guard commands.isReady(hostID), commands.connectionID(hostID) == draft.connection,
-                  current.count == 1, let project = current.first, !project.chief,
-                  let previous = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
-                  project.projectID.utf8.elementsEqual(draft.projectID.utf8), project.kind == previous.kind,
-                  project.name.utf8.elementsEqual(previous.name.utf8),
-                  project.organizationID.utf8.elementsEqual(previous.organizationID.utf8) else {
+                  let target = draft.retryTarget, retryTarget(hostID, commands: commands) == target,
+                  let work = work(on: hostID),
+                  let project = Self.buildProjects(work).first(where: { $0.projectID == draft.projectID }),
+                  ReviewedProject(project) == ReviewedProject(previous) else {
                 builds[draft.source.item] = .failed("The Mac or project changed. Reopen Build it.")
                 return
             }
@@ -397,7 +414,6 @@ final class DashboardAsks: ObservableObject {
         let askID = start.askID
         if case .starting? = builds[item] { return }
         if let retry {
-            retryProjects[retry.id] = project
             retries[retry.id] = .sending
         }
         receipts[item] = nil
