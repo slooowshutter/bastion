@@ -703,7 +703,13 @@ final class XStore {
         let ticket = UUID()
         if !start.ideaID.isEmpty { startingIdeas[ticket] = start.ideaID }
         defer { if owner == hostVersion && !start.ideaID.isEmpty { startingIdeas[ticket] = nil } }
-        let result = try await host.run(.startBuild(start))
+        let result: BNCommandResult
+        if let destination, let send = host.runReviewedBuild {
+            guard let target = destination.machine else { throw Self.hostChanged }
+            result = try await send(target, start)
+        } else {
+            result = try await host.run(.startBuild(start))
+        }
         guard owner == hostVersion else { throw Self.hostChanged }
         if destination != nil, version != buildVersion || machine != host.retryMachine?() { throw IdeasError.unexpected }
         switch result.result {

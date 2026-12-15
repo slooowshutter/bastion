@@ -1792,6 +1792,18 @@ public actor Connection {
         return result
     }
 
+    /// Build it may be sent again with the same ask ID only after a fresh review.
+    public func runReviewedBuild(
+        _ start: BNStartBuild, generation: Int, expectedHostID: String
+    ) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.startBuild(start), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        return reply
+    }
+
     /// One receipt lookup. A reconnect must never resume a tap from an earlier visit.
     public func listAsks(generation: Int, expectedHostID: String) async throws -> [BNAsk] {
         try Task.checkCancellation()
