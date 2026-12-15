@@ -97,8 +97,10 @@ struct PhoneKeyPriorities: CustomReflectable {
                 var labels = Set<String>()
                 var keys = [Key]()
                 var primary = false
+                // Older voice provider files omit set_ms on the active original.
+                let legacyProvider = !inactive && (provider == "azure" || provider == "openrouter")
                 for key in pool.keys {
-                    guard key.unknownFields.data.isEmpty, Self.configured(key), Self.label(key.name),
+                    guard key.unknownFields.data.isEmpty, Self.configured(key, legacyProvider: legacyProvider), Self.label(key.name),
                           labels.insert(key.name.lowercased()).inserted, key.use.utf8.elementsEqual(pool.name.utf8)
                     else { return nil }
                     if key.keyID == "primary" {
@@ -133,11 +135,12 @@ struct PhoneKeyPriorities: CustomReflectable {
         text.firstMatch(of: /[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/) != nil
     }
 
-    private static func configured(_ key: BNVaultKey) -> Bool {
+    private static func configured(_ key: BNVaultKey, legacyProvider: Bool = false) -> Bool {
+        guard key.setMs > 0 || (legacyProvider && key.setMs == 0 && key.builtin && key.keyID == "primary") else { return false }
         let dots = "••••"
         let mask = key.masked.unicodeScalars
-        return key.setMs > 0 && (key.masked == dots || String(mask.dropFirst(dots.count).dropLast(dots.count)) == dots
-            && !mask.contains { $0.properties.isBidiControl || $0.properties.generalCategory == .control })
+        return key.masked == dots || String(mask.dropFirst(dots.count).dropLast(dots.count)) == dots
+            && !mask.contains { $0.properties.isBidiControl || $0.properties.generalCategory == .control }
     }
 
     private static func azure(_ endpoint: String) -> Bool {
