@@ -6,6 +6,7 @@ struct PhoneCommandRecent: Identifiable {
     let row: PhoneDrawerRow
     let chat: PhoneDrawerChat
     let sibling: Bool
+    let touched: UInt64
 
     var id: PhoneChatRef { PhoneChatRef(recordID: source.recordID, chatID: chat.id) }
     var title: String { sibling ? chat.title : row.workspace.name }
@@ -16,13 +17,14 @@ struct PhoneCommandRecent: Identifiable {
         let now = Date()
         let live = PhoneDrawerValues(rows: PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: now),
                                      place: place, groupHosts: PhoneDrawerGroups.live(model))
-        guard Self.list(in: live, at: now).contains(where: {
+        let clocks = PhoneModel.HostClock.activityClocks(in: live.groupHosts, current: model.turnClock(on:))
+        guard Self.list(in: live, at: now, clocks: clocks).contains(where: {
             $0.id == id && $0.row.id == row.id && $0.sibling == sibling
         }) else { return }
         row.openSelection(chat, source: source, actions: actions, dismiss: dismiss)
     }
 
-    static func list(in values: PhoneDrawerValues, at now: Date) -> [Self] {
+    static func list(in values: PhoneDrawerValues, at now: Date, clocks: [String: PhoneModel.HostClock] = [:]) -> [Self] {
         let end = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
         let hosts = Dictionary(grouping: values.groupHosts, by: \.recordID)
         let rows = Dictionary(grouping: values.rows, by: \.id)
@@ -30,7 +32,7 @@ struct PhoneCommandRecent: Identifiable {
         var siblings: [Self] = []
         var workspaces: [Self] = []
         func newer(_ a: Self, _ b: Self) -> Bool {
-            if a.chat.activeMs != b.chat.activeMs { return a.chat.activeMs > b.chat.activeMs }
+            if a.touched != b.touched { return a.touched > b.touched }
             if a.row.id != b.row.id { return a.row.id < b.row.id }
             return a.chat.id < b.chat.id
         }
@@ -51,8 +53,8 @@ struct PhoneCommandRecent: Identifiable {
             }
             let items = row.chats.compactMap { chat -> Self? in
                 guard !chat.id.isEmpty, unique(chat.id), chat.id != selected,
-                      chat.activeMs > 0, chat.activeMs <= end else { return nil }
-                return Self(source: source, row: row, chat: chat, sibling: selected != nil)
+                      let touched = row.activityMs(chat, clocks: clocks, through: end) else { return nil }
+                return Self(source: source, row: row, chat: chat, sibling: selected != nil, touched: touched)
             }
             if selected != nil { siblings.append(contentsOf: items) }
             else if let latest = items.min(by: newer) { workspaces.append(latest) }

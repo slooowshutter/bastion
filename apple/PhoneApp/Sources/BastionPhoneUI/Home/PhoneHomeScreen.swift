@@ -195,6 +195,7 @@ struct PhoneHomeScreen: View {
 
     var body: some View {
         let details = controls?.details(in: values) ?? PhoneAgentDetails()
+        let clocks = PhoneModel.HostClock.activityClocks(in: actions.reviewSources) { memoryModel?.turnClock(on: $0) }
         let overview = PhoneHomeOverview(values, details: details, available: controls != nil && approvalSource != nil)
         let failures = PhoneHomeFailedStart.visible(in: values, details: details, controls: controls, available: available)
         VStack(spacing: 0) {
@@ -216,7 +217,7 @@ struct PhoneHomeScreen: View {
                     TimelineView(.everyMinute) { context in
                         // The timeline's minute boundary predates chats updated during this minute.
                         let now = Date()
-                        let cards = values.continuations(at: now)
+                        let cards = values.continuations(at: now, clocks: clocks)
                         let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0,
                                                      reviewSources: actions.reviewSources)
                         VStack(alignment: .leading, spacing: 0) {
@@ -256,7 +257,7 @@ struct PhoneHomeScreen: View {
                                 .padding(.top, H.sectionTop)
                             }
                             PhoneHomeWorkspaces(
-                                cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
+                                cards: cards, details: details, now: now, shown: shown, clocks: clocks, open: actions.openAgent,
                                 openWorkspace: { workspace in
                                     guard available, let live = controls?.details(in: values).current(workspace),
                                           actions.openAgent(live.row, nil) else {

@@ -501,7 +501,8 @@ struct PhoneDrawer: View {
             section("Suggested")
             commandRows(suggested, term: "", mark: nil)
         }
-        let recent = PhoneCommandRecent.list(in: values, at: Date())
+        let clocks = PhoneModel.HostClock.activityClocks(in: values.groupHosts) { actions.searchActions?.model.turnClock(on: $0) }
+        let recent = PhoneCommandRecent.list(in: values, at: Date(), clocks: clocks)
         if !recent.isEmpty {
             section("Recent")
             ForEach(recent) { item in

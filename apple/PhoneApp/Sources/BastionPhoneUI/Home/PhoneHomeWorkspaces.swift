@@ -28,7 +28,7 @@ extension PhoneAgentDetails {
         return live
     }
 
-    func byActivity(at now: Date) -> [(workspace: PhoneHomeWorkspace, activity: Date?)] {
+    func byActivity(at now: Date, clocks: [String: PhoneModel.HostClock] = [:]) -> [(workspace: PhoneHomeWorkspace, activity: Date?)] {
         let ms = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
         let dates = WorkspaceDates<PhoneDrawerRow>(timeZone: .current, nowMs: ms, rows: [])
         return activeWorkspaces.values.map { workspace in
@@ -37,7 +37,7 @@ extension PhoneAgentDetails {
             let activity = row.chats.compactMap { chat -> Date? in
                 guard !chat.id.isEmpty, chat.activeMs >= chat.createdMs,
                       chat.activeMs >= (row.createdMs ?? 0) else { return nil }
-                return dates.reported(chat.activeMs)
+                return dates.reported(row.activityMs(chat, clocks: clocks, through: ms))
             }.max()
             return (workspace: workspace, activity: activity)
         }.sorted {
@@ -52,6 +52,7 @@ struct PhoneHomeWorkspaces: View {
     let details: PhoneAgentDetails
     let now: Date
     let shown: Bool
+    var clocks: [String: PhoneModel.HostClock] = [:]
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
     let openWorkspace: @MainActor (PhoneHomeWorkspace) -> Void
     var interacted: @MainActor () -> Void = {}
@@ -69,7 +70,7 @@ struct PhoneHomeWorkspaces: View {
             .onChange(of: count) { _, available in if available == 0 { all = false } }
             if all && count > 0 {
                 LazyVStack(alignment: .leading, spacing: H.gap) {
-                    ForEach(details.byActivity(at: now), id: \.workspace.id) { item in
+                    ForEach(details.byActivity(at: now, clocks: clocks), id: \.workspace.id) { item in
                         let workspace = item.workspace
                         PhoneProjectWorkspace(
                             row: workspace.row, scope: "home", details: details,
