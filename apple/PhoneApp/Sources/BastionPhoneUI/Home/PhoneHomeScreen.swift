@@ -395,14 +395,17 @@ struct PhoneHomeScreen: View {
             }
             Spacer()
             ForEach(PhoneAgentsPage.allCases) { page in
-                Button(page.rawValue) {
+                Button {
                     actions.interacted()
                     browser = Browser(page: page)
+                } label: {
+                    Text(page.rawValue)
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
                 }
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: PhoneTheme.Metric.tap)
-                    .padding(.horizontal, 4)
-                    .accessibilityIdentifier("home." + page.rawValue.lowercased())
+                .accessibilityIdentifier("home." + page.rawValue.lowercased())
             }
             if includingTalk { talkShortcut("home.talk.header") }
             PhoneCommandButton(id: "home.commands")
