@@ -21,6 +21,28 @@ private extension VoiceActivityState {
 }
 
 @main
+struct BastionVoiceWidgets: WidgetBundle {
+    var body: some Widget {
+        BastionVoiceActivity()
+        if #available(iOS 18, *) {
+            BastionVoiceButton()
+        }
+    }
+}
+
+@available(iOS 18, *)
+struct BastionVoiceButton: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.marclamy.bastion.voice") {
+            ControlWidgetButton(action: VoiceButtonIntent()) {
+                Label("Bastion Voice", systemImage: "waveform")
+            }
+        }
+        .displayName("Bastion Voice")
+        .description("Start a voice conversation or stop the current one.")
+    }
+}
+
 struct BastionVoiceActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: VoiceActivityAttributes.self) { context in

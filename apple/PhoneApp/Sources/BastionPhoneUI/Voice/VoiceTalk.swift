@@ -515,10 +515,25 @@ final class VoiceTalk {
     }
 }
 
-struct VoiceShortcutError: LocalizedError {
-    let errorDescription: String?
+struct VoiceShortcutError: LocalizedError, CustomLocalizedStringResourceConvertible {
+    private let message: String
+    var errorDescription: String? { message }
+    var localizedStringResource: LocalizedStringResource { "\(message)" }
 
     init(_ message: String) {
-        errorDescription = message
+        self.message = message
+    }
+
+    // App Intents replaces raw audio errors with "unknown error". The iOS
+    // code identifies the refusal without displaying system error details.
+    init(startFailure error: any Error) {
+        switch error {
+        case let shortcut as VoiceShortcutError: self = shortcut
+        case let audio as VoiceAudioError: self.init(audio.description)
+        default:
+            let cause = error as NSError
+            let step = cause.domain == NSOSStatusErrorDomain ? "the microphone" : "voice"
+            self.init("Bastion couldn't start \(step) (iOS \(cause.code)).")
+        }
     }
 }

@@ -2962,7 +2962,13 @@ extension PhoneRoot {
             throw VoiceShortcutError(PhoneStartFailed.text)
         }
         let life = PhoneLauncher.appLife(model: model, talk: talk, dictation: dictation)
-        try await talk.toggleBackgroundShortcut(life: life, beginActivity: beginVoiceActivity)
+        do {
+            try await talk.toggleBackgroundShortcut(life: life, beginActivity: beginVoiceActivity)
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch {
+            throw VoiceShortcutError(startFailure: error)
+        }
     }
     #endif
 
