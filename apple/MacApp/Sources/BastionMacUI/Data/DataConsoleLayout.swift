@@ -6,11 +6,11 @@ struct DataConsoleLayout<Query: View, Answer: View>: View {
     let sideBySide: Bool
     var notebook = false
     var folded = false
+    @Binding var sizes: DataConsoleSplit
     @ViewBuilder let query: () -> Query
     @ViewBuilder let answer: () -> Answer
-    @State private var across: CGFloat = 0.5
-    @State private var down: CGFloat = 0.5
     @State private var hovering = false
+    @GestureState private var dragged: CGFloat? = nil
     @Namespace private var split
 
     var body: some View {
@@ -21,16 +21,14 @@ struct DataConsoleLayout<Query: View, Answer: View>: View {
             let horizontal = sideBySide && !notebook && !folded && size.width >= minimumWidth * 2 + handle
             let length = max(0, (horizontal ? size.width : size.height) - handle)
             let minimum = min(length / 2, horizontal ? minimumWidth : 100)
-            let share = horizontal ? $across : $down
-            let edge = min(length - minimum, max(minimum, length * share.wrappedValue))
+            let edge = sizes.edge(horizontal: horizontal, length: length, minimum: minimum, position: dragged)
             let layout = notebook ? AnyLayout(NotebookStack())
                 : horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
                 query()
                     .frame(width: horizontal ? edge : size.width, height: horizontal || folded ? size.height : edge)
                     .clipped()
-                divider(horizontal: horizontal, handle: handle, length: length, minimum: minimum,
-                        edge: edge, share: share)
+                divider(horizontal: horizontal, handle: handle, length: length, minimum: minimum, edge: edge)
                     .consoleFolded(folded)
                 answer()
                     .frame(width: horizontal ? length - edge : size.width, height: horizontal ? size.height : length - edge,
@@ -41,11 +39,13 @@ struct DataConsoleLayout<Query: View, Answer: View>: View {
         }
     }
 
-    private func divider(horizontal: Bool, handle: CGFloat, length: CGFloat, minimum: CGFloat,
-                         edge: CGFloat, share: Binding<CGFloat>) -> some View {
+    private func divider(horizontal: Bool, handle: CGFloat, length: CGFloat, minimum: CGFloat, edge: CGFloat) -> some View {
+        func position(_ point: CGPoint) -> CGFloat {
+            let y = notebook ? length + handle - point.y : point.y
+            return (horizontal ? point.x : y) - handle / 2
+        }
         func resize(_ position: CGFloat) {
-            guard length > 0 else { return }
-            share.wrappedValue = min(length - minimum, max(minimum, position)) / length
+            sizes.resize(horizontal: horizontal, position: position, length: length, minimum: minimum)
         }
         return Rectangle()
             .fill(hovering ? DataLook.soft : DataLook.line)
@@ -53,10 +53,9 @@ struct DataConsoleLayout<Query: View, Answer: View>: View {
             .frame(width: horizontal ? handle : nil, height: horizontal ? nil : handle)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(split)).onChanged { drag in
-                let y = notebook ? length + handle - drag.location.y : drag.location.y
-                resize((horizontal ? drag.location.x : y) - handle / 2)
-            })
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(split))
+                .updating($dragged) { drag, edge, _ in edge = position(drag.location) }
+                .onEnded { resize(position($0.location)) })
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("data.console.divider")
             .accessibilityLabel("Resize the query and its answer")

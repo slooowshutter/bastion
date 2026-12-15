@@ -703,6 +703,7 @@ private struct DataCode: NSViewRepresentable {
 
 struct DataConsoleView: View {
     @ObservedObject var model: DataModel
+    @State var sizes = DataConsoleSplit()
     @StateObject private var editor = DataSQLEditor()
     @State private var sideBySide = false
     @State private var notebook = false
@@ -850,7 +851,7 @@ struct DataConsoleView: View {
                     .accessibilityIdentifier("data.console.format.message")
             }
             DataConsoleLayout(sideBySide: sideBySide && !focus && editor.workbench == nil, notebook: notebook,
-                              folded: focus && folded && canFold) {
+                              folded: focus && folded && canFold, sizes: $sizes) {
                 DataCode(editor: editor, model: model)
                     .overlay {
                         if let run = model.consoleRun {

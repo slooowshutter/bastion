@@ -512,8 +512,12 @@ public final class ChecksDrawerView: NSView {
     public var model: ChecksDrawerModel {
         get { storedModel }
         set {
+            // A live status or duration change keeps the same controls and scroll position.
+            let sameTargets = storedModel.checks.elementsEqual(newValue.checks) {
+                $0.name == $1.name && $0.url.utf8.elementsEqual($1.url.utf8)
+            }
             storedModel = newValue
-            applyModel()
+            applyModel(reuseRows: sameTargets)
             needsLayout = true
         }
     }
@@ -544,6 +548,8 @@ public final class ChecksDrawerView: NSView {
         quietLabel(emptyLabel, detail: false)
         content.addSubview(activity)
         activity.onResize = { [weak self] in self?.needsLayout = true }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(refreshRows), name: AppearanceSettings.layoutDidChange, object: nil)
         applyModel()
     }
 
@@ -585,38 +591,42 @@ public final class ChecksDrawerView: NSView {
     }
 
     /// Card A908. The colors of `Theme.Color` again, after a change of the
-    /// theme: the ground of the list, the labels, and the rows, made again.
+    /// theme: the ground of the list, the labels, and the rows.
     func applyColors() {
         noteLabel.textColor = Theme.Color.amber
         emptyLabel.textColor = Theme.Color.soft
         activity.redraw()
-        rebuildRows()
+        refreshRows()
         needsLayout = true
     }
 
     /// Writes the model into the rows, the note and the empty text. Sends
     /// no action.
-    private func applyModel() {
+    private func applyModel(reuseRows: Bool = false) {
         noteLabel.stringValue = storedModel.note
         noteLabel.isHidden = storedModel.note.isEmpty
         emptyLabel.stringValue = storedModel.emptyText
         emptyLabel.isHidden = !storedModel.checks.isEmpty || activity.expanded
         scroll.isHidden = storedModel.checks.isEmpty && activity.isHidden
-        rebuildRows()
+        if !reuseRows {
+            for row in rows {
+                row.onClick = nil
+                row.removeFromSuperview()
+            }
+            rows = storedModel.checks.map { check in
+                let row = CheckRowButton()
+                row.onClick = { [weak self] in self?.onAction?(.openURL(check.url)) }
+                content.addSubview(row)
+                return row
+            }
+        }
+        refreshRows()
     }
 
-    /// One row for each check, from the top.
-    private func rebuildRows() {
-        for row in rows {
-            row.removeFromSuperview()
-        }
-        rows = []
-        for check in storedModel.checks {
-            let row = CheckRowButton()
-            row.configure(check: check)
-            row.onClick = { [weak self] in self?.onAction?(.openURL(check.url)) }
-            content.addSubview(row)
-            rows.append(row)
+    @objc private func refreshRows() {
+        let notion = AppearanceSettings.current.layout == .notion
+        for (row, check) in zip(rows, storedModel.checks) {
+            row.configure(check: check, notion: notion)
         }
     }
 }
@@ -642,10 +652,13 @@ private final class CheckRowButton: ShellButton {
         addSubview(wordField)
     }
 
-    func configure(check: CheckInfo) {
+    func configure(check: CheckInfo, notion: Bool) {
         identifier = NSUserInterfaceItemIdentifier(ChecksID.row(check.name))
         isEnabled = isOpenableURL(check.url)
+        markView.configure(check.state, notion: notion)
+        wordField.textColor = Theme.Review.mute
         configureTheWebsWay(check)
+        needsLayout = true
     }
 
     override func updateTrackingAreas() {
@@ -668,7 +681,6 @@ private final class CheckRowButton: ShellButton {
     /// of a state that the mark does not say alone ("Running", "Skipped",
     /// "Cancelled"). A run with a known duration also reports it to VoiceOver.
     private func configureTheWebsWay(_ check: CheckInfo) {
-        markView.state = check.state
         markView.identifier = NSUserInterfaceItemIdentifier(ChecksID.mark(check.name))
         nameField.stringValue = check.name
         nameField.identifier = NSUserInterfaceItemIdentifier(ChecksID.name(check.name))
@@ -715,9 +727,8 @@ private final class CheckRowButton: ShellButton {
 /// accessibility label says the state.
 @MainActor
 private final class CheckMarkView: FlippedView {
-    var state: CheckInfo.State = .passed {
-        didSet { update() }
-    }
+    private var notion = false
+    private var state: CheckInfo.State = .pending
     private var arc: CALayer?
 
     override init(frame frameRect: NSRect) {
@@ -732,7 +743,9 @@ private final class CheckMarkView: FlippedView {
         fatalError("CheckMarkView is made in code")
     }
 
-    private func update() {
+    func configure(_ state: CheckInfo.State, notion: Bool) {
+        self.notion = notion
+        self.state = state
         setAccessibilityLabel(state.word)
         arc?.removeFromSuperlayer()
         arc = nil
@@ -750,8 +763,8 @@ private final class CheckMarkView: FlippedView {
     /// person asked for less motion.
     private func addArc() {
         arc?.removeFromSuperlayer()
-        let side = Theme.List.arc
-        let line = Theme.List.arcLine
+        let side = notion ? Theme.Review.checkIcon : Theme.List.arc
+        let line = notion ? NotionMetrics.spinnerLine : Theme.List.arcLine
         let box = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
         let holder = CALayer()
         holder.frame = box
@@ -761,21 +774,22 @@ private final class CheckMarkView: FlippedView {
         track.path = path
         track.fillColor = nil
         track.lineWidth = line
-        track.strokeColor = Theme.Color.soft.withAlphaComponent(Theme.List.arcTrackAlpha).cgColor
+        let alpha = notion ? CGFloat(NotionMetrics.spinnerRingAlpha) : Theme.List.arcTrackAlpha
+        track.strokeColor = Theme.Color.soft.withAlphaComponent(alpha).cgColor
         let head = CAShapeLayer()
         head.frame = holder.bounds
         head.path = path
         head.fillColor = nil
         head.lineWidth = line
-        head.strokeColor = Theme.Color.soft.cgColor
+        head.strokeColor = (notion ? Theme.Color.text : Theme.Color.soft).cgColor
         head.strokeStart = 0
-        head.strokeEnd = 0.25
+        head.strokeEnd = NotionMetrics.spinnerArc
         head.lineCap = .round
         if Motion.moves {
             let turn = CABasicAnimation(keyPath: "transform.rotation.z")
             turn.fromValue = 0
             turn.toValue = -2 * CGFloat.pi
-            turn.duration = Theme.List.arcTurn
+            turn.duration = notion ? NotionMetrics.spinnerTurn : Theme.List.arcTurn
             turn.repeatCount = .infinity
             head.add(turn, forKey: "turn")
         }
@@ -786,11 +800,45 @@ private final class CheckMarkView: FlippedView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if notion { return drawTask() }
         let look = Theme.Review.self
         switch state {
         case .passed: ReviewGlyph.check.draw(in: bounds, size: look.checkIcon, stroke: look.checkStroke, color: look.green)
         case .failed: ReviewGlyph.cross.draw(in: bounds, size: look.checkIcon, stroke: look.checkStroke, color: look.red)
         case .skipped, .cancelled: ReviewGlyph.circleMinus.draw(in: bounds, size: look.checkIcon, stroke: look.iconStroke, color: look.faint)
+        case .pending: break
+        }
+    }
+
+    // The square and its rounded strokes in notion-layout/tools.tsx, CheckBox.
+    private enum TaskMetrics {
+        static let radius: CGFloat = 3
+        static let stroke: CGFloat = 3
+    }
+
+    private func drawTask() {
+        let radius = TaskMetrics.radius
+        switch state {
+        case .passed, .failed:
+            let passed = state == .passed
+            (passed ? Theme.style.accent : NotionTone.red.dot.rgb).color().setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            let glyph: ReviewGlyph = passed ? .check : .cross
+            glyph.draw(in: bounds, size: Theme.Review.checkIcon, stroke: TaskMetrics.stroke,
+                       color: (passed ? Theme.style.window : NotionMetrics.white).color())
+        case .skipped, .cancelled:
+            let line = NotionMetrics.spinnerLine
+            let box = NSBezierPath(roundedRect: bounds.insetBy(dx: line / 2, dy: line / 2), xRadius: radius, yRadius: radius)
+            box.lineWidth = line
+            Theme.style.faint.color().setStroke()
+            box.stroke()
+            let dash = NSBezierPath()
+            dash.move(to: NSPoint(x: bounds.width / 4, y: bounds.midY))
+            dash.line(to: NSPoint(x: bounds.maxX - bounds.width / 4, y: bounds.midY))
+            dash.lineWidth = Theme.Review.checkStroke
+            dash.lineCapStyle = .round
+            Theme.Color.soft.setStroke()
+            dash.stroke()
         case .pending: break
         }
     }
