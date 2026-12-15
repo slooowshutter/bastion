@@ -2627,7 +2627,16 @@ mod tests {
         let lines = || engine.chief_wake_take(&thread.chat_id);
         // The line of this card is among the lines that wait for the
         // thread: another card may add its own.
-        let told = |line: String| {
+        let told = async |line: String| {
+            // The action is stored before its wake is queued. Leave other lines in place while we wait.
+            let deadline = Instant::now() + PATIENCE;
+            while Instant::now() < deadline
+                && !lock(&engine.inner.chief.wakes)
+                    .get(&thread.chat_id)
+                    .is_some_and(|waiting| waiting.lines.contains(&line))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             let waiting = lines();
             assert!(waiting.contains(&line), "{line}\nis not in {waiting:?}");
         };
@@ -2639,7 +2648,7 @@ mod tests {
             .decide_chief_action(decide(&dropped.action_id, pb::ChiefDecisionKind::Drop, None))
             .await
             .expect("dropped");
-        told(format!("{place}: the owner dropped your draft \"Drop me.\"."));
+        told(format!("{place}: the owner dropped your draft \"Drop me.\".")).await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&dropped.action_id));
 
         tool_send(&engine, &thread, &send("Send me.")).await.expect("drafted");
@@ -2648,7 +2657,7 @@ mod tests {
             .decide_chief_action(decide(&sent.action_id, pb::ChiefDecisionKind::Send, None))
             .await
             .expect("sent");
-        told(format!("{place}: the owner sent your draft \"Send me.\" as you wrote it."));
+        told(format!("{place}: the owner sent your draft \"Send me.\" as you wrote it.")).await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&sent.action_id));
 
         tool_send(&engine, &thread, &send("Change me.")).await.expect("drafted");
@@ -2657,7 +2666,7 @@ mod tests {
             .decide_chief_action(decide(&changed.action_id, pb::ChiefDecisionKind::Send, Some("Changed.")))
             .await
             .expect("sent");
-        told(format!("{place}: the owner sent your draft with words of his own."));
+        told(format!("{place}: the owner sent your draft with words of his own.")).await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&changed.action_id));
 
         tool_start_chat(&engine, &thread, &json!({"workspace": id, "prompt": "Review the diff."}))
@@ -2671,7 +2680,8 @@ mod tests {
         told(format!(
             "→ demo / {} / Review the diff.: the owner sent your draft \"Review the diff.\" as you wrote it. The chat is {}.",
             workspace.name, started.chat_id
-        ));
+        ))
+        .await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&start.action_id));
 
         // A draft whose workspace was archived: the engine drops it.
@@ -2681,7 +2691,8 @@ mod tests {
         drop_orphan_drafts(&engine, Some(&id));
         told(format!(
             "{place}: your draft \"Too late.\" was dropped, its workspace was archived."
-        ));
+        ))
+        .await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&late.action_id));
         assert_eq!(ended(&engine, &late.action_id, ActionState::Dropped).await.ended_ms, T0);
         c.c.w.set_state(&id, pb::WorkspaceState::Ready);
@@ -2694,7 +2705,7 @@ mod tests {
             .decide_chief_action(decide(&undone.action_id, pb::ChiefDecisionKind::Undo, None))
             .await
             .expect("undone");
-        told(format!("{place}: the owner undid your message \"Undo me.\". It did not run."));
+        told(format!("{place}: the owner undid your message \"Undo me.\". It did not run.")).await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&undone.action_id));
 
         // A held message that ran: the cards hear of it, the thread gets no line.
@@ -2713,7 +2724,8 @@ mod tests {
         ended(&engine, &failed.action_id, ActionState::Failed).await;
         told(format!(
             "{place}: your message \"Fail me.\" failed. The owner steers this workspace."
-        ));
+        ))
+        .await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&failed.action_id));
 
         // A start that is done: its new IDs.
@@ -2727,7 +2739,8 @@ mod tests {
         told(format!(
             "→ demo / {} / Write the docs.: your new chat started. The chat is {}.",
             workspace.name, started.chat_id
-        ));
+        ))
+        .await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&start.action_id));
 
         tool_start_workspace(
@@ -2744,7 +2757,8 @@ mod tests {
         told(format!(
             "→ demo / {} / Build the search.: your new workspace started. The workspace is {}, its chat {}.",
             started.workspace_name, started.workspace_id, started.chat_id
-        ));
+        ))
+        .await;
         assert_eq!(ends(&mut events), std::slice::from_ref(&start.action_id));
         // What the new workspace does is for the thread that made it.
         let new = engine.workspace(&started.workspace_id).expect("the workspace");
