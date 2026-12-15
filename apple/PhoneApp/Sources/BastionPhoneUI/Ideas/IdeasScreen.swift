@@ -255,6 +255,7 @@ struct IdeasValues: Equatable, Sendable {
 
 /// What the Ideas tab does.
 struct IdeasActions: Sendable {
+    var controls: TalkControls? = nil
     var talk: @MainActor @Sendable () -> Void
     var stop: @MainActor @Sendable () -> Void
     /// Return in the field: the idea is saved (`source` `typed`); false when
@@ -311,12 +312,15 @@ struct IdeasScreen: View {
     @State private var search = ""
     @State private var building: IdeaBuildPresentation?
     @State private var retrying: AskRetryDraft?
+    @State private var refreshingAsks: UUID?
     /// "Started in <project>", for a while after a Build it.
     @State private var started: BuildStartedNote?
     /// One row open at a time across both ideas and posts.
     @State private var swiped: String?
     /// The post that "New category…" asks a name for.
     @State private var naming: String?
+    @Environment(\.phoneDeleteIdea) private var deletion
+    @Environment(\.phoneBuildReceipt) private var receipt
     @Environment(\.openURL) private var openURL
 
     init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
@@ -376,6 +380,7 @@ struct IdeasScreen: View {
                             refresh: actions.refresh, retries: values.askRetries,
                             review: { retrying = actions.retryDraft($0) }, resend: actions.resendRetry
                         )
+                        .environment(\.phoneBuildReceipt, refreshingAsks == nil ? receipt : nil)
                         .padding(.top, I.listTop - W.groupTopFirst / 2)
                     }
                 }
@@ -395,10 +400,9 @@ struct IdeasScreen: View {
             }
             .refreshable { await actions.refresh() }
             .overlay(alignment: .bottom) {
-                if let started {
-                    BuildStartedBanner(project: started.project, showAsks: { [$page, $started] in
+                if started != nil {
+                    BuildStartedBanner(shown: $started, showAsks: { [$page] in
                         $page.wrappedValue = .asks
-                        $started.wrappedValue = nil
                     })
                     .padding(.horizontal, PhoneTheme.Metric.side)
                     .padding(.bottom, X.bannerBottom)
@@ -409,8 +413,17 @@ struct IdeasScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .onChange(of: page) { _, shown in
+            started = nil
             clearSwipe()
-            if shown == .asks { Task { await actions.refreshAsks() } }
+            // The previous list can still be on screen before the entry refresh starts.
+            // Keep chat and retry available, but wait for the new source identities.
+            guard shown == .asks else { refreshingAsks = nil; return }
+            let visit = UUID()
+            refreshingAsks = visit
+            Task {
+                await actions.refreshAsks()
+                if refreshingAsks == visit { refreshingAsks = nil }
+            }
         }
         .onChange(of: values.asksRequest) { _, _ in page = .asks }
         .onChange(of: values.xHostVersion) { _, _ in
@@ -421,8 +434,10 @@ struct IdeasScreen: View {
             retrying = nil
             started = nil
         }
-        .onChange(of: filter) { _, _ in clearSwipe() }
-        .onChange(of: search) { _, _ in clearSwipe() }
+        .onChange(of: filter) { started = nil; clearSwipe() }
+        .onChange(of: search) { started = nil; clearSwipe() }
+        .onChange(of: building?.id) { if building != nil { started = nil } }
+        .onChange(of: naming) { started = nil }
         .onChange(of: values.ideaBuildVersion) { _, _ in clearSwipe() }
         .onChange(of: values.filterRequest, initial: true) { _, request in
             guard request.count > 0 else { return }
@@ -447,9 +462,9 @@ struct IdeasScreen: View {
                     if let target = proposal.target, !actions.canBuildIdea(target, request) {
                         throw IdeasError.refused("The idea or Mac changed. Reopen Build it.")
                     }
-                    try await actions.startBuild(request, askID)
-                    let project = values.build.projects.first { $0.id == request.projectID }?.name ?? ""
-                    BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
+                    try await BuildStartedNote.start(request, askID, choices: values.build, receipt: receipt, in: $started) {
+                        try await actions.startBuild(request, askID)
+                    }
                 })
         }
         .xNewCategoryAlert(postID: $naming) { [actions] postID, name in actions.markPost(postID, .category(name)) }
@@ -461,6 +476,7 @@ struct IdeasScreen: View {
 
     private func clearSwipe() {
         swiped = nil
+        if let deletion, deletion.source.owner.path.isEmpty { deletion.session.invalidate() }
         if building?.target != nil { building = nil }
     }
 
@@ -527,18 +543,25 @@ struct IdeasScreen: View {
     @ViewBuilder private func row(_ item: IdeasItem, first: Bool, last: Bool) -> some View {
         switch item {
         case .idea(let row):
+            let removal = page == .ideas && filter != .x && !values.postFilter.isOn && !row.pending
+                && building == nil && retrying == nil && naming == nil && deletion?.source.owner.path.isEmpty == true
+                ? row.buildIdea.flatMap { deletion?.action($0) } : nil
             let face = Button { actions.open(row.id) } label: { IdeaRowView(row: row, load: actions.loadPhoto) }
                 .contextMenu {
                     buildButton(.idea(id: row.id, title: row.title))
                     if !row.share.isEmpty {
                         ShareLink(item: row.share) { Label("Share", systemImage: "square.and.arrow.up") }
                     }
+                    if let removal {
+                        Button("Delete…", systemImage: "trash", role: .destructive, action: removal.ask)
+                    }
                 }
                 .accessibilityLabel(Self.spoken(row))
                 .accessibilityIdentifier("idea.\(row.id)")
-            if let target = IdeaBuildTarget(row, values: values, filter: filter, query: search) {
-                IdeaBuildSwipe(target: target, first: first, last: last, inset: Self.badgeInset, open: $swiped, build: {
-                    guard page == .ideas, target.matches(filter, query: search, request: values.filterRequest),
+            let target = IdeaBuildTarget(row, values: values, filter: filter, query: search)
+            if target != nil || removal != nil {
+                IdeaBuildSwipe(target: target, removal: removal, first: first, last: last, inset: Self.badgeInset, open: $swiped, build: {
+                    guard let target, page == .ideas, target.matches(filter, query: search, request: values.filterRequest),
                         actions.canBuildIdea(target, nil) else { return }
                     swiped = nil
                     building = IdeaBuildPresentation(source: target.source, target: target)
@@ -727,6 +750,10 @@ private struct TalkPanel: View {
             } else {
                 livePanel
             }
+            if let controls = actions.controls {
+                TalkControlStrip(controls: controls)
+                    .id(controls.part)
+            }
             if let unavailable = talk.unavailable, talk.phase == .idle {
                 Text(verbatim: unavailable)
                     .phoneFont(I.noteSize)
@@ -906,7 +933,7 @@ private struct VoiceRow: View {
     }
 }
 
-private struct TalkLine: View {
+struct TalkLine: View {
     var who: String
     var said: String
     var owner: Bool

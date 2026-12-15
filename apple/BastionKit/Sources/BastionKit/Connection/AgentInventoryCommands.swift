@@ -36,6 +36,60 @@ public enum AgentInventoryReply: Sendable {
     case server(BNMcpServer)
 }
 
+extension AgentInventoryKeys {
+    var homeServerRequest: BNListAgentInventory? {
+        guard workspaceID.isEmpty, BastionID.isValid(organizationID),
+              OrganizationAccounts.display(account) == account, !agent.isEmpty,
+              let entry = AgentKinds.all.first(where: { $0.builtInID == agent }),
+              entry.kind == .claude || entry.kind == .codex || (entry.flavor == "opencode" && account == "a")
+        else { return nil }
+        return .with {
+            $0.agent = agent
+            $0.account = account
+            $0.organizationID = organizationID
+            $0.refresh = true
+        }
+    }
+
+    /// The inventory also carries paths, diagnostics and plugin details. None
+    /// of them are part of the server list a phone is allowed to display.
+    func servers(from inventory: BNAgentInventory) -> [BNAgentServer]? {
+        guard homeServerRequest != nil, inventory.unknownFields.data.isEmpty, inventory.readMs > 0,
+              inventory.error.isEmpty, inventory.agent.utf8.elementsEqual(agent.utf8),
+              inventory.account.utf8.elementsEqual(account.utf8), inventory.workspaceID.isEmpty,
+              [inventory.servers.count, inventory.plugins.count, inventory.skills.count, inventory.hooks.count]
+                .allSatisfy({ $0 <= Limits.inventoryItemsMax }) else { return nil }
+        var names = Set<String>()
+        var result: [BNAgentServer] = []
+        for source in inventory.servers {
+            guard source.unknownFields.data.isEmpty, OrganizationAccounts.display(source.name) == source.name,
+                  names.insert(source.name.lowercased()).inserted, source.off == (source.status == "off")
+            else { return nil }
+            var server = BNAgentServer()
+            server.name = source.name
+            switch source.status {
+            case "connected", "needs_auth", "failed", "pending", "disabled", "off", "configured":
+                server.status = source.status
+            default: server.status = "unknown"
+            }
+            server.off = source.off
+            server.inBastion = source.inBastion
+            if server.status == "connected" { server.toolCount = source.toolCount }
+            if ["stdio", "http", "sse", "claudeai-proxy"].contains(source.transport) {
+                server.transport = source.transport
+                server.copyable = source.copyable && (source.transport == "stdio" || source.transport == "http")
+                if source.transport != "stdio", source.urlHost.utf8.count <= Limits.mcpUrlMaxBytes,
+                   OrganizationAccounts.display(source.urlHost) != nil,
+                   source.urlHost.wholeMatch(of: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/) != nil {
+                    server.urlHost = source.urlHost
+                }
+            }
+            result.append(server)
+        }
+        return result
+    }
+}
+
 extension Connection {
     /// `list_agent_inventory`. `refresh` false: the host may give the last
     /// inventory of the same keys while it is younger than `INVENTORY_FRESH`.

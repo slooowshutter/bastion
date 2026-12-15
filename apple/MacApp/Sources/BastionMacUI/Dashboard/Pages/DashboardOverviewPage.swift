@@ -26,25 +26,43 @@ enum DashboardOverviewID {
 
 struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
+    @State private var curve = DashboardCurveHover()
 
     /// Explanation for hosts without per-turn reports.
     static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
     /// What the lanes say of the time they know.
-    static let lanesNote = "Bastion knows when each chat last changed, not when each of its turns ran: a lane marks that last change."
+    static let lanesNote = "Bars show elapsed time in the current turn, including waits. Other marks show current status or the last reported change."
 
     var body: some View {
-        // Part 22, card A2207: Home's Overview while the layout is Notion (CONTRACTS-22.md 7); in Classic, this page.
-        if model.layout() == .notion || model.titleProject != nil {
-            HomeOverview(model: model)
-        } else {
-            classic
+        VStack(spacing: 0) {
+            if model.layout() == .notion || model.showingProjects {
+                HomeOverview(model: model)
+            } else {
+                classic
+            }
+            if let destination = model.talkDestination {
+                let visit = model.overviewVisit
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        model.openOverviewTalk(destination, visit: visit)
+                    } label: {
+                        Label("Talk…", systemImage: "mic")
+                    }
+                    .accessibilityLabel("Talk…")
+                    .accessibilityIdentifier("overview.talk")
+                    .help("Open the Talk panel to choose a Mac and start a conversation")
+                }
+                .padding(.vertical, DashboardMetrics.pageItemPadding)
+                .dashboardColumn()
+            }
         }
     }
 
     private var classic: some View {
         GeometryReader { proxy in
             let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
-            ScrollView(.vertical) {
+            NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     MissionTop(model: model)
                     SinceYouLooked(model: model)
@@ -57,6 +75,10 @@ struct DashboardOverviewPage: View {
                         Fleet(model: model, width: inner)
                         Inbox(model: model)
                     }
+                    if model.filter == .all, !model.isFixture, let controller = model.owner?.work,
+                       let work = NeedsYouWork.of(model) {
+                        OverviewShipping(model: model, work: work, controller: controller, wide: inner >= DashboardMetrics.rowFrom)
+                    }
                     if proxy.size.width >= DashboardMetrics.lanesFrom {
                         HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                             Timeline(model: model, width: inner - DashboardMetrics.spendWidth - DashboardMetrics.gap)
@@ -66,6 +88,7 @@ struct DashboardOverviewPage: View {
                         Timeline(model: model, width: inner)
                         DashboardSpend(model: model, usage: DashboardUsage.of(model))
                     }
+                    DashboardHourlyActivity(model: model)
                 }
                 .frame(width: max(0, inner), alignment: .leading)
                 .padding(.top, DashboardMetrics.pageTop)
@@ -74,14 +97,19 @@ struct DashboardOverviewPage: View {
             }
             .scrollIndicators(.automatic)
         }
+        .environment(curve)
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve] in curve?.clear() }))
+        .onChange(of: model.forward) { model.restartNeedsYouDelays() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.page.overview")
     }
 }
 
 // MARK: - The top: the day, and the filter
 
-private struct MissionTop: View {
+struct MissionTop: View {
     @ObservedObject var model: DashboardModel
+    @FocusState private var focused: DashboardFilter?
 
     var body: some View {
         let look = model.look
@@ -93,7 +121,18 @@ private struct MissionTop: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 title(look)
-                ScrollView(.horizontal, showsIndicators: false) { filters(look) }
+                ScrollViewReader { reader in
+                    ScrollView(.horizontal, showsIndicators: false) { filters(look) }
+                        .onChange(of: focused) { _, value in
+                            if let value { reader.scrollTo(value) }
+                        }
+                        .onChange(of: model.filter) { _, value in
+                            if focused == nil { reader.scrollTo(value) }
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                            if width > 0 { reader.scrollTo(focused ?? model.filter) }
+                        }
+                }
             }
         }
         .frame(minHeight: 32)
@@ -111,7 +150,8 @@ private struct MissionTop: View {
             HStack(spacing: 2) {
                 ForEach(DashboardFilter.allCases, id: \.self) { filter in
                     let on = model.filter == filter
-                    Button {
+                    Button { [visit = model.overviewVisit] in
+                        guard model.acceptsOverviewAction(visit) else { return }
                         model.filter = filter
                     } label: {
                         HStack(spacing: 6) {
@@ -134,6 +174,10 @@ private struct MissionTop: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityIdentifier("overview.filter.\(filter.rawValue)")
+                    .modifier(DashboardChoiceButton(id: filter, keys: model.filterKeys, focus: $focused,
+                                                    tint: look.accent, radius: DashboardMetrics.filterItemRadius))
+                    .id(filter)
                 }
             }
             .padding(2)
@@ -190,7 +234,7 @@ private struct SinceYouLooked: View {
                 leftOut.font(look.ui(12)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
                     .accessibilityIdentifier("dashboard.since.left")
             }
-            Curve(model: model)
+            DashboardCurve(model: model)
                 .frame(height: DashboardMetrics.sincePlot)
                 .padding(.top, 16)
             HStack {
@@ -221,14 +265,40 @@ private struct SinceYouLooked: View {
 
 /// The web's curve of "Since you looked": a soft sum of each event (a bell around its time), with a dot at
 /// each, over the last three hours.
-private struct Curve: View {
+struct DashboardCurve: View {
     @ObservedObject var model: DashboardModel
+    @Environment(DashboardCurveHover.self) private var hover
 
     var body: some View {
-        let look = model.look
-        let events = model.events
-        let start = Double(model.spanStartMs)
-        let total = max(60_000, Double(model.nowMs) - start)
+        GeometryReader { proxy in
+            let plot = DashboardCurvePlot(model: model, size: proxy.size)
+            DashboardCurveDrawing(look: model.look, plot: plot)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let point) = phase {
+                        hover.inspect(point, on: plot, in: model)
+                    } else {
+                        hover.clear()
+                    }
+                }
+                .onChange(of: proxy.frame(in: .global)) { hover.clear() }
+                .onChange(of: plot.dots) { hover.clear() }
+        }
+        .onChange(of: model.filter) { hover.clear() }
+        .onChange(of: model.forward) { hover.clear() }
+        .onChange(of: DashboardCurveHover.allowed(model)) { hover.clear() }
+        .onDisappear { hover.clear() }
+    }
+}
+
+private struct DashboardCurveDrawing: View {
+    @Environment(DashboardCurveHover.self) private var hover
+    let look: DashboardLook
+    let plot: DashboardCurvePlot
+
+    var body: some View {
+        let match = hover.match
+        let points = plot.points
         Canvas { context, size in
             let width = size.width
             let height = size.height
@@ -237,18 +307,6 @@ private struct Curve: View {
                 let y = (Double(step) / 4) * (height - 0.5) + 0.25
                 context.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: width, y: y)) }, with: .color(look.wash), lineWidth: 1)
             }
-            let sigma = total * 0.028
-            func level(_ t: Double) -> Double {
-                events.reduce(0) { sum, event in
-                    let d = t - Double(event.atMs)
-                    return sum + exp(-(d * d) / (2 * sigma * sigma))
-                }
-            }
-            let samples = 160
-            let values = (0...samples).map { level(start + total * Double($0) / Double(samples)) }
-            let peak = max(1.6, values.max() ?? 0)
-            func y(_ value: Double) -> Double { height - 4 - (value / peak) * (height - 16) }
-            let points = values.enumerated().map { CGPoint(x: width * Double($0.offset) / Double(samples), y: y($0.element)) }
             // A smooth line through the samples (Catmull-Rom as cubic curves), as the web draws it.
             var line = Path()
             line.move(to: points[0])
@@ -267,22 +325,63 @@ private struct Curve: View {
             area.closeSubpath()
             context.fill(area, with: .linearGradient(Gradient(colors: [look.wash, look.wash.opacity(0)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: height)))
             context.stroke(line, with: .color(look.soft), lineWidth: 1.5)
-            for event in events {
-                let x = (Double(event.atMs) - start) / total * width
-                let center = CGPoint(x: x, y: y(level(Double(event.atMs))))
+            for mark in plot.dots {
+                let center = mark.center
                 let ring = Path(ellipseIn: CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10))
+                let selected = match?.event == mark.event
                 context.fill(ring, with: .color(look.card))
+                if selected { context.stroke(ring, with: .color(look.accent), lineWidth: DashboardMetrics.pageMarkHeight) }
                 let dot = Path(ellipseIn: CGRect(x: center.x - 3.5, y: center.y - 3.5, width: 7, height: 7))
                 let color: Color =
-                    switch event.kind {
+                    switch mark.event.kind {
                     case .done: DashboardLook.mix(look.tokens.text, 0.93, look.tokens.soft)
                     case .needs: look.amber
                     case .failed: look.red
                     }
-                context.fill(dot, with: .color(color))
+                context.fill(dot, with: .color(match == nil || selected ? color : color.opacity(0.35)))
             }
         }
-        .accessibilityLabel("\(events.count) changes in the last three hours")
+        .accessibilityLabel("\(plot.dots.count) changes in the last three hours")
+        .overlay(alignment: .top) { DashboardCurvePointer(look: look, size: plot.size) }
+    }
+}
+
+private struct DashboardCurvePointer: View {
+    @Environment(DashboardCurveHover.self) private var hover
+    let look: DashboardLook
+    let size: CGSize
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let x = hover.x {
+                Path { path in
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                }
+                .stroke(look.mark, lineWidth: 1)
+            }
+            if let match = hover.match {
+                let width = size.width
+                let height = DashboardMetrics.tile
+                let y = match.center.y
+                let gap = DashboardMetrics.smallFont
+                Text(verbatim: match.title)
+                    .font(look.ui(DashboardMetrics.bodyFont)).lineLimit(1)
+                    .foregroundStyle(look.card)
+                    .padding(.horizontal, DashboardMetrics.pageItemPadding)
+                    .frame(height: height)
+                    .background(look.strong, in: RoundedRectangle(cornerRadius: DashboardMetrics.filterItemRadius))
+                    .alignmentGuide(HorizontalAlignment.center) { box in
+                        let center = DashboardCurveHover.tipCenter(x: match.center.x, width: box.width, plotWidth: width)
+                        return width / 2 + box.width / 2 - center
+                    }
+                    .offset(y: y >= gap + height ? y - gap - height : min(y + gap, size.height - height))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -511,7 +610,9 @@ private struct LeadCard: View {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
                 }
-                DashboardSmallButton(title: "Open", look: look) { model.openChat(agent) }
+                DashboardSmallButton(title: "Open", look: look) { [visit = model.overviewVisit] in
+                    if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+                }
                     .accessibilityIdentifier("dashboard.lead.open.\(agent.id)")
             }
             .padding(.leading, 10)
@@ -521,8 +622,11 @@ private struct LeadCard: View {
         }
         .dashboardCard(look, radius: look.innerRadius, lifted: isOpen || hovering)
         .opacity(isOpen || hovering ? 1 : 0.76)
+        .overlay { DashboardCurveAccent(agent: agent, look: look) }
         .contentShape(Rectangle())
-        .onTapGesture { model.chosenLead = agent.id }
+        .onTapGesture { [visit = model.overviewVisit] in
+            if model.acceptsOverviewAction(visit) { model.chosenLead = agent.id }
+        }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -569,7 +673,9 @@ private struct SubCard: View {
                 }
                 Spacer(minLength: 0)
                 if agent.status.needsOwner {
-                    DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { model.openChat(agent) }
+                    DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { [visit = model.overviewVisit] in
+                        if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+                    }
                 }
             }
             .padding(.leading, 10)
@@ -578,6 +684,7 @@ private struct SubCard: View {
             .frame(minHeight: DashboardMetrics.footHeight)
         }
         .dashboardCard(look, radius: look.innerRadius)
+        .overlay { DashboardCurveAccent(agent: agent, look: look) }
         .accessibilityIdentifier("dashboard.sub.\(agent.id)")
     }
 }
@@ -594,12 +701,14 @@ private struct Inbox: View {
         // that failed.
         let waiting = items.filter { $0.status == .needsYou }
         let failed = items.filter { $0.status == .failed }
+        let missed = model.missedStarts
         VStack(alignment: .leading, spacing: 0) {
             head("Needs you", waiting.count, look)
-            if items.isEmpty {
+            if items.isEmpty && missed.isEmpty {
                 HStack(spacing: 8) {
                     DashboardGlyph(icon: .check, size: 14, color: look.muted)
                     Text("Nothing needs you right now").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted)
+                        .accessibilityIdentifier("dashboard.needs.empty")
                 }
                 .frame(maxWidth: .infinity, minHeight: 96)
             } else {
@@ -612,12 +721,20 @@ private struct Inbox: View {
                         ForEach(failed) { agent in InboxItem(model: model, agent: agent) }
                     }
                 }
+                if !missed.isEmpty {
+                    head("Couldn’t start", missed.count, look)
+                    VStack(spacing: 4) {
+                        ForEach(missed) { agent in InboxItem(model: model, agent: agent) }
+                    }
+                }
             }
         }
         .padding(.horizontal, 4)
         .padding(.bottom, 4)
         .background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(look.well))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.inbox")
+        .onChange(of: model.overviewVisit, initial: true) { model.refreshInboxStarts() }
     }
 
     private func head(_ title: String, _ count: Int, _ look: DashboardLook) -> some View {
@@ -638,18 +755,87 @@ private struct Inbox: View {
     }
 }
 
+extension DashboardModel {
+    /// Only the background watch has a checked send at the head of the command queue.
+    /// Reuse its card without reading any more of the chat or opening a pane.
+    func inboxApproval(for agent: DashboardAgent) -> NeedsYouItem? {
+        guard page == .overview, layout() == .classic, !showingProjects,
+              agent.status == .needsYou, filter.matches(agent.status),
+              let target = destination(for: agent),
+              inbox.contains(where: { destination(for: $0) == target && $0.status == agent.status }) else { return nil }
+        let matches = state.asks.filter { $0.agent.id == agent.id && $0.agent.hostID == agent.hostID }
+        guard matches.count == 1, let item = matches.first, item.waits, item.offReason == nil,
+              destination(for: item.agent) == target, item.follow != nil,
+              let key = item.frontKey, needsYouProjectAllows(key), let approval = item.approval,
+              HomeOverviewData.buttons(item, request: HomeOverviewData.request(approval)).contains(where: \.isOn)
+        else { return nil }
+        return item
+    }
+}
+
 /// What waits, as a card: what the agent works on, why it waits or what failed, and since when. A click opens
 /// its chat, where the owner answers.
 private struct InboxItem: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     @State private var hovering = false
+    @State private var review: UUID?
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            openChat
+            if let action = model.inboxStarts[agent.chatKey] {
+                AgentsActionButton(model: model, link: AgentsLink.of(model), action: action)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+            if agent.lastTurn?.eligibleFailure != nil {
+                AgentsSetAside(model: model, agent: agent)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+            if let item = model.inboxApproval(for: agent), let visit = item.follow?.visit, let key = item.frontKey {
+                let expanded = review == visit
+                Button {
+                    guard model.inboxApproval(for: agent)?.follow == item.follow,
+                          !model.needsYouAnswer(key).sending else { return }
+                    review = expanded ? nil : visit
+                } label: {
+                    Label(expanded ? "Hide request" : "Review", systemImage: expanded ? "chevron.down" : "chevron.right")
+                        .font(model.look.ui(DashboardMetrics.bodyFont, .medium))
+                        .foregroundStyle(model.look.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.needsYouAnswer(key).sending)
+                .accessibilityLabel("Review request from \(agent.name)")
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("dashboard.needs.\(agent.id).review")
+                if expanded {
+                    HomeAgentCard(model: model, item: item) {
+                        review == visit && model.inboxApproval(for: agent)?.follow == item.follow
+                    }
+                    .notionTokens(model.look.tokens)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("dashboard.needs.\(agent.id).request")
+                }
+            }
+        }
+        .dashboardCard(model.look, radius: model.look.innerRadius, lifted: hovering)
+        .overlay { DashboardCurveAccent(agent: agent, look: model.look) }
+        .onDisappear { review = nil }
+    }
+
+    private var openChat: some View {
         let look = model.look
-        let failed = agent.status == .failed
-        Button {
-            model.openChat(agent)
+        let start = model.inboxStarts[agent.chatKey] != nil
+        let failed = agent.status == .failed || start
+        let ask = failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)"
+        let detail = start ? (agent.taskIsCode ? "Open the chat" : agent.name) : ask
+        return Button { [visit = model.overviewVisit] in
+            if model.acceptsOverviewAction(visit) { model.openChat(agent) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 DashboardGlyph(icon: .sparkle, size: 14, color: failed ? look.red : look.amber).padding(.top, 3)
@@ -657,13 +843,13 @@ private struct InboxItem: View {
                     Text(agent.taskIsCode ? agent.name : agent.task)
                         .font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)")
+                    Text(detail)
                         .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.body)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber, mark: look.onStatus)
                         if failed {
-                            Text("Failed")
+                            Text(start ? "Couldn’t start" : "Failed")
                         } else if let at = agent.waitsSinceMs {
                             // Card A955c: only when the app knows when the wait began.
                             Text("Waiting for you · \(DashboardModel.span(Double(model.nowMs) / 1000 - Double(at) / 1000))")
@@ -681,7 +867,6 @@ private struct InboxItem: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .dashboardCard(look, radius: look.innerRadius, lifted: hovering)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -699,6 +884,7 @@ private struct Timeline: View {
     var body: some View {
         let look = model.look
         let leads = model.shownLeads
+        let turns = DashboardRunningTurn.readings(leads, in: model)
         // Card A955c. The agents this view shows, as the Agents block counts them.
         let shown = leads + leads.flatMap { model.subAgents(of: $0) }
         let running = shown.filter { $0.status == .running }.count
@@ -770,7 +956,7 @@ private struct Timeline: View {
 
             VStack(spacing: 0) {
                 ForEach(leads) { agent in
-                    LaneRow(model: model, agent: agent, names: names, lane: lane)
+                    LaneRow(model: model, agent: agent, names: names, lane: lane, turn: turns[agent.id])
                 }
             }
             .padding(.horizontal, 16)
@@ -781,6 +967,7 @@ private struct Timeline: View {
                 .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 14)
         }
         .dashboardCard(look)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardOverviewID.timeline)
     }
 
@@ -797,12 +984,13 @@ private struct LaneRow: View {
     let agent: DashboardAgent
     let names: CGFloat
     let lane: CGFloat
+    let turn: DashboardRunningTurn?
 
     var body: some View {
         let look = model.look
         HStack(spacing: 0) {
             HStack(spacing: 10) {
-                DashboardAgentMark(id: agent.id, look: look)
+                if names >= DashboardMetrics.laneNames { DashboardAgentMark(id: agent.id, look: look) }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(agent.name).font(look.ui(13.5, .medium)).foregroundStyle(look.strong).lineLimit(1).truncationMode(.tail)
@@ -816,7 +1004,8 @@ private struct LaneRow: View {
                     }
                     Text(agent.taskIsCode ? agent.model : "\(agent.task)").font(look.ui(12)).foregroundStyle(look.muted).lineLimit(1).truncationMode(.tail)
                 }
-                Spacer(minLength: 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                DashboardOpenAgent(model: model, agent: agent)
             }
             .frame(width: names, alignment: .leading)
             ZStack(alignment: .leading) {
@@ -858,6 +1047,18 @@ private struct LaneRow: View {
                 }
             }
             .frame(width: lane, height: DashboardMetrics.laneRow, alignment: .leading)
+            .overlay(alignment: .bottomTrailing) {
+                if let turn {
+                    let start = Date(timeIntervalSince1970: Double(model.spanStartMs) / 1000)
+                    Capsule()
+                        .fill(look.tone(.running).text)
+                        .frame(width: lane * turn.fraction(from: start, to: model.now), height: 3)
+                        .padding(.bottom, 3)
+                        .accessibilityLabel(Text(verbatim: turn.label))
+                        .accessibilityIdentifier("overview.turn." + agent.id)
+                        .help(turn.label)
+                }
+            }
             .clipped()
         }
         .frame(height: DashboardMetrics.laneRow)
@@ -868,7 +1069,7 @@ private struct LaneRow: View {
     private func mark() -> (x: CGFloat, label: String, atEnd: Bool)? {
         let start = Double(model.spanStartMs)
         let now = Double(model.nowMs)
-        if agent.status == .running { return (lane, "Working now", true) }
+        if agent.status == .running { return (lane, turn?.elapsed ?? "Working now", true) }
         guard let changed = agent.changedMs else { return nil }
         let at = Double(changed)
         guard at >= start, at <= now + 60_000 else { return nil }

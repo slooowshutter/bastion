@@ -2,6 +2,36 @@ import BastionKit
 import Foundation
 
 enum PhoneToday {
+    /// Only a complete daily report from this connection may sit above
+    /// the selected Mac's limits. Its price covers the entire Mac.
+    struct Spend: Equatable {
+        let id: PhoneToolActivity.Identity
+        let through: Date
+        let zone: TimeZone
+        private let cost: String
+
+        init(id: PhoneToolActivity.Identity, window: Window, totals: Totals) {
+            self.id = id
+            through = window.now
+            zone = window.zone
+            if totals.partialSpend { cost = "Partial cost report" }
+            else if totals.spend != nil { cost = totals.spendText + " reported" }
+            else { cost = "No cost reported" }
+        }
+
+        @MainActor func line(on host: PhoneUsageSource, now: Date, zone: TimeZone) -> String? {
+            guard zone == self.zone, through <= now, host.tools?.identity == id, id.epoch != nil,
+                  host.homeLimits?.id.machine == id, host.homeLimits?.current() == true,
+                  host.connectionID == id.connection else { return nil }
+            var calendar = Calendar(identifier: .iso8601)
+            calendar.timeZone = zone
+            guard calendar.isDate(through, inSameDayAs: now), calendar.isDate(through, inSameDayAs: host.now) else { return nil }
+            var style = Date.FormatStyle(date: .omitted, time: .shortened)
+            style.timeZone = zone
+            return "Today on this Mac · \(cost) through \(through.formatted(style))"
+        }
+    }
+
     struct Window: Sendable {
         let fromMs: UInt64
         let toMs: UInt64
@@ -52,6 +82,8 @@ enum PhoneToday {
         private(set) var tokens: UInt64?
         private(set) var spend: Double?
         private(set) var yesterday: Double?
+        private var unpricedToday = false
+        var partialSpend: Bool { spend != nil && unpricedToday }
         private var comparable = true
 
         private init() {}
@@ -77,6 +109,7 @@ enum PhoneToday {
                     part.turns = row.turns
                     part.durationMs = row.durationMs
                     part.spend = cost
+                    part.unpricedToday = cost == nil
                     // The host already disjoins cached input and reasoning.
                     for amount in row.buckets.compactMap({ $0 }) {
                         guard let sum = Self.plus(part.tokens ?? 0, amount) else { return nil }
@@ -112,6 +145,7 @@ enum PhoneToday {
                 tokens = sum
             }
             if let amount = other.spend { spend = (spend ?? 0) + amount }
+            unpricedToday = unpricedToday || other.unpricedToday
             if let amount = other.yesterday { yesterday = (yesterday ?? 0) + amount }
             comparable = comparable && other.comparable
             return spend?.isFinite != false && yesterday?.isFinite != false

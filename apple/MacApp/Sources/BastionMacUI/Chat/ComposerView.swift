@@ -1,5 +1,6 @@
 import AppKit
 import BastionKit
+import struct SwiftUI.EmptyView
 
 // Card A21. The composer: the box under the chat where the owner writes,
 // with the prompts that wait above it. Every size, font and color is in
@@ -24,6 +25,12 @@ public struct ComposerAttachment: Equatable, Sendable, Identifiable {
     public var bytes: UInt64
     public var isImage: Bool
     public var state: State
+    private(set) var dataDisclosure: String?
+
+    init(id: String, database file: DataAgentFile) {
+        self.init(id: id, name: file.label, bytes: UInt64(file.text.utf8.count), isImage: false, state: .uploading(0))
+        dataDisclosure = file.disclosure
+    }
 
     public init(id: String, name: String, bytes: UInt64, isImage: Bool, state: State) {
         self.id = id
@@ -525,6 +532,110 @@ public final class ComposerView: NSView {
         }
     }
 
+    var slashChoices: (@MainActor (String) -> ComposerSlash.Target?)?
+    var onSlash: (@MainActor (ComposerSlash, ComposerSlash.Target, String) -> Void)?
+    private(set) var slashMenu: ComposerMenuView?
+    private var slashTarget: ComposerSlash.Target?
+
+    var canPickSlashModel: Bool {
+        guard let modelPill else { return false }
+        return !modelPill.isHidden && modelPill.isEnabled && modelPill.menu != nil
+    }
+
+    func showSlashModels() {
+        if let modelPill, canPickSlashModel { toggleWebMenu(from: modelPill) }
+    }
+
+    func replaceSlash(_ command: String, with draft: String) {
+        guard textView.string.utf8.elementsEqual(command.utf8), canShowSlash else { return }
+        textView.insertText(draft, replacementRange: NSRange(location: 0, length: command.utf16.count))
+    }
+
+    private var acceptsEditingKey: Bool {
+        window?.firstResponder === textView && textView.isEditable && !textView.hasMarkedText()
+            && !isHiddenOrHasHiddenAncestor && webMenu == nil && !isRendering
+            && storedModel.isEnabled && !storedModel.isRunning && storedModel.workspaceStep == nil
+            && storedModel.dictation == nil && storedModel.queue.isEmpty
+    }
+
+    private var canShowSlash: Bool { acceptsEditingKey && storedModel.attachments.isEmpty }
+
+    private func closeSlash() {
+        slashMenu?.removeFromSuperview()
+        slashMenu = nil
+        slashTarget = nil
+    }
+
+    private func offerSlash() {
+        closeSlash()
+        let text = textView.string
+        guard text.hasPrefix("/"), canShowSlash, let target = slashChoices?(text), !target.items.isEmpty,
+              let host = window?.contentView, let pane = superview else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in target.items {
+            let code = "/" + item.kind.rawValue
+            let title = code + "   " + item.label
+            let words = NSMutableAttributedString(string: title, attributes: [
+                .font: Theme.Font.ui(Look.menuRowSize),
+                .foregroundColor: item.enabled ? Theme.Color.text : Theme.Color.mute,
+            ])
+            words.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: Look.menuRowSize, weight: .medium),
+                               range: NSRange(location: 0, length: code.utf16.count))
+            let entry = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            entry.attributedTitle = words
+            entry.isEnabled = item.enabled
+        }
+        let plain = menu.addItem(withTitle: "Use as text", action: nil, keyEquivalent: "")
+        plain.isEnabled = true
+        let width = min(pane.bounds.width - 2 * Look.menuGap, Look.modelMenuWebWidth)
+        guard width >= Look.menuWidth else { return }
+        let view = ComposerMenuView(menu: menu, head: nil, width: width, scrolling: true)
+        view.identifier = NSUserInterfaceItemIdentifier("composer.commands")
+        view.onClose = { [weak self] in self?.closeSlash() }
+        view.onPick = { [weak self, weak view] index in
+            guard let self, let view, self.slashMenu === view else { return }
+            self.closeSlash()
+            guard self.canShowSlash, self.textView.string == text, target.items.indices.contains(index),
+                  target.items[index].enabled, self.slashChoices?(text) == target else { return }
+            self.onSlash?(target.items[index].kind, target, text)
+        }
+        host.addSubview(view)
+        slashMenu = view
+        slashTarget = target
+        placeSlash()
+        view.moveHighlight(by: 1)
+    }
+
+    private func placeSlash() {
+        guard let view = slashMenu else { return }
+        guard let host = view.superview, let pane = superview, canShowSlash, let slashTarget,
+              slashChoices?(textView.string) == slashTarget else { closeSlash(); return }
+        let edge = box.convert(box.bounds, to: host)
+        let bounds = pane.convert(pane.bounds, to: host).intersection(host.bounds)
+        let space = host.isFlipped ? edge.minY - bounds.minY : bounds.maxY - edge.maxY
+        let height = min(view.preferredHeight, space - 2 * Look.menuGap)
+        guard height >= Look.menuRowHeight + 2 * Look.menuPadding,
+              bounds.width >= view.menuWidth else { closeSlash(); return }
+        let x = min(max(edge.minX, bounds.minX), bounds.maxX - view.menuWidth)
+        let y = host.isFlipped ? edge.minY - height - Look.menuGap : edge.maxY + Look.menuGap
+        view.frame = NSRect(x: x, y: y, width: view.menuWidth, height: height)
+    }
+
+    private func slashKey(_ event: NSEvent) -> Bool {
+        guard let menu = slashMenu else { return false }
+        let keys = event.modifierFlags.intersection([.shift, .option, .control, .command])
+        guard keys.isEmpty, !textView.hasMarkedText() else { return false }
+        switch event.keyCode {
+        case 53: closeSlash()
+        case 125, 126: menu.moveHighlight(by: event.keyCode == 125 ? 1 : -1)
+        case 36, 76:
+            if !event.isARepeat { menu.pickHighlighted() }
+        default: return false
+        }
+        return true
+    }
+
     /// Every click, every change of the text and every paste of files.
     public var onAction: (@MainActor (ComposerAction) -> Void)?
 
@@ -559,7 +670,10 @@ public final class ComposerView: NSView {
             NotificationCenter.default.removeObserver(self, name: AppearanceSettings.chatSizeDidChange, object: oldValue)
             NotificationCenter.default.addObserver(
                 self, selector: #selector(chatSizeChanged(_:)), name: AppearanceSettings.chatSizeDidChange, object: appearanceSettings)
+            NotificationCenter.default.removeObserver(self, name: AppearanceSettings.layoutDidChange, object: oldValue)
+            watchLayout()
             applyChatSize()
+            applyLayout()
         }
     }
 
@@ -661,9 +775,9 @@ public final class ComposerView: NSView {
         box.identifier = NSUserInterfaceItemIdentifier(ComposerID.box)
         box.wantsLayer = true
         box.layer?.backgroundColor = Self.boxColor.cgColor
-        box.layer?.cornerRadius = Look.composerRadius
         box.layer?.borderWidth = 1
-        box.layer?.borderColor = Look.composerBorder.cgColor
+        watchLayout()
+        applyLayout()
         addSubview(box)
 
         textView.identifier = NSUserInterfaceItemIdentifier(ComposerID.text)
@@ -784,7 +898,15 @@ public final class ComposerView: NSView {
     /// sends `.dictateDone` (nothing after ✓), and Escape with no modifier
     /// sends `.dictateCancel`: true for both.
     public func handleKey(_ event: NSEvent) -> Bool {
+        if slashKey(event) { return true }
         let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 51, event.type == .keyDown, !event.isARepeat, held.isEmpty,
+           acceptsEditingKey, slashMenu == nil, window?.attachedSheet == nil,
+           storedModel.draft.isEmpty, textView.string.isEmpty, let last = storedModel.attachments.last,
+           last.dataDisclosure != nil, let onAction {
+            onAction(.removeAttachment(last.id))
+            return true
+        }
         if storedModel.dictation != nil, event.keyCode == 53, held.intersection([.shift, .option, .control, .command]).isEmpty,
             !textView.hasMarkedText()
         {
@@ -895,6 +1017,39 @@ public final class ComposerView: NSView {
     /// The box: the web's `raised` (A912, set by the lead).
     private static var boxColor: NSColor { Theme.Color.raised }
 
+    private var notion: Bool { appearanceSettings.layout == .notion }
+
+    private func watchLayout() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applyLayout), name: AppearanceSettings.layoutDidChange, object: appearanceSettings)
+    }
+
+    private func border(typing: Bool) -> NSColor {
+        if notion {
+            return typing ? Theme.style.text.color(NotionMetrics.composerFocusAlpha) : Theme.Color.line
+        }
+        return typing ? Look.composerFocusBorder : Look.composerBorder
+    }
+
+    private func sendColors(enabled: Bool) -> (arrow: NSColor, fill: NSColor) {
+        if notion {
+            if enabled { return (NotionButton<EmptyView>.onAccent(Theme.style).color(), Theme.style.accent.color()) }
+            return (Theme.Color.mute, Theme.style.text.color(Theme.style.pressAlpha))
+        }
+        return enabled ? (Theme.Color.bg, Theme.Color.text) : (Theme.Color.mute, Look.sendOff)
+    }
+
+    // Repaint in place so changing the layout cannot interrupt composition or focus.
+    @objc private func applyLayout() {
+        box.layer?.cornerRadius = notion ? NotionMetrics.composerRadius : Look.composerRadius
+        box.layer?.borderColor = border(typing: textView.window?.firstResponder === textView).cgColor
+        if case .send(let enabled) = builtSend {
+            let paint = sendColors(enabled: enabled)
+            sendOrStop?.contentTintColor = paint.arrow
+            sendOrStop?.baseBackground = paint.fill
+        }
+    }
+
     /// Card A907. The colors of `Theme.Color` again, after a change of the
     /// theme: the box, the text (what is typed stays, with its selection),
     /// and the chips, the controls and the queue, made again.
@@ -904,7 +1059,7 @@ public final class ComposerView: NSView {
         box.layer?.backgroundColor = Self.boxColor.cgColor
         // The border of a box being typed into is the focus border.
         let typing = textView.window?.firstResponder === textView
-        box.layer?.borderColor = (typing ? Look.composerFocusBorder : Look.composerBorder).cgColor
+        box.layer?.borderColor = border(typing: typing).cgColor
         placeholderLabel.textColor = Look.composerPlaceholder
         textView.typingAttributes = textAttributes()
         if let storage = textView.textStorage {
@@ -1262,10 +1417,10 @@ public final class ComposerView: NSView {
                 color: Theme.Color.bg, background: Theme.Color.text, selector: #selector(stopPressed))
             button.isEnabled = enabled
         case .send(let on):
+            let paint = sendColors(enabled: on)
             button = makeRoundButton(
                 id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
-                color: on ? Theme.Color.bg : Theme.Color.mute,
-                background: on ? Theme.Color.text : Look.sendOff,
+                color: paint.arrow, background: paint.fill,
                 selector: #selector(sendPressed))
             button.isEnabled = on
         }
@@ -1381,6 +1536,7 @@ public final class ComposerView: NSView {
     /// to the menu, as they go to a system menu, and never answer an
     /// approval card (the chat answers only keys that the pane has).
     func toggleWebMenu(from pill: NSView) {
+        closeSlash()
         let id = pill.identifier?.rawValue
         let wasOpen = webMenuPicker != nil && webMenuPicker == id
         closeWebMenu()
@@ -1452,8 +1608,14 @@ public final class ComposerView: NSView {
         menu.frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
     }
 
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { closeSlash() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     public override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
+        closeSlash()
         closeWebMenu()
     }
 
@@ -1500,6 +1662,7 @@ public final class ComposerView: NSView {
         layoutControls(boxWidth: boxWidth)
         layoutQueue(boxX: boxX, boxWidth: boxWidth, boxHeight: height)
         placeWebMenu()
+        placeSlash()
     }
 
     /// Card A912. The web's row (717 to 745): the model, the effort (and the
@@ -1968,16 +2131,18 @@ extension ComposerView: NSTextViewDelegate {
         updatePlaceholder()
         onAction?(.draftChanged(textView.string))
         buildControls()
+        offerSlash()
         needsLayout = true
         invalidateIntrinsicContentSize()
     }
 
     public func textDidBeginEditing(_ notification: Notification) {
-        box.layer?.borderColor = Look.composerFocusBorder.cgColor
+        box.layer?.borderColor = border(typing: true).cgColor
     }
 
     public func textDidEndEditing(_ notification: Notification) {
-        box.layer?.borderColor = Look.composerBorder.cgColor
+        closeSlash()
+        box.layer?.borderColor = border(typing: false).cgColor
     }
 }
 
@@ -2153,9 +2318,11 @@ final class ComposerMenuView: NSView {
     private var highlighted: Int?
     private let scroll = NSScrollView()
     private let scrollContent = ComposerMenuContent()
-    var scrolls: Bool { source.items.contains { $0.representedObject is NewChatModel } }
+    private let scrolling: Bool
+    var scrolls: Bool { scrolling || source.items.contains { $0.representedObject is NewChatModel } }
 
-    init(menu: NSMenu, head: String?, width: CGFloat) {
+    init(menu: NSMenu, head: String?, width: CGFloat, scrolling: Bool = false) {
+        self.scrolling = scrolling
         source = menu
         self.head = head
         menuWidth = width
@@ -2571,7 +2738,14 @@ private final class ChipView: NSView {
         layer?.cornerRadius = Look.chipRadius
         identifier = NSUserInterfaceItemIdentifier(ComposerID.attachment(attachment.id))
 
-        icon.image = NSImage(systemSymbolName: attachment.isImage ? "photo" : "doc", accessibilityDescription: nil)?
+        let symbol = attachment.dataDisclosure == nil ? (attachment.isImage ? "photo" : "doc") : "cylinder"
+        if let disclosure = attachment.dataDisclosure {
+            let description = "Database · \(attachment.name). \(disclosure)"
+            toolTip = description
+            setAccessibilityLabel(description)
+            closeButton.setAccessibilityLabel("Remove \(attachment.name) from the message")
+        }
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.chipIcon, weight: .regular))
         icon.contentTintColor = Theme.Color.soft
 

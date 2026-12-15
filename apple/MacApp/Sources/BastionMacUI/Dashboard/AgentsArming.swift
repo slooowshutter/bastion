@@ -39,7 +39,7 @@ final class ArmedWhileStill {
     /// Since when it has been in view, still, on the screen; nil: it is not.
     private var since: TimeInterval?
     /// Each start; a wait that an older start began arms nothing.
-    private var starts = 0
+    private(set) var starts = 0
 
     /// True once the block has been in view and still for `delay`.
     var isArmed: Bool {
@@ -194,7 +194,15 @@ final class PageCover {
     /// True when a view lies over a part of `page`: at its middle or near one of its corners, the window's view
     /// under the point is not the page's.
     static func isCovered(_ page: NSView) -> Bool {
-        let inner = page.bounds.insetBy(dx: min(8, page.bounds.width / 4), dy: min(8, page.bounds.height / 4))
+        isCovered(page, in: page.bounds)
+    }
+
+    /// The neighboring pane can receive hits outside a clipped Dashboard during layout.
+    static func isCovered(_ page: NSView, in area: CGRect) -> Bool {
+        // A sheet in the dock window cannot be found by hit testing its detached Dashboard.
+        if page.window?.delegate is DashboardWindow,
+           DashboardWindow.owner(of: page.window)?.dashboard?.allowsPresentationAction != true { return true }
+        let inner = area.insetBy(dx: min(8, area.width / 4), dy: min(8, area.height / 4))
         guard !inner.isEmpty else { return false }
         let points = [
             CGPoint(x: inner.midX, y: inner.midY), CGPoint(x: inner.minX, y: inner.minY), CGPoint(x: inner.maxX, y: inner.minY),

@@ -19,6 +19,7 @@ enum SidebarID {
     static let needsYou = "sidebar.needsYou"
     static let needsYouCount = "sidebar.needsYouCount"
     static let newWorkspace = "sidebar.newWorkspace"
+    static let manageProjects = "sidebar.manageProjects"
     static let list = "sidebar.list"
     static func group(_ id: String) -> String { "sidebar.group.\(id)" }
     static func groupCount(_ id: String) -> String { "sidebar.groupCount.\(id)" }
@@ -53,11 +54,18 @@ private typealias M = SidebarMetrics
 /// layout, and only while it shows.
 @MainActor
 final class SidebarView: FlippedView {
+    var groupLook: SidebarGroupLook?
     var hostID: String? {
         didSet {
             guard hostID != oldValue else { return }
+            workspaceVisit += 1
+            groupLook?.dismiss()
+            projectFaces.removeAll()
             projectID = nil
+            groupUndo.clear()
             foldedGroups.removeAll()
+            pinsFolded = false
+            pinnedProjects = [:]
             createdWorkspaceID = nil
             revealingCreation = nil
             createdGroupID = nil
@@ -71,14 +79,36 @@ final class SidebarView: FlippedView {
 
     /// Only the Sidebar's list is filtered. The host's workspace selection stays as it was.
     var onProjectChange: (() -> Void)?
+    weak var agents: AgentsLink?
+    var projectFaces: [String: ProjectFace] = [:] {
+        didSet { if projectFaces != oldValue { needsLayout = true } }
+    }
+
+    var agentProject: AgentsProject.ID? {
+        guard let hostID, !hostID.isEmpty, let projectID else { return nil }
+        return AgentsProject.ID(hostID: hostID, projectID: projectID)
+    }
+
+    private func syncAgents(explicit: Bool) {
+        if let model = (window?.windowController as? DockWindowController)?.dashboard?.model {
+            guard model.needsYou.sidebar() === self else { return }
+            agents = AgentsLink.of(model)
+        }
+        agents?.sidebarChanged(self, explicit: explicit)
+    }
+
+    var onManageProjects: (() -> Void)?
     private(set) var projectID: String? {
         didSet {
             guard projectID != oldValue else { return }
+            workspaceVisit += 1
+            groupLook?.dismiss()
             if ownerForm?.creationSource != nil { ownerForm = nil }
             createdGroupID = nil
             creatingGroupID = nil
             invalidate()
             onProjectChange?()
+            if projectID == nil { syncAgents(explicit: false) }
             if let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.page == .overview {
                 model.objectWillChange.send()
             }
@@ -88,6 +118,7 @@ final class SidebarView: FlippedView {
     var owner = SidebarOwnerGroups() {
         didSet {
             guard owner != oldValue else { return }
+            groupLook?.refresh()
             if let source = ownerForm?.creationSource, !source.permitsCreation(now: owner, projectID: projectID) {
                 ownerForm = nil
                 ownerError = "Groups or workspace changed. Open the menu again."
@@ -120,10 +151,13 @@ final class SidebarView: FlippedView {
     var byOwner = false {
         didSet {
             guard byOwner != oldValue else { return }
+            workspaceVisit += 1
+            groupLook?.dismiss()
             ownerForm = nil
             ownerError = nil
             createdGroupID = nil
             creatingGroupID = nil
+            if !byOwner { groupUndo.clear() }
             onGrouping?(byOwner)
             invalidate()
         }
@@ -145,12 +179,18 @@ final class SidebarView: FlippedView {
                 cancelWorkspacePress()
                 if ownerForm?.rename != nil { ownerForm = nil }
             }
-            if ownerBusy != oldValue { needsLayout = true }
+            if ownerBusy != oldValue {
+                groupLook?.refresh()
+                needsLayout = true
+            }
         }
     }
     var ownerForm: SidebarOwnerForm? {
         didSet {
-            if ownerForm != nil { cancelWorkspacePress() }
+            if ownerForm != nil {
+                groupLook?.dismiss()
+                cancelWorkspacePress()
+            }
             oldValue?.rename?.detach()
             oldValue?.removeFromSuperview()
             if let ownerForm {
@@ -162,12 +202,14 @@ final class SidebarView: FlippedView {
     }
     var ownerError: String? {
         didSet {
+            if ownerError != oldValue { groupLook?.refresh() }
             ownerMessage.stringValue = ownerError ?? ""
             ownerMessage.toolTip = ownerError
             ownerMessage.isHidden = ownerError == nil
             needsLayout = true
         }
     }
+    let groupUndo = SidebarGroupUndoView()
     private let grouping = SidebarOwnerHeading()
     private let ownerMessage = shellLabel("", font: SidebarColors.font(M.headingSize), color: SidebarColors.red)
 
@@ -175,7 +217,7 @@ final class SidebarView: FlippedView {
     var sections: [OrganizationSection] = [] {
         didSet {
             guard sections != oldValue || faces != shownFaces else { return }
-            if projectID != nil, project == nil { projectID = nil }
+            if let id = projectID, !hasUniqueProject(id) { projectID = nil }
             invalidate()
         }
     }
@@ -186,16 +228,17 @@ final class SidebarView: FlippedView {
     private var revealingCreation: String?
 
     /// Show the new row without changing a saved fold. The host can publish it after the command returns.
-    func showCreated(_ id: String) {
+    func showCreated(_ id: String, groupID: String = "") {
         createdWorkspaceID = id
         revealingCreation = id
-        foldedGroups.remove("")
+        if byOwner { foldedGroups.remove(groupID) }
         invalidate()
     }
 
     var selectedWorkspaceID: String? {
         didSet {
             guard selectedWorkspaceID != oldValue else { return }
+            workspaceVisit += 1
             if revealingCreation != selectedWorkspaceID { revealingCreation = nil }
             if selectedWorkspaceID != createdWorkspaceID {
                 createdWorkspaceID = nil
@@ -208,6 +251,10 @@ final class SidebarView: FlippedView {
     var progress: [String: BNWorkspaceProgress] = [:] {
         didSet { if progress != oldValue { invalidate() } }
     }
+    var pinnedProjects: [String: String] = [:] {
+        didSet { if pinnedProjects != oldValue { invalidate() } }
+    }
+    private var pinsFolded = false
     /// The state of the agents of each workspace, the old list's marks.
     var agentDots: [String: AgentDot] = [:] {
         didSet { if agentDots != oldValue { invalidate() } }
@@ -319,7 +366,7 @@ final class SidebarView: FlippedView {
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
         content.onLeave = { [weak self] in self?.hover(nil) }
-        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, footer].forEach(addSubview)
+        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, groupUndo, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -399,6 +446,7 @@ final class SidebarView: FlippedView {
     @objc private func homeChanged(_ note: Notification) {
         guard let on = note.userInfo?[HomeEvents.onKey] as? Bool, on != isHomeOn else { return }
         isHomeOn = on
+        workspaceVisit += 1
         homeRow.isActive = on
         invalidate()
     }
@@ -408,6 +456,7 @@ final class SidebarView: FlippedView {
     @objc private func chiefChanged(_ note: Notification) {
         guard let on = note.userInfo?[ChiefEvents.onKey] as? Bool, on != isChiefOn else { return }
         isChiefOn = on
+        workspaceVisit += 1
         chiefRow.isActive = on
         invalidate()
     }
@@ -441,26 +490,43 @@ final class SidebarView: FlippedView {
         let archivedCounts = Dictionary(grouping: archived.compactMap { archivedProjects[$0.id] }, by: { $0 })
         let projects = sections.flatMap(\.projects)
         let total = projects.reduce(archived.count) { $0 + $1.rows.count }
-        func add(_ name: String, count: Int, id: String?) {
+        func add(_ name: String, count: Int, project: ProjectSection?) {
+            let id = project?.id
             let item = NSMenuItem(title: "\(name) (\(count))", action: #selector(filterProject(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = ProjectChoice(hostID: hostID, projectID: id)
             item.state = projectID == id ? .on : .off
-            item.image = id.map { ProjectIconRender.image(of: ProjectFaces.face(of: $0) ?? ProjectFace.letter(of: name), side: M.glyph) }
+            item.image = project.map { ProjectIconRender.image(of: switcherFace($0), side: M.glyph) }
                 ?? NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
             menu.addItem(item)
         }
-        add("All projects", count: total, id: nil)
+        add("All projects", count: total, project: nil)
         if !projects.isEmpty { menu.addItem(.separator()) }
         for section in sections {
+            let names = Dictionary(grouping: section.projects, by: \.name)
             for project in section.projects {
-                let name = project.name.isEmpty ? project.id : project.name
+                var name = project.name.isEmpty ? project.id : project.name
+                if !project.name.isEmpty, names[project.name]?.count != 1 { name += " (\(project.id))" }
                 let label = section.name.isEmpty ? name : "\(name) · \(section.name)"
                 let count = project.rows.count + (archivedCounts[project.id]?.count ?? 0)
-                add(label, count: count, id: project.id)
+                add(label, count: count, project: project)
             }
         }
+        if onManageProjects != nil {
+            menu.addItem(.separator())
+            let manage = menu.addItem(withTitle: "Manage projects", action: #selector(manageProjects(_:)), keyEquivalent: "")
+            manage.target = self
+            manage.representedObject = ProjectChoice(hostID: hostID, projectID: projectID)
+            manage.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            manage.identifier = NSUserInterfaceItemIdentifier(SidebarID.manageProjects)
+        }
         return menu
+    }
+
+    @objc private func manageProjects(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID, choice.projectID == projectID,
+              !isHiddenOrHasHiddenAncestor else { return }
+        onManageProjects?()
     }
 
     private func showProjectMenu() {
@@ -478,15 +544,43 @@ final class SidebarView: FlippedView {
 
     func filterProject(_ id: String?, on host: String?) {
         guard host == hostID else { return }
-        if let id, !sections.contains(where: { $0.projects.contains { $0.id == id } }) { return }
+        if let id, !hasUniqueProject(id) { return }
         projectID = id
+        // Re-selecting a checkmarked item also ends an Agents-only override.
+        syncAgents(explicit: true)
+    }
+
+    private func hasUniqueProject(_ id: String) -> Bool {
+        !id.isEmpty && sections.flatMap(\.projects).count(where: { $0.id == id }) == 1
+    }
+
+    private func switcherFace(_ project: ProjectSection) -> ProjectFace {
+        projectFaces[project.id] ?? ProjectFace.letter(of: project.name)
     }
 
     // MARK: New workspace
 
-    /// The project ID belongs to the item. The Mac that offered it belongs to the menu.
+    /// A menu or a delayed reply expires even if the owner switches away and back.
+    private(set) var workspaceVisit = 0
+    var workspaceConnection: ObjectIdentifier? {
+        didSet { if workspaceConnection != oldValue { workspaceVisit += 1 } }
+    }
+    var workspaceTarget: ((String) -> SidebarWorkspaceTarget?)?
+
     private final class NewWorkspaceMenu: NSMenu {
         var hostID: String?
+        var visit = 0
+        var targets: [String: SidebarWorkspaceTarget] = [:]
+    }
+
+    private func offers(_ id: String, visit: Int, target: SidebarWorkspaceTarget?) -> Bool {
+        guard !ownerBusy else { return false }
+        guard visit == workspaceVisit, target == workspaceTarget?(id),
+              newWorkspaceProjects.count(where: { $0.id == id }) == 1 else {
+            ownerError = "The Mac, project or selection changed. Open New workspace again."
+            return false
+        }
+        return true
     }
 
     var newWorkspaceProjects: [ProjectSection] {
@@ -499,6 +593,7 @@ final class SidebarView: FlippedView {
     func newWorkspaceMenu(in group: BNWorkspaceGroup? = nil) -> NSMenu {
         let menu = NewWorkspaceMenu()
         menu.hostID = hostID
+        menu.visit = workspaceVisit
         if let group {
             menu.autoenablesItems = false
             menu.title = "New workspace in " + group.name
@@ -506,10 +601,11 @@ final class SidebarView: FlippedView {
         }
         for project in newWorkspaceProjects {
             let item: NSMenuItem
+            let target = workspaceTarget?(project.id)
             if let group {
-                item = DockMenuAction.item(project.name) { [weak self, projectID, owner, id = project.id] in
-                    guard let self, byOwner, self.projectID == projectID, owner.groups.contains(group),
-                          newWorkspaceProjects.contains(where: { $0.id == id }) else { return }
+                item = DockMenuAction.item(project.name) { [weak self, workspaceVisit, owner, id = project.id] in
+                    guard let self, byOwner, owner.groups.contains(group),
+                          offers(id, visit: workspaceVisit, target: target) else { return }
                     sendGroup(.createWorkspace(.with {
                         $0.projectID = id
                         $0.groupID = group.groupID
@@ -517,6 +613,7 @@ final class SidebarView: FlippedView {
                 }
                 item.isEnabled = !ownerBusy && owner.groups.contains(group)
             } else {
+                menu.targets[project.id] = target
                 item = NSMenuItem(title: project.name, action: #selector(pickProject(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = project.id
@@ -549,7 +646,8 @@ final class SidebarView: FlippedView {
 
     @objc private func pickProject(_ item: NSMenuItem) {
         guard let menu = item.menu as? NewWorkspaceMenu, menu.hostID == hostID,
-              let projectID = item.representedObject as? String, newWorkspaceProjects.contains(where: { $0.id == projectID }) else { return }
+              let projectID = item.representedObject as? String,
+              offers(projectID, visit: menu.visit, target: menu.targets[projectID]) else { return }
         onAction?(.newWorkspace(projectID: projectID))
     }
 
@@ -588,8 +686,30 @@ final class SidebarView: FlippedView {
             block.view.removeFromSuperview()
         }
         blocks = []
+        if let project, !archived.contains(where: { archivedProjects[$0.id] == project.id }),
+           let link = emptyProjectLink(project) {
+            add(link, key: "emptyProject", height: M.headingHeight * 2, gap: 0)
+        }
+        let entries = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
+        func pinned(_ item: SidebarRow) -> Bool { pinnedProjects[item.row.id] == item.projectID }
+        let pins = pinnedProjects.isEmpty ? [] : entries.filter { pinned($0) }
+        if !pins.isEmpty {
+            let heading = SidebarHeading(key: "pinned", title: "Pinned", count: pins.count, open: !pinsFolded)
+            heading.onClick = { [weak self] in
+                self?.pinsFolded.toggle()
+                self?.invalidate()
+            }
+            add(heading, key: "g:pinned", height: M.headingHeight, gap: 0)
+            if !pinsFolded {
+                for item in pins {
+                    let groupID = owner.members[item.row.id]?.groupID
+                    let name = owner.groups.first { $0.groupID == groupID }?.name ?? "No group"
+                    addRow(item, group: byOwner ? name : nil)
+                }
+            }
+        }
+        let rows = pins.isEmpty ? entries : entries.filter { !pinned($0) }
         if byOwner {
-            let rows = SidebarGroup.entries(sections, progress: progress, projectID: projectID)
             let buckets = Dictionary(grouping: rows) { owner.members[$0.row.id]?.groupID ?? "" }
             func addGroup(_ group: BNWorkspaceGroup?) {
                 let id = group?.groupID ?? ""
@@ -612,7 +732,7 @@ final class SidebarView: FlippedView {
             add(create, key: "newGroup", height: M.rowHeight, gap: blocks.isEmpty ? 0 : M.rowGap)
             if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
         }
-        let groups = byOwner ? [:] : SidebarGroup.rows(sections, progress: progress, projectID: projectID)
+        let groups = byOwner ? [:] : Dictionary(grouping: rows) { SidebarGroup.of($0.progress?.stage) }
         let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
         let folds = SidebarFolds.current
         for group in SidebarGroup.allCases {
@@ -716,6 +836,7 @@ final class SidebarView: FlippedView {
         }
         footer.name = organization?.name
         footer.project = project.map { $0.name.isEmpty ? $0.id : $0.name } ?? "All projects"
+        footer.face = project.map { switcherFace($0) }
         let inner = max(0, bounds.width - 2 * M.inset)
         var y = M.top
         searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
@@ -739,7 +860,9 @@ final class SidebarView: FlippedView {
         footer.isHidden = footer.name == nil
         let footTop = footer.isHidden ? bounds.height : bounds.height - M.inset - M.footerHeight
         footer.frame = NSRect(x: M.inset, y: footTop, width: inner, height: M.footerHeight)
-        scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, footTop - y))
+        let listEnd = groupUndo.isHidden ? footTop : footTop - groupUndo.height
+        groupUndo.frame = NSRect(x: M.inset, y: listEnd, width: inner, height: groupUndo.height)
+        scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, listEnd - y))
         placeList()
     }
 

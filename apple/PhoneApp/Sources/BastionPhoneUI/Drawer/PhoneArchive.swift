@@ -46,12 +46,19 @@ struct PhoneArchiveTarget: Hashable, Identifiable, Sendable {
             let number = PhoneShip.reference(in: progress) {
             parts.append("PR #\(number)")
         }
-        let seconds = now.timeIntervalSince1970 - Double(archivedMs) / 1000
-        if archivedMs > 0, seconds >= 0, seconds < Double(Int.max) {
-            let age = PhoneFormat.age(seconds: Int(seconds))
-            parts.append(age == "now" ? "Just archived" : "\(age) ago")
-        }
+        if let age = archiveAge(now) { parts.append(age) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    func archiveAge(_ now: Date) -> String? {
+        let seconds = now.timeIntervalSince1970 - Double(archivedMs) / 1000
+        guard archivedMs > 0, seconds >= 0, seconds < Double(Int.max) else { return nil }
+        let age = PhoneFormat.age(seconds: Int(seconds))
+        return age == "now" ? "Just archived" : "\(age) ago"
+    }
+
+    var restoreMessage: String {
+        "\(project) · \(branch)\nChanges return unstaged. Approved setup commands can run again."
     }
 
     func confirmed(_ reply: BNWorkspace, state: BNWorkspaceState) throws -> Self {
@@ -251,7 +258,8 @@ final class PhoneArchiveFlow {
         }
     }
 
-    func restore(_ target: PhoneArchiveTarget, actions: PhoneArchiveActions, connectionID: ObjectIdentifier? = nil) async {
+    func restore(_ target: PhoneArchiveTarget, actions: PhoneArchiveActions, connectionID: ObjectIdentifier? = nil,
+                 checked: (@MainActor () async throws -> BNWorkspace)? = nil) async {
         switch step {
         case .idle: break
         case .archived(let last) where last == target: break
@@ -267,7 +275,9 @@ final class PhoneArchiveFlow {
             if let connectionID, source.id != connectionID {
                 throw PhoneCreateError(message: "The connection changed. Check Archived before restoring.")
             }
-            let reply = try await source.restore()
+            let reply: BNWorkspace
+            if let checked { reply = try await checked() }
+            else { reply = try await source.restore() }
             _ = try target.confirmed(reply, state: .ready)
             step = .restored(target)
         } catch {

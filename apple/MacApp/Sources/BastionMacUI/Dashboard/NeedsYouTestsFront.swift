@@ -97,10 +97,77 @@ struct NeedsYouTestFront: View {
                 NeedsYouTestCardView(model: model, work: work, test: test, token: token)
             }
             .id(test.id)
+            // The test record supplies no account or check names. Keep the
+            // machine fact below the watched request and its answers.
+            if model.layout() == .notion, !test.hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                NotionFacts([NotionFact("Runs on", test.hostName)])
+                    .environment(\.notionTokens, look.tokens)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Runs on, \(test.hostName)")
+                    .padding(.top, NeedsYouMetrics.frontInset)
+            }
         }
         .padding(.horizontal, NeedsYouMetrics.frontInset)
         .padding(.top, NeedsYouOwnMetrics.frontTop)
         .padding(.bottom, NeedsYouOwnMetrics.frontBottom)
+    }
+}
+
+/// A link or editor can outlive a drawing, even when the item comes back with the same key.
+@MainActor
+struct NeedsYouTestActions {
+    private let model: DashboardModel
+    private let work: NeedsYouWork
+    private let test: NeedsYouTest
+    private let token: UUID
+    private let page: DashboardPageKeys
+
+    init(model: DashboardModel, work: NeedsYouWork, test: NeedsYouTest, token: UUID) {
+        self.model = model
+        self.work = work
+        self.test = test
+        self.token = token
+        page = DashboardPageKeys(model)
+    }
+
+    private var current: Bool {
+        page.canPress && !model.needsYou.cover.covered && model.currentWorkCard(test.id, token: token)
+            && (model.page == .overview || model.needsYou.picked == test.id)
+            && model.needsYou.shown[test.id]?.card == .test(test.card)
+            && NeedsYouWork.of(model) === work && work.state.tests.filter { $0.id == test.id } == [test]
+    }
+
+    // A listener can appear before the old “Start” button leaves the screen.
+    private func stillCurrent() -> Bool {
+        guard current else { return false }
+        work.refresh()
+        return current
+    }
+
+    func open() {
+        if stillCurrent() { work.open(test) }
+    }
+
+    func openNote() {
+        if stillCurrent() { work.openNote(test) }
+    }
+
+    private var editing: Bool {
+        current && work.notes[test.id] != nil && work.sending[test.id] == nil
+    }
+
+    var text: Binding<String> {
+        Binding(get: { work.notes[test.id] ?? "" }, set: { value in
+            guard editing else { return }
+            work.notes[test.id] = value
+        })
+    }
+
+    @discardableResult
+    func cancelNote() -> Bool {
+        guard editing else { return false }
+        work.cancelNote(test.id)
+        return true
     }
 }
 
@@ -116,8 +183,9 @@ private struct NeedsYouTestCardView: View {
     var body: some View {
         let look = model.look
         let key = test.id
+        let actions = NeedsYouTestActions(model: model, work: work, test: test, token: token)
         let sending = work.sending[key] != nil
-        let armed = model.needsYouArmed(key) && !sending
+        let armed = model.needsYouArmed(key) && !sending && work.canAnswer(test)
         let registered = model.needsYou.shown[key]?.token == token
         let note = work.notes[key]
         let noting = note != nil
@@ -127,10 +195,17 @@ private struct NeedsYouTestCardView: View {
                 look: look, symbol: test.item.url.isEmpty ? "checklist" : "cursorarrow.click.2", title: test.title,
                 kind: "To test, from the agent of \(test.workspace)"
             )
+            .overlay(alignment: .topLeading) {
+                if model.page == .needsYou, !noting, !sending, work.canAnswer(test) {
+                    NeedsYouTestKeys(model: model, work: work, test: test, token: token)
+                        .frame(width: NeedsYouOwnMetrics.icon, height: NeedsYouOwnMetrics.icon)
+                        .padding(NeedsYouOwnMetrics.cardInset)
+                }
+            }
             .background(NeedsYouOwnSeen(model: model, key: key, token: token, part: .request, registered: registered))
             VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.sectionGap) {
                 if test.link != .none || work.linkError[key] != nil {
-                    NeedsYouTestLink(model: model, work: work, test: test)
+                    NeedsYouTestLink(model: model, work: work, test: test, open: actions.open)
                 }
                 if !test.item.steps.isEmpty {
                     VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.labelGap) {
@@ -146,7 +221,7 @@ private struct NeedsYouTestCardView: View {
                             .lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                 }
-                if noting { noteField(look) }
+                if noting { noteField(look, actions: actions) }
             }
             .padding(NeedsYouOwnMetrics.cardInset)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -161,20 +236,25 @@ private struct NeedsYouTestCardView: View {
                         Spacer(minLength: 0)
                         if noting {
                             NeedsYouOwnButton(title: "Cancel", look: look, style: .plain, isOn: !sending, id: NeedsYouID.button("test.cancel")) {
-                                work.notes[key] = nil
+                                actions.cancelNote()
                             }
                             NeedsYouOwnButton(
                                 title: "Send the note", look: look, style: .solid, isOn: armed && hasNote, id: NeedsYouID.button("test.send")
-                            ) { _ = work.answer(test, .doesNotWork, note: work.notes[key] ?? "") }
-                            .keyboardShortcut(.return, modifiers: .command)
+                            ) {
+                                guard model.currentWorkCard(key, token: token) else { return }
+                                _ = work.answer(test, .doesNotWork, note: work.notes[key] ?? "")
+                            }
+                            .keyboardShortcut(noteFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         } else {
                             NeedsYouOwnButton(title: "Later", look: look, style: .plain, isOn: armed, id: NeedsYouID.button("test.later")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.answer(test, .later)
                             }
                             NeedsYouOwnButton(title: "Does not work", look: look, style: .soft, isOn: armed, id: NeedsYouID.button("test.notWorking")) {
-                                work.notes[key] = ""
+                                actions.openNote()
                             }
                             NeedsYouOwnButton(title: "Works", look: look, style: .solid, isOn: armed, id: NeedsYouID.button("test.works")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.answer(test, .works)
                             }
                         }
@@ -192,9 +272,8 @@ private struct NeedsYouTestCardView: View {
     }
 
     /// "What is wrong?": the owner's note, which goes into the workspace's chat (CONTRACTS-17.md 7.4.4).
-    private func noteField(_ look: DashboardLook) -> some View {
-        let key = test.id
-        let text = Binding<String>(get: { work.notes[key] ?? "" }, set: { work.notes[key] = $0 })
+    private func noteField(_ look: DashboardLook, actions: NeedsYouTestActions) -> some View {
+        let text = actions.text
         return VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.labelGap) {
             NeedsYouOwnLabel(look: look, text: "What is wrong?")
             ZStack(alignment: .topLeading) {
@@ -204,9 +283,8 @@ private struct NeedsYouTestCardView: View {
                     .tint(look.accent)
                     .scrollContentBackground(.hidden)
                     .focused($noteFocused)
-                    .onKeyPress(.escape) {
-                        work.notes[key] = nil
-                        return .handled
+                    .onKeyPress(keys: [.escape], phases: .down) { _ in
+                        actions.cancelNote() ? .handled : .ignored
                     }
                     .accessibilityIdentifier(NeedsYouID.field("test.note"))
                 if text.wrappedValue.isEmpty {
@@ -223,7 +301,9 @@ private struct NeedsYouTestCardView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.noteRadius, style: .continuous)
                     .strokeBorder(noteFocused ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
-            Text("It goes to the last chat of \(test.workspace), which starts again at once. ⌘↩ sends it.")
+            Text(work.canAnswer(test)
+                 ? "⌘↩ sends your note to the last chat in \(test.workspace) and can ask the agent to fix the problem."
+                 : "The review changed. Copy your note before closing it, then check the current test.")
                 .font(look.ui(NeedsYouOwnMetrics.labelFont)).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { noteFocused = true }
@@ -236,6 +316,7 @@ private struct NeedsYouTestLink: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let test: NeedsYouTest
+    let open: () -> Void
 
     var body: some View {
         let look = model.look
@@ -249,16 +330,16 @@ private struct NeedsYouTestLink: View {
                 let label = NeedsYouLink.label(url, shown: shown)
                 let domain = url.host() ?? shown
                 HStack(spacing: NeedsYouOwnMetrics.linkGap) {
-                    NeedsYouOwnButton(title: "Open \(label)", look: look, style: .soft, isOn: true, arrow: true, id: NeedsYouID.button("test.open")) {
-                        work.open(test)
-                    }
+                    NeedsYouOwnButton(
+                        title: "Open \(label)", look: look, style: .soft, isOn: true, arrow: true,
+                        id: NeedsYouID.button("test.open"), action: open)
                     if label != domain { address(domain, look) }
                 }
             case .page(let path, let port):
                 HStack(spacing: NeedsYouOwnMetrics.linkGap) {
-                    NeedsYouOwnButton(title: "Open \(path)", look: look, style: .soft, isOn: true, arrow: true, id: NeedsYouID.button("test.open")) {
-                        work.open(test)
-                    }
+                    NeedsYouOwnButton(
+                        title: "Open \(path)", look: look, style: .soft, isOn: true, arrow: true,
+                        id: NeedsYouID.button("test.open"), action: open)
                     address("localhost:\(port)\(path)", look)
                 }
             case .start(let path):
@@ -266,8 +347,8 @@ private struct NeedsYouTestLink: View {
                 HStack(spacing: NeedsYouOwnMetrics.linkGap) {
                     NeedsYouOwnButton(
                         title: starting ? "Starting the dev server…" : "Start the dev server", look: look, style: .soft, isOn: !starting,
-                        id: NeedsYouID.button("test.start")
-                    ) { work.open(test) }
+                        id: NeedsYouID.button("test.start"), action: open
+                    )
                     address(path, look)
                 }
                 Text("Nothing listens in \(test.workspace) yet. A terminal opens in it for its dev server, and \(path) opens from here once it listens.")
@@ -403,10 +484,12 @@ private struct NeedsYouToDoCardView: View {
                                 work.openWorkspace(todo.hostID, workspaceID)
                             }
                             NeedsYouOwnButton(title: "Try again", look: look, style: .solid, isOn: armed, id: NeedsYouID.button("todo.retry")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.retry(todo)
                             }
                         case .update:
                             NeedsYouOwnButton(title: "Update…", look: look, style: .solid, isOn: armed, id: NeedsYouID.button("todo.update")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.update(todo)
                             }
                         }
@@ -434,11 +517,9 @@ private struct NeedsYouToDoCardView: View {
 // MARK: - The parts of both
 
 extension View {
-    /// A card in front: the card's fill, a hairline, the soft shadow (the chat card's, as the Permission Request).
+    /// Keep the same shape and controls for each approval and test.
     func needsYouOwnCard(_ look: DashboardLook) -> some View {
-        background(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.cardRadius, style: .continuous).fill(look.card))
-            .overlay(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.cardRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-            .shadow(color: look.shade(0.4), radius: 1, y: 1)
+        modifier(NeedsYouCardSurface(look: look))
     }
 }
 
@@ -530,13 +611,14 @@ struct NeedsYouOwnCardHead: View {
 
 /// A tile with a symbol, as the Approval Card's icon.
 struct NeedsYouOwnIcon: View {
+    @Environment(\.needsYouTone) private var tone
     let look: DashboardLook
     let symbol: String
 
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: NeedsYouOwnMetrics.iconGlyph, weight: .regular))
-            .foregroundStyle(look.strong)
+            .foregroundStyle(tone?.dot.color ?? look.strong)
             .frame(width: NeedsYouOwnMetrics.icon, height: NeedsYouOwnMetrics.icon)
             .background(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.iconRadius, style: .continuous).fill(look.wash))
             .overlay(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.iconRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
@@ -569,6 +651,7 @@ struct NeedsYouOwnTooShort: View {
 /// One button: the light pill, a soft one, or a plain word on the card, 30 high (the web's `ui-apcc__btn`); `arrow`: a
 /// link out.
 struct NeedsYouOwnButton: View {
+    @Environment(\.needsYouTone) private var tone
     let title: String
     let look: DashboardLook
     let style: NeedsYouButton.Look
@@ -579,13 +662,7 @@ struct NeedsYouOwnButton: View {
     @State private var hovering = false
 
     var body: some View {
-        let fill: Color =
-            switch style {
-            case .solid: hovering && isOn ? look.strong : look.ink
-            case .soft: hovering && isOn ? Color(look.tokens.text, alpha: 0.12) : look.wash
-            case .plain: look.card
-            }
-        let ink = style == .solid ? DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet) : look.strong
+        let (fill, ink) = style.colors(look, tone: tone, hover: hovering && isOn)
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(title).font(look.ui(NeedsYouOwnMetrics.buttonFont, .medium)).lineLimit(1).truncationMode(.middle)
@@ -684,8 +761,8 @@ struct NeedsYouOwnDrawn<Content: View>: View {
 
     var body: some View {
         content(token)
-            .onAppear { model.noteNeedsYouShown(key, card: card, token: token) }
-            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token) }
+            .onAppear { model.noteNeedsYouShown(key, card: card, token: token, on: .needsYou) }
+            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token, on: .needsYou) }
             .onDisappear { model.forgetNeedsYouShown(key, token: token) }
     }
 }

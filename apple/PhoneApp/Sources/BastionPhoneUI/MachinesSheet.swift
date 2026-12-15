@@ -1,4 +1,5 @@
 import BastionKit
+import Combine
 import SwiftUI
 
 // Card A3101 (docs/TODO.md 3.1, "Where the list opens"; owner, 25 Nov 2026):
@@ -96,6 +97,10 @@ struct PhoneMachineRow: Identifiable, Equatable, Sendable {
 struct MachinesSheet: View {
     var machines: [PhoneMachineRow]
     var actions = WorkspacesActions.none
+    var terminalModel: PhoneModel?
+    var terminalVisible: @MainActor () -> Bool = { false }
+    @Environment(\.scenePhase) private var phase
+    @State private var terminalOwner = PhoneMachineTerminalOwner()
 
     @Environment(\.dismiss) private var dismiss
     /// Part 20: the Network sheet is open over this one.
@@ -103,18 +108,36 @@ struct MachinesSheet: View {
     /// Part 26: the Phone Bridge sheet is open over this one.
     @State private var showingPhoneBridge = false
 
+    private var present: Bool {
+        phase == .active && !showingNetwork && !showingPhoneBridge && terminalVisible()
+    }
+
     var body: some View {
+        // Keep the sheet's lifecycle outside the list-to-terminal switch.
         VStack(spacing: 0) {
-            MachinesSheetHead { dismiss() }
-            ScrollView {
-                MachinesSheetList(
-                    machines: machines,
-                    actions: actions,
-                    openNetwork: { showingNetwork = true },
-                    openPhoneBridge: { showingPhoneBridge = true })
+            if let terminal = terminalOwner.session {
+                PhoneMachineTerminalScreen(session: terminal) { terminalOwner.back(from: terminal) }
+            } else {
+                VStack(spacing: 0) {
+                    MachinesSheetHead { terminalOwner.setActive(false); dismiss() }
+                    ScrollView {
+                        MachinesSheetList(
+                            machines: machines, actions: actions,
+                            openNetwork: { terminalOwner.setActive(false); showingNetwork = true },
+                            openPhoneBridge: { terminalOwner.setActive(false); showingPhoneBridge = true },
+                            terminalModel: terminalModel,
+                            openTerminal: { [ticket = terminalOwner.ticket] mac, target in
+                                guard let terminalModel, let health = actions.machineHealth else { return }
+                                terminalOwner.open(mac, in: terminalModel, health: health, target: target, ticket: ticket)
+                            }, visible: { present && terminalOwner.session == nil })
+                    }
+                    .contentMargins(.bottom, W.listBottom, for: .scrollContent)
+                }
             }
-            .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
+        .onAppear { terminalOwner.setActive(present) }
+        .onChange(of: present) { terminalOwner.setActive(present) }
+        .onDisappear { terminalOwner.setActive(false) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.surface.ignoresSafeArea())
         // Card A1903: each connected Mac's health, read as the sheet opens.
@@ -168,22 +191,107 @@ struct MachinesSheetList: View {
     var openNetwork: @MainActor () -> Void = {}
     /// Part 26: "This iPhone" opens Phone Bridge when `actions.phoneBridge` is there.
     var openPhoneBridge: @MainActor () -> Void = {}
+    var terminalModel: PhoneModel?
+    var openTerminal: @MainActor (PhoneMachineRow, PhoneMachineHealth.LoadTarget) -> Void = { _, _ in }
+    var visible: @MainActor () -> Bool = { false }
+
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.phoneMachineAgents) private var agents
+    @State private var selected: PhoneMachineDetails.Selection?
+    @State private var inspecting: Inspection?
+    @State private var artifacts: PhoneMachineArtifacts?
+    @State private var machineVisit = UUID()
+
+    private struct Inspection: Identifiable {
+        let id = UUID()
+        let selection: PhoneMachineDetails.Selection
+        let activity: PhoneMachineDetails.Activity
+    }
+
+    private func choice(_ mac: PhoneMachineRow) -> PhoneMachineDetails.Selection? {
+        guard phase == .active, machines.count(where: { $0.id == mac.id }) == 1,
+              let store = actions.machineHealth else { return nil }
+        return PhoneMachineDetails.Selection(mac, store: store)
+    }
+
+    private var current: PhoneMachineDetails.Selection? {
+        guard let selected, let mac = machines.first(where: { $0.id == selected.link.source.recordID }),
+              choice(mac) == selected else { return nil }
+        return selected
+    }
+
+    private var libraryVisible: Bool {
+        phase == .active && visible() && inspecting == nil && (agents?.approval.visible() ?? true)
+    }
+
+    private func details(for selection: PhoneMachineDetails.Selection) -> PhoneMachineDetails? {
+        guard selection == current, let store = actions.machineHealth,
+              let mac = machines.first(where: { $0.id == selection.link.source.recordID }) else { return nil }
+        let controls = visible() && agents?.approval.visible() == true ? agents?.controls : nil
+        var details = PhoneMachineDetails(mac, selection: selection, store: store, controls: controls)
+        if let terminalModel, libraryVisible, terminalModel.presence.active {
+            details?.artifacts = { [visit = machineVisit] in
+                guard libraryVisible, visit == machineVisit, selection == current, artifacts == nil else { return }
+                artifacts = PhoneMachineArtifacts(selection, model: terminalModel)
+            }
+        }
+        details?.inspect = { item in
+            guard artifacts == nil, inspecting == nil, item.target != nil,
+                  self.details(for: selection)?.activity.contains(item) == true else { return }
+            inspecting = Inspection(selection: selection, activity: item)
+        }
+        return details
+    }
+
+    // A replacement session can reuse both the workspace and the chat ID.
+    private func currentVisit(_ visit: Inspection) -> PhoneMachineDetails? {
+        guard inspecting?.id == visit.id, let live = details(for: visit.selection),
+              live.activity.contains(visit.activity) else { return nil }
+        return live
+    }
+
+    @ViewBuilder private func browser(_ visit: Inspection) -> some View {
+        if let agents, let target = visit.activity.target, let live = currentVisit(visit) {
+            NeedsYouStepsBrowser(target: target, home: live.home) { row, chatID in
+                guard let chatID, chatID.utf8.elementsEqual(target.id.chatID.utf8),
+                      row.recordID.utf8.elementsEqual(target.id.recordID.utf8),
+                      row.workspace.id.utf8.elementsEqual(target.id.workspaceID.utf8),
+                      currentVisit(visit) != nil else { return false }
+                return agents.open(row, chatID)
+            }
+            .environment(agents.controls)
+            .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: agents.approval.notifier) {
+                currentVisit(visit) != nil
+            })
+        } else {
+            ContentUnavailableView {
+                Label("Agent unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+            } description: {
+                Text("Check the current activity on this Mac.")
+            } actions: {
+                Button("Done") { inspecting = nil }
+            }
+        }
+    }
 
     var body: some View {
+        let current = self.current
         VStack(alignment: .leading, spacing: 0) {
             WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
             ForEach(machines) { mac in
                 // Card A1903: a Mac gone while it restarts says so, not "Not connected".
                 let track = actions.machineHealth?.entry(mac.recordID).track
                 let restarting = track?.leftAt != nil && track?.backHealth == nil
-                MachineRowView(
-                    glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
-                    stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
-                    workLine: mac.workLine, note: mac.updateLine
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(mac.spoken)
-                .accessibilityIdentifier("machines.row.\(mac.recordID)")
+                let target = choice(mac)
+                MachineHostRow(mac: mac, restarting: restarting, health: actions.machineHealth,
+                               expanded: target.map { $0 == current }) {
+                    guard inspecting == nil, artifacts == nil, let target, choice(mac) == target else { return }
+                    machineVisit = UUID()
+                    selected = selected == target ? nil : target
+                }
+                if let target, target == current, let details = details(for: target) {
+                    details
+                }
                 // Card A1702: a Mac that needs an update can be tried again, in the place of the row of its problem.
                 // Card A1903: a Mac that went away while it restarts shows its restart, not "Can't reach".
                 if mac.needsUpdate {
@@ -193,7 +301,17 @@ struct MachinesSheetList: View {
                         row: PairedHostRow(recordID: mac.recordID, name: mac.machine.name, row: row), actions: actions, backdrop: C.surface)
                 }
                 if let health = actions.machineHealth {
-                    MachineHealthPanel(store: health, mac: mac)
+                    PhoneMachineMeters(mac: mac, store: health)
+                        .padding(.horizontal, PhoneTheme.Metric.side)
+                    if health.showsHealth(mac) {
+                        MachineHealthPanel(store: health, mac: mac)
+                    }
+                    if let terminalModel, mac.link == .connected {
+                        PhoneMachineTerminalButton(mac: mac, model: terminalModel, health: health, open: openTerminal)
+                    }
+                }
+                if let terminalModel, mac.link == .connected, machines.count(where: { $0.id == mac.recordID }) == 1 {
+                    PhoneRunningPanel(mac: mac, model: terminalModel)
                 }
             }
             if actions.network != nil, !machines.isEmpty {
@@ -203,6 +321,7 @@ struct MachinesSheetList: View {
             if let bridge = actions.phoneBridge {
                 let on = bridge.config.enabled
                 let count = bridge.config.enabledSources.count
+                let apps = "\(count) \(count == 1 ? "app" : "apps")"
                 Button(action: openPhoneBridge) {
                     MachineRowView(
                         glyph: "iphone",
@@ -211,16 +330,15 @@ struct MachinesSheetList: View {
                         stateWord: on ? "Bridge on" : "Screen only",
                         stateColor: on ? C.add : C.mute,
                         pulses: on && !bridge.activeHostIDs.isEmpty,
-                        address: on ? "\(count) \(count == 1 ? "app" : "apps")" : "",
-                        workLine: on ? "Mac agents can query enabled apps · Tap to configure" : "Tap to connect iPhone apps to your Macs"
+                        address: on ? apps : "",
+                        workLine: on ? "Mac agents can query enabled apps · Tap to configure" : "Work runs on your Macs · Tap to connect iPhone apps"
                     )
                 }
                 .buttonStyle(PhonePlainStyle())
-                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(
                     on
-                        ? "This iPhone, bridge on, \(count) apps enabled. Tap to configure."
-                        : "This iPhone, screen only. Tap to connect iPhone apps to your Macs.")
+                        ? "This iPhone, bridge on, \(apps) enabled. Tap to configure."
+                        : "This iPhone, screen only. Work runs on your Macs. Tap to connect iPhone apps.")
                 .accessibilityIdentifier("machines.thisPhone")
             } else {
                 MachineRowView(
@@ -231,6 +349,74 @@ struct MachinesSheetList: View {
                 .accessibilityLabel("This iPhone, screen only. Work runs on your Macs.")
                 .accessibilityIdentifier("machines.thisPhone")
             }
+        }
+        .accessibilityHidden(inspecting != nil || artifacts != nil)
+        .sheet(item: $inspecting) { browser($0) }
+        .sheet(item: $artifacts) { visit in
+            PhoneMachineArtifactsSheet(visit: visit, presented: $artifacts) {
+                libraryVisible && self.current == visit.selection && terminalModel === visit.model
+            }
+        }
+        .onChange(of: current) { _, selection in
+            if selection != artifacts?.selection { artifacts = nil }
+            if selection == nil { inspecting = nil; selected = nil }
+        }
+        .onChange(of: libraryVisible) { if !libraryVisible { artifacts = nil } }
+        .onDisappear { if inspecting == nil && artifacts == nil { selected = nil } }
+    }
+}
+
+private struct MachineHostRow: View {
+    let mac: PhoneMachineRow
+    let restarting: Bool
+    let health: PhoneMachineHealth?
+    let expanded: Bool?
+    let toggle: @MainActor () -> Void
+    @State private var measured: PhoneMachineLatency?
+
+    private var current: PhoneMachineLatency? { restarting ? nil : health?.latency?(mac) }
+
+    var body: some View {
+        // The connection owns freshness. Never display a value merely because the view remembers it.
+        let fresh = current
+        let reading = fresh == measured ? fresh : nil
+        let commands = restarting || expanded == nil ? nil : health?.detailsLink(mac)?.host.host.terminalActivity()?.machinesLine
+        let work = [mac.workLine, commands].compactMap { $0 }.joined(separator: "\n")
+        let row = MachineRowView(
+            glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
+            stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
+            workLine: work.isEmpty ? nil : work, note: mac.updateLine ?? reading?.title, expanded: expanded
+        )
+        Group {
+            if let expanded {
+                Button(action: toggle) {
+                    row.contentShape(Rectangle())
+                        .background {
+                            if expanded {
+                                let shape = RoundedRectangle(cornerRadius: M.glyphRadius, style: .continuous)
+                                shape.fill(C.accent.opacity(M.glyphWash))
+                                    .overlay(shape.strokeBorder(C.accent, lineWidth: PhoneTheme.Metric.hairline))
+                                    .padding(.horizontal, M.glyphGap)
+                            }
+                        }
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityAddTraits(expanded ? .isSelected : [])
+                .accessibilityHint(expanded ? "Hides activity and storage" : "Shows activity and available storage details")
+            } else {
+                row.accessibilityElement(children: .ignore)
+            }
+        }
+        .accessibilityLabel(Text(verbatim: [mac.spoken, commands, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityIdentifier("machines.row.\(mac.recordID)")
+        .onAppear { measured = current }
+        .onChange(of: fresh) { if fresh == nil { measured = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: Connection.roundTripChanged)) { event in
+            guard let link = event.object as? Connection else { return }
+            let id = ObjectIdentifier(link)
+            if let value = current, value.source.connection == id { measured = value }
+            else if measured?.source.connection == id { measured = nil }
         }
     }
 }
@@ -248,6 +434,7 @@ private struct MachineRowView: View {
     var address: String
     var workLine: String?
     var note: String? = nil
+    var expanded: Bool? = nil
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -301,6 +488,11 @@ private struct MachineRowView: View {
                 }
             }
             Spacer(minLength: 0)
+            if let expanded {
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .phoneFont(W.detailSize, .medium)
+                    .foregroundStyle(expanded ? C.accent : C.soft)
+            }
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .padding(.vertical, W.rowVertical)

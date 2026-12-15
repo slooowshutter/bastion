@@ -18,13 +18,50 @@ struct PhoneShipTrack {
         var spoken: String { "Changes, " + PhoneFormat.spokenCounts(added: added, removed: removed) }
     }
 
+    /// GitHub's totals precede the detail cut. Missing rows cannot prove that all checks passed.
+    struct Checks {
+        let state: BNCheckState
+        let summary: String
+        let permitsMerge: Bool
+
+        init(_ pull: BNPullRequest) {
+            let rows = pull.checks
+            let failed = rows.count { $0.state == .failed }
+            let running = rows.count { $0.state == .pending }
+            let passed = rows.count { $0.state == .passed }
+            let complete = failed == pull.checksFailed && running == pull.checksPending && passed == pull.checksPassed
+                && !rows.contains(where: { $0.name.isEmpty }) && Set(rows.map(\.name)).count == rows.count
+            permitsMerge = complete && rows.allSatisfy { $0.state == .passed || $0.state == .skipped }
+            if failed > 0 || pull.checksFailed > 0 { state = .failed }
+            else if running > 0 || pull.checksPending > 0 { state = .pending }
+            else if complete && passed > 0 && passed == rows.count { state = .passed }
+            else { state = .unspecified }
+
+            if !complete {
+                if let totals = PhoneShip.checksLine(pull), pull.checksFailed > 0 || pull.checksPending > 0 {
+                    summary = totals + " · Details incomplete"
+                } else {
+                    summary = "Check details incomplete"
+                }
+            } else if rows.isEmpty {
+                summary = "No checks reported"
+            } else if passed == rows.count {
+                summary = passed == 1 ? "1 check passed" : "All \(passed) passed"
+            } else {
+                summary = PhoneShip.checksLine(pull) ?? "Check status unknown"
+            }
+        }
+    }
+
     let marks: [Mark]
+    let stage: BNWorkspaceStage
+    let title: String
     let changes: Changes?
     let next: String?
 
     init?(_ values: PhoneShipValues, details: BNPullRequestDetails? = nil, method: BNMergeMethod = .squash) {
         guard values.watchingBranch, values.connected, values.gitHub, values.gitEnded == nil,
-            let git = values.git, !git.branch.isEmpty, git.branch == values.workspace.branch,
+            let git = values.git, !git.branch.isEmpty, git.branch.utf8.elementsEqual(values.workspace.branch.utf8),
             !git.noOrigin, git.fetchError.isEmpty, git.prError.isEmpty
         else { return nil }
         let pull = git.hasPullRequest ? git.pullRequest : nil
@@ -43,10 +80,7 @@ struct PhoneShipTrack {
         // A merge button can be enabled before GitHub returns its verdict.
         // Only a reported approval and passing checks earn a review checkmark.
         let review = PhoneShip.track(.merge(off: WorkspaceAction.checksRunning))
-        let confirmed = pull.map {
-            $0.reviewDecision == "APPROVED" && $0.checksPassed > 0 && $0.checksPending == 0 && $0.checksFailed == 0
-                && $0.checks.allSatisfy { $0.state == .passed }
-        } ?? false
+        let confirmed = pull.map { $0.reviewDecision == "APPROVED" && Checks($0).state == .passed } ?? false
         switch step {
         case .nothingYet:
             next = "No commits to propose yet. Once the agent commits on this branch, Create pull request appears here."
@@ -68,6 +102,8 @@ struct PhoneShipTrack {
         case .merged:
             next = nil
         }
+        stage = PhoneStageChip.pipeline[current]
+        title = pull?.state == .draft ? "Draft pull request" : PhoneStageChip.word(stage) ?? "Branch status"
         marks = PhoneShip.trackLabels.indices.map { index in
             if index == review, step == .merged, !confirmed { return .unknown }
             return index < current ? .done : index == current ? .current : .later

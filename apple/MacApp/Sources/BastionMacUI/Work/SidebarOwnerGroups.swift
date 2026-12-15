@@ -17,11 +17,17 @@ struct SidebarOwnerGroups: Equatable {
         let workspaceID: String?
     }
 
+    struct Look: Equatable {
+        let projectID: String?
+        let groupID: String
+    }
+
     let hostID: String?
     let groups: [BNWorkspaceGroup]
     let members: [String: Member]
     private let projects: [String: UInt64]
     var creation: Creation?
+    var look: Look?
 
     @MainActor init(hostID: String? = nil, work: WorkState = WorkState()) {
         self.hostID = hostID
@@ -50,9 +56,27 @@ struct SidebarOwnerGroups: Equatable {
         return projects[projectID] != nil && projects[projectID] == now.projects[projectID]
     }
 
+    func groupForLook(now: Self, projectID: String?) -> BNWorkspaceGroup? {
+        guard let look, creation == nil, look.projectID == projectID, hostID != nil, hostID == now.hostID,
+              !look.groupID.isEmpty else { return nil }
+        if let projectID, projects[projectID] == nil || projects[projectID] != now.projects[projectID] { return nil }
+        let matches = now.groups.filter { $0.groupID == look.groupID }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     /// An upsert of a vanished group would recreate it. A reorder must still describe the entire host.
     func permits(_ command: BNCommand.OneOf_Body, now: Self, projectID: String? = nil) -> Bool {
         guard hostID != nil, hostID == now.hostID, groups == now.groups else { return false }
+        if look != nil {
+            guard case .upsertWorkspaceGroup(let request) = command,
+                  var expected = groupForLook(now: now, projectID: projectID) else { return false }
+            let changesIcon = expected.glyph != request.group.glyph
+            let changesColor = expected.color != request.group.color
+            guard changesIcon != changesColor else { return false }
+            expected.glyph = request.group.glyph
+            expected.color = request.group.color
+            return expected == request.group
+        }
         if creation != nil {
             guard case .upsertWorkspaceGroup(let request) = command,
                   !groups.contains(where: { $0.groupID == request.group.groupID }) else { return false }
@@ -82,7 +106,7 @@ struct SidebarOwnerGroups: Equatable {
     }
 }
 
-private let groupSymbols = [
+let groupSymbols = [
     "trophy", "building.columns", "waveform", "gauge.with.needle", "camera.filters", "paperplane",
     "chevron.left.forwardslash.chevron.right", "terminal", "globe", "iphone", "cylinder.split.1x2", "cloud", "cpu",
     "brain.head.profile", "brain", "square.3.layers.3d", "shippingbox", "bolt", "flame", "leaf", "star", "heart",
@@ -197,6 +221,12 @@ extension SidebarView {
         create.submenu = newWorkspaceMenu(in: group)
         create.isEnabled = !ownerBusy && byOwner && owner.groups == source.groups
         menu.addItem(DockMenuAction.item("Rename…") { [weak self] in self?.edit(group, in: source) })
+        let look = DockMenuAction.item("Icon and color…") { [weak self, projectID] in
+            self?.showGroupLook(group, source: source, projectID: projectID)
+        }
+        look.image = group.sidebarImage
+        look.isEnabled = byOwner && ownerForm == nil && owner.groups == source.groups
+        menu.addItem(look)
 
         func choices(_ title: String, key: WritableKeyPath<BNWorkspaceGroup, String>, values: [(String, String)]) {
             let submenu = NSMenu()
@@ -214,8 +244,8 @@ extension SidebarView {
             }
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
         }
-        choices("Icon", key: \.glyph, values: groupSymbols.map { ($0.replacingOccurrences(of: ".", with: " ").capitalized, $0) })
-        choices("Color", key: \.color, values: SidebarMetrics.namedColors.map { ($0.name, String(format: "#%06X", $0.hex)) })
+        choices("Icon", key: \.glyph, values: SidebarGroupLook.icons)
+        choices("Color", key: \.color, values: SidebarGroupLook.colors)
         if source.groups.count > 1 { menu.addItem(.separator()) }
         for (title, other) in [("Move up", index - 1), ("Move down", index + 1)] where source.groups.indices.contains(other) {
             menu.addItem(DockMenuAction.item(title) { [weak self] in
@@ -225,8 +255,13 @@ extension SidebarView {
             })
         }
         menu.addItem(.separator())
-        menu.addItem(DockMenuAction.item("Remove…") { [weak self] in self?.edit(group, in: source, removing: true) })
-        if ownerBusy { for item in menu.items { item.isEnabled = false } }
+        let remove = DockMenuAction.item("Remove…") { [weak self] in self?.edit(group, in: source, removing: true) }
+        menu.addItem(remove)
+        if ownerBusy {
+            for item in menu.items { item.isEnabled = false }
+        } else {
+            remove.attributedTitle = NSAttributedString(string: remove.title, attributes: [.foregroundColor: SidebarColors.red])
+        }
         return menu
     }
 

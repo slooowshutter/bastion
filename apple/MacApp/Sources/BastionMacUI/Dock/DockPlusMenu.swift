@@ -3,7 +3,7 @@ import BastionKit
 
 // Card A913. The menu of the "+" of a tab bar, as the web's `GroupActions`
 // (testing-ui/shots/v11-plus-menu.png): "New chat", "New terminal", the window's
-// Dashboard, Home and Data, "Open again" with the closed tabs, then "Reset the layout".
+// Dashboard, Home, Data and Feed, "Open again" with the closed tabs, then "Reset the layout".
 
 /// What the owner of the dock (the app, or the fixture) gives the "+": the
 /// agents that a new chat can have, the machines that a new terminal can
@@ -52,6 +52,9 @@ enum DockPlusID {
     static let dashboard = NSUserInterfaceItemIdentifier("dock.plus.dashboard")
     static let home = NSUserInterfaceItemIdentifier("dock.plus.home")
     static let data = NSUserInterfaceItemIdentifier("dock.plus.data")
+    static let feed = NSUserInterfaceItemIdentifier("dock.plus.feed")
+    static let projectSettings = NSUserInterfaceItemIdentifier("dock.plus.projectSettings")
+    static func tool(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.tool.\(id)") }
     static func agent(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.agent.\(id)") }
     static func machine(_ id: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.machine.\(id)") }
     static func reopen(_ panel: String) -> NSUserInterfaceItemIdentifier { .init("dock.plus.reopen.\(panel)") }
@@ -76,7 +79,9 @@ enum DockPlusMenu {
         tokens: StyleTokens, closed: [DockPanel], agents: [DockPlusSource.Agent]?, machines: [DockPlusSource.Machine]?,
         newChat: @escaping @MainActor (String?) -> Void, newTerminal: @escaping @MainActor (String) -> Void,
         reopen: @escaping @MainActor (DockPanel) -> Void, reset: @escaping @MainActor () -> Void,
-        dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil
+        dashboard: (@MainActor () -> Void)? = nil, home: (@MainActor () -> Void)? = nil, data: (@MainActor () -> Void)? = nil,
+        projectSettings: (@MainActor () -> Void)? = nil, feed: (@MainActor () -> Void)? = nil,
+        tools: DockToolMenu? = nil
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -149,6 +154,30 @@ enum DockPlusMenu {
             let item = DockMenuAction.item("Data") { data() }
             item.identifier = DockPlusID.data
             item.image = glyph(DockGlyph.database.draw, color: tokens.soft.color())
+            if let count = tools?.count {
+                let detail = count == 1 ? "1 connection" : "\(count) connections"
+                if #available(macOS 14.4, *) { item.subtitle = detail }
+                else { item.title = "Data — \(detail)" }
+                item.setAccessibilityLabel("Data, \(detail)")
+                item.toolTip = "Data, \(detail)"
+            }
+            menu.addItem(item)
+        }
+
+        tools?.beforeFeed.forEach(menu.addItem)
+        if let feed {
+            let item = DockMenuAction.item("Feed") { if tools?.current() != false { feed() } }
+            item.identifier = DockPlusID.feed
+            item.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        if let tools { menu.addItem(tools.search) }
+
+        if let projectSettings {
+            let item = DockMenuAction.item("Project settings") { if tools?.current() != false { projectSettings() } }
+            item.identifier = DockPlusID.projectSettings
+            item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+            item.toolTip = DockProjectTab.help
             menu.addItem(item)
         }
 

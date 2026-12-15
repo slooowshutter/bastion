@@ -166,13 +166,29 @@ private final class UsageTabs: NSView {
         for item in tabs { item.tab.selected = item.view == view }
     }
 
+    // Keep all labels visible before wrapping a segmented control.
+    func frames(width: CGFloat) -> [NSRect] {
+        let inset = UsageLedgerMetrics.tabsPadding
+        let room = max(0, width - 2 * inset)
+        let excess = max(0, fittingWidth - width)
+        let trim = min(2 * (SettingsMetrics.segmentItemPadding - inset), ceil(excess / CGFloat(tabs.count)))
+        var x = inset
+        var y = inset
+        return tabs.map { item in
+            let length = min(room, item.tab.itemWidth - trim)
+            if x > inset && x + length > width - inset {
+                x = inset
+                y += UsageLedgerMetrics.rowHeight
+            }
+            defer { x += length }
+            return NSRect(x: x, y: y, width: length, height: SettingsMetrics.segmentHeight)
+        }
+    }
+
     override func layout() {
         super.layout()
-        var x = UsageLedgerMetrics.tabsPadding
-        for item in tabs {
-            let width = item.tab.itemWidth
-            item.tab.frame = NSRect(x: x, y: UsageLedgerMetrics.tabsPadding, width: width, height: SettingsMetrics.segmentHeight)
-            x += width
+        for (item, rect) in zip(tabs, frames(width: bounds.width)) {
+            item.tab.frame = rect
         }
     }
 
@@ -310,7 +326,7 @@ public final class UsageLedger: NSView {
     private let tableScroll = NSScrollView()
     private let tableHead = UsageTableHead()
     private let statusField = NSTextField(labelWithString: "")
-    private let noteField = NSTextField(labelWithString: "The host cut the answer: not everything is here.")
+    private let noteField = NSTextField(wrappingLabelWithString: "The host cut the answer: not everything is here.")
 
     private enum TableKind { case none, turns, tools }
     private var tableKind: TableKind = .none
@@ -402,7 +418,6 @@ public final class UsageLedger: NSView {
         addSubview(statusField)
 
         noteField.identifier = NSUserInterfaceItemIdentifier(UsageSheetID.note)
-        noteField.maximumNumberOfLines = 1
         addSubview(noteField)
 
         for popup in [splitPopup, grainPopup, rangePopup, gridSourcePopup] {
@@ -822,18 +837,31 @@ public final class UsageLedger: NSView {
         super.layout()
         let width = bounds.width
         let row = UsageLedgerMetrics.rowHeight
-        tabs.frame = NSRect(x: 0, y: 0, width: tabs.fittingWidth, height: row)
+        let gap = UsageLedgerMetrics.pickerGap
+        let tabWidth = min(tabs.fittingWidth, width)
+        let tabHeight = (tabs.frames(width: tabWidth).last?.maxY ?? 0) + UsageLedgerMetrics.tabsPadding
+        tabs.frame = NSRect(x: 0, y: 0, width: tabWidth, height: tabHeight)
 
-        var pickerX = width
-        for popup in visiblePickers().reversed() {
-            let pickerWidth = (popup.cell as? UsagePickerCell)?.width(of: popup.itemTitles) ?? 0
-            pickerX -= pickerWidth
-            popup.frame = NSRect(x: pickerX, y: 0, width: pickerWidth, height: row)
-            pickerX -= UsageLedgerMetrics.pickerGap
+        let pickers = visiblePickers().map { popup in
+            let wanted = (popup.cell as? UsagePickerCell)?.width(of: popup.itemTitles) ?? 0
+            return (popup, min(wanted, width))
+        }
+        let needed = pickers.reduce(CGFloat.zero) { $0 + gap + $1.1 }
+        let fits = tabWidth + needed <= width
+        var x = fits ? width - needed + gap : 0
+        var y = fits ? 0 : tabs.frame.maxY + gap
+        for (popup, length) in pickers {
+            if x > 0 && x + length > width {
+                x = 0
+                y += row + gap
+            }
+            popup.frame = NSRect(x: x, y: y, width: length, height: row)
+            x += length + gap
         }
 
-        let contentTop = row + UsageLedgerMetrics.rowBottom
-        let noteHeight = current.cut ? UsageLedgerMetrics.noteHeight : 0
+        let contentTop = y + row + UsageLedgerMetrics.rowBottom
+        let lines = noteField.cell?.cellSize(forBounds: bounds).height ?? fittedSize(noteField).height
+        let noteHeight = current.cut ? max(UsageLedgerMetrics.noteHeight, ceil(lines)) : 0
         let content = NSRect(x: 0, y: contentTop, width: width, height: max(0, bounds.height - noteHeight - contentTop))
 
         chartHost.frame = content
@@ -843,11 +871,11 @@ public final class UsageLedger: NSView {
         tableScroll.frame = NSRect(x: content.minX, y: content.minY + head, width: content.width, height: max(0, content.height - head))
 
         let statusSize = fittedSize(statusField)
+        let statusWidth = min(statusSize.width, width)
         statusField.frame = NSRect(
-            x: (width - statusSize.width) / 2, y: content.midY - statusSize.height / 2, width: statusSize.width, height: statusSize.height)
+            x: (width - statusWidth) / 2, y: content.midY - statusSize.height / 2, width: statusWidth, height: statusSize.height)
 
-        let noteSize = fittedSize(noteField)
-        noteField.frame = NSRect(x: 0, y: bounds.height - noteHeight + (noteHeight - noteSize.height) / 2, width: width, height: noteSize.height)
+        noteField.frame = NSRect(x: 0, y: bounds.height - (noteHeight + ceil(lines)) / 2, width: width, height: ceil(lines))
 
         layoutTable()
     }

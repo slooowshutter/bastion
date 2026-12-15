@@ -13,10 +13,8 @@
 use std::time::Duration;
 
 use bastion_core::EngineError;
-use bastion_core::limits::{
-    DICTATION_BATCH_WAIT, DICTATION_DONE_WAIT, DICTATION_MAX_BYTES, TALK_NO_AUDIO_END, VOICE_AZURE_WAIT, VOICE_EARS_REOPENS,
-};
-use bastion_net::azure_speech::{Ears, Heard};
+use bastion_core::limits::{DICTATION_BATCH_WAIT, DICTATION_DONE_WAIT, DICTATION_MAX_BYTES, TALK_NO_AUDIO_END, VOICE_AZURE_WAIT};
+use bastion_net::azure_speech::Heard;
 use bastion_net::mcp_http::HttpWaits;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
@@ -237,17 +235,18 @@ async fn live(setup: &EarsSetup, keys: &Keys, listening: pb::TalkReset, input: T
             // After done: every phrase of the audio came, or the wait ended.
             Step::Heard(None) | Step::DoneWaitOver | Step::Heard(Some(Heard::Lost(_))) if done_by.is_some() => break,
             Step::Heard(lost) => {
-                let cause = match lost {
-                    Some(Heard::Lost(cause)) => cause,
-                    _ => "Azure ended the turn".to_string(),
-                };
-                tracing::warn!(%cause, "the ears of a dictation were lost");
+                tracing::warn!(turn_ended = lost.is_none(), "the ears of a dictation were lost");
                 // The words of the ears that went never end now.
                 lines.keep_partial();
-                match reopen(setup, keys, &mut reopens).await {
-                    Some(again) => ears = again,
-                    None => return End::Ended(TalkEndReason::Failed, AZURE_LOST.to_string()),
-                }
+                ears.close();
+                ears = tokio::select! {
+                    biased;
+                    _ = &mut let_go => return End::Dropped,
+                    opened = setup.reopen(keys, &mut reopens, AZURE_LOST) => match opened {
+                        Ok(again) => again,
+                        Err(cause) => return End::Ended(TalkEndReason::Failed, cause.into()),
+                    }
+                };
             }
             Step::DoneWaitOver => break,
         }
@@ -255,21 +254,6 @@ async fn live(setup: &EarsSetup, keys: &Keys, listening: pb::TalkReset, input: T
     lines.keep_partial();
     ears.close();
     End::Ended(TalkEndReason::Stopped, message)
-}
-
-/// The ears again, at most `VOICE_EARS_REOPENS` times in a dictation.
-async fn reopen(setup: &EarsSetup, keys: &Keys, reopens: &mut u32) -> Option<Ears> {
-    while *reopens < VOICE_EARS_REOPENS {
-        *reopens += 1;
-        match setup.open(keys).await {
-            Ok(ears) => return Some(ears),
-            Err(error) => {
-                tracing::warn!(%error, "the ears of a dictation did not open again");
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        }
-    }
-    None
 }
 
 async fn sleep_until(at: Option<Instant>) {
@@ -328,18 +312,24 @@ async fn when_done(setup: &BatchSetup, keys: &Keys, listening: pb::TalkReset, in
 
 /// The words of `pcm` (16 kHz 16-bit mono), or the line for the owner.
 async fn transcribe(setup: &BatchSetup, keys: &Keys, pcm: &[u8]) -> Result<String, String> {
+    transcribe_within(setup, keys, pcm, DICTATION_BATCH_WAIT).await
+}
+
+async fn transcribe_within(setup: &BatchSetup, keys: &Keys, pcm: &[u8], wait: Duration) -> Result<String, String> {
+    // A refusal can change the key, but it cannot restart the wait after Done.
+    let deadline = Instant::now() + wait;
     let boundary = format!("bastion-{}", bastion_protocol::ids::new_id());
     let body = multipart(&boundary, &setup.model, &wav(pcm));
     let kind = format!("multipart/form-data; boundary={boundary}");
     let waits = HttpWaits {
         connect: VOICE_AZURE_WAIT,
-        answer: DICTATION_BATCH_WAIT,
+        answer: wait,
     };
     let provider = setup.provider;
     let original = setup.auth.1.strip_prefix("Bearer ").unwrap_or(&setup.auth.1);
     let mut body = Some(body);
     let kind = kind.as_str();
-    keys.attempt(original, |key| {
+    let transcription = keys.attempt(original, |key| {
         let payload = if keys.is_single() { body.take() } else { body.clone() };
         async move {
             let auth = format!("Bearer {key}");
@@ -352,8 +342,11 @@ async fn transcribe(setup: &BatchSetup, keys: &Keys, pcm: &[u8]) -> Result<Strin
                 })?;
             words(provider, answer.status, &answer.body).map_err(|why| (Some(answer.status), why))
         }
-    })
-    .await
+    });
+    tokio::time::timeout_at(deadline, transcription).await.map_err(|_| {
+        tracing::warn!(provider, ?wait, "the transcription of a dictation timed out");
+        format!("{provider} took too long to transcribe.")
+    })?
 }
 
 /// The words of an answer of `/audio/transcriptions`, or the line for the owner.
@@ -412,6 +405,62 @@ fn wav(pcm: &[u8]) -> Vec<u8> {
     file.extend_from_slice(&length.to_le_bytes());
     file.extend_from_slice(pcm);
     file
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn e3899_batch_refusal_and_backup_body_share_one_deadline() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::voice_providers::requests::e3508::pair;
+    use bastion_protocol::ids::new_id;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let first = new_id();
+    let keys = pair(&first, &new_id());
+    let setup = BatchSetup {
+        url: format!("http://{}", listener.local_addr()?),
+        auth: ("authorization".into(), format!("Bearer {first}")),
+        model: "test".into(),
+        provider: "OpenRouter",
+        loopback: true,
+    };
+    let wait = VOICE_AZURE_WAIT / 10;
+    let mut backup_started = false;
+    let server = async {
+        for refusal in [true, false] {
+            let (mut client, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            while !request.ends_with(b"--\r\n") {
+                if client.read_buf(&mut request).await? == 0 {
+                    return Err("incomplete multipart request".into());
+                }
+            }
+            if refusal {
+                tokio::time::sleep(wait / 2).await;
+                client.write_all(b"HTTP/1.1 429 X\r\nContent-Length: 0\r\n\r\n").await?;
+            } else {
+                client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{").await?;
+                backup_started = true;
+                // Each wait fits by itself. A fresh timer would accept the late body.
+                tokio::select! {
+                    extra = listener.accept() => {
+                        extra?;
+                        return Err("unexpected third request".into());
+                    }
+                    () = tokio::time::sleep(wait * 3 / 4) => return Err("the backup restarted the wait".into()),
+                }
+            }
+        }
+        Ok(())
+    };
+    let result = tokio::select! {
+        result = transcribe_within(&setup, &keys, &[0, 0], wait) => result,
+        error = server => return error,
+    };
+    assert!(backup_started);
+    assert_eq!(result, Err("OpenRouter took too long to transcribe.".to_owned()));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -593,6 +642,163 @@ mod tests {
             languages: vec!["en-US".into(), "fr-FR".into()],
         };
         (setup, sockets)
+    }
+
+    mod reconnect {
+        use super::*;
+        use crate::voice_providers::requests::e3508::pair;
+        use bastion_protocol::ids::new_id;
+
+        type Check<T> = Result<T, Box<dyn std::error::Error>>;
+
+        struct Session {
+            phone: Phone,
+            listener: TcpListener,
+            azure: String,
+            first: String,
+            backup: String,
+        }
+
+        async fn header(client: &mut TcpStream) -> Check<Vec<u8>> {
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                bytes.push(client.read_u8().await?);
+            }
+            Ok(bytes)
+        }
+
+        impl Session {
+            async fn lost_socket() -> Check<Self> {
+                let (mut setup, _) = fake_azure().await;
+                let azure = setup.site.stt.strip_prefix("ws://").ok_or("not a loopback fixture")?.to_owned();
+                let listener = TcpListener::bind("127.0.0.1:0").await?;
+                setup.site.stt = format!("ws://{}", listener.local_addr()?);
+                let (first, backup) = (new_id(), new_id());
+                setup.key.key.clone_from(&first);
+                let (mic, audio) = mpsc::channel(bastion_core::limits::TALK_AUDIO_QUEUE);
+                let (cancel, let_go) = oneshot::channel();
+                let input = TalkInput { mic: audio, let_go };
+                let (output, events) = talk_channel();
+                let keys = pair(&first, &backup);
+                tokio::spawn(run_with_keys(
+                    new_id(),
+                    "azure".into(),
+                    DictationSetup::Live(setup),
+                    keys,
+                    input,
+                    output,
+                ));
+                let phone = Phone {
+                    mic,
+                    let_go: Some(cancel),
+                    events,
+                };
+                let mut session = Self {
+                    phone,
+                    listener,
+                    azure,
+                    first,
+                    backup,
+                };
+                let mut original = session.accept(&session.first).await?;
+                assert_eq!(heard(&mut session.phone.events).await.as_deref(), Some("reset azure"));
+                session.phone.mic.send(vec![1, 0]).await?;
+                assert_eq!(original.audio().await, Some(vec![1, 0]));
+                drop(original);
+                Ok(session)
+            }
+
+            async fn request(&self, expected: &str) -> Check<(TcpStream, Vec<u8>)> {
+                let (mut client, _) = self.listener.accept().await?;
+                let request = header(&mut client).await?;
+                assert!(std::str::from_utf8(&request)?.lines().any(|line| {
+                    line.split_once(':')
+                        .is_some_and(|(name, value)| name.eq_ignore_ascii_case("ocp-apim-subscription-key") && value.trim() == expected)
+                }));
+                Ok((client, request))
+            }
+
+            async fn accept(&self, expected: &str) -> Check<AzureSide> {
+                let (mut client, request) = self.request(expected).await?;
+                // Let the existing fake negotiate the upgrade, then inspect audio on this socket.
+                let mut server = TcpStream::connect(&self.azure).await?;
+                server.write_all(&request).await?;
+                client.write_all(&header(&mut server).await?).await?;
+                let mut socket = AzureSide(client);
+                assert!(socket.audio().await.is_some_and(|audio| audio.starts_with(b"RIFF")));
+                Ok(socket)
+            }
+
+            async fn reject(&self, expected: &str, status: u16) -> Check<()> {
+                let (mut client, _) = self.request(expected).await?;
+                let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n");
+                client.write_all(answer.as_bytes()).await?;
+                assert_eq!(client.read(&mut [0]).await?, 0);
+                Ok(())
+            }
+
+            async fn finished(&mut self) -> Check<()> {
+                tokio::select! {
+                    _ = self.listener.accept() => return Err("unexpected extra request".into()),
+                    event = self.phone.events.recv() => assert!(event.is_none()),
+                }
+                Ok(())
+            }
+        }
+
+        #[tokio::test]
+        async fn e4067_refused_reconnect_stops_at_the_last_key() -> Check<()> {
+            tokio::time::timeout(PATIENCE, async {
+                for status in [401, 402, 403, 429] {
+                    let mut session = Session::lost_socket().await?;
+                    session.reject(&session.first, 401).await?;
+                    session.reject(&session.backup, status).await?;
+                    let expected = format!("ended Ok(Failed) {}", crate::voice_local::INPUT_REFUSED);
+                    assert_eq!(heard(&mut session.phone.events).await, Some(expected));
+                    session.finished().await?;
+                }
+                Ok(())
+            })
+            .await?
+        }
+
+        #[tokio::test]
+        async fn e4067_link_loss_can_reconnect_on_a_backup_without_audio_replay() -> Check<()> {
+            tokio::time::timeout(PATIENCE, async {
+                let mut session = Session::lost_socket().await?;
+                drop(session.request(&session.first).await?);
+                session.reject(&session.first, 429).await?;
+                let mut backup = session.accept(&session.backup).await?;
+                session.phone.mic.send(vec![2, 0]).await?;
+                assert_eq!(backup.audio().await, Some(vec![2, 0]));
+                session.phone.mic.send(Vec::new()).await?;
+                assert_eq!(backup.audio().await, Some(Vec::new()));
+                backup.say("turn.end", "{}").await;
+                assert_eq!(heard(&mut session.phone.events).await.as_deref(), Some("ended Ok(Stopped) "));
+                session.finished().await
+            })
+            .await?
+        }
+
+        #[tokio::test]
+        async fn e4067_cancel_during_reconnect_and_delay_sends_nothing_more() -> Check<()> {
+            tokio::time::timeout(PATIENCE, async {
+                for waiting in [false, true] {
+                    let mut session = Session::lost_socket().await?;
+                    let _pending = if waiting {
+                        session.reject(&session.first, 503).await?;
+                        None
+                    } else {
+                        Some(session.request(&session.first).await?)
+                    };
+                    let stop = session.phone.let_go.take().ok_or("missing cancel")?;
+                    stop.send(TalkLetGo::Stopped).map_err(|_| "already ended")?;
+                    session.finished().await?;
+                }
+                Ok(())
+            })
+            .await?
+        }
     }
 
     #[tokio::test]

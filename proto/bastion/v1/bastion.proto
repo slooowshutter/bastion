@@ -324,6 +324,10 @@ message HostSnapshot {
   // the order of `position`. Empty on a connection of protocol 1. 22 to 29
   // are held by parts of other workspaces.
   repeated WorkspaceGroup workspace_groups = 30;
+  // CONTRACTS-workspace-pins.md. False on legacy connections.
+  bool supports_workspace_pins = 31;
+  // CONTRACTS-idea-deletion.md. The host checks a saved revision before deleting it.
+  bool supports_idea_deletion = 32;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -449,6 +453,9 @@ message TerminalInfo {
   string workspace_id = 11;
   // A name that the engine gave, for example "Setup". Empty: the tab shows `title`.
   string name = 12;
+  // Protocol 2. At last check the foreground group differed from the
+  // shell's group. Absent when unknown. CONTRACTS-8.md section 19.4.
+  optional bool foreground_command = 13;
 }
 
 message ExitStatus {
@@ -702,6 +709,10 @@ message Command {
     MergePullRequest merge_pull_request = 280;
     ReadPullRequest read_pull_request = 281;
     RefreshPullRequest refresh_pull_request = 282;
+    // 5.7.4. Only apps on protocol 2. Preparing is a read. Only a
+    // separate owner confirmation can submit the reviewed target.
+    PreparePullMerge prepare_pull_merge = 283;
+    ConfirmPullMerge confirm_pull_merge = 284;
     // Part 32 (CONTRACTS-32.md): project icons. Protocol 2 only. 340 to 349
     // are part 32's (272 to 339 are held by parts of other workspaces).
     // `list_project_icons` answers `project_icons`; `read_project_icon_file`
@@ -713,6 +724,52 @@ message Command {
     ChangeVaultPool change_vault_pool = 350;
     // Dashboard actions must never fall back to an unchecked command on an older host.
     CheckedChatAction checked_chat_action = 351;
+    // Protocol 2, app only. Returns the organization with its new account order.
+    PreferClaudeAccount prefer_claude_account = 352;
+    // Change the switch at a limit, preserving account order and login settings.
+    SetAccountChange set_account_change = 353;
+    // Protocol 2, app only. A complete owner_memories read and a checked
+    // change returning done. CONTRACTS-memory.md.
+    ListOwnerMemories list_owner_memories = 354;
+    ChangeOwnerMemory change_owner_memory = 355;
+    // Protocol 2, app only. Aggregate samples, scoped to this engine run.
+    ReadMachineLoad read_machine_load = 356;
+    // Protocol 2, app only. A single Mac hardware and power reading.
+    ReadMachineFacts read_machine_facts = 357;
+    // Protocol 2, app only. Scoped to this keyed caller, never a target ID.
+    ReadPhoneAlerts read_phone_alerts = 358;
+    ChangePhoneAlerts change_phone_alerts = 359;
+    // Protocol 2, app only. Reject a replacement test even when the ID is reused.
+    AnswerCurrentTest answer_current_test = 360;
+    ReadReviewAlerts read_review_alerts = 361;
+    ChangeReviewAlerts change_review_alerts = 362;
+    ReadBranchCommits read_branch_commits = 363;
+    ReadTurnPreview read_turn_preview = 364;
+    ReadRecentTools read_recent_tools = 365;
+    ReadChatPreview read_chat_preview = 366;
+    SetWorkspacePin set_workspace_pin = 367;
+    DeleteIdea delete_idea = 368;
+    // Protocol 2, app only. A complete untrusted HTML page, returned in file.
+    ReadWorkspaceArtifact read_workspace_artifact = 369;
+    // Private snapshots on this Mac, including after workspace archive.
+    ListSavedArtifacts list_saved_artifacts = 370;
+    ReadSavedArtifact read_saved_artifact = 371;
+    ChangeSavedArtifact change_saved_artifact = 372;
+    ListArchivedArtifacts list_archived_artifacts = 373;
+    ReadArchivedArtifact read_archived_artifact = 374;
+    SaveArchivedArtifact save_archived_artifact = 375;
+    ListRedisSources list_redis_sources = 376;
+    ScanRedis scan_redis = 377;
+    ReadRedisKey read_redis_key = 378;
+    ReadRedisEntries read_redis_entries = 379;
+    ReadRedisStream read_redis_stream = 380;
+    RedisTarget read_redis_server = 381;
+    SetResetDefault set_reset_default = 382;
+    ListHabits list_habits = 383;
+    ChangeHabit change_habit = 384;
+    ReadRedisMetadata read_redis_metadata = 385;
+    ReadHabitActivity read_habit_activity = 386;
+    McpHeaderKeys mcp_header_keys = 387;
   }
 }
 
@@ -889,7 +946,188 @@ message CommandResult {
     // held by parts of other workspaces).
     ProjectIconList project_icons = 210;
     ProjectIconFile project_icon_file = 211;
+    // The complete collection on this Mac, never a partial list.
+    OwnerMemories owner_memories = 220;
+    MachineLoad machine_load = 221;
+    MachineFacts machine_facts = 222;
+    PhoneAlerts phone_alerts = 223;
+    ReviewAlerts review_alerts = 224;
+    BranchCommits branch_commits = 225;
+    TurnPreview turn_preview = 226;
+    RecentTools recent_tools = 227;
+    ChatPreview chat_preview = 228;
+    SavedArtifacts saved_artifacts = 229;
+    ArchivedArtifacts archived_artifacts = 230;
+    RedisSources redis_sources = 231;
+    RedisBatch redis_batch = 232;
+    RedisKey redis_key = 233;
+    RedisEntries redis_entries = 234;
+    RedisStreamPage redis_stream_page = 235;
+    RedisServerFacts redis_server_facts = 236;
+    HabitBook habit_book = 237;
+    RedisMetadata redis_metadata = 238;
+    HabitActivity habit_activity = 239;
+    McpHeaderList mcp_header_list = 240;
+    PullMergeTarget pull_merge_target = 241;
   }
+}
+
+// CONTRACTS-redis.md. All reads are private and scoped to one workspace.
+message ListRedisSources {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+}
+
+message RedisSource {
+  string source_id = 1;
+  string host = 2;
+  uint32 port = 3;
+  bool tls = 4;
+  uint32 database = 5;
+  DataTag tag = 6;
+  DataSource source = 7;
+}
+
+message RedisSources {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  repeated RedisSource sources = 3;
+  bool cut = 4;
+}
+
+message RedisTarget {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  string source_id = 3;
+}
+
+message ScanRedis {
+  RedisTarget target = 1;
+  uint64 cursor = 2;
+  string pattern = 3;
+  string kind = 4;
+}
+
+message RedisBatch {
+  ScanRedis request = 1;
+  uint64 next_cursor = 2;
+  repeated bytes keys = 3;
+  optional uint64 database_size = 4;
+}
+
+// An explicit measurement of already loaded keys, without reading their values.
+message ReadRedisMetadata {
+  RedisTarget target = 1;
+  repeated bytes keys = 2;
+}
+
+message RedisMeasurement {
+  string kind = 1;
+  optional int64 ttl_ms = 2;
+  optional uint64 memory_bytes = 3;
+}
+
+message RedisMetadata {
+  ReadRedisMetadata request = 1;
+  // Exactly one row for each key in request order.
+  repeated RedisMeasurement rows = 2;
+}
+
+message ReadRedisKey {
+  RedisTarget target = 1;
+  bytes key = 2;
+}
+
+message RedisKey {
+  ReadRedisKey request = 1;
+  string kind = 2;
+  optional int64 ttl_ms = 3;
+  optional uint64 memory_bytes = 4;
+  optional bytes value = 5;
+  bool cut = 6;
+  optional uint64 element_count = 7;
+  optional uint64 string_bytes = 8;
+}
+
+// One explicitly requested page of an existing collection.
+message ReadRedisEntries {
+  ReadRedisKey source = 1;
+  string kind = 2;
+  uint64 cursor = 3;
+  bool reverse = 4;
+}
+
+message RedisEntry {
+  optional bytes field = 1;
+  bytes value = 2;
+  optional string score = 3;
+}
+
+message RedisEntries {
+  ReadRedisEntries request = 1;
+  uint64 count = 2;
+  uint64 next_cursor = 3;
+  repeated RedisEntry entries = 4;
+}
+
+message RedisStreamId {
+  uint64 milliseconds = 1;
+  uint64 sequence = 2;
+}
+
+message ReadRedisStream {
+  ReadRedisKey source = 1;
+  RedisStreamId before = 2;
+}
+
+message RedisStreamGroup {
+  bytes name = 1;
+  uint64 consumers = 2;
+  uint64 pending = 3;
+  RedisStreamId last_delivered = 4;
+  optional uint64 lag = 5;
+}
+
+message RedisStreamField {
+  bytes name = 1;
+  bytes value = 2;
+}
+
+message RedisStreamEntry {
+  RedisStreamId id = 1;
+  repeated RedisStreamField fields = 2;
+}
+
+message RedisStreamPage {
+  ReadRedisStream request = 1;
+  repeated RedisStreamGroup groups = 2;
+  repeated RedisStreamEntry entries = 3;
+}
+
+// A single owner-initiated read. No raw INFO text is returned.
+message RedisServerFacts {
+  RedisTarget target = 1;
+  string redis_version = 2;
+  string valkey_version = 3;
+  optional uint64 uptime_seconds = 4;
+  optional uint64 used_bytes = 5;
+  optional uint64 peak_bytes = 6;
+  optional uint64 limit_bytes = 7;
+  string eviction_policy = 8;
+  optional uint64 hits = 9;
+  optional uint64 misses = 10;
+  optional uint64 commands_per_second = 11;
+  optional uint64 connected_clients = 12;
+  optional uint64 client_limit = 13;
+  optional uint64 blocked_clients = 14;
+  repeated RedisDatabaseFacts databases = 15;
+}
+
+message RedisDatabaseFacts {
+  uint64 database = 1;
+  uint64 keys = 2;
+  uint64 expiring = 3;
+  optional uint64 average_ttl_ms = 4;
 }
 
 // Starts the login shell of the host user.
@@ -1021,6 +1259,35 @@ message CreateOrganization {
 // Replaces every field of the organization except its ID and `created_ms`.
 message UpdateOrganization {
   Organization organization = 1;
+}
+
+// Only change the order of the Claude slots, while the user-confirmed list
+// is still current. Never send update_organization as a fallback.
+message PreferClaudeAccount {
+  string organization_id = 1;
+  string organization_name = 2;
+  repeated AgentAccount expected_accounts = 3;
+  string account_id = 4;
+}
+
+// Compare the organization and account order accepted by the user.
+// Only the account_change field changes. Replies with Organization.
+message SetAccountChange {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  repeated AgentAccount expected_accounts = 4;
+  string expected_account_change = 5;
+  string account_change = 6;
+}
+
+// A checked change to just the organization's default. Replies with Organization.
+message SetResetDefault {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  string expected_continue_at_reset = 4;
+  string continue_at_reset = 5;
 }
 
 // ------------------------------------------------------------ GitHub logins
@@ -1393,6 +1660,14 @@ message Workspace {
   // whose group it does not know as in no group. Not sent on a connection
   // of protocol 1.
   string group_id = 20;
+  // Absent until the first decision on this host. Omitted on protocol 1.
+  WorkspacePin pin = 21;
+}
+
+message WorkspacePin {
+  bool pinned = 1;
+  // Positive even after an explicit unpin.
+  uint64 changed_ms = 2;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -1464,6 +1739,15 @@ message GitState {
   // protocol 1.
   optional uint32 lines_added = 11;
   optional uint32 lines_removed = 12;
+  // Protocol 2. Empty or one record per pull_request.checks entry, in the same order.
+  repeated CheckTiming check_timings = 13;
+}
+
+// GitHub CheckRun timestamps. Empty fields for an unmeasured check, only
+// started_at for an in-progress run. See CONTRACTS-6.md section 5.4.
+message CheckTiming {
+  string started_at = 1;
+  string completed_at = 2;
 }
 
 // The next `git_event` has `seq + 1`.
@@ -1538,6 +1822,21 @@ message Chat {
   // (CONTRACTS-3.md 5.11). Unset when it retries nothing. Number 18 is part
   // 14, 19 and 20 are to-do 23.
   ApiRetry retry = 21;
+  // Protocol 2, display only. The current running turn's TurnStarted time,
+  // including intervening waits when showing elapsed time. Absent if unknown.
+  optional uint64 turn_started_ms = 22;
+  // Protocol 2, display only. Cleared at the next stored TurnStarted.
+  ChatTurnOutcome last_turn = 23;
+  // Protocol 2. Present for failures that can be set aside or have been.
+  optional bool failure_set_aside = 24;
+}
+
+// The latest completed turn on this chat. No message or error text.
+message ChatTurnOutcome {
+  TurnStatus status = 1;
+  uint64 seq = 2;
+  uint64 completed_ms = 3;
+  optional uint64 duration_ms = 4;
 }
 
 // The place of a record in the journal of its chat.
@@ -2053,12 +2352,15 @@ message InterruptChat {
   bool cancel_queued = 2;
 }
 
-// Applied only to the same turn or failure under the host's chat lock.
+// Applied only to the same turn, failure or limit wait under the host's chat lock.
 message CheckedChatAction {
   Chat expected = 1;
   oneof action {
     InterruptChat interrupt = 2;
     RetryChat retry = 3;
+    bool continue_at_reset = 4;
+    // True only. Acknowledge the exact observed failure without running a turn.
+    bool set_failure_aside = 5;
   }
 }
 
@@ -2196,6 +2498,69 @@ message FileContent {
   bool written = 8;
 }
 
+message ReadWorkspaceArtifact {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  // Exactly one .context/artifacts/<name>.html, never a URL.
+  string path = 3;
+}
+
+message ListSavedArtifacts {}
+
+// Archive requests never restore a workspace or look in its live worktree.
+message ListArchivedArtifacts {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  uint64 archived_ms = 3;
+}
+
+message ArchivedArtifacts {
+  ListArchivedArtifacts archive = 1;
+  repeated string paths = 2;
+  bool incomplete = 3;
+}
+
+message ReadArchivedArtifact {
+  ReadWorkspaceArtifact source = 1;
+  uint64 archived_ms = 2;
+}
+
+message SaveArchivedArtifact {
+  SaveArtifact page = 1;
+  uint64 archived_ms = 2;
+  string expected_revision = 3;
+}
+
+message SavedArtifact {
+  string saved_id = 1;
+  ReadWorkspaceArtifact source = 2;
+  string revision = 3;
+  uint64 bytes = 4;
+  uint64 saved_ms = 5;
+}
+
+message SavedArtifacts {
+  string revision = 1;
+  repeated SavedArtifact entries = 2;
+}
+
+message ReadSavedArtifact {
+  SavedArtifact saved = 1;
+}
+
+message SaveArtifact {
+  ReadWorkspaceArtifact source = 1;
+  string revision = 2;
+}
+
+message ChangeSavedArtifact {
+  string expected_revision = 1;
+  oneof action {
+    SaveArtifact save = 2;
+    SavedArtifact remove = 3;
+  }
+}
+
 message WriteFile {
   string workspace_id = 1;
   string path = 2;
@@ -2327,6 +2692,34 @@ enum MergeMethod {
 // CONTRACTS-6.md 5.7.1. Only on the owner's click.
 message MergePullRequest {
   string workspace_id = 1;
+  MergeMethod method = 2;
+}
+
+// CONTRACTS-6.md 5.7.4. A read of the owner's selected pull request.
+message PreparePullMerge {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  uint32 number = 3;
+}
+
+// The branch and base are names. The head is a full commit ID.
+// repo contains only owner/repository, never a URL or credentials.
+message PullMergeTarget {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  string project_id = 3;
+  uint64 project_created_ms = 4;
+  string organization_id = 5;
+  string git_login_id = 6;
+  string repo = 7;
+  string branch = 8;
+  uint32 number = 9;
+  string base = 10;
+  string head = 11;
+}
+
+message ConfirmPullMerge {
+  PullMergeTarget target = 1;
   MergeMethod method = 2;
 }
 
@@ -2495,6 +2888,14 @@ message SetWorkspaceGroup {
   string group_id = 2;
 }
 
+message SetWorkspacePin {
+  string workspace_id = 1;
+  uint64 created_ms = 2;
+  // Zero requires that no decision has ever been recorded.
+  uint64 expected_changed_ms = 3;
+  bool pinned = 4;
+}
+
 message DeleteWorkspace {
   string workspace_id = 1;
   // The name of the workspace, typed by the owner.
@@ -2520,6 +2921,14 @@ enum UsageKey {
   USAGE_KEY_CHAT = 11;
   USAGE_KEY_TURN = 12;
   USAGE_KEY_SOURCE = 13;
+  USAGE_KEY_TURN_STATUS = 14;
+  USAGE_KEY_COST_REPORTED = 15;
+  USAGE_KEY_DURATION_REPORTED = 16;
+  USAGE_KEY_TOOL_ITEM = 17;
+  USAGE_KEY_TOOL_TURN = 18;
+  USAGE_KEY_TOOL_STATUS = 19;
+  USAGE_KEY_TOOL_APPROVAL = 20;
+  USAGE_KEY_TOOL_DURATION_REPORTED = 21;
 }
 
 message UsageFilter {
@@ -2560,15 +2969,35 @@ message UsageRow {
   // Turns that overlapped a turn of another chat on the same account.
   uint64 shared_turns = 13;
   // For a row of one turn (TURN in group_by): its end, its chat and turn.
+  // CHAT and TOOL_ITEM together in group_by: call end and its chat and turn.
   uint64 ts_ms = 14;
   string chat_id = 15;
   string turn_id = 16;
+}
+
+message UsagePriceCoverage {
+  string key = 1;
+  // Model rows, including those without a price. A turn can span models.
+  uint64 rows = 2;
+  // Rows with a known price, including explicit zero.
+  uint64 reported = 3;
+}
+
+// A turn counts once for each model it used. CONTRACTS-6.md 10.1.
+message UsageWorkspaceModel {
+  string workspace_id = 1;
+  string model = 2;
+  uint64 turns = 3;
 }
 
 message UsageReport {
   repeated UsageRow rows = 1;
   // More rows than USAGE_ROWS_MAX.
   bool cut = 2;
+  // Only for MODEL or WORKSPACE alone. All returned rows in order or absent.
+  repeated UsagePriceCoverage price_coverage = 3;
+  // Optional complete list for WORKSPACE alone. Absence means unknown.
+  repeated UsageWorkspaceModel workspace_models = 4;
 }
 
 message LimitHistory {
@@ -2615,6 +3044,19 @@ message ListeningPort {
 message WorkspacePorts {
   string workspace_id = 1;
   repeated ListeningPort ports = 2;
+  // Protocol 2, CONTRACTS-running.md. Missing means origin unknown.
+  repeated ListenerSource sources = 3;
+}
+
+message ListenerSource {
+  uint32 port = 1;
+  uint32 pid = 2;
+  enum Tree {
+    TREE_UNSPECIFIED = 0;
+    TREE_TERMINAL = 1;
+    TREE_AGENT = 2;
+  }
+  Tree tree = 3;
 }
 
 // ====================================================================== part 5
@@ -2892,6 +3334,50 @@ message UpsertMcpServer {
 // The result is `done`.
 message RemoveMcpServer {
   string server_id = 1;
+}
+
+// Local approver only. Never persisted or replayed. The host checks every
+// target field before reading or editing the server's static header keys.
+message McpHeaderTarget {
+  string server_id = 1;
+  uint64 created_ms = 2;
+  string url = 3;
+  string header_name = 4;
+}
+
+message McpHeaderKey {
+  string key_id = 1;
+  string name = 2;
+}
+
+message McpHeaderList {
+  McpHeaderTarget target = 1;
+  string revision = 2;
+  repeated McpHeaderKey keys = 3;
+}
+
+message McpHeaderValue {
+  // For add, name only. For replace, key_id only.
+  string key_id = 1;
+  string name = 2;
+  string value = 3;
+}
+
+message McpHeaderOrder {
+  repeated string key_ids = 1;
+}
+
+message McpHeaderKeys {
+  McpHeaderTarget target = 1;
+  string expected_revision = 2;
+  oneof action {
+    Done read = 3;
+    McpHeaderValue add = 4;
+    McpHeaderValue replace = 5;
+    McpHeaderKey rename = 6;
+    string remove_id = 7;
+    McpHeaderOrder order = 8;
+  }
 }
 
 // Writes one secret of a server into the protected store of the host
@@ -3766,6 +4252,13 @@ message SaveIdea {
 // 2.2).
 message ListIdeas {}
 
+// Protocol 2, app only. Delete exactly this revision. The answer is done.
+message DeleteIdea {
+  string idea_id = 1;
+  int64 created_ms = 2;
+  int64 edited_ms = 3;
+}
+
 // One idea with its transcript. The answer is `idea`.
 message ReadIdea {
   string idea_id = 1;
@@ -4423,6 +4916,26 @@ message DataStructure {
   uint64 index_bytes = 14;
   // Postgres: a view's `pg_get_viewdef`. SQLite: the `CREATE` statement.
   string definition = 15;
+  // Postgres only. Match by exact index name in this structure.
+  repeated DataIndexActivity index_activity = 16;
+  // Direct relations read by a Postgres view. Empty if not reported.
+  repeated DataViewSource view_sources = 17;
+}
+
+message DataViewSource {
+  string namespace = 1;
+  string name = 2;
+}
+
+message DataIndexActivity {
+  string name = 1;
+  string access_method = 2;
+  // Ordinary indexes only. Missing is not zero.
+  optional uint64 bytes = 3;
+  // Reported scans since statistics reset, when track_counts is enabled.
+  optional uint64 scans = 4;
+  // Ordered key expressions, excluding INCLUDE columns.
+  repeated string keys = 5;
 }
 
 message DataForeignKey {
@@ -4943,6 +5456,16 @@ message WorkspaceProgress {
   optional uint32 lines_removed = 10;
 }
 
+// Exact open item and placement required by CONTRACTS-checked-tests.md.
+message AnswerCurrentTest {
+  AnswerTestItem answer = 1;
+  TestItem expected_item = 2;
+  string project_id = 3;
+  string branch = 4;
+  uint64 workspace_created_ms = 5;
+  uint64 progress_updated_ms = 6;
+}
+
 // The owner's answer to a test item (CONTRACTS-17.md 7.4).
 message AnswerTestItem {
   string workspace_id = 1;
@@ -4993,6 +5516,12 @@ message Vault {
   repeated VaultPool pools = 2;
   // Alternatives with no matching provider original. Only explicit removal is available.
   repeated VaultPool inactive_pools = 3;
+  // This host checks the original and the dormant alternatives before and after a provider check.
+  bool checked_provider_edits = 4;
+  // This host checks the entire masked pool before changing its priority.
+  bool checked_order = 5;
+  // Checked original replacements for ElevenLabs and owner-defined keys.
+  bool checked_original_edits = 6;
 }
 
 message VaultPool {
@@ -5017,6 +5546,16 @@ message CheckedVaultEdit {
   }
 }
 
+message ReplaceVaultOriginal {
+  VaultPool expected = 1;
+  SetVaultKey replacement = 2;
+}
+
+message CheckedVaultOrder {
+  VaultPool expected = 1;
+  VaultKeyOrder order = 2;
+}
+
 message VaultKeyOrder {
   repeated string key_ids = 1;
   // Require the order the owner saw. A second device might already have moved a key.
@@ -5028,6 +5567,20 @@ message ConfigureElevenLabs {
   SetVoiceKey settings = 1;
   // The exact masked alternatives seen in the Vault, absent when there were none.
   VaultPool inactive = 2;
+}
+
+// A manual check takes only the masked list and the saved key's ID.
+message VerifyVaultKey {
+  string key_id = 1;
+  VaultPool expected = 2;
+}
+
+// Save or replace the original for Azure or OpenRouter. The current endpoint
+// is on the outer change. A new endpoint belongs only to settings.
+message ConfigureVoiceProvider {
+  SetVoiceProvider settings = 1;
+  VaultPool active = 2;
+  repeated VaultPool inactive = 3;
 }
 
 message ChangeVaultPool {
@@ -5048,6 +5601,10 @@ message ChangeVaultPool {
     ConfigureElevenLabs configure_elevenlabs = 9;
     // Remove a provider original only if its masked list and resource still match.
     VaultPool remove_original = 10;
+    VerifyVaultKey verify = 11;
+    ConfigureVoiceProvider configure_provider = 12;
+    CheckedVaultOrder checked_order = 13;
+    ReplaceVaultOriginal replace_original = 14;
   }
 }
 
@@ -5964,4 +6521,254 @@ message StartPlan {
 message StopPlan {
   string plan_id = 1;
   string lane_id = 2;
+}
+
+// CONTRACTS-habits.md. Counts only. The note is owner text, never an instruction.
+message ListHabits {}
+
+message HabitRun {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+  uint64 ran_ms = 3;
+  bool manual = 4;
+  uint64 workspaces = 5;
+  uint64 chats = 6;
+  uint64 turns = 7;
+  uint64 failed_turns = 8;
+  uint64 calls = 9;
+  uint64 failed_calls = 10;
+}
+
+message HabitDraft {
+  string habit_id = 1;
+  string project_id = 2;
+  uint64 project_created_ms = 3;
+  string project_name = 4;
+  string name = 5;
+  string note = 6;
+}
+
+message Habit {
+  HabitDraft task = 1;
+  uint64 created_ms = 2;
+  // Zero while paused.
+  uint64 next_ms = 3;
+  repeated uint64 skipped_ms = 4;
+  repeated HabitRun history = 5;
+  // Retained even while paused, after history eviction and on clock rollback.
+  uint64 last_slot_ms = 6;
+}
+
+message ReadHabitActivity {
+  string expected_revision = 1;
+}
+
+// A read-time snapshot only. Never saved in a HabitBook.
+message HabitActivity {
+  string revision = 1;
+  uint64 checked_ms = 2;
+  // Counts of completed tool calls by interval, oldest first.
+  repeated uint64 calls = 3;
+}
+
+message HabitBook {
+  string revision = 1;
+  uint64 checked_ms = 2;
+  repeated Habit habits = 3;
+}
+
+message HabitSlot {
+  string habit_id = 1;
+  uint64 at_ms = 2;
+}
+
+message ChangeHabit {
+  string expected_revision = 1;
+  oneof action {
+    HabitDraft create = 2;
+    string pause = 3;
+    string resume = 4;
+    string run_now = 5;
+    HabitSlot skip = 6;
+    HabitSlot restore = 7;
+    string remove = 8;
+  }
+}
+
+// ---------------------------------------------------------------- owner memories
+// Only the app reads and changes the owner's notes. CONTRACTS-memory.md.
+message ListOwnerMemories {}
+
+enum OwnerMemoryKind {
+  OWNER_MEMORY_KIND_UNSPECIFIED = 0;
+  OWNER_MEMORY_KIND_RULE = 1;
+  OWNER_MEMORY_KIND_FACT = 2;
+  OWNER_MEMORY_KIND_DECISION = 3;
+  OWNER_MEMORY_KIND_BRIEF = 4;
+  OWNER_MEMORY_KIND_IDEA = 5;
+}
+
+message OwnerMemory {
+  string memory_id = 1;
+  OwnerMemoryKind kind = 2;
+  string words = 3;
+  // Host time. Zero on a request to create or revise a note.
+  uint64 learned_ms = 4;
+}
+
+message OwnerMemories {
+  // A fresh UUID for each committed change. Empty only before the first change.
+  string revision = 1;
+  repeated OwnerMemory entries = 2;
+}
+
+message ChangeOwnerMemory {
+  string expected_revision = 1;
+  // Only for remember. Empty puts a new memory first.
+  string after_id = 2;
+  oneof action {
+    OwnerMemory remember = 3;
+    OwnerMemory revise = 4;
+    string forget_id = 5;
+  }
+}
+
+// CONTRACTS-load.md. The first request starts sampling on this engine.
+message ReadMachineLoad {}
+
+message MachineLoad {
+  uint64 measured_ms = 1; // Host clock at the time of this read.
+  repeated MachineLoadSample samples = 2; // Oldest first.
+}
+
+message MachineLoadSample {
+  uint64 at_ms = 1;
+  uint32 processes = 2;
+  optional uint32 agents = 3; // Turns in progress, if available.
+  optional uint32 memory_percent = 4;
+  optional uint32 processor_percent = 5; // Estimate from changes in process CPU time.
+}
+
+// CONTRACTS-notifications.md. Settings belong to the calling paired phone.
+message ReadPhoneAlerts {}
+
+message PhoneAlerts {
+  string revision = 1;
+  bool mute_needs_you = 2;
+  bool mute_finished = 3;
+  bool mute_failed = 4;
+}
+
+message ChangePhoneAlerts {
+  string expected_revision = 1;
+  // All three choices must be present, even when false.
+  optional bool mute_needs_you = 2;
+  optional bool mute_finished = 3;
+  optional bool mute_failed = 4;
+}
+
+// CONTRACTS-notifications.md. Review alerts are separately opt-in per pairing.
+message ReadReviewAlerts {}
+
+message ReviewAlerts {
+  string revision = 1;
+  bool ready_to_merge = 2;
+  bool merged = 3;
+}
+
+message ChangeReviewAlerts {
+  string expected_revision = 1;
+  optional bool ready_to_merge = 2;
+  optional bool merged = 3;
+}
+
+// CONTRACTS-load.md. An explicit read, independent of load history.
+message ReadMachineFacts {}
+
+message MachineFacts {
+  uint64 measured_ms = 1;
+  string model_identifier = 2;
+  string processor = 3;
+  uint32 physical_cores = 4;
+  uint64 memory_bytes = 5;
+  string os_version = 6;
+  optional bool on_battery = 7; // False means AC, absent means unknown.
+  optional uint32 battery_percent = 8;
+}
+
+// CONTRACTS-feed.md. Local history of one ready workspace, on explicit request.
+message ReadBranchCommits {
+  string workspace_id = 1;
+  string project_id = 2;
+  uint64 workspace_created_ms = 3;
+  string branch = 4;
+  string base_branch = 5;
+}
+
+message BranchCommit {
+  string sha = 1;
+  uint64 committed_ms = 2;
+  string subject = 3;
+  uint32 files = 4;
+  uint64 lines_added = 5;
+  uint64 lines_removed = 6;
+  bool subject_cut = 7;
+}
+
+message BranchCommits {
+  ReadBranchCommits target = 1;
+  string head = 2;
+  string base = 3;
+  bool remote_base = 4;
+  repeated BranchCommit commits = 5;
+  bool cut = 6;
+}
+
+// CONTRACTS-turn-preview.md. Explicit, read-only view of one recorded turn.
+message ReadTurnPreview {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  string turn_id = 4;
+  uint64 usage_ms = 5;
+  TurnStatus outcome = 6;
+}
+
+message TurnPreview {
+  ReadTurnPreview target = 1;
+  string prompt = 2;
+  bool prompt_cut = 3;
+  string response = 4;
+  bool response_cut = 5;
+  string failure = 6;
+  bool failure_cut = 7;
+}
+
+// CONTRACTS-recent-tools.md. A private, one-page snapshot, not a subscription.
+message ReadRecentTools {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  uint64 through_seq = 4;
+}
+
+message RecentTools {
+  ReadRecentTools target = 1;
+  uint64 first_seq = 2;
+  repeated AgentEvent events = 3;
+}
+
+// CONTRACTS-chat-preview.md. A private, read-only snapshot of a chat's latest assistant line.
+message ReadChatPreview {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  uint64 through_seq = 4;
+}
+
+message ChatPreview {
+  ReadChatPreview target = 1;
+  // Zero with an empty line if no safe completed reply was found in the page.
+  uint64 reply_seq = 2;
+  string line = 3;
 }

@@ -33,7 +33,7 @@ struct DashboardSpend: View {
                     Text(verbatim: data.dayError)
                 } else if let amount = spend.total {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: "\(WorkspaceSpend.dollars(amount)) reported")
+                        Text(verbatim: "\(WorkspaceSpend.reportedDollars(amount)) reported")
                             .font(look.ui(DashboardMetrics.titleFont, .medium))
                             .foregroundStyle(look.strong)
                         if let request, compared == request, let comparison {
@@ -55,7 +55,7 @@ struct DashboardSpend: View {
             if asked && !usage.hostChanged && data.asked && !data.notConnected {
                 NotionSegmented(
                     "Spend period", options: DashboardUsagePeriod.allCases.map { .init($0, $0.rawValue) },
-                    value: data.period, onChange: usage.selectPeriod)
+                    value: data.period, keyboard: model.spendKeys(usage), onChange: usage.selectPeriod)
                     .environment(\.notionTokens, look.tokens)
             }
             HStack {
@@ -121,8 +121,8 @@ struct DashboardSpend: View {
                 HStack(spacing: 0) {
                     ForEach(parts, id: \.offset) { index, part in
                         Rectangle().fill(tone(index))
-                            .frame(width: proxy.size.width * (part.amount / total))
-                            .help(title(part) + " · " + WorkspaceSpend.dollars(part.amount))
+                            .frame(width: total > 0 ? proxy.size.width * (part.amount / total) : 0)
+                            .help(title(part) + " · " + WorkspaceSpend.reportedDollars(part.amount))
                     }
                 }
                 .clipShape(Capsule())
@@ -134,11 +134,11 @@ struct DashboardSpend: View {
                     Circle().fill(tone(index)).frame(width: 8, height: 8)
                     Text(verbatim: title(part)).foregroundStyle(look.body).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
-                    Text(verbatim: WorkspaceSpend.dollars(part.amount)).monospacedDigit().fixedSize()
+                    Text(verbatim: WorkspaceSpend.reportedDollars(part.amount)).monospacedDigit().fixedSize()
                 }
-                .help(title(part) + " · " + WorkspaceSpend.dollars(part.amount))
+                .help(title(part) + " · " + WorkspaceSpend.reportedDollars(part.amount))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(Text(verbatim: title(part) + " · " + WorkspaceSpend.dollars(part.amount)))
+                .accessibilityLabel(Text(verbatim: title(part) + " · " + WorkspaceSpend.reportedDollars(part.amount)))
                 .accessibilityIdentifier("overview.spend.part.\(index)")
             }
         }

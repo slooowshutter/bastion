@@ -75,6 +75,10 @@ public final class GetStartedController {
     public static let doneKey = "bastion.getStarted.done"
 
     public let view = GetStartedView()
+    weak var app: AppModel?
+    var sleepRow: DashboardMachineSleep?
+    var tailnet: GetStartedTailnet?
+    private(set) var firstWorkspace: GetStartedFirstWorkspace?
     public private(set) var model = GetStartedModel()
     public var source = GetStartedSource() {
         didSet { refresh() }
@@ -97,6 +101,36 @@ public final class GetStartedController {
     private var statuses: [String: [GetStartedToolID: BNAgentStatus]] = [:]
     /// The account that each check asked about, by Mac and tool: "Log in" logs in that one (card A940b).
     private var checkedAccounts: [String: [GetStartedToolID: String]] = [:]
+    private var checkedClaude: [String: GetStartedFacts.ClaudeLogin] = [:]
+
+    private func claudeLoginTarget(_ hostID: String) -> GetStartedFacts.ClaudeLogin? {
+        let machines = source.machines().filter { $0.id == hostID }
+        guard machines.count == 1, let machine = machines.first, machine.isReady else { return nil }
+        let account = Self.account(of: "claude", in: source.work(hostID))
+        let connection = app?.work.connection(hostID).map(ObjectIdentifier.init)
+        let generation = app?.dashboardGeneration(hostID)
+        if app != nil, connection == nil || generation == nil { return nil }
+        return .init(machine: machine, account: account, generation: generation, connection: connection)
+    }
+
+    private func canLogIn(_ target: GetStartedFacts.ClaudeLogin) -> Bool {
+        guard model.progress.current == .tools, model.chosen == target.machine,
+              claudeLoginTarget(target.machine.id) == target,
+              checkedAccounts[target.machine.id]?[.claude] == target.account else { return false }
+        guard let app else { return true }
+        guard app.getStarted === self, !app.stopping, let dock = dock as? DockAppHost,
+              (app.host as? DockAppHost) === dock, let window = view.window, dock.window === window,
+              dock.controller.dock.model.group(holding: Self.panelID)?.active == Self.panelID,
+              !view.isHiddenOrHasHiddenAncestor, !dock.controller.root.isHome, dock.controller.root.chiefHost == nil,
+              !dock.controller.palette.isOpen, !dock.controller.root.hasSheet,
+              !app.anySheetOpen(), window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        return true
+    }
+
+    func offerClaudeLogin(_ target: GetStartedFacts.ClaudeLogin) {
+        guard model.facts.claudeLogin == target, canLogIn(target) else { return }
+        send(.logIn(.claude))
+    }
     /// Why a check failed, by Mac and tool.
     private var failures: [String: [GetStartedToolID: String]] = [:]
     /// The checks asked and not answered, as "<host>/<tool>".
@@ -117,6 +151,7 @@ public final class GetStartedController {
 
     public init(defaults: UserDefaults?) {
         self.defaults = defaults
+        view.owner = self
         view.onAction = { [weak self] action in self?.send(action) }
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: nil)
     }
@@ -172,6 +207,10 @@ public final class GetStartedController {
                 facts.tools[tool] = state(of: tool, on: chosen, work: work)
                 if let version = statuses[chosen.id]?[tool]?.version, !version.isEmpty { facts.toolVersions[tool] = version }
             }
+            if let checked = checkedClaude[chosen.id], checked == claudeLoginTarget(chosen.id),
+               facts.tools[.claude]?.isReady == true, statuses[chosen.id]?[.claude]?.login == .unknown {
+                facts.claudeLogin = checked
+            }
             if chosen.isReady { askChecks(on: chosen.id, work: work) }
         }
         model.update(facts)
@@ -179,7 +218,13 @@ public final class GetStartedController {
             decided = true
             if opensAtFirstStart, defaults?.bool(forKey: Self.doneKey) != true, facts.workspaceCount == 0 { dock?.openGetStarted(panel, alone: true) }
         }
-        if view.model != model { view.show(model) }
+        let target = GetStartedFirstWorkspace(self)
+        if view.model != model || target != firstWorkspace {
+            firstWorkspace = target
+            view.show(model)
+        }
+        refreshSleep()
+        refreshTailnet()
     }
 
     /// "github.com/owner/name" of an origin, for people.
@@ -221,6 +266,7 @@ public final class GetStartedController {
             asking.insert(key)
             let account = Self.account(of: tool.rawValue, in: work)
             checkedAccounts[hostID, default: [:]][tool] = account
+            if tool == .claude { checkedClaude[hostID] = claudeLoginTarget(hostID) }
             Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -340,11 +386,12 @@ public final class GetStartedController {
         case .choose(let machineID):
             model.choose(machineID)
         case .addMachine:
+            clearTailnet()
             machinesBeforeAdd = Set(source.machines().map(\.id))
             source.addMachine()
         case .logIn(let tool):
             guard let hostID else { return }
-            waiting[hostID, default: []].insert(tool)
+            guard waiting[hostID, default: []].insert(tool).inserted else { return }
             if tool.isAgent {
                 logIn(tool, on: hostID)
             } else {
@@ -381,8 +428,14 @@ public final class GetStartedController {
     /// so the check after the login asks about the account that logged in.
     private func logIn(_ tool: GetStartedToolID, on hostID: String) {
         let account = checkedAccounts[hostID]?[tool] ?? Self.account(of: tool.rawValue, in: source.work(hostID))
+        let optionalLogin = tool == .claude ? model.facts.claudeLogin : nil
         Task { [weak self] in
             guard let self else { return }
+            if let optionalLogin, !self.canLogIn(optionalLogin) {
+                self.waiting[hostID]?.remove(tool)
+                self.refresh()
+                return
+            }
             if let failure = await self.source.logIn(hostID, tool.rawValue, account) {
                 getStartedLogger.error("open_agent_login \(tool.rawValue, privacy: .public) on \(hostID, privacy: .public): \(failure.message, privacy: .public)")
                 self.waiting[hostID]?.remove(tool)
@@ -418,6 +471,7 @@ public final class GetStartedController {
 
     /// The tab was closed by its close button: it does not open by itself again.
     private func closedByPerson() {
+        clearTailnet()
         defaults?.set(true, forKey: Self.doneKey)
     }
 }

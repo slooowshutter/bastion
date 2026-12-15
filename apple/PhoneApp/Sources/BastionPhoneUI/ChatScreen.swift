@@ -57,6 +57,9 @@ struct ChatScreen: View {
     var changes: PhoneChangesEntry? = nil
     var counts: PhoneShipTrack.Changes? = nil
     var preview: PhoneChangesPreview? = nil
+    var agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil
+    var artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil
+    var accountWait: PhoneChatLimit?
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var pendingArchive: PhoneArchiveTarget?
 
@@ -92,6 +95,12 @@ struct ChatScreen: View {
         return live.actions.slashTarget(live.values)
     }
 
+    private func replyPages() -> PhoneArtifacts? {
+        guard scenePhase == .active, !railCovered, enabled, !thread, !making, !showingChats, !showingLevel,
+              step == nil, pendingArchive == nil, let calls = agentCalls?() else { return nil }
+        return artifacts?(calls)
+    }
+
     var body: some View {
         let dock = live.flatMap(PhoneApprovalDock.init)
         let info = dock == nil && !thread ? live.flatMap { ship?.bar?($0.values) } : nil
@@ -113,7 +122,8 @@ struct ChatScreen: View {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             if live.map({ PhoneChatStarter.shows($0.values) }) != true {
-                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps, preview: preview)
+                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps, preview: preview,
+                         replyPages: replyPages)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                     .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
@@ -123,13 +133,26 @@ struct ChatScreen: View {
                 RetryLineBar(retry: retry, now: retryNow, open: retryOpen)
             }
             if live?.values.catchingUp == true { CatchingUpBar() }
+            if dock == nil, !thread, !railCovered, enabled, scenePhase == .active,
+               !showingChats, !showingLevel, step == nil, !making, pendingArchive == nil {
+                accountWait
+            }
             if let dock {
-                dock
-                    .id(dock.key)
-                    .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, PhoneTheme.Composer.side)
-                    .padding(.bottom, PhoneTheme.Composer.bottom)
+                // Keep the chat mounted without offering the covered
+                // approval to VoiceOver while inspecting the agent.
+                Group {
+                    if railCovered && !enabled {
+                        dock.accessibilityRepresentation { EmptyView() }
+                            .accessibilityHidden(true)
+                    } else {
+                        dock
+                    }
+                }
+                .id(dock.key)
+                .frame(maxHeight: height > 0 ? height * PhoneTheme.ChiefStrip.tallest : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PhoneTheme.Composer.side)
+                .padding(.bottom, PhoneTheme.Composer.bottom)
             } else if let info, shipRoute != nil {
                 PhoneShipBar(info: info, availableHeight: height) { sheet in
                     openShip(sheet, from: info)
@@ -139,7 +162,12 @@ struct ChatScreen: View {
             Composer(
                 model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture,
                 strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing, changes: changes,
-                creating: making, openChats: { showingChats = true })
+                creating: making, holdHost: {
+                    // The account-wait route supplies the visible chat and its live model.
+                    guard !railCovered, !showingChats, !showingLevel, step == nil, pendingArchive == nil, dock == nil,
+                          let accountWait, accountWait.active() else { return nil }
+                    return accountWait.model
+                }, openChats: { showingChats = true })
                 .id(PhoneGitKey(recordID: live?.values.recordID ?? "", workspaceID: workspace.id))
                 .background {
                     if !thread, live != nil {
@@ -240,7 +268,7 @@ struct ChatScreen: View {
         return ChatsSheet(
             workspace: workspace, tabs: tabs, select: select, add: addChat, adding: making, addOff: addOff,
             failure: makeFailure.map(ChatScreen.newChatFailedLine), openTerminal: terminal, ship: ship, changes: changes,
-            projectID: live?.values.projectID, counts: counts)
+            projectID: live?.values.projectID, counts: counts, agentCalls: agentCalls, artifacts: artifacts)
     }
 
     /// The buttons of the row of a host do what they do on the list; the
@@ -347,7 +375,9 @@ extension ChatScreen {
     init(
         values: ChatValues, actions: ChatActions, focusOnOpen: Bool = false, stripNow: @escaping @Sendable () -> Date = { Date() },
         editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
-        counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil
+        counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil,
+        agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil,
+        artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil, accountWait: PhoneChatLimit? = nil
     ) {
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
@@ -357,6 +387,9 @@ extension ChatScreen {
         self.changes = changes
         self.counts = counts
         self.preview = preview
+        self.agentCalls = agentCalls
+        self.artifacts = artifacts
+        self.accountWait = accountWait
         workspace = values.workspace
         tabs = values.tabs
         blocks = values.blocks
@@ -456,6 +489,9 @@ extension ChatScreen {
 @MainActor
 struct ChatComposer {
     private var drafts: [String: String] = [:]
+    // A disappearing strip can leave its text in the field. Only a later
+    // ordinary edit makes that text eligible for navigation recovery.
+    private var chiefText: Set<String> = []
     private var failed: Set<String> = []
     private var refusals: [String: String] = [:]
     private var sending: Set<String> = []
@@ -475,6 +511,33 @@ struct ChatComposer {
     func showsError(chat: String) -> Bool { failed.contains(chat) }
     func refusal(chat: String) -> String? { refusals[chat] }
     func isSending(chat: String) -> Bool { sending.contains(chat) }
+    private func ordinary(chat: String, hasFiles: Bool) -> Bool {
+        !hasFiles && !isSending(chat: chat) && !showsError(chat: chat)
+            && editingDraft(chat: chat) == nil && !chiefText.contains(chat)
+    }
+
+    func ordinaryText(chat: String, hasFiles: Bool) -> String? {
+        guard ordinary(chat: chat, hasFiles: hasFiles), dictationFailure(chat: chat) == nil else { return nil }
+        return text(of: chat)
+    }
+
+    mutating func restore(_ saved: String, chat: String, hasFiles: Bool) {
+        // A tab can receive the dictation error while its text is with the
+        // draft owner. Restore the words without clearing that error.
+        guard ordinary(chat: chat, hasFiles: hasFiles), text(of: chat).isEmpty else { return }
+        drafts[chat] = saved
+    }
+
+    mutating func draftPrompt(_ choice: ChatDraftStarter, in live: ChatLive, hasFiles: Bool, blocked: Bool) -> Bool {
+        let values = live.values
+        guard !blocked, ordinaryText(chat: values.chatID, hasFiles: hasFiles) == "",
+              values.draftStarters.contains(choice),
+              PhoneChatStarter.canSend(values, route: live.actions.attachmentTarget?.route, composer: self, hasFiles: hasFiles),
+              live.actions.canDraftPrompt(values, choice) else { return false }
+        edit(choice.prompt, chat: values.chatID)
+        return true
+    }
+
     func stopWasAsked(chat: String) -> Bool { stopAsked.contains(chat) }
     /// Stop was tapped while the host was not connected: `stopFailedLine` shows.
     func showsStopError(chat: String) -> Bool { stopFailed.contains(chat) }
@@ -482,6 +545,7 @@ struct ChatComposer {
     /// The field of `chat` was edited: the line of its failed send goes,
     /// and so does the line of a dictation that failed.
     mutating func edit(_ text: String, chat: String) {
+        if edits[chat] == nil { chiefText.remove(chat) }
         drafts[chat] = text.isEmpty ? nil : text
         failed.remove(chat)
         refusals[chat] = nil
@@ -580,6 +644,7 @@ struct ChatComposer {
     /// Edit: the draft's text takes the field of `chat`, which is now bound
     /// to that draft until it is sent, the edit is closed, or the chat changes.
     mutating func beginEdit(_ row: ChiefStripRow, chat: String) {
+        chiefText.insert(chat)
         edits[chat] = DraftEdit(actionID: row.id, original: row.text)
         drafts[chat] = row.text.isEmpty ? nil : row.text
         failed.remove(chat)
@@ -754,25 +819,55 @@ private struct ChatList: View {
     var openSteps: Set<String> = []
 
     var preview: PhoneChangesPreview?
+    let replyPages: @MainActor () -> PhoneArtifacts?
+    @State private var artifact: PhoneArtifacts.Visit?
     @State private var changes: (id: PhoneChangesPreview.ID, summary: PhoneChangesSummary)?
     @State private var sheet: PhoneChangesEntry?
+    @Environment(\.scenePhase) private var phase
+
+    private var fileLinks: PhoneStepFileLinks? {
+        guard phase == .active, let preview, let steps = preview.steps, let changes,
+              preview.id == changes.id, steps.owner == changes.summary.stepOwner, !changes.summary.stepFiles.isEmpty
+        else { return nil }
+        return PhoneStepFileLinks(files: changes.summary.stepFiles) { [sheet = $sheet, reader] link in
+            let id = UUID()
+            guard sheet.wrappedValue == nil,
+                  let entry = steps.entry(for: link, preview: preview.entry, visit: id, visible: { reader.visit == id })
+            else { return }
+            reader.visit = id
+            sheet.wrappedValue = entry
+        }
+    }
+
+    private func closeStep() {
+        reader.visit = nil
+        if sheet?.step != nil { sheet = nil }
+    }
 
     /// Where the owner is in the list (the rules are `ChatScroll`'s).
     // Row appearances happen during lazy layout. Recording them must not ask the
     // same stack to lay itself out again while the user is dragging.
-    private final class Reader { var scroll = ChatScroll() }
+    @MainActor private final class Reader {
+        var scroll = ChatScroll()
+        // A binding captured before presentation can still return its pre-tap
+        // value during the sheet's first layout. Check the live visit instead.
+        var visit: UUID?
+    }
     @State private var reader = Reader()
     @State private var atTop = false
 
     private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values) } }
 
     var body: some View {
+        let target = phase == .active && sheet == nil && blocks.contains(where: { !$0.artifactPaths.isEmpty })
+            ? replyPages()?.target : nil
+        let selection = $artifact
         ScrollViewReader { proxy in
             ScrollView {
                 // A chat of a host makes its rows when they come near; the
                 // sample is drawn as the approved picture.
                 if live != nil {
-                    LazyVStack(alignment: .leading, spacing: 0) { rows }
+                    LazyVStack(alignment: .leading, spacing: 0) { rows(target) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, K.listTop)
@@ -789,17 +884,18 @@ private struct ChatList: View {
                         // the end of its replay: it fades in, in place.
                         .animation(.easeOut(duration: K.landFade)) { $0.opacity(blocks.isEmpty && working == nil ? 0 : 1) }
                 } else {
-                    VStack(alignment: .leading, spacing: 0) { rows }
+                    VStack(alignment: .leading, spacing: 0) { rows(nil) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, K.listTop)
                         .padding(.bottom, K.listBottom)
                 }
             }
+            .environment(\.phoneStepFiles, fileLinks)
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(ChatPullGesture(transcriptAtTop: atTop))
-            .preference(key: ChatPullBlocked.self, value: sheet != nil)
+            .preference(key: ChatPullBlocked.self, value: sheet != nil || artifact != nil)
             // The newest stays in view while the owner is at the bottom (it
             // is asked before the change: the new row is not in view yet).
             .onChange(of: blocks.last) { old, new in
@@ -819,7 +915,18 @@ private struct ChatList: View {
                 guard let preview, let summary = await preview.read(), !Task.isCancelled else { return }
                 changes = (preview.id, summary)
             }
-            .sheet(item: $sheet) { PhoneChangesSheet(entry: $0) }
+            .sheet(item: $sheet, onDismiss: { reader.visit = nil }) {
+                PhoneChangesSheet(entry: $0, title: $0.step == nil ? "Changes" : "File changes")
+            }
+            .sheet(item: selection) { visit in
+                PhoneArtifactsSheet(visit: visit, selection: selection, latest: replyPages)
+                    .id(visit.id)
+            }
+            .onChange(of: target) { if artifact?.source.target != target { artifact = nil } }
+            .onChange(of: preview?.steps?.owner) { closeStep() }
+            .onChange(of: preview?.id) { closeStep() }
+            .onChange(of: phase) { if phase != .active { closeStep() } }
+            .onDisappear { closeStep(); artifact = nil }
             .onChange(of: changes?.id) { _, shown in
                 guard shown != nil, let last = blocks.last?.id, reader.scroll.atBottom(newest: last) else { return }
                 proxy.scrollTo(last, anchor: .bottom)
@@ -848,7 +955,7 @@ private struct ChatList: View {
         }
     }
 
-    @ViewBuilder private var rows: some View {
+    @ViewBuilder private func rows(_ target: PhoneArtifacts.Target?) -> some View {
         if let live, live.values.hasOlder || live.values.loadingOlder {
             OlderRow(values: live.values, actions: live.actions)
         }
@@ -866,6 +973,12 @@ private struct ChatList: View {
                         attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply
                     )
                     .equatable()
+                    if let target, !entry.artifactPaths.isEmpty {
+                        PhoneReplyArtifacts(entry: entry) { page in
+                            guard phase == .active, sheet == nil, artifact == nil else { return }
+                            artifact = replyPages()?.open(page, from: target)
+                        }
+                    }
                 }
                 if !waiting, !entry.commandApprovals.isEmpty, case .tool(_, _, let steps) = entry.block {
                     ForEach(steps) { step in
@@ -1258,6 +1371,9 @@ struct PhoneSplitLayout: Layout {
 // MARK: The composer
 
 private struct Composer: View {
+    @Environment(PhoneChatDrafts.self) private var savedDrafts: PhoneChatDrafts?
+    @State private var draftVisit: PhoneChatDrafts.Visit?
+    @State private var draftOrigins: [String: PhoneChatDrafts.Target] = [:]
     var model: String
     var effort: String
     /// Nil in the sample: Send and the field do nothing else than show.
@@ -1272,15 +1388,30 @@ private struct Composer: View {
     let changes: PhoneChangesEntry?
     @State private var attachments = PhoneAttachments()
     @FocusState private var focused: Bool
+    @Environment(\.phoneDrawerVisible) private var drawerVisible
+    @Environment(\.phoneDrawerHold) private var holdDrawer
     let creating: Bool
+    let holdHost: @MainActor () -> PhoneModel?
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var hold = PhoneHoldDictation()
     let openChats: () -> Void
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var slashDismissed = false
     @State private var slashSheet: PhoneSlashSheet?
     /// What the two menus offer for the chat on screen: nil while it loads.
-    @State private var choices: PhoneChoices?
+    @State private var loadedChoices: PhoneChoices?
+    private var choices: PhoneChoices? {
+        guard let source = loadedChoices?.source else { return loadedChoices }
+        return live?.actions.choicesCurrent(source) == true ? loadedChoices : nil
+    }
     /// Why the list of the menus did not come.
-    @State private var choicesFailure: String?
+    @State private var loadFailure: String?
+    private var choicesFailure: String? {
+        if loadedChoices != nil && choices == nil { return "The conversation or Mac changed" }
+        return loadFailure
+    }
     /// A pick on its way: the menu shows it until the host has it.
     @State private var pickedModel: String?
     @State private var pickedEffort: String?
@@ -1304,7 +1435,7 @@ private struct Composer: View {
         model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0,
         picture: DictationPicture? = nil, strip: [ChiefStripRow] = [], stripNow: @escaping @Sendable () -> Date = { Date() },
         height: CGFloat = 0, editing: ChiefStripRow? = nil, changes: PhoneChangesEntry? = nil,
-        creating: Bool, openChats: @escaping () -> Void
+        creating: Bool, holdHost: @escaping @MainActor () -> PhoneModel?, openChats: @escaping () -> Void
     ) {
         self.model = model
         self.effort = effort
@@ -1316,6 +1447,7 @@ private struct Composer: View {
         self.height = height
         self.changes = changes
         self.creating = creating
+        self.holdHost = holdHost
         self.openChats = openChats
         var composer = ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed)
         // A picture of a draft in the field.
@@ -1325,6 +1457,40 @@ private struct Composer: View {
 
     private var chat: String { live?.values.chatID ?? "" }
     private var target: PhoneAttachmentTarget? { live?.actions.attachmentTarget }
+    private var draftTarget: PhoneChatDrafts.Target? {
+        guard let live, let target else { return nil }
+        return savedDrafts?.target(live.values, files: target)
+    }
+
+    private func leaveEditor() {
+        guard let visit = draftVisit else { return }
+        draftVisit = nil
+        let id = visit.files.route.chatID
+        let hasFiles = !attachments.chips(for: visit.files).isEmpty
+        let value = composer.ordinaryText(chat: id, hasFiles: hasFiles)
+        if let value, savedDrafts?.handOff(visit, text: value) == true {
+            // A surviving tab must restore the final words, not this partial copy.
+            composer.edit("", chat: id)
+            draftOrigins[id] = nil
+            return
+        }
+        draftOrigins[id] = composer.text(of: id).isEmpty ? nil : visit.target
+        savedDrafts?.leave(visit, text: value)
+    }
+
+    private func enterEditor(_ next: PhoneChatDrafts.Target?) {
+        guard draftVisit?.target != next else { return }
+        leaveEditor()
+        guard let next, let target, let savedDrafts else { return }
+        // The composer may itself have survived a tab switch. Never copy
+        // its older words to a replacement chat with a reused identifier.
+        if let origin = draftOrigins[chat], origin != next, !text.isEmpty { return }
+        let visit = PhoneChatDrafts.Visit(target: next, files: target)
+        draftVisit = visit
+        if let saved = savedDrafts.open(visit) {
+            composer.restore(saved, chat: chat, hasFiles: !attachments.chips(for: target).isEmpty)
+        }
+    }
     private var files: [BNAttachment]? { attachments.ready(for: target) }
     private var text: String { composer.text(of: chat) }
     private var empty: Bool { text.isEmpty }
@@ -1364,9 +1530,23 @@ private struct Composer: View {
 
     /// The mic: the words go into the draft of the chat on screen.
     private func dictate() {
-        guard let live, micOff == nil else { return }
-        composer.dictationStarted(chat: chat)
-        ChatScreen.dictate(values: live.values, actions: live.actions, target: ChatComposer.dictationTarget(chat: chat, in: $composer))
+        _ = pressMic(nil, held: false)
+    }
+
+    private func pressMic(_ shown: PhoneHoldDictation.Target?, held: Bool) -> UUID? {
+        guard let live, micOff == nil, !held || editorIsEmpty else { return nil }
+        if let draftVisit, draftVisit.target != draftTarget { return nil }
+        return hold.start(shown, current: { held ? holdVisit : nil }, live: live, composer: $composer,
+                          held: held, drafts: savedDrafts, visit: draftVisit)
+    }
+
+    private var holdVisit: PhoneHoldDictation.Target? {
+        guard let live, picture == nil, !voiceOver, enabled, phase == .active,
+              holdDrawer == nil || !drawerVisible, let draftVisit, draftVisit.target == draftTarget else { return nil }
+        let blocked = creating || startingChat || editing != nil || pickedModel != nil || pickedEffort != nil
+            || slashSheet != nil || showingSettings
+        return PhoneHoldDictation.Target(live, editor: draftVisit.id, model: holdHost(), blocked: blocked,
+                                          hasFiles: !attachments.chips(for: target).isEmpty)
     }
 
     /// The field of the chat on screen: what is typed belongs to that chat.
@@ -1480,6 +1660,34 @@ private struct Composer: View {
         return PhoneChatStarter.canSend(live.values, route: target?.route, composer: composer, hasFiles: !attachments.chips(for: target).isEmpty)
     }
 
+    private var editorIsEmpty: Bool {
+        // A marked composition may not have reached the SwiftUI binding yet.
+        #if os(iOS)
+        func input(in view: UIView) -> (any UITextInput)? {
+            if view.isFirstResponder { return view as? any UITextInput }
+            for child in view.subviews {
+                if let active = input(in: child) { return active }
+            }
+            return nil
+        }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes where scene.activationState == .foregroundActive {
+            if let window = scene.keyWindow, let active = input(in: window) {
+                return !active.hasText && active.markedTextRange == nil
+            }
+        }
+        #endif
+        return !focused
+    }
+
+    private func draft(_ choice: ChatDraftStarter) {
+        guard let live else { return }
+        let blocked = creating || startingChat || dictationPhase != .idle || pickedModel != nil || pickedEffort != nil
+            || showingSettings || slashSheet != nil || !editorIsEmpty
+        if composer.draftPrompt(choice, in: live, hasFiles: !attachments.chips(for: target).isEmpty, blocked: blocked) {
+            focused = true
+        }
+    }
+
     private func submit(starter: PhoneChatStarter? = nil) {
         if editing != nil {
             sendDraft()
@@ -1514,7 +1722,7 @@ private struct Composer: View {
         let menu = slash
         VStack(spacing: 0) {
             if let live, PhoneChatStarter.shows(live.values) {
-                PhoneNewChat(values: live.values, available: allowsStarter) { choice in
+                PhoneNewChat(values: live.values, available: allowsStarter, draft: { draft($0) }) { choice in
                     guard allowsStarter, live.actions.canStartPrompt(choice) else { return }
                     composer.edit(choice.rawValue, chat: chat)
                     submit(starter: choice)
@@ -1546,7 +1754,7 @@ private struct Composer: View {
         // Stop may ask again when the state of the chat changes.
         .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
         .onChange(of: live?.values.connected) { if live?.values.connected == true { composer.connected(chat: chat) } }
-        .onChange(of: focusRequests) { focused = true }
+        .onChange(of: draftTarget, initial: true) { _, next in enterEditor(next) }
         // The host's efforts are those of the model the chat has now: asked again when it changes.
         .task(id: live.map { $0.values.chatID + "|" + $0.values.modelID }) { await loadChoices() }
         // A draft is bound to the chat where its edit began: another chat ends the edit, and the draft stays (10.3 rule 2).
@@ -1556,14 +1764,17 @@ private struct Composer: View {
             pickFailure = nil
             composer.endEdit(chat: old, clear: true)
             // Another chat on screen: done, and the words go to the chat of the tap.
-            if dictation?.key == old { dictation?.finish() }
+            hold.finish(chat: old)
         }
         // A dictation that failed says why under the text of its chat.
         .onChange(of: dictation?.phase) { _, phase in
             if phase == .idle, let failure = dictation?.failure { composer.dictationFailed(chat: failure.key, failure.text) }
         }
         // The composer gone (the terminal over it, or the way back): done.
-        .onDisappear { if dictation?.key == chat { dictation?.finish() } }
+        .onDisappear {
+            leaveEditor()
+            hold.finish(chat: chat)
+        }
         .onChange(of: strip.map(\.id)) { _, ids in composer.stripChanged(Set(ids)) }
         .sheet(isPresented: $showingSettings) {
             PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
@@ -1669,25 +1880,29 @@ private struct Composer: View {
     private func loadChoices() async {
         guard let live else { return }
         let requestedChat = live.values.chatID
-        choices = nil
-        choicesFailure = nil
+        loadedChoices = nil
+        loadFailure = nil
         do {
             let loaded = try await live.actions.choices(requestedChat)
             guard !Task.isCancelled, chat == requestedChat else { return }
-            choices = loaded
+            loadedChoices = loaded
         } catch {
             // Another chat, or the screen went: the command was dropped, no failure to show.
             if Task.isCancelled { return }
-            choicesFailure = PhoneCreateError.of(error).message
+            loadFailure = PhoneCreateError.of(error).message
         }
     }
 
     private func startChat(_ choice: NewChatModel) {
         guard let live, !startingChat else { return }
+        let source = choices?.source
         startingChat = true
         pickFailure = nil
         Task {
-            do { try await live.actions.startModelChat(choice) }
+            do {
+                if let source, !live.actions.choicesCurrent(source) { throw PhoneCreateError.notConnected }
+                try await live.actions.startModelChat(choice)
+            }
             catch { pickFailure = ChatScreen.newChatFailedLine(PhoneCreateError.of(error).message) }
             startingChat = false
         }
@@ -1696,6 +1911,7 @@ private struct Composer: View {
     /// A pick of a menu: `update_chat`; the menu shows the pick until then.
     private func pick(model: String? = nil, effort: String? = nil, from slash: PhoneSlashTarget? = nil) {
         guard let live else { return }
+        let source = choices?.source
         let chatID = live.values.chatID
         if let model { pickedModel = model }
         if let effort { pickedEffort = effort }
@@ -1703,6 +1919,7 @@ private struct Composer: View {
         Task {
             do {
                 if let slash, live.actions.slashTarget(live.values) != slash { throw PhoneCreateError.notConnected }
+                if let source, !live.actions.choicesCurrent(source) { throw PhoneCreateError.notConnected }
                 try await live.actions.pick(chatID, model, effort)
             } catch {
                 pickFailure = ChatScreen.pickFailedLine(model: model != nil, PhoneCreateError.of(error).message)
@@ -1719,6 +1936,8 @@ private struct Composer: View {
     }
 
     private func field(_ menu: PhoneSlashMenu?) -> some View {
+        // The visibility key defaults to true outside the shell, which supplies the hold action.
+        let covered = holdDrawer != nil && drawerVisible
         let spacing = PhoneTheme.lineSpacing(Z.textLine, size: Z.textSize, factor: factor)
         let offersCommands = live?.values.recordID != nil && live?.values.thread == false && editing == nil
             && attachments.chips(for: target).isEmpty
@@ -1733,27 +1952,39 @@ private struct Composer: View {
                     .foregroundStyle(C.placeholder)
                     .accessibilityHidden(true)
             }
-            TextField("", text: typed, axis: .vertical)
-                .textFieldStyle(.plain)
-                .phoneFont(Z.textSize, mono: menu != nil)
-                .foregroundStyle(C.text)
-                .tint(C.text)
-                .lineLimit(1...Z.maxLines)
-                .focused($focused)
-                .submitLabel(menu?.first == nil ? .return : .go)
-                .onSubmit {
-                    if let menu, let first = menu.first { choose(first, in: menu) }
+            Group {
+                // Remove the responder as search appears. Otherwise iOS can restore
+                // it under a sheet opened from the drawer.
+                if covered {
+                    Text(verbatim: text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityHidden(true)
+                } else {
+                    TextField("", text: typed, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .focused($focused)
+                        .submitLabel(menu?.first == nil ? .return : .go)
+                        .onSubmit {
+                            if let menu, let first = menu.first { choose(first, in: menu) }
+                        }
+                        .onKeyPress(keys: [.return, .escape], phases: .down) { key in
+                            guard let menu else { return .ignored }
+                            return menu.handle(key.key, modifiers: key.modifiers, keepText: { slashDismissed = true }) {
+                                choose($0, in: menu)
+                            }
+                        }
+                        .accessibilityLabel("Ask for a change")
+                        .accessibilityHint(offersCommands ? "Type slash for commands" : "")
+                        .accessibilityIdentifier("composer.text")
                 }
-                .onKeyPress(keys: [.return, .escape], phases: .down) { key in
-                    guard let menu else { return .ignored }
-                    return menu.handle(key.key, modifiers: key.modifiers, keepText: { slashDismissed = true }) {
-                        choose($0, in: menu)
-                    }
-                }
-                .accessibilityLabel("Ask for a change")
-                .accessibilityHint(offersCommands ? "Type slash for commands" : "")
-                .accessibilityIdentifier("composer.text")
+            }
+            .phoneFont(Z.textSize, mono: menu != nil)
+            .foregroundStyle(C.text)
+            .tint(C.text)
+            .lineLimit(1...Z.maxLines)
         }
+        .onChange(of: covered) { if covered && focused { focused = false } }
+        .onChange(of: focusRequests) { if !covered { focused = true } }
         .lineSpacing(spacing)
         // Half of the extra space above and under, so a line is as high as
         // `textLine` and the first one sits as in the design.
@@ -1762,17 +1993,40 @@ private struct Composer: View {
 
     /// The menus, attach, the mic and Send; while the mic of this chat
     /// dictates, the row of the dictation.
-    @ViewBuilder private func controls(_ menu: PhoneSlashMenu?) -> some View {
-        if dictationPhase != .idle {
-            DictationBar(
-                phase: dictationPhase, level: { [dictation] in dictation?.level ?? 0 }, startedAt: dictation?.startedAt, picture: picture,
-                cancel: { [dictation] in dictation?.cancel() }, done: { [dictation] in dictation?.finish() }
-            )
-            .padding(.horizontal, Z.rowSide)
-            .frame(minHeight: Z.rowHeight)
-        } else {
-            row(menu)
+    private func controls(_ menu: PhoneSlashMenu?) -> some View {
+        ZStack {
+            if dictationPhase != .idle {
+                DictationBar(
+                    phase: dictationPhase, level: { [dictation] in dictation?.level ?? 0 }, startedAt: dictation?.startedAt,
+                    picture: picture, feedback: hold.feedback,
+                    cancel: { [dictation] in dictation?.cancel() }, done: { [dictation] in dictation?.finish() }
+                )
+                .padding(.horizontal, Z.rowSide)
+                .frame(minHeight: Z.rowHeight)
+            } else {
+                row(menu)
+            }
         }
+        #if os(iOS)
+        .overlay(alignment: .trailing) {
+            if let live, !voiceOver, enabled, phase == .active, picture == nil,
+               hold.target != nil || micOff == nil {
+                // Even an ineligible long press must win over the tap recognizer.
+                let shown = hold.target != nil || hold.available(live, composer: composer) ? holdVisit : nil
+                if hold.target == nil || hold.target == shown {
+                    PhoneHoldMic(hold: hold) { held in
+                        pressMic(held ? shown : nil, held: held)
+                    }
+                    .id(shown)
+                    .id(draftVisit?.id)
+                    .id(chat)
+                    .frame(width: PhoneTheme.Metric.tap, height: Z.rowHeight)
+                    .padding(.trailing, Z.rowSide + Z.send * factor)
+                    .accessibilityHidden(true)
+                }
+            }
+        }
+        #endif
     }
 
     private func row(_ commands: PhoneSlashMenu?) -> some View {
@@ -1889,7 +2143,17 @@ private struct Composer: View {
                 .accessibilityLabel(Text(verbatim: name + ", " + title))
         } else {
             Menu {
-                if let list {
+                if let list, name == "Model", !list.isEmpty {
+                    let agent = choices?.currentAgentName ?? ""
+                    Section(agent.isEmpty ? "Model" : agent) {
+                        ForEach(list) { row in
+                            modelButton(row.name, note: row.note, selected: row.id == selected) {
+                                guard row.id != selected, choices?.models.contains(row) == true else { return }
+                                pick(row.id)
+                            }
+                        }
+                    }
+                } else if let list {
                     Picker(name, selection: Binding(get: { selected }, set: { if $0 != selected { pick($0) } })) {
                         ForEach(list) { Text($0.name).tag($0.id) }
                     }
@@ -1905,7 +2169,10 @@ private struct Composer: View {
                     ForEach(NewChatModel.byAgent(choices.newChatModels.filter { $0.agent != choices.currentAgent }), id: \.first?.agent) { group in
                         Section("New \(group.first?.agentName ?? "") chat") {
                             ForEach(group) { choice in
-                                Button(choice.name) { startChat(choice) }
+                                modelButton(choice.name, note: choices.note(for: choice)) {
+                                    guard self.choices?.newChatModels.contains(choice) == true else { return }
+                                    startChat(choice)
+                                }
                                     .disabled(startingChat || live.map { ChatScreen.isWaiting($0.values) } == true)
                                     .accessibilityIdentifier("composer.newChat.\(choice.id)")
                             }
@@ -1931,6 +2198,17 @@ private struct Composer: View {
             .accessibilityLabel(Text(verbatim: name + ", " + title))
             .accessibilityIdentifier("composer.\(name.lowercased())")
         }
+    }
+
+    private func modelButton(_ name: String, note: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: name)
+            if !note.isEmpty { Text(verbatim: note) }
+            if selected { Image(systemName: "checkmark") }
+        }
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityValue(Text(verbatim: note))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func menuLabel(_ title: String, weight: Font.Weight, color: Color, shrinks: Bool) -> some View {

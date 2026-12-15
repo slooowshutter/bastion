@@ -46,6 +46,7 @@ targets:
       - package: PhoneApp
         product: BastionPhoneUI
       - target: BastionShare
+      - target: BastionVoiceActivity
     info:
       path: Info.plist
       properties:
@@ -70,6 +71,7 @@ targets:
         # Card A1001 (CONTRACTS-10.md 5.5): the talk with the voice agent uses
         # the mic, and goes on with the screen off.
         NSMicrophoneUsageDescription: Bastion listens while you talk to your voice agent.
+        NSSupportsLiveActivities: true
         # Part 26 (CONTRACTS-26.md): Phone Bridge permissions for Mac agents.
         NSRemindersFullAccessUsageDescription: Bastion lets your Mac agents read and manage your Reminders when you turn Reminders on in Phone Bridge.
         NSCalendarsFullAccessUsageDescription: Bastion lets your Mac agents read and manage your Calendar events when you turn Calendar on in Phone Bridge.
@@ -159,6 +161,26 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.share
         PRODUCT_NAME: BastionShare
         # The signing of the app.
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        TARGETED_DEVICE_FAMILY: "1"
+  BastionVoiceActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: VoiceActivity
+      - path: Sources/BastionPhoneUI/Voice/VoiceActivityAttributes.swift
+    info:
+      path: VoiceActivity/Info.plist
+      properties:
+        CFBundleDisplayName: Bastion Voice
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marclamy.bastion.voiceactivity
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: Apple Development
         TARGETED_DEVICE_FAMILY: "1"

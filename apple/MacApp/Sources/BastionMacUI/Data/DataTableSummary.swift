@@ -67,13 +67,43 @@ struct DataTableSummary: View {
             .help(readOnlyReason).accessibilityHint(readOnlyReason)
         let summary = rowSummary
         if !summary.isEmpty {
-            Text(verbatim: summary).monospacedDigit().foregroundStyle(DataLook.mute)
+            DataCountLabel(summary: summary, elapsedMs: model.countElapsedMs, filtered: !model.filters.isEmpty)
+                .monospacedDigit().foregroundStyle(DataLook.mute)
                 .accessibilityIdentifier("data.rowSummary")
         }
+        DataCountAction(model: model)
+    }
+}
+
+struct DataCountLabel: View {
+    let summary: String
+    let elapsedMs: UInt32?
+    var filtered = false
+
+    var body: some View {
+        // The protocol uses zero both for a sub-millisecond run and an omitted field.
+        if let elapsedMs, elapsedMs > 0 {
+            let timing = filtered ? "All rows counted in \(elapsedMs) ms" : "Counted in \(elapsedMs) ms"
+            Text(verbatim: summary)
+                .help(Text(verbatim: timing))
+                .accessibilityLabel(Text(verbatim: "\(summary). \(timing)"))
+        } else {
+            Text(verbatim: summary)
+        }
+    }
+}
+
+struct DataCountAction: View {
+    @ObservedObject var model: DataModel
+
+    var body: some View {
         if model.counting {
             Text("Counting…").foregroundStyle(DataLook.mute)
         } else if model.count == nil {
-            Button(model.filters.isEmpty ? "Count" : "Count all") { model.requestCount() }
+            Button(model.filters.isEmpty ? "Count" : "Count all") { [grid = model.gridID, schema = model.structureID] in
+                guard grid == model.gridID, schema == model.structureID else { return }
+                model.requestCount()
+            }
                 .foregroundStyle(DataLook.soft).disabled(model.busy)
                 .help("Count all rows, ignoring filters. This can take time on a large table.")
                 .accessibilityIdentifier("data.count")

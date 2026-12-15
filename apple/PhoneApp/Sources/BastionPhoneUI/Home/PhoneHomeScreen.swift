@@ -38,12 +38,13 @@ struct PhoneHomeValues: Equatable, Sendable {
     var attention: [PhoneHomeNeedsChat] = []
     /// The Dashboard also shows work in review, without counting it as ready.
     var shipping: [PhoneDrawerRow]
+    var shippingTargets: [PhoneGitKey: NeedsYouShipping]?
     var ship: [PhoneDrawerRow] {
         shipping.filter { row in
             if canShip(row) { return true }
             // A standalone snapshot can report a ready stage without a machine list.
             // Only a matching live machine may enable the button.
-            guard waiting == nil, syncedRecordIDs == nil, row.fromSyncedHost,
+            guard shippingTargets == nil, waiting == nil, syncedRecordIDs == nil, row.fromSyncedHost,
                   !machines.contains(where: { $0.recordID == row.recordID }) else { return false }
             return row.stage == .readyForPr || row.stage == .readyToMerge
         }
@@ -61,19 +62,52 @@ struct PhoneHomeValues: Equatable, Sendable {
     func canShip(_ row: PhoneDrawerRow) -> Bool {
         guard row.stage == .readyForPr || row.stage == .readyToMerge,
             machines.first(where: { $0.recordID == row.recordID })?.link == .connected else { return false }
+        if let shippingTargets {
+            guard let key = row.archive?.id, shippingTargets[key]?.row == row else { return false }
+        }
         return syncedRecordIDs?.contains(row.recordID) ?? (waiting?.stale != true)
     }
 
-    /// "2 agents are working, and 1 needs you."
-    var summary: String {
+    func shippingChanges(_ row: PhoneDrawerRow, review: PhoneHomeReview?) -> String? {
+        guard let changes = row.menu?.changes, !changes.isEmpty else { return nil }
+        if row.stage == .inReview {
+            guard review?.row == row, let archive = row.archive, !archive.branch.isEmpty,
+                  archive.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+                  archive.createdMs == UInt64(exactly: row.workspace.created) else { return nil }
+        } else {
+            guard shippingTargets != nil, canShip(row) else { return nil }
+        }
+        return changes
+    }
+
+    var workingCount: Int { rows.reduce(0) { $0 + $1.chats.count { $0.state == .working } } }
+
+    var summary: String { summary(includingAgents: true) }
+
+    func summary(includingAgents: Bool, reviewSources: [PhoneDrawerGroups] = []) -> String {
         if waiting?.stale == true { return "Showing the last known activity. Some updates may be missing." }
-        let working = rows.reduce(0) { $0 + $1.chats.count { $0.state == .working } }
         let pending = waiting?.total ?? needsYou
         var parts: [String] = []
-        parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
+        if includingAgents {
+            let working = workingCount
+            parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
+        }
         if pending > 0 { parts.append(pending == 1 ? "1 item needs you" : "\(pending) items need you") }
+        // Shipping already has one row per workspace and Mac. A verified review
+        // can still be in progress while the agent is busy and View is unavailable.
+        let reviewing = shipping.count { row in
+            guard let review = PhoneHomeReview(row, in: reviewSources), row.menu?.pull == review.number,
+                  let archive = row.archive, !archive.branch.isEmpty,
+                  archive.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+                  archive.createdMs == UInt64(exactly: row.workspace.created),
+                  syncedRecordIDs?.contains(row.recordID) != false else { return false }
+            let matches = machines.filter { $0.recordID == row.recordID }
+            return matches.count == 1 && matches.first?.link == .connected
+        }
+        if reviewing > 0 { parts.append(reviewing == 1 ? "1 workspace is in review" : "\(reviewing) workspaces are in review") }
         let ready = ship.count
         if ready > 0 { parts.append(ready == 1 ? "1 is ready to ship" : "\(ready) are ready to ship") }
+        if parts.isEmpty { return "" }
         return parts.count == 1 ? parts[0] + "." : parts.dropLast().joined(separator: ", ") + ", and " + (parts.last ?? "") + "."
     }
 
@@ -90,8 +124,10 @@ struct PhoneHomeValues: Equatable, Sendable {
     }
 
     static func of(rows: [PhoneDrawerRow], needsYou: NeedsYouValues, machines: [PhoneMachineRow], talking: Bool = false,
-                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil, attention: [PhoneHomeNeedsChat] = []) -> PhoneHomeValues {
+                   projects: [PhoneProject] = [], hosts: [PhoneHost]? = nil, attention: [PhoneHomeNeedsChat] = [],
+                   shippingTargets: [PhoneGitKey: NeedsYouShipping]? = nil) -> PhoneHomeValues {
         var values = of(rows: rows, needsYou: needsYou.count, machines: machines, talking: talking)
+        values.shippingTargets = shippingTargets
         values.projects = projects
         if let hosts { values.organizations = PhoneHomeOrganizations(hosts, rows: rows) }
         values.attention = attention
@@ -107,106 +143,152 @@ struct PhoneHomeActions {
     /// Talk: a talk with the voice agent starts, on the Ideas place that shows it; while one runs, it opens there.
     var talk: @MainActor () -> Void = {}
     var openNeedsYou: @MainActor () -> Void = {}
-    var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    /// Standalone workspaces. Live Home uses the same checked route as its chat buttons.
+    var open: (@MainActor (PhoneDrawerRow) -> Void)?
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
+    var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
     var openMachines: @MainActor () -> Void = {}
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    var reviewSources: [PhoneDrawerGroups] = []
+    var viewReview: (@MainActor (PhoneHomeReview) -> Void)?
     var usageSource: (@MainActor (String) -> PhoneUsageSource?)?
+    var measured: @MainActor ([String: PhoneToday.Spend]) -> Void = { _ in }
     var openSettings: @MainActor () -> Void = {}
+    var interacted: @MainActor () -> Void = {}
 }
 
 struct PhoneHomeScreen: View {
+    private struct Browser: Identifiable, Hashable {
+        let page: PhoneAgentsPage
+        var workingOnly = false
+        var id: Self { self }
+    }
+
     var values: PhoneHomeValues
     var actions = PhoneHomeActions()
     var shown = true
     var approvalSource: LocalNotifier?
     var workspaceStart: PhoneHomeStart?
+    var memoryModel: PhoneModel?
+    var machineHealth: PhoneMachineHealth?
+    var testAnswers: NeedsYouAnswers?
+    var showTests: @MainActor () -> Bool = { false }
+    @Environment(\.scenePhase) private var phase
+    @State private var testVisit = UUID()
     @State private var response: String?
-    @State private var browser: PhoneAgentsPage?
+    @State private var browser: Browser?
+    @State private var selectedAgent: PhoneAgentDetails.Target?
+    @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
+    private enum Library: Identifiable {
+        case memory, habits
+        var id: Self { self }
+    }
+    @State private var library: Library?
+    @Environment(\.phoneUsageMachine) private var usageMachine
+    @State private var spending: [String: PhoneToday.Spend] = [:]
 
     @Environment(\.phoneDrawerMenu) private var menu
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        let details = controls?.details(in: values) ?? PhoneAgentDetails()
+        let overview = PhoneHomeOverview(values, details: details, available: controls != nil && approvalSource != nil)
+        let failures = PhoneHomeFailedStart.visible(in: values, details: details, controls: controls, available: available)
         VStack(spacing: 0) {
-            HStack {
-                if let menu {
-                    Button { menu() } label: {
-                        Image(systemName: "line.3.horizontal")
-                            .phoneFont(PhoneTheme.ChatsSheet.icon)
-                            .foregroundStyle(C.text)
-                            .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel("Show the drawer")
-                    .accessibilityIdentifier("home.menu")
-                }
-                Spacer()
-                ForEach(PhoneAgentsPage.allCases) { page in
-                    Button(page.rawValue) { browser = page }
-                        .font(.subheadline.weight(.medium))
-                        .frame(minHeight: PhoneTheme.Metric.tap)
-                        .padding(.horizontal, 4)
-                        .accessibilityIdentifier("home." + page.rawValue.lowercased())
-                }
-                PhoneCommandButton(id: "home.commands")
+            ViewThatFits(in: .horizontal) {
+                if workspaceStart != nil { header(includingTalk: true) }
+                header(includingTalk: false)
             }
             .padding(.horizontal, 4)
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
-            NeedsYouResponse(response: $response)
+            if response == nil, let visit = tests, let id = visit.answers.confirmedTest(in: visit.model, homeVisit: visit.id) {
+                NeedsYouResponse.testAnswer(visit.answers, id: id)
+            } else {
+                NeedsYouResponse(response: $response)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
-                    Text("Dashboard")
-                        .phoneFont(H.titleSize, .bold)
-                        .foregroundStyle(C.text)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(values.summary)
-                        .phoneFont(H.summarySize, lineHeight: 22)
-                        .foregroundStyle(C.soft)
-                        .padding(.top, 6)
-                    PhoneCommandCard()
-                    talk
-                    waitingChats
-                    TimelineView(.everyMinute) { _ in
+                    dashboard
+                    TimelineView(.everyMinute) { context in
+                        // The timeline's minute boundary predates chats updated during this minute.
                         let now = Date()
                         let cards = values.continuations(at: now)
-                        if !cards.isEmpty {
-                            VStack(alignment: .leading, spacing: 0) {
-                                heading("Continue")
-                                PhoneHomeContinue(cards: cards, now: now, shown: shown, open: actions.openAgent)
+                        let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0,
+                                                     reviewSources: actions.reviewSources)
+                        VStack(alignment: .leading, spacing: 0) {
+                            PhoneHomeOverviewHeader(date: context.date, active: overview.active) {
+                                guard available else { return }
+                                actions.interacted()
+                                guard approvalSource != nil, let controls,
+                                      overview.canShowWorking(in: values, details: controls.details(in: values)) else {
+                                    response = "Working agents have changed. Check the latest count."
+                                    return
+                                }
+                                browser = Browser(page: .agents, workingOnly: true)
                             }
+                            if !summary.isEmpty {
+                                Text(summary)
+                                    .phoneFont(H.summarySize, lineHeight: 22)
+                                    .foregroundStyle(C.soft)
+                                    .padding(.top, 6)
+                            }
+                            PhoneCommandCard()
+                            talk
+                            waitingChats(clear: overview.clear && failures.isEmpty)
+                            if let controls, !failures.isEmpty {
+                                heading("Couldn’t start")
+                                PhoneHomeFailedStarts(starts: failures, controls: controls) { agent in
+                                    guard available else { return }
+                                    inspect(agent, workingOnly: false)
+                                }
+                            }
+                            if let source = actions.usageSource {
+                                PhoneHomeUsage(
+                                    machines: values.machines, shown: available,
+                                    source: source, settings: {
+                                        guard available else { return }
+                                        actions.openSettings()
+                                    }, spending: spending)
+                                .padding(.top, H.sectionTop)
+                            }
+                            PhoneHomeWorkspaces(
+                                cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
+                                openWorkspace: { workspace in
+                                    guard available, let live = controls?.details(in: values).current(workspace),
+                                          actions.openAgent(live.row, nil) else {
+                                        response = "This workspace is no longer available."
+                                        return
+                                    }
+                                }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
                         }
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
-                    if let source = actions.usageSource {
-                        PhoneHomeUsage(
-                            machines: values.machines, shown: shown && browser == nil && !showingActivity,
-                            source: source, settings: actions.openSettings)
-                        .padding(.top, H.sectionTop)
-                    }
                     let listed = Set(values.shipping.map(\.id))
                     let working = values.working.filter { !listed.contains($0.id) }
-                    if !working.isEmpty { section("Working now", rows: working) }
-                    if !values.machines.isEmpty { machines }
+                    if !working.isEmpty { section("Working now", rows: working, details: details) }
+                    if !values.machines.isEmpty { machines(details) }
                     let hosts = actions.usageSource.flatMap {
-                        PhoneToolActivity.hosts(values, shown: shown && browser == nil && !showingActivity, source: $0)
+                        PhoneToolActivity.hosts(values, shown: available, source: $0)
                     }
                     TimelineView(.everyMinute) { _ in
                         let now = Date()
                         VStack(alignment: .leading, spacing: 0) {
                             if let hosts {
-                                PhoneTodaySection(hosts: hosts, now: now)
+                                PhoneTodaySection(hosts: hosts, now: now, publish: {
+                                    spending = $0
+                                    actions.measured($0)
+                                })
                                     .padding(.top, H.sectionTop)
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
                             let activity = PhoneActivity(home: values, now: now)
                             PhoneActivityCard(activity: activity, toolHosts: hosts) {
+                                actions.interacted()
                                 showingActivity = true
                             }
                             if activity.count > 0 {
@@ -220,15 +302,47 @@ struct PhoneHomeScreen: View {
                 .padding(.bottom, H.sectionTop)
             }
             .scrollIndicators(.hidden)
-            workspaceStart
-                .disabled(!shown || browser != nil || showingActivity)
+            if let workspaceStart {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: H.gap) {
+                        workspaceStart
+                        talkShortcut("home.talk.footer")
+                    }
+                    workspaceStart
+                }
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .padding(.vertical, PhoneTheme.NewWorkspace.footGap)
+                .disabled(!available)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
-        .sheet(item: $browser) { page in
-            PhoneAgentsScreen(home: values, page: page, open: actions.openAgent)
+        .onChange(of: shown) { if !shown { library = nil } }
+        .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
+        .onDisappear { leaveTests() }
+        .sheet(item: $library) { page in
+            if let memoryModel, shown && library == page {
+                switch page {
+                case .memory:
+                    PhoneMemorySheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue)
+                case .habits:
+                    PhoneHabitSheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue) {
+                        shown && library == .habits
+                    }
+                }
+            }
+        }
+        .onChange(of: selectedAgent.map { details.current($0) == nil }) {
+            if let selectedAgent, details.current(selectedAgent) == nil { self.selectedAgent = nil }
+        }
+        .sheet(item: $browser) { visit in
+            // The count opens the list without replacing the inspector remembered by Agents.
+            PhoneAgentsScreen(home: values, page: visit.page, selection: visit.workingOnly ? nil : $selectedAgent,
+                              open: actions.openAgent, openChief: shown ? actions.openChief : nil,
+                              toolsModel: shown ? memoryModel : nil,
+                              filter: PhoneAgentsFilter(state: visit.workingOnly ? .working : nil))
         }
         .sheet(isPresented: $showingActivity) {
             TimelineView(.everyMinute) { _ in
@@ -237,10 +351,101 @@ struct PhoneHomeScreen: View {
         }
     }
 
-    @ViewBuilder private var waitingChats: some View {
-        let visible = shown && browser == nil && !showingActivity
+    private var available: Bool { shown && browser == nil && !showingActivity && library == nil }
+
+    private var tests: PhoneHomeTestVisit? {
+        guard available, phase == .active, showTests(), let testAnswers, let approvalSource else { return nil }
+        let id = testVisit
+        let visible: @MainActor () -> Bool = {
+            testVisit == id && available && phase == .active && showTests()
+        }
+        return PhoneHomeTestVisit(id: id, model: approvalSource.model, answers: testAnswers, visible: visible) { message in
+            if visible() { response = message }
+        }
+    }
+
+    private func leaveTests() {
+        testAnswers?.dismissHomeTestReceipt(testVisit)
+        testVisit = UUID()
+    }
+
+    private func header(includingTalk: Bool) -> some View {
+        HStack {
+            if let menu {
+                Button { menu() } label: {
+                    Image(systemName: "line.3.horizontal")
+                        .phoneFont(PhoneTheme.ChatsSheet.icon)
+                        .foregroundStyle(C.text)
+                        .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel("Show the drawer")
+                .accessibilityIdentifier("home.menu")
+            }
+            Spacer()
+            ForEach(PhoneAgentsPage.allCases) { page in
+                Button(page.rawValue) {
+                    actions.interacted()
+                    browser = Browser(page: page)
+                }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier("home." + page.rawValue.lowercased())
+            }
+            if includingTalk { talkShortcut("home.talk.header") }
+            PhoneCommandButton(id: "home.commands")
+        }
+    }
+
+    @ViewBuilder private var dashboard: some View {
+        let title = Text("Dashboard")
+            .phoneFont(H.titleSize, .bold)
+            .foregroundStyle(C.text)
+            .accessibilityAddTraits(.isHeader)
+        if memoryModel != nil {
+            let memory = libraryButton(.memory, "Memory", "book.closed", "home.memory")
+            let habits = libraryButton(.habits, "Habits", "calendar", "home.habits")
+            ViewThatFits(in: .horizontal) {
+                HStack { title.fixedSize(); Spacer(); memory.fixedSize(); habits.fixedSize() }
+                VStack(alignment: .leading) {
+                    title
+                    ViewThatFits(in: .horizontal) {
+                        HStack { memory.fixedSize(); habits.fixedSize() }
+                        VStack(alignment: .leading) { memory; habits }
+                    }
+                }
+            }
+        } else {
+            title
+        }
+    }
+
+    private func libraryButton(_ page: Library, _ label: String, _ symbol: String, _ id: String) -> some View {
+        Button {
+            guard available else { return }
+            actions.interacted()
+            library = page
+        } label: {
+            Label(label, systemImage: symbol)
+                .font(.subheadline.weight(.medium))
+                .frame(minHeight: PhoneTheme.Metric.tap)
+        }
+        .disabled(!available)
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private func waitingChats(clear: Bool) -> some View {
+        let visible = available
         if let waiting = values.waiting, waiting.total > 0 {
-            PhoneHomeNeedsHeader(count: waiting.total, open: actions.openNeedsYou)
+            PhoneHomeNeedsHeader(count: waiting.total, counts: waiting.counts, open: actions.openNeedsYou)
+        } else if clear {
+            Text("Nothing waits on you.")
+                .phoneFont(H.summarySize)
+                .foregroundStyle(C.soft)
+                .padding(.top, H.talkTop)
+                .accessibilityIdentifier("home.needsYou.empty")
         } else if values.waiting == nil && values.needsYou > 0 {
             needs
         }
@@ -253,14 +458,36 @@ struct PhoneHomeScreen: View {
             }
         }
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
-            PhoneHomeNeedsList(needs: waiting, open: actions.openNeedsYou)
+            PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, tests: tests,
+                               open: actions.openNeedsYou)
         }
+    }
+
+    private func openTalk() {
+        guard available else { return }
+        actions.talk()
+    }
+
+    private func talkShortcut(_ id: String) -> some View {
+        Button(action: openTalk) {
+            Image(systemName: "waveform")
+                .phoneFont(H.talkIcon, .semibold)
+                .foregroundStyle(values.talking ? C.add : C.accent)
+                .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
+                .background(Circle().fill((values.talking ? C.add : C.accent).opacity(0.14)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(values.talking ? "Talking" : "Talk")
+        .accessibilityHint(values.talking ? "Opens the talk" : "Starts a talk with your voice agent")
+        .accessibilityIdentifier(id)
+        .disabled(!available)
     }
 
     /// The voice agent, one tap from the first screen: as the Talk button of Ideas, or the talk that runs.
     private var talk: some View {
         let talking = values.talking
-        return Button(action: actions.talk) {
+        return Button(action: openTalk) {
             HStack(spacing: H.gap) {
                 Group {
                     if talking {
@@ -293,11 +520,11 @@ struct PhoneHomeScreen: View {
         }
         .buttonStyle(PhonePlainStyle())
         .padding(.top, H.talkTop)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(talking ? "Talking" : "Talk")
         .accessibilityHint(talking ? "Opens the talk" : "Starts a talk with your voice agent")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("home.talk")
+        .disabled(!available)
     }
 
     private var needs: some View {
@@ -336,27 +563,55 @@ struct PhoneHomeScreen: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func section(_ title: String, rows: [PhoneDrawerRow], shipping: Bool = false) -> some View {
-        let stack = shipping && textSize.isAccessibilitySize
+    private func inspect(_ agent: PhoneAgentDetails.Agent, workingOnly: Bool = true) {
+        guard shown, browser == nil, !showingActivity else { return }
+        actions.interacted()
+        guard let current = controls?.details(in: values).current(agent.target), !workingOnly || current.isWorking else {
+            response = "This agent is no longer available."
+            return
+        }
+        selectedAgent = current.target
+        browser = Browser(page: .agents)
+    }
+
+    private func section(_ title: String, rows: [PhoneDrawerRow], shipping: Bool = false, details: PhoneAgentDetails? = nil) -> some View {
+        let stack = textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 0))
         return VStack(alignment: .leading, spacing: 0) {
             heading(title)
             VStack(spacing: 0) {
                 ForEach(rows) { row in
+                    let review = shipping ? PhoneHomeReview(row, in: actions.reviewSources) : nil
                     stack {
-                        Button { actions.open(row) } label: {
+                        Button {
+                            guard available else { return }
+                            if let open = actions.open {
+                                open(row)
+                            } else if !actions.openAgent(row, nil) {
+                                response = "This workspace is no longer available."
+                            }
+                        } label: {
                             HStack(spacing: H.gap) {
                                 PhoneProjectBadge(face: row.face, size: H.project, state: row.workspace.state)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                                         .lineLimit(shipping ? 2 : 1)
                                     let stage = row.stage.flatMap(PhoneStageChip.word) ?? row.workspace.detail
-                                    let pull = shipping ? row.menu?.pull.map { " · PR #\($0)" } : nil
-                                    Text(verbatim: stage + (pull ?? ""))
+                                    let number = row.stage == .inReview ? review?.number
+                                        : (values.shippingTargets == nil || values.canShip(row) ? row.menu?.pull : nil)
+                                    let pull = shipping ? number.map { "PR #\($0)" } : nil
+                                    let changes = shipping ? values.shippingChanges(row, review: review) : nil
+                                    Text(verbatim: [stage, pull, changes].compactMap { $0 }.joined(separator: " · "))
                                         .phoneFont(H.detailSize)
                                         .foregroundStyle(row.stage == .readyToMerge ? C.accent : C.soft)
                                         .lineLimit(shipping ? nil : 1)
+                                    if review?.checksPending == true {
+                                        HStack(spacing: PhoneTheme.Drawer.sectionBottom) {
+                                            ProgressView().controlSize(.mini).tint(C.soft).accessibilityHidden(true)
+                                            Text("Checks pending").phoneFont(H.detailSize).foregroundStyle(C.soft)
+                                        }
+                                    }
                                     if shipping && values.machines.count > 1 {
                                         Text(verbatim: row.workspace.machine.name)
                                             .phoneFont(H.detailSize).foregroundStyle(C.soft)
@@ -377,7 +632,22 @@ struct PhoneHomeScreen: View {
                         .buttonStyle(PhonePlainStyle())
                         .accessibilityIdentifier("home.row.\(row.id)")
                         // Beside the row's button, not in it: a tap on it opens the Ship sheet, not the chat.
-                        if shipping && values.canShip(row) { shipButton(row) }
+                        if shipping && values.canShip(row), let word = Self.shipWord(row.stage) {
+                            shipButton(row, word: word) {
+                                guard available else { return }
+                                actions.ship(row)
+                            }
+                        } else if let review, review.available, let view = actions.viewReview {
+                            shipButton(row, word: "View", review: review.number) {
+                                guard available else { return }
+                                view(review)
+                            }
+                        }
+                        if let details {
+                            PhoneAgentDetailButton(agents: details.agents(row).filter(\.isWorking),
+                                                   id: "working." + row.id, context: row.workspace.name, choose: { inspect($0) })
+                                .padding(.horizontal, H.gap)
+                        }
                     }
                     .overlay(alignment: .bottom) {
                         if row.id != rows.last?.id { Rectangle().fill(C.line).frame(height: 1).padding(.leading, H.gap * 2 + H.project) }
@@ -399,30 +669,30 @@ struct PhoneHomeScreen: View {
         }
     }
 
-    @ViewBuilder private func shipButton(_ row: PhoneDrawerRow) -> some View {
-        if let word = PhoneHomeScreen.shipWord(row.stage) {
-            let merge = row.stage == .readyToMerge
-            let machine = values.machines.count > 1 ? ", " + row.workspace.machine.name : ""
-            Button { actions.ship(row) } label: {
-                Text(word)
-                    .phoneFont(13.5, .semibold)
-                    .foregroundStyle(merge ? Color.white : C.text)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 32)
-                    .background(Capsule().fill(merge ? C.accent : C.hover))
-                    .tapTarget(height: 32)
-            }
-            .buttonStyle(PhonePlainStyle())
-            .fixedSize()
-            .frame(minHeight: textSize.isAccessibilitySize ? PhoneTheme.Metric.tap : nil)
-            .padding(.bottom, textSize.isAccessibilitySize ? H.gap : 0)
-            .padding(.trailing, H.gap)
-            .accessibilityLabel("\(word), \(row.workspace.name)\(machine)")
-            .accessibilityIdentifier("home.ship.\(row.id)")
+    private func shipButton(_ row: PhoneDrawerRow, word: String, review: UInt32? = nil,
+                            open: @escaping @MainActor () -> Void) -> some View {
+        let merge = row.stage == .readyToMerge
+        let machine = values.machines.count > 1 || review != nil ? ", " + row.workspace.machine.name : ""
+        let title = review.map { "View review, pull request \($0)" } ?? word
+        return Button { open() } label: {
+            Text(word)
+                .phoneFont(13.5, .semibold)
+                .foregroundStyle(merge ? Color.white : C.text)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
+                .background(Capsule().fill(merge ? C.accent : C.hover))
+                .tapTarget(height: 32)
         }
+        .buttonStyle(PhonePlainStyle())
+        .fixedSize()
+        .frame(minHeight: textSize.isAccessibilitySize ? PhoneTheme.Metric.tap : nil)
+        .padding(.bottom, textSize.isAccessibilitySize ? H.gap : 0)
+        .padding(.trailing, H.gap)
+        .accessibilityLabel("\(title), \(row.workspace.name)\(machine)")
+        .accessibilityIdentifier(review == nil ? "home.ship.\(row.id)" : "home.review.\(row.id)")
     }
 
-    private var machines: some View {
+    private func machines(_ details: PhoneAgentDetails) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             heading("Machines")
             Button(action: actions.openMachines) {
@@ -435,6 +705,9 @@ struct PhoneHomeScreen: View {
                                 Text(verbatim: values.machineSummary(row))
                                     .phoneFont(H.detailSize)
                                     .foregroundStyle(C.soft)
+                                if shown, let machineHealth {
+                                    PhoneMachineMeters(mac: row, store: machineHealth)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
@@ -450,6 +723,12 @@ struct PhoneHomeScreen: View {
             }
             .buttonStyle(PhonePlainStyle())
             .accessibilityIdentifier("home.machines")
+            ForEach(values.machines) { row in
+                if let agents = details.working[row.recordID], let first = agents.first {
+                    PhoneAgentDetailButton(agents: agents, id: "machine." + row.recordID, context: first.machine,
+                                           title: "\(first.machine) · Open in Agents", choose: { inspect($0) })
+                }
+            }
         }
     }
 }

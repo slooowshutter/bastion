@@ -119,7 +119,12 @@ public final class ReviewController {
 
     @MainActor
     final class EditorSession {
-        var path: String
+        let key: Key
+        let path: String
+        var kept = false
+        weak var host: Connection?
+        var fileOwner: ReviewFileHistory.Owner?
+        var chatOrigin: ReviewChatReturn?
         var model = EditorModel()
         var fileSource: EditorFileSource?
         var binaryBytes: UInt64?
@@ -148,7 +153,8 @@ public final class ReviewController {
         /// (review finding 13).
         var isPolling = false
 
-        init(path: String) {
+        init(key: Key, path: String) {
+            self.key = key
             self.path = path
             view = EditorView(model: EditorModel())
         }
@@ -171,6 +177,10 @@ public final class ReviewController {
     /// The state of the `git:` stream of the workspace on the screen.
     public private(set) var git: BNGitState?
     private var gitEnded = ""
+    private var pageGitSource: EditorFileSource?
+    weak var feedApp: AppModel?
+    private var feedSource: FeedReview.Source?
+    private var feedRevision = UUID()
 
     public private(set) var listing: FileListing? {
         didSet {
@@ -186,13 +196,14 @@ public final class ReviewController {
     private(set) var expanded: Set<String> = []
     private var sawFiles = false
     private var drawerPlaces: [Key: (expanded: Set<String>, sawFiles: Bool, selected: String?)] = [:]
-    private var history: [Key: [String]] = [:]
+    private var history: [Key: ReviewFileHistory] = [:]
+    private var fileVisit = UUID()
+    private var countsOwner: ReviewFileHistory.Owner?
     private var filter = ""
     private var filesLoading = false
 
-    /// The editor of each workspace: what the owner typed stays while he
-    /// looks at another workspace.
-    private var editors: [Key: EditorSession] = [:]
+    /// Most recently used first. At most one preview per workspace.
+    private var editors: [Key: [EditorSession]] = [:]
 
     public private(set) var diff: BNWorkspaceDiff?
     private var diffError = ""
@@ -206,6 +217,8 @@ public final class ReviewController {
     private var filesPass: UUID?
     private var fileDiffRequest: UUID?
     private var editorVisit = UUID()
+    /// Also changes on a round trip to a different workspace or after reconnecting.
+    var artifactVisit: UUID { editorVisit }
     private var diffSource: EditorFileSource?
     private var removedLinesPass: UUID?
 
@@ -263,6 +276,7 @@ public final class ReviewController {
     /// that showed, and watches the one that shows now. The owner calls it
     /// before it builds the model of the shell.
     public func follow() {
+        history = history.filter { ReviewFileHistory.Owner($0.key, review: self) == $0.value.owner }
         let next = ready.map { Key(hostID: $0.hostID, workspaceID: $0.workspace.workspaceID) }
         if next != key {
             if let old = key, let connection = connection(old.hostID) {
@@ -274,6 +288,8 @@ public final class ReviewController {
             editorVisit = UUID()
             watched = false
             git = nil
+            pageGitSource = nil
+            feedSource = nil
             gitEnded = ""
             listing = nil
             filesError = ""
@@ -303,6 +319,7 @@ public final class ReviewController {
                     fileDiff = sample?.fileDiffs[path].map { (path, $0, false) }
                 }
             }
+            if editorTabs.contains(where: { $0.kept }) { pollOpenFile() }
         }
         // The connection of a host can come after its workspace is selected.
         // A stream that the host ended is not asked again here: only at a
@@ -337,6 +354,7 @@ public final class ReviewController {
         expanded = sample.expanded
         sawFiles = true
         diff = sample.diff
+        countsOwner = key.flatMap { ReviewFileHistory.Owner($0, review: self) }
         selectedChange = sample.selectedChange ?? sample.diff.files.first?.path
         sampleOpenFile = sample.openFile
         if let path = selectedChange, let text = sample.fileDiffs[path] {
@@ -348,13 +366,21 @@ public final class ReviewController {
     public func receive(_ event: GitStreamEvent, from hostID: String) {
         switch event {
         case .state(let workspaceID, let state):
-            guard key == Key(hostID: hostID, workspaceID: workspaceID), git != state else { return }
+            guard let key, key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
+            let source = fileSource(key)
+            let origin = ready.flatMap { FeedReview.Source($0, in: feedApp) }
+            guard git != state || pageGitSource != source || feedSource != origin else { return }
+            pageGitSource = source
+            feedSource = origin
+            feedRevision = UUID()
             git = state
             changed()
         case .ended(let workspaceID, _, let message):
             guard key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
             // The connection let go of the stream. It is asked again at the
             // next connection or on "Try again", never by itself.
+            pageGitSource = nil
+            feedSource = nil
             gitEnded = message.isEmpty ? "the host ended the stream" : message
             watched = false
             changed()
@@ -365,6 +391,7 @@ public final class ReviewController {
     /// and what the window shows is read once, the open file too (no poll
     /// went out while the host was away).
     public func reconnected(_ hostID: String) {
+        history = history.filter { $0.key.hostID != hostID }
         guard key?.hostID == hostID else { return }
         editorVisit = UUID()
         if let shownEditor, shownEditor.fileSource != nil { show(shownEditor) }
@@ -407,6 +434,7 @@ public final class ReviewController {
     public func render() {
         closeStaleForwards()
         renderHeader()
+        reviewChat?.refreshChatPage()
         renderDrawer()
         renderEditor()
         keepPolling()
@@ -528,6 +556,29 @@ public final class ReviewController {
     }
 
     // MARK: - The drawers
+
+    // A confirmed merge and the header's agent prompt share the same busy state.
+    private var confirmingMerge: Key?
+
+    func beginMerge(_ selection: WorkSelection) -> Bool {
+        guard confirmingMerge == nil, let key, ready == selection, sendingAction.insert(key).inserted else { return false }
+        confirmingMerge = key
+        renderHeader()
+        return true
+    }
+
+    func finishMerge() {
+        guard let key = confirmingMerge else { return }
+        confirmingMerge = nil
+        sendingAction.remove(key)
+        renderHeader()
+    }
+
+    func mergeObservation(for selection: WorkSelection) -> FeedReview? {
+        guard let key, !sendingAction.contains(key) || confirmingMerge == key,
+              let observed = feedReview(for: selection, visit: editorVisit), observed.checks != nil else { return nil }
+        return observed
+    }
 
     func activityTarget(_ view: ReviewActivityView) -> ReviewActivityTarget? {
         guard checksView?.activity === view, gitEnded.isEmpty, shell.shownDrawers.contains(.checks) else { return nil }
@@ -837,7 +888,18 @@ public final class ReviewController {
             model.emptyText = gitEnded.isEmpty ? "Loading…" : "The state of the branch was not read: \(gitEnded)"
             return model
         }
-        return ChecksDrawerModel.make(pullRequest: git.hasPullRequest ? PullRequestInfo(git.pullRequest) : nil, error: git.prError)
+        var model = ChecksDrawerModel.make(pullRequest: git.hasPullRequest ? PullRequestInfo(git.pullRequest) : nil, error: git.prError)
+        // The list can outlive a disconnected stream. Only time the current branch and observation.
+        guard !git.checkTimings.isEmpty, gitEnded.isEmpty, let key, let selection = ready,
+              selection.hostID == key.hostID, selection.workspace.workspaceID == key.workspaceID,
+              !git.branch.isEmpty, git.branch.utf8.elementsEqual(selection.workspace.branch.utf8),
+              isReady(key.hostID), movedReason(key) == nil,
+              sample != nil || (pageGitSource != nil && fileSource(key) == pageGitSource) else { return model }
+        let instant = now()
+        for index in model.checks.indices {
+            model.checks[index].duration = git.checkDuration(at: index, now: instant)
+        }
+        return model
     }
 
     // MARK: - Files
@@ -911,6 +973,27 @@ public final class ReviewController {
 
     // MARK: - Opening a file
 
+    func chatPageReview(for selection: WorkSelection) -> ChatPageReview? {
+        guard let key, ready == selection, key.hostID == selection.hostID, key.workspaceID == selection.workspace.workspaceID,
+              isGit(selection), isReady(key.hostID), movedReason(key) == nil,
+              let project = selection.project, project.projectID == selection.workspace.projectID else { return nil }
+        let source = fileSource(key)
+        guard sample != nil || source != nil else { return nil }
+        let fresh = gitEnded.isEmpty && (sample != nil || (source != nil && source == pageGitSource))
+        let branch = selection.workspace.branch
+        guard !fresh || git?.branch.utf8.elementsEqual(branch.utf8) != false else { return nil }
+        let changes = !diffLoading && diffError.isEmpty && (sample != nil || source == diffSource) ? diff : nil
+        return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil, diff: changes)
+    }
+
+    func feedReview(for selection: WorkSelection, visit: UUID) -> FeedReview? {
+        guard sample == nil, let key, let git, gitEnded.isEmpty, !selection.workspace.branch.isEmpty,
+              let pageGitSource, pageGitSource == fileSource(key),
+              let feedSource, feedSource == FeedReview.Source(selection, in: feedApp),
+              let page = chatPageReview(for: selection) else { return nil }
+        return FeedReview(git, page: page, visit: visit, revision: feedRevision)
+    }
+
     func chatFiles(for workspace: Key) -> ChatFileListing? {
         guard !workspace.hostID.isEmpty, !workspace.workspaceID.isEmpty, key == workspace,
               let ready, ready.hostID == workspace.hostID, ready.workspace.workspaceID == workspace.workspaceID,
@@ -923,6 +1006,13 @@ public final class ReviewController {
         openFile(file.path, line: file.line)
     }
 
+    func openChatFile(_ file: ChatFileReference, from slot: ChatPaneSlot, origin: ReviewChatReturn?) {
+        guard let origin, origin.presented(slot, in: self) else { return openChatFile(file) }
+        guard let files = chatFiles(for: file.workspace),
+              files.reference(file.path)?.path.utf8.elementsEqual(file.path.utf8) == true else { return }
+        openFile(file.path, line: file.line, goingBack: false, origin: origin)
+    }
+
     /// Card A920, in place of design 15's peek. Opens a file in the editor,
     /// at a line when one is given: a file of Files, a line of a diff, a
     /// changed file, a link of the chat. The editor comes forward, also
@@ -933,21 +1023,44 @@ public final class ReviewController {
         openFile(path, line: line, goingBack: false)
     }
 
-    var canGoBack: Bool {
-        guard let key, let ready, key.hostID == ready.hostID, key.workspaceID == ready.workspace.workspaceID,
-              movedReason(key) == nil, editors[key]?.model.isSaving != true else { return false }
-        return history[key]?.last != nil
+    private var previousPath: String? {
+        guard let key, let ready, let stack = history[key], let path = stack.paths.last,
+              stack.owner.matches(ready), movedReason(key) == nil, shownEditor?.model.isSaving != true,
+              ReviewFileHistory.Owner(key, review: self) == stack.owner else { return nil }
+        if let current = shownEditor {
+            guard current.fileOwner == stack.owner, ownerIsCurrent(current),
+                  !current.path.utf8.elementsEqual(path.utf8) else { return nil }
+        }
+        if let kept = editorTabs.first(where: { $0.kept && $0.path == path }) {
+            guard kept.path.utf8.elementsEqual(path.utf8), kept.fileOwner == stack.owner, ownerIsCurrent(kept) else { return nil }
+        }
+        return path
     }
 
+    var canGoBack: Bool { previousPath != nil }
+
     func goBack() {
-        guard canGoBack, let key, let previous = history[key]?.last else { return }
+        guard let previous = previousPath else { return }
         openFile(previous, line: nil, goingBack: true)
     }
 
-    private func openFile(_ path: String, line: Int?, goingBack: Bool) {
+    private func visitFile(_ path: String, from previous: EditorSession?, remember: Bool) {
+        fileVisit = UUID()
+        guard let key, let ready, let owner = ReviewFileHistory.Owner(key, review: self), owner.matches(ready) else { return }
+        if history[key]?.owner != owner { history[key] = ReviewFileHistory(owner: owner) }
+        if remember, let previous, previous.fileOwner == owner, !previous.model.deleted,
+           previous.model.document?.path.utf8.elementsEqual(previous.path.utf8) == true
+               || chatFiles(for: key)?.reference(previous.path)?.path.utf8.elementsEqual(previous.path.utf8) == true {
+            history[key]?.paths.append(previous.path)
+        }
+        if history[key]?.paths.last?.utf8.elementsEqual(path.utf8) == true { history[key]?.paths.removeLast() }
+    }
+
+    private func openFile(_ path: String, line: Int?, goingBack: Bool, origin: ReviewChatReturn? = nil) {
         // Card A945c: a workspace that is not ready opens no file; the editor of one that moves stays as it is.
         guard let key else { return }
-        let content = sample?.files[path].map { text in
+        let sampleText = sample?.files.first(where: { $0.key.utf8.elementsEqual(path.utf8) })?.value
+        let content = sampleText.map { text in
             var content = BNFileContent()
             content.path = path
             content.data = Data(text.utf8)
@@ -957,7 +1070,11 @@ public final class ReviewController {
             return content
         }
         openEditor(path, content: content, goingBack: goingBack)
-        guard self.key == key, let session = shownEditor else { return }
+        guard self.key == key, let session = shownEditor, session.path.utf8.elementsEqual(path.utf8) else { return }
+        if !goingBack, session.chatOrigin !== origin {
+            session.chatOrigin = !EnvFile.isEnvFile(path) && origin?.owner == session.fileOwner ? origin : nil
+            configureNavigation(session)
+        }
         shell.showCover()
         guard session.path.utf8.elementsEqual(path.utf8), self.key == key, shownEditor === session else { return }
         if let tab = session.view.superview as? EnvTab, tab.mode == .organized {
@@ -970,14 +1087,70 @@ public final class ReviewController {
     /// A menu or a read can outlive the selected workspace and its file tab.
     func showingEnv(_ tab: EnvTab) -> Bool {
         guard let key, let ready, key.hostID == ready.hostID, key.workspaceID == ready.workspace.workspaceID,
-              let session = editors[key], session.view === tab.editor, tab.editor.superview === tab,
+              let session = shownEditor, session.view === tab.editor, tab.editor.superview === tab,
               session.path.utf8.elementsEqual(tab.path.utf8) else { return false }
         return movedReason(key) == nil
     }
 
     // MARK: - The editor
 
-    private var shownEditor: EditorSession? { editorKey.flatMap { editors[$0] } }
+    var editorTabs: [EditorSession] { editorKey.flatMap { editors[$0] } ?? [] }
+    private var shownEditor: EditorSession? { editorTabs.first }
+
+    private func owns(_ session: EditorSession) -> Bool {
+        editors[session.key]?.contains(where: { $0 === session }) == true
+    }
+
+    private func ownerIsCurrent(_ session: EditorSession) -> Bool {
+        guard session.key == key, let ready, ready.hostID == session.key.hostID,
+              ready.workspace.workspaceID == session.key.workspaceID, owns(session),
+              movedReason(session.key) == nil else { return false }
+        return sample != nil || (isReady(session.key.hostID) && session.host != nil && session.host === connection(session.key.hostID))
+    }
+
+    func canRestore(_ session: EditorSession, for owner: Key) -> Bool {
+        session.kept && session.key == owner && ownerIsCurrent(session) && !EnvFile.isEnvFile(session.path)
+            && session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true
+    }
+
+    private func configurePin(_ session: EditorSession) {
+        let model = session.model
+        guard ownerIsCurrent(session), !session.kept, !EnvFile.isEnvFile(session.path),
+              let document = model.document, document.path.utf8.elementsEqual(session.path.utf8),
+              !document.revision.isEmpty, document.readOnly == nil, !model.isSaving, !model.deleted,
+              model.conflict == nil else {
+            session.view.onKeepOpen = nil
+            return
+        }
+        let visit = editorVisit
+        let step = session.step
+        session.view.onKeepOpen = { [weak self, weak session] in
+            guard let self, let session, self.editorVisit == visit, session.step == step, !session.kept,
+                  self.ownerIsCurrent(session), !session.model.deleted, !session.model.isSaving,
+                  session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true else { return }
+            session.kept = true
+            self.show(session)
+            self.changed()
+        }
+    }
+
+    /// A tab selected directly in the dock or brought forward by a link.
+    func activateEditor(_ view: NSView, remember: Bool = true) {
+        guard let session = editorTabs.first(where: { $0.view === view }), session !== shownEditor else { return }
+        let key = session.key
+        visitFile(session.path, from: shownEditor, remember: remember)
+        editors[key]?.removeAll { $0 === session }
+        editors[key]?.insert(session, at: 0)
+        changed()
+        if session === shownEditor { pollOpenFile() }
+    }
+
+    func revealUnsaved(_ item: (key: Key, path: String)) {
+        guard item.key == editorKey,
+              let session = editorTabs.first(where: { $0.path.utf8.elementsEqual(item.path.utf8) && $0.isDirty }) else { return }
+        activateEditor(session.view)
+        if session === shownEditor { shell.showCover() }
+    }
 
     /// Card A945c. The workspace whose editor shows: the one on the screen (`key`), and the selected one while
     /// it moves or moved, so text that was not saved stays in sight to be copied.
@@ -1009,7 +1182,10 @@ public final class ReviewController {
     /// Shows a file in the editor, in the place of the chat. With unsaved
     /// text of another file, the owner is asked first.
     public func openEditor(_ path: String, content: BNFileContent? = nil) {
+        guard let key else { return }
+        let visit = editorVisit
         openEditor(path, content: content, goingBack: false)
+        if self.key == key, editorVisit == visit, shownEditor?.path.utf8.elementsEqual(path.utf8) == true { shell.showCover() }
     }
 
     private func definition(_ name: String, from path: String, in session: EditorSession, key: Key) async -> CodeWorkspaceDefinition? {
@@ -1043,24 +1219,35 @@ public final class ReviewController {
     }
 
     private func openEditor(_ path: String, content: BNFileContent?, goingBack: Bool) {
-        guard let key else { return }
-        if let open = editors[key] {
-            if open.path.utf8.elementsEqual(path.utf8) {
-                changed()
-                return
+        guard let key, let ready, ready.hostID == key.hostID, ready.workspace.workspaceID == key.workspaceID,
+              movedReason(key) == nil else { return }
+        if let content, !content.path.utf8.elementsEqual(path.utf8) || content.offset != 0 {
+            notice("The host returned a different file.")
+            return
+        }
+        if let open = editorTabs.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) {
+            activateEditor(open.view, remember: !goingBack)
+            return
+        }
+        // The dock compares String IDs canonically. Never let a second
+        // spelling reuse a kept tab or point its editor at another file.
+        if editorTabs.contains(where: { $0.kept && $0.path == path }) {
+            notice("A different file with the same tab name is open. Close it before opening this file.")
+            return
+        }
+        let previous = shownEditor
+        if let preview = editorTabs.first(where: { !$0.kept }) {
+            let visit = fileVisit
+            guard canDiscard(preview, replacing: true) else { return }
+            if goingBack {
+                guard visit == fileVisit, previousPath?.utf8.elementsEqual(path.utf8) == true else { return }
             }
-            if open.isDirty, !confirmDiscard(open.path) { return }
-            // A sheet may have serviced a workspace switch while asking about the old text.
-            guard key == self.key, editors[key] === open else { return }
-            if !goingBack { history[key, default: []].append(open.path) }
+            editors[key]?.removeAll { $0 === preview }
         }
-        if history[key]?.last?.utf8.elementsEqual(path.utf8) == true { history[key]?.removeLast() }
-        let session = EditorSession(path: path)
-        session.view.onBack = { [weak self, weak session] in
-            guard let self, let session, self.key == key, self.editors[key] === session else { return }
-            self.goBack()
-        }
-        session.view.backEnabled = canGoBack
+        visitFile(path, from: previous, remember: !goingBack)
+        let session = EditorSession(key: key, path: path)
+        session.host = connection(key.hostID)
+        session.fileOwner = ReviewFileHistory.Owner(key, review: self)
         session.view.bindImports(files: { [weak self, weak session] in
             guard let self, let session, self.shownEditor === session, self.key == key,
                   self.movedReason(key) == nil, !session.model.isSaving, session.model.conflict == nil,
@@ -1075,14 +1262,16 @@ public final class ReviewController {
         })
         session.view.identifier = NSUserInterfaceItemIdentifier(ReviewID.editor)
         session.view.onAction = { [weak self, weak session] action in
-            guard let self, let session else { return }
+            guard let self, let session, self.editorKey == key,
+                  let selected = self.selection(), selected.hostID == key.hostID,
+                  selected.workspace.workspaceID == key.workspaceID else { return }
             self.send(action, in: session, of: key)
         }
         if let host = chip(ofHost: key.hostID) {
             session.model.hostName = host.name
             session.model.hostColorHex = host.colorHex
         }
-        editors[key] = session
+        editors[key, default: []].insert(session, at: 0)
         if let content {
             session.model.document = Self.document(path, content)
             session.recordBinary(content, from: fileSource(key))
@@ -1134,10 +1323,10 @@ public final class ReviewController {
     /// worked out here and drawn in the notice line (never kept in the model, so it goes with the move), the
     /// text cannot change but can be selected and copied, and each button that would send is off.
     private func show(_ session: EditorSession) {
-        let key = editors.first { $0.value === session }?.key
-        let reason = key.flatMap(movedReason)
+        guard owns(session) else { return }
+        let reason = movedReason(session.key)
         var shown = session.model
-        shown.fileState = key.flatMap { fileState(session, of: $0) }
+        shown.fileState = fileState(session, of: session.key)
         if let reason { shown.error = "\(reason). This copy is read-only: nothing is saved here, and your text stays to copy." }
         let released = session.heldBy != nil && reason == nil
         session.heldBy = reason
@@ -1148,6 +1337,57 @@ public final class ReviewController {
             (session.view.superview as? EnvTab)?.needsLayout = true
         }
         hold(session, reason: reason)
+        configurePin(session)
+        configureNavigation(session)
+    }
+
+    // The full app delegates its ReviewHost methods to the dock's review host.
+    private var dockReviewHost: DockReviewHost? {
+        (shell as? DockAppHost)?.reviewHost ?? (shell as? DockReviewHost)
+    }
+
+    private func configureNavigation(_ session: EditorSession) {
+        let target = session === shownEditor ? previousPath : nil
+        let visit = fileVisit
+        let source = editorVisit
+        let step = session.step
+        session.view.backEnabled = target != nil
+        session.view.onBack = { [weak self, weak session] in
+            guard let self, let session, let target, self.fileVisit == visit, self.editorVisit == source,
+                  self.shownEditor === session, session.step == step, self.ownerIsCurrent(session),
+                  self.previousPath?.utf8.elementsEqual(target.utf8) == true,
+                  session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) != false,
+                  self.dockReviewHost?.presents(session.view, path: session.path) == true else { return }
+            self.goBack()
+        }
+        session.view.changeCounts = changeCounts(session)
+        guard session === shownEditor, let origin = session.chatOrigin, session.fileOwner == origin.owner,
+              ownerIsCurrent(session), !session.model.deleted, session.model.conflict == nil,
+              session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+              let title = origin.title(in: self) else {
+            session.view.setChatReturn(nil)
+            return
+        }
+        session.view.setChatReturn(title) { [weak self, weak session] in
+            guard let self, let session, self.fileVisit == visit, self.editorVisit == source, session.step == step,
+                  AppearanceSettings.current.layout == .notion, session.chatOrigin === origin,
+                  self.shownEditor === session, self.ownerIsCurrent(session), !session.model.deleted,
+                  session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+                  origin.title(in: self)?.utf8.elementsEqual(title.utf8) == true,
+                  self.dockReviewHost?.presents(session.view, path: session.path) == true else { return }
+            origin.activate(in: self, from: session.view)
+        }
+    }
+
+    private func changeCounts(_ session: EditorSession) -> EditorNavigationCounts? {
+        guard let owner = session.fileOwner, owner == countsOwner, let ready, owner.matches(ready),
+              ownerIsCurrent(session), ReviewFileHistory.Owner(session.key, review: self) == owner,
+              !session.model.deleted, let document = session.model.document, document.readOnly != .binary,
+              document.path.utf8.elementsEqual(session.path.utf8), gitEnded.isEmpty, !diffLoading, diffError.isEmpty,
+              sample != nil || (diffSource != nil && diffSource == fileSource(session.key)
+                  && git?.branch.utf8.elementsEqual(ready.workspace.branch.utf8) != false),
+              let diff else { return nil }
+        return EditorNavigationCounts(path: session.path, diff: diff)
     }
 
     /// Card A945c. The editor of a workspace that moves or moved: Save, Save as new, Reload, Keep mine and
@@ -1179,7 +1419,8 @@ public final class ReviewController {
             show(session)
         }
         let source = fileSource(key)
-        guard let connection = connection(key.hostID) else {
+        guard key == session.key, owns(session), self.key == key, movedReason(key) == nil,
+              let connection = connection(key.hostID), isReady(key.hostID) else {
             session.model.error = "The file was not read: no connection to this host"
             show(session)
             return nil
@@ -1190,13 +1431,41 @@ public final class ReviewController {
         // A click on "Reload" agrees to lose this text, not what comes after it (review finding 15).
         let typed = session.view.text
         return Task {
+            guard let epoch = await connection.chatActionGeneration, self.owns(session), session.step == mine,
+                  source != nil, source == self.fileSource(key), self.connection(key.hostID) === connection else {
+                if self.owns(session), session.step == mine { self.interruptedRead(session) }
+                return
+            }
             let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
-            guard self.editors[key] === session, session.step == mine else { return }
+            let current = await connection.chatActionGeneration
+            guard self.owns(session), session.step == mine else { return }
+            guard current == epoch, self.connection(key.hostID) === connection else {
+                self.interruptedRead(session)
+                return
+            }
+            guard source == self.fileSource(key) else {
+                // The same connection may have completed an initial read
+                // during a refresh. Its refusal explains the empty editor,
+                // but no longer proves a deletion in the current diff.
+                if self.ownerIsCurrent(session), session.model.document == nil, case .failure(let failure) = result {
+                    session.model.error = "The file was not read: \(failure.message)"
+                    self.show(session)
+                } else {
+                    self.interruptedRead(session)
+                }
+                return
+            }
             switch result {
             case .success(let content):
+                guard content.path.utf8.elementsEqual(path.utf8), content.offset == 0 else {
+                    session.model.error = "The host returned a different file."
+                    self.show(session)
+                    return
+                }
                 if session.view.text != typed || (!asked && session.isDirty) {
                     if content.revision != session.model.document?.revision { session.model.diskChanged = true }
                 } else {
+                    session.host = connection
                     session.model.document = Self.document(path, content)
                     session.recordBinary(content, from: source)
                     session.model.diskChanged = false
@@ -1218,18 +1487,30 @@ public final class ReviewController {
         }
     }
 
+    private func interruptedRead(_ session: EditorSession) {
+        session.model.error = "The workspace or connection changed. Read the file again."
+        show(session)
+    }
+
+    private func canWrite(_ session: EditorSession, to host: Connection) -> Bool {
+        let key = session.key
+        return owns(session) && movedReason(key) == nil && isReady(key.hostID)
+            && session.host === host && connection(key.hostID) === host
+            && session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true
+    }
+
     /// Writes the text of the editor with the revision that was read
     /// (CONTRACTS-6.md 3.4). An answer `written` false shows both texts.
     /// `create`: a new file, for one that was deleted on disk.
     private func write(_ text: String, baseRevision: String, create: Bool = false, in session: EditorSession, of key: Key) {
-        guard let document = session.model.document, !session.model.isSaving else { return }
+        guard session.key == key, let document = session.model.document, !session.model.isSaving else { return }
         // Card A945c: no file change in a workspace that moves or moved
         // (CONTRACTS-8.md 7.12). The text stays, and the editor says why.
         if movedReason(key) != nil {
             show(session)
             return
         }
-        guard let connection = connection(key.hostID) else {
+        guard let connection = connection(key.hostID), canWrite(session, to: connection) else {
             session.model.error = "Not saved: no connection to this host"
             show(session)
             return
@@ -1252,17 +1533,28 @@ public final class ReviewController {
         show(session)
         let path = session.path
         session.saving = Task {
+            let epoch = await connection.chatActionGeneration
             let result = await Self.attempt {
+                guard let epoch, await self.canWrite(session, to: connection) else { throw ConnectionError.stopped }
                 let answer = try await connection.writeFile(
                     workspaceID: key.workspaceID, path: path, baseRevision: create ? "" : baseRevision, data: data, create: create)
+                guard answer.path.utf8.elementsEqual(path.utf8), await connection.chatActionGeneration == epoch,
+                      await self.canWrite(session, to: connection) else { throw ConnectionError.stopped }
                 // Not written: the file on disk is another one. Its text is "theirs".
                 let theirs = answer.written || create ? nil : try await connection.readFile(workspaceID: key.workspaceID, path: path)
+                if let theirs, !theirs.path.utf8.elementsEqual(path.utf8) || theirs.offset != 0 { throw ConnectionError.stopped }
                 return (answer, theirs)
             }
-            guard self.editors[key] === session else { return }
+            let current = await connection.chatActionGeneration
+            guard self.owns(session) else { return }
             session.model.isSaving = false
             // A read sent before this answer may hold the file before the save.
             session.step += 1
+            guard current == epoch, self.canWrite(session, to: connection) else {
+                session.model.error = "The connection changed. Check the file before saving again."
+                self.show(session)
+                return
+            }
             switch result {
             case .success(let (answer, theirs)):
                 if answer.written {
@@ -1278,7 +1570,7 @@ public final class ReviewController {
                     session.model.deleted = false
                     session.view.saved(session.model)
                     // The tree and the diff show the change at once.
-                    self.refresh()
+                    if self.key == key { self.refresh() }
                 } else if let theirs {
                     session.model.conflict = EditorModel.Conflict(theirs: Self.document(path, theirs).text, revision: theirs.revision)
                 } else {
@@ -1301,7 +1593,34 @@ public final class ReviewController {
         }
     }
 
+    private func canDiscard(_ session: EditorSession, replacing: Bool = false) -> Bool {
+        guard owns(session), editorKey == session.key, !session.model.isSaving, let selected = selection(),
+              selected.hostID == session.key.hostID, selected.workspace.workspaceID == session.key.workspaceID else { return false }
+        guard session.isDirty else { return true }
+        // A modal sheet can service a save, an edit or a workspace switch.
+        let visit = editorVisit
+        let front = shownEditor
+        let text = session.view.text
+        let step = session.step
+        let host = connection(session.key.hostID)
+        let discard = confirmDiscard(session.path)
+        guard owns(session), editorKey == session.key, editorVisit == visit, shownEditor === front,
+              let current = selection(), current.hostID == selected.hostID,
+              current.workspace.workspaceID == selected.workspace.workspaceID,
+              current.workspace.projectID == selected.workspace.projectID, current.workspace.state == selected.workspace.state,
+              current.workspace.branch.utf8.elementsEqual(selected.workspace.branch.utf8),
+              connection(session.key.hostID) === host, session.step == step,
+              session.view.text.utf8.elementsEqual(text.utf8),
+              !replacing || (!session.kept && movedReason(session.key) == nil) else { return false }
+        if !discard, replacing {
+            activateEditor(session.view)
+            if shownEditor === session { shell.showCover() }
+        }
+        return discard
+    }
+
     private func send(_ action: EditorAction, in session: EditorSession, of key: Key) {
+        guard session.key == key, owns(session) else { return }
         switch action {
         case .save(let text):
             guard let document = session.model.document else { return }
@@ -1327,17 +1646,20 @@ public final class ReviewController {
             // The view is asked when it matters (`EditorSession.isDirty`).
             break
         case .close:
-            if session.isDirty, !confirmDiscard(session.path) { return }
-            editors[key] = nil
+            guard canDiscard(session) else { return }
+            editors[key]?.removeAll { $0 === session }
+            fileVisit = UUID()
+            if let current = editors[key]?.first, history[key]?.paths.last?.utf8.elementsEqual(current.path.utf8) == true {
+                history[key]?.paths.removeLast()
+            }
             changed()
         }
     }
 
     private func renderEditor() {
         // Card A945c: the hold of a move comes and goes with the state of the workspace.
-        if let shownEditor {
-            shownEditor.view.backEnabled = canGoBack
-            show(shownEditor)
+        for session in editorTabs {
+            show(session)
         }
         shell.setCover(shownEditor?.view, path: shownEditor?.path)
     }
@@ -1348,9 +1670,9 @@ public final class ReviewController {
     /// that are not on the screen: the one on the screen first, then in the
     /// order of their workspaces.
     public var unsavedEditors: [(key: Key, path: String)] {
-        editors.filter { $0.value.isDirty }
+        editors
             .sorted { ($0.key == key ? 0 : 1, $0.key.hostID, $0.key.workspaceID) < ($1.key == key ? 0 : 1, $1.key.hostID, $1.key.workspaceID) }
-            .map { ($0.key, $0.value.path) }
+            .flatMap { row in row.value.filter(\.isDirty).map { (row.key, $0.path) } }
     }
 
     /// Saves every editor whose text is not saved, as its "Save" does, and
@@ -1361,8 +1683,10 @@ public final class ReviewController {
     /// the app with it.
     func saveUnsavedEditors() async -> (key: Key, path: String)? {
         // A save on its way first: its answer tells what is on disk.
-        for session in editors.values { await session.saving?.value }
-        let unsaved = unsavedEditors.compactMap { item in editors[item.key].map { (key: item.key, session: $0) } }
+        for session in editors.values.joined() { await session.saving?.value }
+        let unsaved = unsavedEditors.compactMap { item in
+            editors[item.key]?.first(where: { $0.path.utf8.elementsEqual(item.path.utf8) }).map { (key: item.key, session: $0) }
+        }
         for (key, session) in unsaved {
             guard isReady(key.hostID) else {
                 session.model.error = "Not saved: no connection to this host"
@@ -1373,7 +1697,7 @@ public final class ReviewController {
         }
         for (_, session) in unsaved { await session.saving?.value }
         return unsaved.first { key, session in
-            editors[key] === session && (session.isDirty || session.model.conflict != nil || !session.model.error.isEmpty)
+            owns(session) && (session.isDirty || session.model.conflict != nil || !session.model.error.isEmpty)
         }.map { ($0.key, $0.session.path) }
     }
 
@@ -1388,18 +1712,34 @@ public final class ReviewController {
     /// finding 13).
     public func pollOpenFile() {
         guard let key, sample == nil, isReady(key.hostID), let connection = connection(key.hostID) else { return }
-        if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
+        if let session = shownEditor, let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
             session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
+            // A revision match on a replacement connection cannot authorize
+            // sending the previous connection's draft to it.
+            guard session.host === connection else {
+                session.model.error = "The connection changed. Reopen this file to check it before saving."
+                self.show(session)
+                return
+            }
             let path = session.path
             let source = fileSource(key)
+            let step = session.step
             session.isPolling = true
             Task {
                 defer { session.isPolling = false }
+                guard source != nil, source == self.fileSource(key), self.shownEditor === session,
+                      session.step == step, self.connection(key.hostID) === connection else { return }
                 let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0) }
-                guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
+                guard self.shownEditor === session, source == self.fileSource(key), session.step == step,
+                      session.model.document?.revision == document.revision, !session.model.isSaving else { return }
                 switch result {
                 case .success(let now):
+                    guard now.path.utf8.elementsEqual(path.utf8) else {
+                        session.model.error = "The host returned a different file."
+                        self.show(session)
+                        return
+                    }
                     if document.readOnly == .binary, let source, source == self.fileSource(key), now.revision == document.revision {
                         session.recordBinary(now, from: source)
                         self.show(session)
@@ -1486,6 +1826,7 @@ public final class ReviewController {
             return
         }
         let source = fileSource(key)
+        let owner = ReviewFileHistory.Owner(key, review: self)
         diffLoading = true
         diffPass = UUID()
         updateMissingFile()
@@ -1499,6 +1840,7 @@ public final class ReviewController {
             switch result {
             case .success(let diff):
                 self.diffSource = source
+                self.countsOwner = owner
                 let previous = self.diff?.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 let selected = diff.files.first { self.selectedChange?.utf8.elementsEqual($0.path.utf8) == true }
                 self.diff = diff

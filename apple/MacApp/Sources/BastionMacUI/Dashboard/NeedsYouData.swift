@@ -106,6 +106,12 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     /// Why its card is off: its workspace moves or moved, in the chat's words (A945b). `nil`: on.
     let offReason: String?
     var before: NeedsYouAgentSteps?
+    var follow: NeedsYouFollow?
+
+    /// Answer tracking follows the request, but arming starts over for a replacement watch.
+    func drawingID(_ key: String) -> String {
+        follow.map { "watch:\($0.visit.uuidString):\(key)" } ?? key
+    }
 
     /// Host and chat: a chat ID is unique on its host only.
     var id: String { NeedsYouKey.item(agent.hostID, agent.id) }
@@ -198,7 +204,7 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
     /// True while this item, read now, shows the very card that `drawn` showed (the same request with the same
     /// words, or the same notice), and offers `action` on it, on: a click of a button drawn for `drawn` may send it.
     @MainActor func offers(_ action: NeedsYouAction, as drawn: NeedsYouItem) -> Bool {
-        guard id == drawn.id else { return false }
+        guard id == drawn.id, follow == drawn.follow else { return false }
         switch (kind, drawn.kind, action) {
         case (.asks(let rows), .asks(let shown), .approval(let requestID, _)):
             guard let live = rows.first, live.requestID == requestID, live == shown.first else { return false }
@@ -299,6 +305,8 @@ struct NeedsYouItem: Equatable, Identifiable, Sendable {
 /// list is read at each change of the app, and a chat's markdown is not parsed again for nothing.
 @MainActor
 final class NeedsYouReader {
+    let watches = NeedsYouWatches()
+
     /// What tells that a chat's state changed: its newest event, its rows, its approvals.
     struct Signature: Equatable {
         let chatID: String
@@ -369,7 +377,8 @@ extension NeedsYouItem {
     @MainActor
     static func items(of state: DashboardState, chat: ChatController?, hosts: [WorkHost], reader: NeedsYouReader = NeedsYouReader()) -> [NeedsYouItem] {
         let items = state.needsYou.map { item($0, chat: chat, hosts: hosts, reader: reader) }
-        reader.keep(Set(items.map(\.id)))
+        reader.watches.finishRead()
+        reader.keep(Set(items.filter { $0.agent.lastTurn?.unopened != true }.map(\.id)))
         return items.enumerated().sorted { a, b in
             if a.element.waits != b.element.waits { return a.element.waits }
             switch (a.element.agent.changedMs, b.element.agent.changedMs) {
@@ -399,6 +408,11 @@ extension NeedsYouItem {
         let project = host?.work.projects.first { $0.projectID == workspace?.projectID }?.name ?? ""
         let hostName = host?.chip.name ?? ""
         let offReason = chat?.movedReason(of: shown)
+        if agent.status == .failed, agent.lastTurn?.unopened == true {
+            // A summary cannot authorize a notice, or supply steps from an older watch.
+            return NeedsYouItem(agent: agent, kind: .failed(message: nil, notice: nil, buttons: []),
+                                hostName: hostName, project: project, said: "", offReason: offReason)
+        }
         let record = chat?.record(of: shown)
         let held = chat.flatMap { heldState(shown, in: $0) }
         let read = held.map { reader.read($0, key: NeedsYouKey.item(agent.hostID, agent.id), timeZone: chat?.timeZone ?? .current, locale: chat?.locale ?? .current) }
@@ -440,9 +454,20 @@ extension NeedsYouItem {
         }
         let approvals = rows.compactMap { row -> ApprovalRow? in if case .approval(let approval) = row { approval } else { nil } }
         if !approvals.isEmpty, let first = rows.firstIndex(where: { if case .approval = $0 { true } else { false } }) {
+            if let chat, chat.sampleState(agent.id) == nil, offReason == nil {
+                guard let watch = reader.watches.question(agent, in: chat, pane: true) else { return make(.waits) }
+                var item = make(.asks([watch.source.row]), said: said(before: first, in: rows))
+                item.follow = watch
+                return item
+            }
             return make(.asks(approvals), said: said(before: first, in: rows))
         }
         if record?.state == .limitWait { return make(.limit) }
+        if held == nil, offReason == nil, let chat, let watch = reader.watches.question(agent, in: chat) {
+            var item = make(.asks([watch.source.row]))
+            item.follow = watch
+            return item
+        }
         return make(.waits)
     }
 

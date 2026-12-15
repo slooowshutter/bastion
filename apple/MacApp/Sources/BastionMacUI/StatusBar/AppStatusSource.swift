@@ -37,6 +37,12 @@ struct AppStatusState: Equatable {
         var workspaces = 0
         var working = 0
         var needsYou = 0
+        var pingMs: Int?
+
+        var latency: String? {
+            guard state == .ready, !isLocal, let pingMs, pingMs >= 0 else { return nil }
+            return pingMs == 0 ? "<1 ms" : "\(pingMs) ms"
+        }
     }
 
     struct Checks: Equatable {
@@ -81,6 +87,7 @@ struct AppStatusState: Equatable {
     struct Terminal: Equatable {
         var id: String
         var title: String
+        var runningAtLastCheck = false
     }
 
     struct Usage: Equatable {
@@ -90,6 +97,10 @@ struct AppStatusState: Equatable {
         var week: Double?
         /// 0: not known.
         var resetsAtMs: UInt64 = 0
+        var reported: Date?
+        var timeZone: TimeZone = .current
+        var weekReset: UInt64 = 0
+        var fable: StatusFable?
     }
 
     /// Card A2501. The update of the app that waits for a restart.
@@ -125,7 +136,10 @@ struct AppStatusState: Equatable {
     var language: String?
     var lineEnds: String?
     var model: Model?
+    var context: StatusContext?
     var usage: Usage?
+    var fable: StatusFable?
+    var week: StatusWorkspaceWeek?
     var unread = 0
     var update: Update?
 
@@ -170,7 +184,8 @@ enum AppStatusWords {
         [host(state, actions), branch(state, actions), changes(state, actions), checks(state, actions), stage(state), servers(state, actions),
             terminals(state, actions), needsYou(state, actions), working(state, actions), retry(state, actions),
             cursor(state, actions), indent(state, actions), encoding(state),
-            language(state), model(state, actions), usage(state, actions), reset(state), update(state, actions), notifications(state, actions)]
+            language(state), model(state, actions), context(state), usage(state, actions), fable(state, actions),
+            reset(state), cost(state, actions), update(state, actions), notifications(state, actions)]
             .compactMap { $0 }
     }
 
@@ -189,7 +204,8 @@ enum AppStatusWords {
         switch machine.state {
         case .ready:
             // Two quiet lines when there is work to tell: the menu is narrow.
-            let state = machine.address.isEmpty ? detail(of: machine) : "\(detail(of: machine)) · \(machine.address)"
+            let state = [detail(of: machine), machine.address, machine.latency].compactMap { $0 }
+                .filter { !$0.isEmpty }.joined(separator: " · ")
             return workLine(of: machine).map { "\(state)\n\($0)" } ?? state
         case .offline:
             return canConnectAgain ? "\(detail(of: machine))\nClick to connect again" : detail(of: machine)
@@ -227,7 +243,9 @@ enum AppStatusWords {
         guard let machine = state.machines.first(where: { $0.id == state.hostID }) else { return nil }
         let tooltip: String
         switch machine.state {
-        case .ready: tooltip = machine.isLocal ? "Running here, on this Mac" : "Runs on \(machine.name)"
+        case .ready:
+            let time = machine.latency.map { ", \($0) round trip" } ?? ""
+            tooltip = machine.isLocal ? "Running here, on this Mac" : "Runs on \(machine.name)\(time)"
         default: tooltip = "Runs on \(machine.name). \(detail(of: machine))"
         }
         let menu = StatusBarMenu(
@@ -247,7 +265,7 @@ enum AppStatusWords {
                     selected: other.id == machine.id, run: reconnect)
             },
             footer: actions.openMachines.map { StatusBarMenu.Footer(text: "Open Machines settings", run: $0) })
-        return StatusBarItem(.host, text: machine.name, detail: machine.isLocal ? "this computer" : nil, tooltip: tooltip, tone: tone(of: machine), menu: menu)
+        return StatusBarItem(.host, text: machine.name, detail: machine.isLocal ? "this computer" : machine.latency, tooltip: tooltip, tone: tone(of: machine), menu: menu)
     }
 
     static func branch(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
@@ -275,8 +293,10 @@ enum AppStatusWords {
         guard let first = state.terminals.first else { return nil }
         let count = state.terminals.count
         let text = count == 1 ? "1 terminal" : "\(count) terminals"
+        let detail = state.terminals.first(where: \.runningAtLastCheck).map { "\($0.title) running" }
+        let names = state.terminals.map { $0.runningAtLastCheck ? "\($0.title) (running at last check)" : $0.title }
         return StatusBarItem(
-            .terminals, text: text, tooltip: "\(text) in this workspace: \(list(state.terminals.map(\.title)))",
+            .terminals, text: text, detail: detail, tooltip: "\(text) in this workspace: \(list(names))", tone: detail == nil ? .plain : .accent,
             click: { _ in actions.showTerminal(first.id) })
     }
 
@@ -311,7 +331,7 @@ enum AppStatusWords {
     static func reset(_ state: AppStatusState) -> StatusBarItem? {
         guard let usage = state.usage, usage.resetsAtMs > 0 else { return nil }
         let time = Date(timeIntervalSince1970: TimeInterval(usage.resetsAtMs) / 1000).formatted(date: .omitted, time: .shortened)
-        let account = usage.account.isEmpty ? "this account" : "account \(usage.account)"
+        let account = usage.alias.map { "account \($0)" } ?? "this account"
         return StatusBarItem(.reset, text: time, detail: "next reset", tooltip: "The 5-hour window of \(account) starts again at \(time)")
     }
 
@@ -390,14 +410,17 @@ enum AppStatusWords {
     }
 
     static func usage(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
-        guard let usage = state.usage else { return nil }
+        guard let usage = state.usage, usage.fiveHour.isFinite, (0...100).contains(usage.fiveHour) else { return nil }
         let share = Int(usage.fiveHour.rounded())
         let tone: StatusBarItem.Tone = share >= 90 ? .error : share >= 75 ? .warn : .plain
-        var tooltip = "\(usage.account.isEmpty ? "This account" : "Account \(usage.account)"): \(share)% of the 5-hour window"
-        if let week = usage.week { tooltip += ", \(Int(week.rounded()))% of the week" }
+        var tooltip = "\(usage.title): \(share)% of the 5-hour window"
+        if let week = usage.week, week.isFinite, (0...100).contains(week) { tooltip += ", \(Int(week.rounded()))% of the week" }
         if usage.resetsAtMs > 0 {
             let reset = Date(timeIntervalSince1970: TimeInterval(usage.resetsAtMs) / 1000)
             tooltip += ". Resets at \(reset.formatted(date: .omitted, time: .shortened))"
+        }
+        if let menu = usage.menu(actions) {
+            return StatusBarItem(.usage, text: "\(share)%", detail: "5-hour window", tooltip: tooltip, tone: tone, menu: menu)
         }
         return StatusBarItem(.usage, text: "\(share)%", detail: "5-hour window", tooltip: tooltip, tone: tone, click: { _ in actions.openUsage() })
     }
@@ -491,8 +514,10 @@ final class AppStatusSource: NSObject, StatusBarSource {
         let reader = AppStatusReader(app: app, dock: dock)
         let source = AppStatusSource(settings: settings, actions: reader.actions(style: style), updates: app.updates) { reader.read() }
         app.followChanges { [weak source] in source?.refresh() }
+        NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: Connection.roundTripChanged, object: nil)
         NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: NSTextView.didChangeSelectionNotification, object: nil)
         NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: EditorSettings.didChange, object: EditorSettings.shared)
+        NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: .NSCalendarDayChanged, object: nil)
         return source
     }
 }
@@ -535,7 +560,8 @@ final class AppStatusReader {
                 default: machineState = .offline(input.failure ?? "")
                 }
             }
-            return AppStatusState.Machine(id: input.chip.id, name: input.chip.name, isLocal: input.isLocal, state: machineState)
+            let ping = machineState == .ready && !input.isLocal ? app.chat.connection(input.chip.id)?.roundTripMilliseconds : nil
+            return AppStatusState.Machine(id: input.chip.id, name: input.chip.name, isLocal: input.isLocal, state: machineState, pingMs: ping)
         }
         for record in waits where !state.machines.contains(where: { $0.id == record.id }) {
             state.machines.append(AppStatusState.Machine(id: record.id, name: record.name, isLocal: record.isLocal, state: .waitingForKeychain))
@@ -568,12 +594,7 @@ final class AppStatusReader {
             if app.review.key == key, let diff = app.review.diff {
                 state.diff = AppStatusState.Diff(added: diff.added, removed: diff.removed, files: diff.files.count)
             }
-            state.terminals = app.tabInputs().first { $0.chip.id == selection.hostID }?.state.terminals
-                .filter { terminal in
-                    if case .exited = terminal.state { return false }
-                    return terminal.workspaceID == workspaceID
-                }
-                .map { AppStatusState.Terminal(id: $0.id, title: $0.name.isEmpty ? $0.title : $0.name) } ?? []
+            state.terminals = Self.terminals(for: selection, in: app)
         }
         state.waiting = dots.filter { $0.dot == .needsYou }.map { dot in
             AppStatusState.Waiting(
@@ -587,13 +608,26 @@ final class AppStatusReader {
         }
         state.unread = NextUnread.count(rail: dots)
         state.frontChatID = app.chat.shown?.chatID
+        if let source = app.usage.summarySource,
+           !state.machines.contains(where: { $0.id == source.hostID && $0.state == .ready }) {
+            app.usage.invalidateSummarySource()
+        }
+        if let selection {
+            state.week = StatusWorkspaceWeek(selection: state, hosts: hosts, usage: app.usage, connection: app.chat.connection(selection.hostID))
+        }
         state.retry = StatusRetry.current(hosts: hosts, front: app.chat.shown, held: app.chat.heldState(ofChat:onHost:))
         if let slot = app.chat.frontSlot {
             let composer = slot.pane.composer.model
             var name = composer.modelLabel
             if case .loaded(let list)? = composer.modelList { name = ModelChoices.label(modelID: composer.modelID, list: list) }
             state.model = AppStatusState.Model(name: name, effort: composer.effort.isEmpty ? "" : ModelChoices.effortName(composer.effort))
-            state.usage = usage(of: app, in: slot.chat, account: composer.account)
+            if let dock, !dock.controller.home.isOn, !dock.controller.chief.isOn,
+               app.chat.shown == slot.chat, dock.frontChats.contains(slot.chat.chatID),
+               app.chat.isReady(slot.chat.hostID), !app.chat.isBehind(ofChat: slot.chat.chatID, onHost: slot.chat.hostID),
+               let held = app.chat.heldState(ofChat: slot.chat.chatID, onHost: slot.chat.hostID) {
+                state.readMeters(chat: slot.chat, held: held, hosts: hosts, modelID: composer.modelID, account: composer.account,
+                                 usage: app.usage, connection: app.chat.connection(slot.chat.hostID))
+            }
         }
         state.cursor = cursor(of: app)
         if let file = app.review.fileInFront {
@@ -609,23 +643,36 @@ final class AppStatusReader {
         return state
     }
 
-    /// The share of the 5-hour window of the account of the chat in front:
-    /// the newest the chat's own limit events gave, else the newest sample
-    /// of the Usage view while it holds them. Nothing is asked for it.
-    private func usage(of app: AppModel, in chat: ShownChat, account: String) -> AppStatusState.Usage? {
-        let windows = app.chat.state(in: chat).limitWindows
-        func window(_ names: [String]) -> BNLimitWindow? {
-            windows.first { names.contains($0.id) && $0.hasUsedPercent }
+    private static func terminals(for selection: WorkSelection, in app: AppModel) -> [AppStatusState.Terminal] {
+        let workspace = selection.workspace
+        guard let host = app.hosts[selection.hostID], app.order.contains(selection.hostID) else { return [] }
+        let rows = host.state.terminals.filter { terminal in
+            if case .exited = terminal.state { return false }
+            return terminal.workspaceID == workspace.workspaceID
         }
-        if let session = window(["five_hour", "Current session"]) {
-            return AppStatusState.Usage(
-                account: account, fiveHour: session.usedPercent, week: window(["seven_day", "Current week (all models)"])?.usedPercent,
-                resetsAtMs: session.resetsAtMs)
+        var running = Set<String>()
+        if !rows.isEmpty, BastionID.isValid(workspace.workspaceID), workspace.createdMs > 0,
+           workspace.state == .ready || workspace.state == .creating,
+           workspace.moveID.isEmpty, workspace.movedToHostID.isEmpty, workspace.movedMs == 0,
+           host.work.workspaces.filter({ $0.workspaceID == workspace.workspaceID }) == [workspace],
+           LiveMachineTarget.resolve(selection.hostID, in: app) != nil,
+           let sample = host.state.terminalActivity(workspaceID: workspace.workspaceID) {
+            for terminal in sample.running where terminal.createdMs >= workspace.createdMs {
+                running.insert(terminal.id)
+            }
         }
-        let points = (app.usage.model?.points ?? []).filter { $0.account == account && $0.usedPercent != nil }
-        guard let session = points.filter({ $0.window == "session" }).max(by: { $0.tsMs < $1.tsMs }), let percent = session.usedPercent else { return nil }
-        let week = points.filter { $0.window == "weekly_all" }.max { $0.tsMs < $1.tsMs }?.usedPercent
-        return AppStatusState.Usage(account: account, fiveHour: percent, week: week, resetsAtMs: session.resetsAtMs)
+        let names = rows.map { $0.name.isEmpty ? $0.title : $0.name }
+        let counts = running.isEmpty ? [:] : Dictionary(grouping: names, by: { $0 }).mapValues(\.count)
+        return rows.enumerated().map { index, terminal in
+            guard running.contains(terminal.id) else {
+                return AppStatusState.Terminal(id: terminal.id, title: names[index])
+            }
+            // A program controls the shell title. Never use it to identify a running command.
+            let name = terminal.name
+            let safe = name.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_-]*/) != nil && !ToolCallText.sensitive(name)
+            let title = safe && counts[name] == 1 ? name : "Terminal \(index + 1)"
+            return AppStatusState.Terminal(id: terminal.id, title: title, runningAtLastCheck: true)
+        }
     }
 
     /// The line and the column of the caret in the file in front.

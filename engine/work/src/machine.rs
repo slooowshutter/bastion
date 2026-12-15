@@ -9,6 +9,8 @@
 //! runs through a `MachineRunner`; a test gives its own.
 
 mod access;
+mod facts;
+mod load;
 mod read;
 mod restart;
 mod runner;
@@ -42,6 +44,7 @@ pub(crate) struct Machine {
     /// `caffeinate` while it runs.
     hold: Mutex<Option<Box<dyn AwakeHold>>>,
     hot: Mutex<HotWatch>,
+    load: Mutex<load::History>,
     restart: RestartSlot,
     restart_waits: Mutex<RestartWaits>,
     /// One look at "Keep awake" at a time: the loop's and `set_keep_awake`'s.
@@ -60,12 +63,23 @@ impl Default for Machine {
             keep_awake: Mutex::new(pb::KeepAwake::WhileWorkRuns),
             hold: Mutex::new(None),
             hot: Mutex::new(HotWatch::default()),
+            load: Mutex::default(),
             restart: Arc::default(),
             restart_waits: Mutex::new(RestartWaits::default()),
             awake_line: AsyncMutex::new(()),
             file_line: AsyncMutex::new(()),
             sample_line: AsyncMutex::new(()),
         }
+    }
+}
+
+impl Machine {
+    fn live_hold(&self) -> std::sync::MutexGuard<'_, Option<Box<dyn AwakeHold>>> {
+        let mut hold = crate::helpers::lock(&self.hold);
+        if hold.as_mut().is_some_and(|held| !held.alive()) {
+            *hold = None;
+        }
+        hold
     }
 }
 
@@ -119,6 +133,15 @@ async fn watch(engine: Weak<Inner>) {
         let Some(inner) = engine.upgrade() else { return };
         let engine = Engine { inner };
         engine.apply_keep_awake().await;
+        let registry = engine.registry().clone();
+        if let Err(error) = crate::helpers::blocking(move || {
+            registry.sample_foreground_commands();
+            Ok(())
+        })
+        .await
+        {
+            tracing::warn!(%error, "terminal activity could not be sampled");
+        }
         if sampled.elapsed() >= HOT_SAMPLE_EVERY {
             sampled = tokio::time::Instant::now();
             engine.sample_processes().await;
@@ -333,13 +356,7 @@ impl Engine {
             pb::KeepAwake::Always => true,
             pb::KeepAwake::WhileWorkRuns | pb::KeepAwake::Unspecified => self.work_runs(&*runner).await,
         };
-        let mut hold = match self.machine().hold.lock() {
-            Ok(hold) => hold,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if hold.as_mut().is_some_and(|held| !held.alive()) {
-            *hold = None;
-        }
+        let mut hold = self.machine().live_hold();
         match (want, hold.is_some()) {
             (true, false) => match runner.hold_awake(std::process::id()) {
                 Ok(held) => {
@@ -357,7 +374,7 @@ impl Engine {
     }
 
     fn awake_held(&self) -> bool {
-        self.machine().hold.lock().map(|hold| hold.is_some()).unwrap_or(false)
+        self.machine().live_hold().is_some()
     }
 
     /// A sample of `ps` for the hot rule.
@@ -368,6 +385,10 @@ impl Engine {
             Ok(list) => {
                 if let Ok(mut hot) = self.machine().hot.lock() {
                     hot.sample(now_ms(), &list);
+                }
+                let active = !crate::helpers::lock(&self.machine().load).samples.is_empty();
+                if active && let Err(error) = self.record_load(&*runner, &list, now_ms()).await {
+                    tracing::warn!(%error, "the machine load was not recorded");
                 }
             }
             Err(error) => tracing::warn!(%error, "the processes were not sampled"),
@@ -559,6 +580,38 @@ mod tests {
     use super::runner::fake::FakeRunner;
     use super::*;
     use crate::engine::EngineOptions;
+
+    #[tokio::test]
+    async fn e4194_health_reaps_an_expired_hold_once_without_restarting_it() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Hold(Arc<AtomicBool>);
+        impl AwakeHold for Hold {
+            fn alive(&mut self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await;
+        let runner = charlot(true);
+        engine.set_machine_runner(runner.clone(), short());
+        let _line = engine.machine().awake_line.lock().await;
+        *crate::helpers::lock(&engine.machine().keep_awake) = pb::KeepAwake::Always;
+        let alive = Arc::new(AtomicBool::new(true));
+        *crate::helpers::lock(&engine.machine().hold) = Some(Box::new(Hold(alive.clone())));
+
+        for live in [true, false, false] {
+            alive.store(live, Ordering::SeqCst);
+            let health = engine.read_machine_health().await?;
+            assert_eq!(health.awake_held, live);
+            assert_eq!(health.keep_awake(), pb::KeepAwake::Always);
+            let row = health.come_back.iter().find(|row| row.id == "sleep");
+            assert_eq!(row.map(|row| row.value.contains("holding now")), Some(live));
+            assert_eq!(Arc::strong_count(&alive), if live { 2 } else { 1 });
+        }
+        assert!(!runner.log().iter().any(|line| line.starts_with("hold")));
+        Ok(())
+    }
 
     /// fseventsd at 99% of one CPU all its 130 days; a shell that waits.
     const PS_IDLE: &str = "  343   343    0     0 185328:00.00 130-00:00:00 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
@@ -882,5 +935,81 @@ mod tests {
             panic!("an agent read the access list");
         };
         assert_eq!(refused.message, "Use the app.");
+    }
+
+    #[tokio::test]
+    async fn e3707_facts_do_not_start_history_and_a_cli_cannot_read_them() -> Result<(), std::io::Error> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await;
+        let runner = charlot(false);
+        runner.said(PMSET, 0, "Now drawing from 'AC Power'", "");
+        engine.set_machine_runner(runner.clone(), short());
+        let read = || Body::ReadMachineFacts(pb::ReadMachineFacts {});
+        let Outcome::Error(error) = command(&engine, CLI_DEVICE_ID, read()).await else {
+            panic!("a CLI could read Mac details");
+        };
+        assert_eq!(error.message, "Use the app.");
+        assert!(!runner.log().iter().any(|line| line.ends_with("-g batt")));
+        let Outcome::MachineFacts(report) = command(&engine, "phone", read()).await else {
+            panic!("the phone did not get a reply");
+        };
+        assert_eq!(report.on_battery, Some(false));
+        assert!(report.battery_percent.is_none());
+        assert_eq!(runner.log().iter().filter(|line| line.ends_with("-g batt")).count(), 1);
+        assert!(crate::helpers::lock(&engine.machine().load).samples.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3693_load_is_opt_in_cli_refused_and_parallel_first_reads_do_not_sample_twice() -> Result<(), std::io::Error> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await;
+        let runner = charlot(false);
+        engine.set_machine_runner(runner.clone(), short());
+        let read = || Body::ReadMachineLoad(pb::ReadMachineLoad {});
+        let Outcome::Error(refused) = command(&engine, CLI_DEVICE_ID, read()).await else {
+            panic!("a CLI could start measurement");
+        };
+        assert_eq!(refused.message, "Use the app.");
+        assert!(crate::helpers::lock(&engine.machine().load).samples.is_empty());
+        let reads = || runner.log().iter().filter(|line| line.starts_with("sysctl ")).count();
+        let initial = reads();
+        engine.sample_processes().await;
+        assert_eq!(reads(), initial);
+        assert!(crate::helpers::lock(&engine.machine().load).samples.is_empty());
+        let (one, two) = tokio::join!(command(&engine, "app", read()), command(&engine, "phone", read()));
+        let (Outcome::MachineLoad(one), Outcome::MachineLoad(two)) = (one, two) else {
+            panic!("load not returned to both clients");
+        };
+        assert_eq!(one.samples.len(), 1);
+        assert_eq!(one.samples, two.samples);
+        let sample = one.samples[0];
+        assert!(sample.at_ms <= one.measured_ms);
+        assert_eq!(sample.processes, 2);
+        assert_eq!(sample.agents, Some(0));
+        assert_eq!(sample.memory_percent, Some(39));
+        assert_eq!(sample.processor_percent, None);
+        engine.sample_processes().await;
+        assert_eq!(reads(), initial + 1);
+        assert!(!format!("{one:?}").contains("fseventsd"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3693_a_broken_process_scan_never_reports_zero_or_activates_sampling() -> Result<(), std::io::Error> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await;
+        let runner = charlot(false);
+        runner.said("/bin/ps", 0, "not a process", "");
+        engine.set_machine_runner(runner.clone(), short());
+        assert!(engine.read_machine_load().await.is_err());
+        assert!(crate::helpers::lock(&engine.machine().load).samples.is_empty());
+        runner.said("/bin/ps", 0, PS_IDLE, "");
+        runner.said(SYSCTL, 0, "unknown", "");
+        let Ok(report) = engine.read_machine_load().await else {
+            panic!("no reading")
+        };
+        assert_eq!(report.samples[0].memory_percent, None);
+        Ok(())
     }
 }

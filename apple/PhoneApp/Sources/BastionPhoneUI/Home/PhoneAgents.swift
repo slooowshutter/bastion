@@ -16,13 +16,25 @@ extension PhoneRoot {
 
     /// The chat can move or disappear while a sheet is being dismissed. Never substitute a different chat.
     static func canOpenAgent(_ row: PhoneDrawerRow, chatID: String?, in hosts: [PhoneHost]) -> Bool {
-        guard let host = hosts.first(where: { $0.id == row.recordID }),
-              host.work.workspaces.contains(where: {
-                  $0.workspaceID == row.workspace.id && $0.projectID == row.projectID && isListed($0)
-              }), !host.work.isChiefWorkspace(row.workspace.id)
+        let matches = hosts.filter { $0.id == row.recordID }
+        guard !row.recordID.isEmpty, matches.count == 1, let host = matches.first,
+              host.id.utf8.elementsEqual(row.recordID.utf8) else { return false }
+        let spaces = host.work.workspaces.filter { $0.workspaceID == row.workspace.id }
+        guard !row.workspace.id.isEmpty, spaces.count == 1, let space = spaces.first,
+              space.workspaceID.utf8.elementsEqual(row.workspace.id.utf8), space.projectID.utf8.elementsEqual(row.projectID.utf8),
+              space.createdMs == UInt64(exactly: row.workspace.created), isListed(space), !host.work.isChiefWorkspace(row.workspace.id)
         else { return false }
         guard let chatID else { return true }
-        return !chatID.isEmpty && host.work.chats.contains { $0.workspaceID == row.workspace.id && $0.chatID == chatID }
+        let before = row.chats.filter { $0.id == chatID }
+        let after = host.work.chats.filter { $0.chatID == chatID }
+        guard !chatID.isEmpty, before.count == 1, let old = before.first, after.count == 1, let chat = after.first,
+              old.id.utf8.elementsEqual(chatID.utf8), chat.chatID.utf8.elementsEqual(chatID.utf8),
+              chat.workspaceID.utf8.elementsEqual(row.workspace.id.utf8), chat.createdMs == old.createdMs,
+              chat.parentChatID.utf8.elementsEqual(old.parentID.utf8), chat.agent.utf8.elementsEqual(old.agentID.utf8)
+        else { return false }
+        let id = AgentKinds.orClaude(chat.agent)
+        return host.work.agents.count(where: { $0.agentID == id }) <= 1
+            && AgentKinds.name(ofAgent: chat.agent, in: host.work.agents) == old.agent
     }
 }
 
@@ -32,11 +44,61 @@ enum PhoneAgentsPage: String, CaseIterable, Identifiable {
 }
 
 struct PhoneAgentsFilter {
-    var projectID: String? { didSet { if oldValue != projectID { folded.removeAll(); organization = nil } } }
+    var projectID: String? {
+        didSet {
+            if oldValue != projectID {
+                folded.removeAll()
+                organization = nil
+                repository = nil
+            }
+        }
+    }
     var organization: PhoneHomeOrganizations.ID?
+    private(set) var repository: PhoneHomeOrganizations.Repository?
     var state: PhoneAgentState? { didSet { if oldValue != state { folded.removeAll() } } }
     var query = "" { didSet { if oldValue != query { folded.removeAll() } } }
     private(set) var folded: [PhoneAgentsTreeRow.ID: Bool] = [:]
+
+    mutating func chooseOwner(_ id: PhoneHomeOrganizations.ID?) {
+        guard id != organization else { return }
+        projectID = nil
+        organization = id
+        folded.removeAll()
+    }
+
+    mutating func chooseRepository(_ value: PhoneHomeOrganizations.Repository?) {
+        let owner = organization
+        guard owner == nil || value == nil || value?.owner == owner else { return }
+        projectID = value?.id
+        organization = owner
+        repository = value
+    }
+
+    func repositories(in home: PhoneHomeValues) -> [PhoneProject] {
+        Self.uniqueProjects(home.projects).filter { organization == nil || home.organizations[$0]?.owner == organization }
+    }
+
+    @MainActor func currentProject(
+        for target: PhoneAgentDetails.Target, in home: PhoneHomeValues, details: PhoneAgentDetails, controls: PhoneAgentControls
+    ) -> PhoneHomeOrganizations.Repository? {
+        guard let agent = details.current(target), target.projectCreated > 0,
+              controls.currentDashboardRow(agent.row, in: home) else { return nil }
+        let matches = home.projects.filter { $0.recordID == target.id.recordID && $0.projectID == target.id.projectID }
+        guard matches.count == 1, let project = matches.first, includes(project, in: home.organizations),
+              project.recordID.utf8.elementsEqual(target.id.recordID.utf8),
+              project.projectID.utf8.elementsEqual(target.id.projectID.utf8),
+              !project.name.isEmpty, project.name.utf8.elementsEqual(agent.project.utf8),
+              home.organizations[project]?.online == true else { return nil }
+        let destination = home.organizations.repository(project)
+        guard destination.pairing == target.pairing, destination.created == target.projectCreated,
+              (destination.owner?.organization ?? "") == target.organization else { return nil }
+        return destination
+    }
+
+    func includes(_ project: PhoneProject, in catalog: PhoneHomeOrganizations) -> Bool {
+        (projectID == nil || project.id == projectID) && (organization == nil || catalog[project]?.owner == organization)
+            && (repository == nil || repository == catalog.repository(project))
+    }
 
     mutating func toggle(_ id: PhoneAgentsTreeRow.ID, initiallyFolded: Bool = false) {
         folded[id] = !(folded[id] ?? initiallyFolded)
@@ -65,8 +127,25 @@ struct PhoneAgentsFilter {
         let project: PhoneProject
         let rows: [PhoneDrawerRow]
         var agents: [PhoneAgentsTreeRow] = []
+        /// A stage drill carries the count from its verified group, never from raw matches.
+        var unfilteredCount: Int?
         var id: String { project.id }
         var agentCount: Int { rows.reduce(0) { $0 + $1.chats.count } }
+
+        func workspaceCount(partial: Bool) -> String {
+            let total = unfilteredCount ?? rows.count
+            let count = rows.count < total ? "\(rows.count) of \(total)" : "\(total)"
+            let noun = total == 1 ? "workspace" : "workspaces"
+            return count + (partial ? " available " : " ") + noun
+        }
+
+        @MainActor func repositoryHeader(_ detail: PhoneHomeOrganizations.Project, partial: Bool) -> some View {
+            Text(verbatim: detail.online ? detail.label + " · " + workspaceCount(partial: partial) : detail.label)
+                .font(.footnote)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("projects.repository")
+        }
     }
 
     static func uniqueProjects(_ projects: [PhoneProject]) -> [PhoneProject] {
@@ -95,7 +174,7 @@ struct PhoneAgentsFilter {
 
     func groups(
         rows: [PhoneDrawerRow], projects: [PhoneProject], page: PhoneAgentsPage,
-        organizations: PhoneHomeOrganizations = PhoneHomeOrganizations()
+        organizations: PhoneHomeOrganizations = PhoneHomeOrganizations(), models: [PhoneAgentsTreeRow.ID: String] = [:]
     ) -> [Group] {
         var all = Self.uniqueProjects(projects)
         var known = Set(all.map(\.id))
@@ -108,9 +187,8 @@ struct PhoneAgentsFilter {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ name: String) -> Bool { search.isEmpty || name.localizedStandardContains(search) }
         return all.compactMap { project in
-            guard projectID == nil || project.id == projectID else { return nil }
+            guard includes(project, in: organizations) else { return nil }
             let detail = organizations[project]
-            guard organization == nil || detail?.owner == organization else { return nil }
             let workspaces = workspaces(byProject[project.id] ?? [])
             let projectMatch = matches(project.name) || matches(project.machine.name)
             if page == .projects {
@@ -122,8 +200,16 @@ struct PhoneAgentsFilter {
             let results = workspaces.compactMap { row -> PhoneDrawerRow? in
                 let full = projectMatch || matches(row.workspace.name) || matches(row.workspace.branch)
                 var result = row
-                result.chats = row.chats.filter { chat in
-                    (state == nil || chat.state == state) && (full || matches(chat.title) || matches(chat.agent))
+                result.chats = row.chats.compactMap { chat in
+                    let id = PhoneAgentsTreeRow.ID(recordID: row.recordID, projectID: row.projectID,
+                                                  workspaceID: row.workspace.id, chatID: chat.id)
+                    guard (state == nil || chat.displayState == state),
+                          full || matches(chat.title) || matches(chat.agent) || models[id].map(matches) == true
+                    else { return nil }
+                    // A read failure must keep its parent branch unfolded.
+                    var visible = chat
+                    visible.state = chat.displayState
+                    return visible
                 }
                 guard !result.chats.isEmpty else { return nil }
                 agents += PhoneAgentsTreeRow.tree(in: row, matches: result.chats, folded: folded)
@@ -137,27 +223,75 @@ struct PhoneAgentsFilter {
 struct PhoneAgentsScreen: View {
     let home: PhoneHomeValues
     @State var page: PhoneAgentsPage
+    var selection: Binding<PhoneAgentDetails.Target?>?
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
-    @State private var filter = PhoneAgentsFilter()
+    var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
+    var toolsModel: PhoneModel?
+    @State private var tools: PhoneProjectTools?
+    @State private var inspecting: PhoneAgentDetails.Target?
+    @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
+    @State var filter = PhoneAgentsFilter()
+    @State private var projectVisit = UUID()
+    @State private var layout = PhoneProjectLayout.list
+    @State private var drill: PhoneProjectDashboard.Drill?
+    @State private var displayedMonth: Date?
     @State private var unavailable = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        let groups = filter.groups(rows: home.rows, projects: home.projects, page: page, organizations: home.organizations)
+        let details = controls?.details(in: home) ?? PhoneAgentDetails()
+        let models = page == .agents ? controls?.treeModels(in: home, details: details) ?? [:] : [:]
+        let matches = filter.groups(rows: home.rows, projects: home.projects, page: page,
+                                    organizations: home.organizations, models: models)
+        let dashboard = page == .projects && layout == .dashboard
+            ? PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization) : nil
+        let groups = dashboard?.groups(for: drill) ?? matches
         let selected = home.organizations.choices.first { $0.id == filter.organization }
+        let stale = home.waiting?.stale == true
+        let searchingProjects = page == .projects && !filter.query.isEmpty
+        let now = Date()
         NavigationStack {
             List {
-                if home.waiting?.stale == true {
+                if stale {
                     Label(home.summary, systemImage: "clock").font(.footnote).foregroundStyle(.secondary)
                 }
-                if page == .agents { filters }
-                if page == .projects, !home.organizations.choices.isEmpty {
-                    PhoneHomeOrganizationPicker(choices: home.organizations.choices, selection: $filter.organization)
+                if page == .projects, filter.repository != nil {
+                    Button("Show all projects") { filter = PhoneAgentsFilter() }
+                        .accessibilityIdentifier("projects.clearRepository")
+                } else if (page == .projects || filter.query.isEmpty) && (!home.organizations.choices.isEmpty || filter.organization != nil) {
+                    PhoneHomeOrganizationPicker(
+                        choices: home.organizations.choices,
+                        selection: Binding(get: { filter.organization }, set: { filter.chooseOwner($0) }),
+                        agents: page == .agents ? filter.summary(groups, selected: selected, stale: stale) : nil,
+                        searchingProjects: searchingProjects)
                 }
-                if groups.isEmpty {
+                if page == .agents {
+                    PhoneAgentFilters(home: home, filter: $filter)
+                    if let controls, let openChief, inspecting == nil {
+                        PhoneChiefAgentsCard(controls: controls) { target in
+                            guard page == .agents, inspecting == nil, !unavailable else { return }
+                            if openChief(target) { dismiss() } else { unavailable = true }
+                        }
+                    }
+                } else {
+                    PhoneProjectLayoutMenu(layout: Binding(get: { drill?.layout ?? layout }, set: {
+                        drill = nil
+                        layout = $0
+                    }), displayedMonth: $displayedMonth, now: now)
+                    if let dashboard {
+                        PhoneProjectDashboardTiles(data: dashboard, drill: $drill, now: now, searchingProjects: searchingProjects)
+                        if groups.isEmpty, filter.organization != nil || !filter.query.isEmpty {
+                            Button("Clear filters") { filter = PhoneAgentsFilter() }
+                        }
+                    }
+                }
+                if groups.isEmpty, dashboard == nil {
                     ContentUnavailableView {
                         if filter.organization != nil, selected == nil {
                             Label("Organization unavailable", systemImage: "building.2")
+                        } else if page == .agents {
+                            Label(filter.emptyAgents(selected: selected, stale: stale), systemImage: "person.2")
                         } else if let selected, page == .projects, filter.query.isEmpty {
                             Label("No projects in \(selected.name)", systemImage: "folder")
                         } else {
@@ -176,17 +310,28 @@ struct PhoneAgentsScreen: View {
                 ForEach(groups) { group in
                     Section {
                         if page == .projects {
+                            let stageOnly = drill?.isStage == true
+                            let agents = stageOnly ? matches.first(where: { $0.id == group.id })?.agentCount ?? 0 : group.agentCount
                             Button {
-                                filter = PhoneAgentsFilter(projectID: group.id, organization: filter.organization)
+                                filter = PhoneAgentsFilter(organization: filter.organization)
+                                filter.chooseRepository(home.organizations.repository(group.project))
                                 page = .agents
                             } label: {
-                                Label(group.agentCount == 1 ? "1 agent" : "\(group.agentCount) agents", systemImage: "person.2")
+                                let title = agents == 1 ? "1 agent" : "\(agents) agents"
+                                Label(stageOnly ? "All project agents" : title, systemImage: "person.2")
                             }
-                            .disabled(group.agentCount == 0)
+                            .disabled(agents == 0)
                             .accessibilityIdentifier("project.agents." + group.id)
-                            ForEach(group.rows) { row in workspace(row) }
+                            toolsButton(group.project)
+                            if !group.rows.isEmpty {
+                                PhoneProjectRows(
+                                    layout: drill?.layout ?? layout, rows: group.rows, details: details, displayedMonth: displayedMonth, now: now,
+                                    open: { select($0, chatID: nil) }, inspect: { inspect($0) })
+                            }
                         } else {
-                            PhoneAgentsTree(items: group.agents, filter: $filter) { select($0, chatID: $1) }
+                            PhoneAgentsTree(items: group.agents, filter: $filter, details: details, models: models, inspect: { inspect($0) }) {
+                                select($0, chatID: $1)
+                            }
                         }
                     } header: {
                         HStack(spacing: PhoneTheme.Home.gap) {
@@ -194,11 +339,14 @@ struct PhoneAgentsScreen: View {
                             let detail = home.organizations[group.project]
                             VStack(alignment: .leading) {
                                 Text(verbatim: group.project.name + " · " + (detail?.machine ?? group.project.machine.name))
+                                if detail?.online == false {
+                                    Label("Last known", systemImage: "clock").font(.footnote)
+                                }
                                 if page == .projects, let detail {
-                                    let count = group.rows.count
-                                    Text(verbatim: detail.label + (count == 1 ? " · 1 workspace" : " · \(count) workspaces"))
-                                        .font(.footnote)
-                                        .accessibilityIdentifier("projects.repository")
+                                    group.repositoryHeader(detail, partial: dashboard?.partial == true)
+                                    if let account = home.projectAccount(group.project) {
+                                        account
+                                    }
                                 }
                             }
                             .textCase(nil)
@@ -207,13 +355,48 @@ struct PhoneAgentsScreen: View {
                 }
             }
             .navigationTitle(page.rawValue)
-            .searchable(text: $filter.query, prompt: page == .agents ? "Find an agent or workspace" : "Find a project or workspace")
+            .navigationDestination(item: $inspecting) { target in
+                if let agent = current(target, details: details) {
+                    let family = PhoneAgentFamily(target, in: details)
+                    let access = family.flatMap { family in
+                        controls?.toolAccess(family.id, in: home) {
+                            inspecting == target && includes(agent.row) && !unavailable
+                                && (selection == nil || selection?.wrappedValue == target)
+                        }
+                    }
+                    PhoneAgentDetailView(agent: agent, family: family, access: access,
+                                         openProject: projectAction(target, details: details), inspect: { next in
+                        guard inspecting == target, let live = controls?.details(in: home),
+                              let current = PhoneAgentFamily(target, in: live), current.id == family?.id,
+                              current.members.contains(where: { $0.target == next.target }) else {
+                            unavailable = true
+                            return
+                        }
+                        inspect(next)
+                    }) {
+                        guard let current = controls?.details(in: home).current(target), inspecting == target else {
+                            unavailable = true
+                            return
+                        }
+                        select(current.row, chatID: current.chat.id)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { dismiss() }.accessibilityIdentifier("inspect.done")
+                        }
+                    }
+                } else {
+                    ContentUnavailableView("Agent unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+                }
+            }
+            .searchable(text: $filter.query, prompt: page == .agents ? "Find an agent, model or workspace" : "Find a project or workspace")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(page == .projects ? "Agents" : "Projects") {
-                        filter = PhoneAgentsFilter()
+                        filter = PhoneAgentsFilter(organization: filter.organization)
                         page = page == .projects ? .agents : .projects
                     }
+                    .accessibilityIdentifier("agents.switch")
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
@@ -221,52 +404,108 @@ struct PhoneAgentsScreen: View {
                 Button("OK", role: .cancel) {}
             }
         }
-    }
-
-    private var filters: some View {
-        Section {
-            Picker("State", selection: $filter.state) {
-                Text("All").tag(PhoneAgentState?.none)
-                ForEach(PhoneAgentState.allCases, id: \.self) { state in
-                    Text(state.spoken).tag(Optional(state))
+        // The stack restores the previous search on pop. A project jump starts a new visit.
+        .id(projectVisit)
+        .sheet(item: $tools) { target in
+            if let toolsModel, tools == target, target == toolTarget(target.project) {
+                target.sheet(in: home, model: toolsModel) {
+                    tools == target && projectVisit == target.visit && page == .projects && phase == .active
                 }
             }
-            .accessibilityIdentifier("agents.state")
-            if !home.projects.isEmpty || filter.projectID != nil {
-                Picker("Project", selection: $filter.projectID) {
-                    Text("All").tag(String?.none)
-                    ForEach(PhoneAgentsFilter.uniqueProjects(home.projects)) { project in
-                        Text(verbatim: project.name + " · " + (home.organizations[project]?.machine ?? project.machine.name))
-                            .tag(Optional(project.id))
-                    }
-                    if let id = filter.projectID, !home.projects.contains(where: { $0.id == id }) {
-                        Text("Other workspaces").tag(Optional(id))
-                    }
-                }
-                .accessibilityIdentifier("agents.project")
+        }
+        .onChange(of: tools.map { target in
+            toolTarget(target.project) != target || !groups.contains { $0.project == target.project }
+        }) { _, expired in
+            if expired == true { tools = nil }
+        }
+        .onChange(of: inspecting.map { current($0, details: details) == nil }) {
+            if let inspecting, current(inspecting, details: details) == nil {
+                self.inspecting = nil
+                unavailable = true
             }
         }
-        .pickerStyle(.menu)
+        .onChange(of: selection?.wrappedValue.map { current($0, details: details) == nil }) { _, outside in
+            if outside == true { selection?.wrappedValue = nil }
+        }
+        .onAppear {
+            if page == .agents, let target = selection?.wrappedValue, current(target, details: details) != nil {
+                inspecting = target
+            }
+        }
     }
 
-    private func workspace(_ row: PhoneDrawerRow) -> some View {
-        Button {
-            select(row, chatID: nil)
-        } label: {
-            VStack(alignment: .leading) {
-                Text(row.workspace.name).font(.headline)
-                if !row.workspace.branch.isEmpty { Text(row.workspace.branch).font(.subheadline) }
-                Text(row.workspace.detail).foregroundStyle(.secondary).font(.footnote)
+    @ViewBuilder private func toolsButton(_ project: PhoneProject) -> some View {
+        if let target = toolTarget(project) {
+            Button {
+                guard tools == nil, toolTarget(project) == target else { return }
+                tools = target
+            } label: {
+                Label("Tools on \(project.machine.name)", systemImage: "wrench.and.screwdriver")
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .accessibilityHint("Shows this Mac’s server status without changing access")
+            .accessibilityIdentifier("project.tools." + project.id)
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("project.workspace." + row.id)
+    }
+
+    private func toolTarget(_ project: PhoneProject) -> PhoneProjectTools? {
+        guard page == .projects, phase == .active, !unavailable, inspecting == nil,
+              filter.includes(project, in: home.organizations), let toolsModel else { return nil }
+        return PhoneProjectTools(project, in: home, model: toolsModel, visit: projectVisit)
+    }
+
+    private func current(_ target: PhoneAgentDetails.Target, details: PhoneAgentDetails) -> PhoneAgentDetails.Agent? {
+        guard let agent = details.current(target), includes(agent.row) else { return nil }
+        return agent
+    }
+
+    private func projectAction(_ target: PhoneAgentDetails.Target, details: PhoneAgentDetails) -> (@MainActor () -> Void)? {
+        guard let controls, let project = filter.currentProject(for: target, in: home, details: details, controls: controls) else {
+            return nil
+        }
+        return {
+            guard inspecting == target, phase == .active, !unavailable,
+                  selection == nil || selection?.wrappedValue == target,
+                  filter.currentProject(for: target, in: home, details: controls.details(in: home), controls: controls) == project
+            else { return }
+            // A search, a state filter or an old dashboard drill could hide this workspace.
+            var destination = PhoneAgentsFilter()
+            destination.chooseRepository(project)
+            filter = destination
+            drill = nil
+            displayedMonth = nil
+            layout = .list
+            selection?.wrappedValue = nil
+            inspecting = nil
+            page = .projects
+            projectVisit = UUID()
+        }
+    }
+
+    private func includes(_ row: PhoneDrawerRow) -> Bool {
+        let project = PhoneProject(recordID: row.recordID, projectID: row.projectID, name: "", machine: row.workspace.machine)
+        return filter.includes(project, in: home.organizations)
+    }
+
+    private func inspect(_ agent: PhoneAgentDetails.Agent) {
+        guard includes(agent.row), dashboardAllows(agent.row), controls?.details(in: home).current(agent.target) != nil else {
+            unavailable = true
+            return
+        }
+        selection?.wrappedValue = agent.target
+        inspecting = agent.target
     }
 
     private func select(_ row: PhoneDrawerRow, chatID: String?) {
-        if open(row, chatID) { dismiss() } else { unavailable = true }
+        if includes(row), dashboardAllows(row), open(row, chatID) { dismiss() } else { unavailable = true }
+    }
+
+    private func dashboardAllows(_ row: PhoneDrawerRow) -> Bool {
+        guard page == .projects, layout == .dashboard else { return true }
+        let matches = filter.groups(rows: home.rows, projects: home.projects, page: .projects, organizations: home.organizations)
+        let current = PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization)
+        return current.groups(for: drill).contains { $0.rows.contains(row) }
+            && controls?.currentDashboardRow(row, in: home) == true
     }
 }
 
@@ -274,6 +513,9 @@ struct PhoneAgentsTree: View {
     let items: [PhoneAgentsTreeRow]
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @Binding var filter: PhoneAgentsFilter
+    var details: PhoneAgentDetails?
+    var models: [PhoneAgentsTreeRow.ID: String] = [:]
+    var inspect: (@MainActor (PhoneAgentDetails.Agent) -> Void)?
     let open: @MainActor (PhoneDrawerRow, String) -> Void
 
     var body: some View {
@@ -283,6 +525,7 @@ struct PhoneAgentsTree: View {
     private func agent(_ item: PhoneAgentsTreeRow) -> some View {
         let row = item.workspace
         let chat = item.chat
+        let match = details?.agents(row).first(where: { $0.id == item.id })
         let key = row.id + "." + chat.id
         return HStack(alignment: .top, spacing: PhoneTheme.Home.gap) {
             VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -291,22 +534,31 @@ struct PhoneAgentsTree: View {
                 } label: {
                     VStack(alignment: .leading) {
                         Text(verbatim: chat.title).phoneFont(PhoneTheme.Home.rowSize, .semibold)
-                        Text([chat.agent, row.workspace.name].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text(verbatim: [chat.agent, models[item.id] ?? "", row.workspace.name].filter { !$0.isEmpty }.joined(separator: " · "))
                             .phoneFont(PhoneTheme.Home.detailSize)
+                            .fixedSize(horizontal: false, vertical: true)
                         HStack {
-                            Circle().fill(chat.state.color).frame(width: PhoneTheme.Drawer.chatDot, height: PhoneTheme.Drawer.chatDot)
+                            Circle().fill(chat.displayState.color).frame(width: PhoneTheme.Drawer.chatDot, height: PhoneTheme.Drawer.chatDot)
                                 .accessibilityHidden(true)
-                            Text(chat.state.spoken)
+                            Text(verbatim: chat.outcomeLine ?? chat.state.spoken)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
-                            Text(chat.age).foregroundStyle(.secondary)
+                            if match?.turnStarted == nil { Text(chat.age).foregroundStyle(.secondary) }
                         }
                         .phoneFont(PhoneTheme.Home.detailSize)
+                        if let start = match?.turnStarted {
+                            PhoneAgentElapsed(start: start).phoneFont(PhoneTheme.Home.detailSize).foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .accessibilityHint("Opens this agent’s chat")
                 .accessibilityIdentifier("agent." + key)
+                if let inspect, let match {
+                    PhoneAgentDetailButton(agents: [match], id: "agent." + key, context: chat.title,
+                                           title: "Agent details", choose: inspect)
+                }
                 if let controls, let turn = controls.target(item) {
                     PhoneAgentControl(controls: controls, item: item, turn: turn)
                 }

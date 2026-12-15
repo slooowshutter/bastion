@@ -89,6 +89,9 @@ enum VoiceTalkEnd: Equatable, Sendable {
 @Observable
 final class VoiceTalk {
     private(set) var phase = VoiceTalkPhase.idle
+    private(set) var startedAt: ContinuousClock.Instant?
+    private(set) var isMuted = false
+    private(set) var savedIdeaID: String?
     /// The lines of the talk on screen, or of the last one, by `seq`: a
     /// correction replaces its line.
     private(set) var lines: [PhoneTalkLine] = []
@@ -109,10 +112,22 @@ final class VoiceTalk {
     @ObservationIgnored private let permission: @MainActor () async -> Bool
     @ObservationIgnored private let makeSound: (@MainActor () -> any VoiceSound)?
 
-    @ObservationIgnored private var number = 0
+    private var number = 0
+    private var talkOwner: Int?
+    @ObservationIgnored private var input: TalkInput?
     @ObservationIgnored private var link: TalkLink?
     @ObservationIgnored private var sound: (any VoiceSound)?
     @ObservationIgnored private var whenIdle: [@MainActor () -> Void] = []
+    /// A shortcut can arrive before the first scene or its connection.
+    private(set) var shortcutHostID: String?
+    @ObservationIgnored private var shortcutTimeout: Task<Void, Never>?
+    typealias ActivityUpdate = @MainActor (VoiceActivityState?) -> Void
+    @ObservationIgnored private var activity: ActivityUpdate?
+    var hasVoiceActivity: Bool { activity != nil }
+    var shortcutToShow: String? {
+        guard isRunning, hasVoiceActivity || shortcutHostID != nil else { return nil }
+        return talkID
+    }
     /// Part 28 (CONTRACTS-28.md 4.3): a dictation holds the mic. Talk and
     /// Resume do nothing then: one mic.
     @ObservationIgnored var micInUse: @MainActor () -> Bool = { false }
@@ -139,6 +154,10 @@ final class VoiceTalk {
     /// background (7.4).
     var isRunning: Bool { phase != .idle }
 
+    /// Resume keeps the host's talk ID but always has fresh controls.
+    var lastPart: Int? { talkOwner == store.x.hostVersion ? number : nil }
+    var part: Int? { isRunning ? lastPart : nil }
+
     /// The talk until now, one "Owner: …" or "Agent: …" line for each.
     var transcript: [String] { lines.map(\.spoken) }
 
@@ -160,6 +179,139 @@ final class VoiceTalk {
         finish(number, nil)
     }
 
+    private func reserveShortcut(hostID: String?) throws -> String? {
+        if isRunning {
+            stop()
+            return nil
+        }
+        guard let hostID else { throw VoiceShortcutError(IdeasError.noHost.description) }
+        guard !micInUse() else { throw VoiceShortcutError(PhoneRoot.talkWaitsForDictation) }
+
+        // Reserve the same talk as the on-screen button before yielding.
+        // A second press can stop it even while the phone is unlocking.
+        prepare(talkID: BastionID.make(), title: nil)
+        return hostID
+    }
+
+    func toggleFromShortcut(hostID: String?, foreground: @MainActor () async throws -> Void) async throws {
+        guard let hostID = try reserveShortcut(hostID: hostID) else { return }
+        let current = number
+        do {
+            try await foreground()
+            try Task.checkCancellation()
+        } catch {
+            finish(current, nil)
+            throw error
+        }
+        guard current == number, phase == .connecting else { return }
+        shortcutHostID = hostID
+        startShortcutTimeout(current)
+    }
+
+    func toggleBackgroundShortcut(
+        life: AppLife, beginActivity: (@escaping @MainActor () -> Void) throws -> ActivityUpdate
+    ) async throws {
+        guard let hostID = try reserveShortcut(hostID: life.model.hosts.first?.id) else { return }
+        let current = number
+        do {
+            try Task.checkCancellation()
+            activity = try beginActivity { [weak self] in self?.finish(current, nil) }
+            // Activate audio inside the recording intent, while iOS grants access.
+            // No audio leaves the phone until the Mac accepts this talk.
+            try openSound(current, input: TalkInput(send: nil, metered: true))
+            guard number == current, phase == .connecting else { return }
+            startShortcutTimeout(current)
+            await life.startForVoice()
+            try Task.checkCancellation()
+            guard number == current, phase == .connecting else { return }
+            shortcutHostID = hostID
+            connectShortcut(on: life.model.hosts.first?.id)
+        } catch {
+            voiceLog.error("voice shortcut start failed: \(VoiceLog.cause(error), privacy: .public)")
+            finish(current, nil)
+            throw error
+        }
+    }
+
+    private func startShortcutTimeout(_ current: Int) {
+        shortcutTimeout = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(Limits.voiceStartTimeout))
+            } catch is CancellationError {
+                return
+            } catch {
+                voiceLog.error("voice shortcut wait failed: \(VoiceLog.cause(error), privacy: .public)")
+            }
+            guard let self, self.number == current, self.phase == .connecting else { return }
+            self.finish(current, .failed(IdeasError.notConnected(host: self.store.hostName).description))
+        }
+    }
+
+    /// Either the scene or the background connection can be first to see ready.
+    func connectShortcut(on hostID: String?) {
+        guard let shortcutHostID, let talkID else { return }
+        guard shortcutHostID == hostID, !micInUse() else {
+            stop()
+            return
+        }
+        talkOwner = store.x.hostVersion
+        guard store.hostReady else { return }
+        if hasVoiceActivity {
+            self.shortcutHostID = nil
+        } else {
+            clearShortcut()
+        }
+        connect(talkID: talkID)
+    }
+
+    private func clearShortcut() {
+        shortcutTimeout?.cancel()
+        shortcutTimeout = nil
+        shortcutHostID = nil
+    }
+
+    /// Pairing can change while permission or the stream is still pending.
+    /// Drop the old part before idle callbacks can start another one.
+    func ownerChanged() {
+        guard let talkOwner, talkOwner != store.x.hostVersion else { return }
+        self.talkOwner = nil
+        talkID = nil
+        title = nil
+        lines = []
+        savedIdeaID = nil
+        resumable = false
+        end = nil
+        finish(number, nil)
+    }
+
+    func stop(part: Int) {
+        guard part == self.part else { return }
+        finish(part, nil)
+    }
+
+    func takeLevel(part: Int) -> Float {
+        guard self.part == part, phase == .talking, !isMuted else { return 0 }
+        return input?.takeLevel() ?? 0
+    }
+
+    func setMuted(_ muted: Bool, part: Int) {
+        guard part == self.part, phase == .talking, isMuted != muted, let input, let sound else { return }
+        if !muted {
+            // The old converter can hold samples captured during mute.
+            do {
+                try sound.refreshInput()
+            } catch {
+                voiceLog.error("the microphone did not restart: \(VoiceLog.cause(error), privacy: .public)")
+                finish(part, .failed("The microphone did not restart. Tap Talk again."))
+                return
+            }
+            guard part == self.part, phase == .talking else { return }
+        }
+        input.setMuted(muted)
+        isMuted = muted
+        activity?(muted ? .muted : .listening)
+    }
+
     /// `action` runs once when no talk runs: at once when none does.
     func onIdle(_ action: @escaping @MainActor () -> Void) {
         if phase == .idle { action() } else { whenIdle.append(action) }
@@ -167,26 +319,42 @@ final class VoiceTalk {
 
     private func begin(talkID: String, title: String?) {
         guard phase == .idle, store.hostReady, !micInUse() else { return }
+        prepare(talkID: talkID, title: title)
+        talkOwner = store.x.hostVersion
+        connect(talkID: talkID)
+    }
+
+    private func prepare(talkID: String, title: String?) {
         number += 1
-        let current = number
         self.talkID = talkID
+        talkOwner = nil
         self.title = title
         lines = []
+        savedIdeaID = nil
         end = nil
         resumable = false
         phase = .connecting
+    }
+
+    private func connect(talkID: String) {
+        let current = number
         Task { await self.run(current, talkID: talkID) }
     }
 
     /// The mic, then the stream of the talk until its end.
     private func run(_ current: Int, talkID: String) async {
-        guard await permission() else {
+        guard part == current else { return }
+        if !hasVoiceActivity, !(await permission()) {
             finish(current, .failed(Self.microphoneDenied))
             return
         }
-        guard current == number, phase == .connecting else { return }
+        guard part == current, phase == .connecting else { return }
+        guard store.hostReady else {
+            finish(current, .lost)
+            return
+        }
         let link = await store.host.talk(talkID)
-        guard current == number, phase == .connecting else {
+        guard part == current, phase == .connecting else {
             link.stop()
             return
         }
@@ -200,18 +368,27 @@ final class VoiceTalk {
     }
 
     private func received(_ event: TalkStreamEvent, talk current: Int) {
-        guard current == number, phase != .idle else { return }
+        guard part == current else { return }
         switch event {
         case .reset:
             startSound(current)
         case .event(.audio(let pcm)):
-            sound?.play(pcm)
+            if phase == .talking { sound?.play(pcm) }
         case .event(.line(let line)):
             add(PhoneTalkLine(line))
         case .event(.interruption):
             sound?.flush()
         case .event(.ideaSaved(let idea)):
+            let isNew = store.version(idea.ideaID) == nil
             store.keep(talkIdea: idea)
+            if isNew, let talkOwner, talkOwner == store.x.hostVersion, let saved = store.version(idea.ideaID) {
+                if phase == .talking, let talkID, !talkID.isEmpty, BastionID.isValid(idea.ideaID),
+                   saved.ideaID.utf8.elementsEqual(idea.ideaID.utf8), saved.source == PhoneIdea.Source.voice,
+                   saved.talkID.utf8.elementsEqual(talkID.utf8) {
+                    savedIdeaID = saved.ideaID
+                }
+                store.notices.fromTalk(saved, talkID: talkID, owner: talkOwner)
+            }
         case .event(.ended(let ended)):
             finish(current, VoiceTalkEnd(ended))
         case .failed(_, let message):
@@ -221,16 +398,32 @@ final class VoiceTalk {
         }
     }
 
-    /// The reset came: the part runs, and the sound starts (16 kHz both ways).
-    private func startSound(_ current: Int) {
-        guard phase == .connecting, let link else { return }
+    private func openSound(_ current: Int, input: TalkInput) throws {
         let sound = makeSound?() ?? VoiceAudio(plan: .talk(settings.music))
         self.sound = sound
+        self.input = input
+        try sound.start(
+            input: .standard, output: .standard, chunk: input.chunk,
+            ended: { [weak self] reason in self?.finish(current, reason) })
+    }
+
+    /// On reset, start sending fresh samples (16 kHz both ways).
+    private func startSound(_ current: Int) {
+        guard phase == .connecting, let link else { return }
         do {
-            try sound.start(
-                input: .standard, output: .standard, chunk: link.send,
-                ended: { [weak self] reason in self?.finish(current, reason) })
+            if let sound, let input {
+                // Discard any audio still buffered in the converter from setup.
+                try sound.refreshInput()
+                guard part == current, phase == .connecting else { return }
+                input.connect(link.send)
+            } else {
+                try openSound(current, input: TalkInput(send: link.send, metered: true))
+            }
+            guard part == current, phase == .connecting else { return }
+            clearShortcut()
+            startedAt = .now
             phase = .talking
+            activity?(.listening)
         } catch {
             voiceLog.error("the sound of the talk did not start: \(VoiceLog.cause(error), privacy: .public)")
             // A system error describes itself for developers: the owner gets a line of his own.
@@ -252,6 +445,11 @@ final class VoiceTalk {
     /// stay. `reason` nil is Stop. The lists then show what the talk saved.
     private func finish(_ current: Int, _ reason: VoiceTalkEnd?) {
         guard current == number, phase != .idle else { return }
+        clearShortcut()
+        input?.close()
+        input = nil
+        startedAt = nil
+        isMuted = false
         phase = .idle
         end = reason
         let (link, sound) = (self.link, self.sound)
@@ -259,8 +457,15 @@ final class VoiceTalk {
         self.sound = nil
         link?.stop()
         sound?.stop()
+        activity?(nil)
+        activity = nil
         let store = store
-        Task { await store.refreshAll() }
+        if let talkOwner {
+            Task {
+                guard talkOwner == store.x.hostVersion else { return }
+                await store.refreshAll()
+            }
+        }
         let waiting = whenIdle
         whenIdle = []
         for action in waiting { action() }
@@ -276,5 +481,13 @@ final class VoiceTalk {
         #else
         false
         #endif
+    }
+}
+
+struct VoiceShortcutError: LocalizedError {
+    let errorDescription: String?
+
+    init(_ message: String) {
+        errorDescription = message
     }
 }

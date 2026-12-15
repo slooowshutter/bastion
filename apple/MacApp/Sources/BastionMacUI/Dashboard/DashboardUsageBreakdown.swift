@@ -21,33 +21,17 @@ struct DashboardUsageBreakdown: Equatable {
     let total: UInt64?
 
     init(_ report: BNUsageReport) {
-        // UsageRowValue preserves which buckets are missing, but drops how many rows reported each.
-        let partial = report.rows.contains { row in
-            let counts = [row.inputNew, row.cacheRead, row.cacheWrite, row.output, row.reasoning].map(\.reported)
-            let most = max(row.turns, counts.max() ?? 0)
-            return counts.contains { $0 < most }
-        }
-        self.init(rows: report.rows.map(UsageRowValue.init), cut: report.cut, partial: partial)
+        self.init(rows: UsageRowValue.pricedRows(in: report), cut: report.cut, partial: WorkspaceBreakdown.partialTokens(report))
     }
 
     init(rows: [UsageRowValue] = [], cut: Bool = false, partial: Bool = false) {
         self.rows = rows
         self.cut = cut
         self.partial = partial || cut || rows.contains { $0.buckets.contains(nil) }
-        self.total = Self.sum(rows.flatMap(\.buckets))
+        self.total = UsageRowValue.sum(rows.flatMap(\.buckets))
     }
 
-    private static func sum(_ values: [UInt64?]) -> UInt64? {
-        var sum: UInt64?
-        for case let value? in values {
-            let (next, overflow) = (sum ?? 0).addingReportingOverflow(value)
-            guard !overflow else { return nil }
-            sum = next
-        }
-        return sum
-    }
-
-    /// The wire has no presence bit for a zero cost, so it cannot establish that the work was free.
+    /// A raw amount without price coverage cannot establish that the work was free.
     static func cost(_ value: Double) -> String {
         guard value.isFinite && value > 0 else { return "Not available" }
         let cost = UsageBoard.costText(value)
@@ -59,7 +43,7 @@ struct DashboardUsageBreakdown: Equatable {
         rows.compactMap { row -> DashboardUsageShare? in
             guard let id = row.keys.first else { return nil }
             let name = make(id)
-            let tokens = Self.sum(row.buckets)
+            let tokens = row.tokens
             var share: Int?
             if let tokens, let total, total > 0 { share = Int((Double(tokens) / Double(total) * 100).rounded()) }
             return DashboardUsageShare(

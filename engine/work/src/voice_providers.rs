@@ -15,11 +15,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bastion_agent::codex::side::CodexModel;
 use bastion_agent::decode::AgentKind;
+mod azure_models;
 pub(crate) mod requests;
+pub(crate) use azure_models::refresh as refresh_azure_models;
 use bastion_core::EngineError;
 use bastion_core::limits::{MODEL_LIST_FRESH, VOICE_AZURE_WAIT, VOICE_BRAIN_START_WAIT, VOICE_DEFAULT_AZURE_VOICE};
 use bastion_net::azure_speech::{self, SpeechKey, SpeechSite};
-use bastion_net::mcp_http::{self, HttpWaits};
+use bastion_net::mcp_http::HttpWaits;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
@@ -136,7 +138,7 @@ struct ProvidersFile {
     legacy_off: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct AzureProvider {
     /// Such as `https://blendai-east-us-2.cognitiveservices.azure.com`. Empty
     /// for the legacy key, which knows its region only.
@@ -194,7 +196,7 @@ fn http_waits() -> HttpWaits {
 }
 
 /// An endpoint as stored: `https://host`, with no path and no slash at its end.
-fn normal_endpoint(endpoint: &str) -> Result<String, String> {
+pub(crate) fn normal_endpoint(endpoint: &str) -> Result<String, String> {
     let endpoint = endpoint.trim().trim_end_matches('/');
     if endpoint.contains(['@', '?', '#', '\\']) || endpoint.chars().any(char::is_control) {
         return Err("Use the Azure resource host without credentials, a query or a fragment.".into());
@@ -222,19 +224,21 @@ pub(crate) fn stored_endpoint(endpoint: &str) -> bool {
     normal_endpoint(endpoint).is_ok_and(|normalized| normalized == endpoint)
 }
 
-/// Checks Azure: its token service for the endpoint gives the region of the
-/// key; the deployments of the resource give the brains.
+/// Only the candidate may prove its own access. Discovery runs with the ordered keys after the save.
 async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String> {
-    let endpoint = normal_endpoint(endpoint)?;
+    check_azure_at(normal_endpoint(endpoint)?, key, false).await
+}
+
+async fn check_azure_at(endpoint: String, key: &str, loopback: bool) -> Result<AzureProvider, String> {
     let headers = [("ocp-apim-subscription-key", key), ("content-length", "0")];
-    let answer = mcp_http::request(
+    let answer = requests::request(
         "POST",
         &format!("{endpoint}/sts/v1.0/issueToken"),
         &headers,
         Some(Vec::new()),
         16_384,
         http_waits(),
-        false,
+        loopback,
     )
     .await
     .map_err(|error| format!("Azure could not be reached at this endpoint ({error})."))?;
@@ -246,13 +250,12 @@ async fn check_azure(endpoint: &str, key: &str) -> Result<AzureProvider, String>
     }
     let token = String::from_utf8_lossy(&answer.body).to_string();
     let region = token_region(&token).ok_or("Azure gave a token with no region.")?;
-    let deployments = deployments(&endpoint, key).await;
     Ok(AzureProvider {
         endpoint,
         key: key.to_string(),
         region,
-        deployments,
-        set_ms: now_ms() as i64,
+        deployments: Vec::new(),
+        set_ms: 0, // Assigned on commit under the Vault lock.
     })
 }
 
@@ -265,55 +268,21 @@ fn token_region(token: &str) -> Option<String> {
     (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric())).then(|| region.to_string())
 }
 
-/// The chat models deployed on the resource of `endpoint`. None when the
-/// endpoint names no resource or the list cannot be read (named in the log).
-async fn deployments(endpoint: &str, key: &str) -> Vec<Deployment> {
-    let host = endpoint.trim_start_matches("https://");
-    let Some(resource) = [".cognitiveservices.azure.com", ".openai.azure.com"]
-        .iter()
-        .find_map(|tail| host.strip_suffix(tail))
-        .filter(|name| !name.is_empty() && !name.contains('.'))
-    else {
-        return Vec::new();
-    };
-    let url = format!("https://{resource}.openai.azure.com/openai/deployments?api-version=2022-12-01");
-    let answer = match mcp_http::request("GET", &url, &[("api-key", key)], None, 1_000_000, http_waits(), false).await {
-        Ok(answer) if answer.status == 200 => answer,
-        Ok(answer) => {
-            tracing::warn!(status = answer.status, "the deployments of Azure could not be listed");
-            return Vec::new();
-        }
-        Err(error) => {
-            tracing::warn!(?error, "the deployments of Azure could not be listed");
-            return Vec::new();
-        }
-    };
-    let listed: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
-    listed
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let name = item.get("id")?.as_str()?.to_string();
-            let model = item.get("model").and_then(Value::as_str).unwrap_or(&name).to_string();
-            let lower = model.to_lowercase();
-            (!NOT_CHAT.iter().any(|word| lower.contains(word))).then_some(Deployment { name, model })
-        })
-        .collect()
-}
-
 /// Checks a key of OpenRouter with its own key endpoint.
 async fn check_openrouter(key: &str) -> Result<(), String> {
+    check_openrouter_at(OPENROUTER, key, false).await
+}
+
+async fn check_openrouter_at(api: &str, key: &str, loopback: bool) -> Result<(), String> {
     let auth = format!("Bearer {key}");
-    let answer = mcp_http::request(
+    let answer = requests::request(
         "GET",
-        &format!("{OPENROUTER}/key"),
+        &format!("{api}/key"),
         &[("authorization", &auth)],
         None,
         100_000,
         http_waits(),
-        false,
+        loopback,
     )
     .await
     .map_err(|error| format!("OpenRouter could not be reached ({error})."))?;
@@ -376,6 +345,56 @@ pub(crate) fn checked_vault_primaries(paths: &bastion_core::Paths) -> Option<Vec
     Some(keys)
 }
 
+/// Only a provider check can prepare a replacement for the Vault to commit.
+pub(crate) enum CheckedProvider {
+    Azure(AzureProvider),
+    OpenRouter(bastion_core::Secret),
+}
+
+pub(crate) async fn check_original(provider: &str, endpoint: &str, key: &str) -> Result<CheckedProvider, EngineError> {
+    match provider {
+        AZURE => check_azure(endpoint, key).await.map(CheckedProvider::Azure),
+        OPENROUTER_ID => check_openrouter(key)
+            .await
+            .map(|()| CheckedProvider::OpenRouter(bastion_core::Secret::new(key.to_owned()))),
+        _ => return Err(EngineError::invalid("Choose Azure or OpenRouter.")),
+    }
+    .map_err(EngineError::invalid)
+}
+
+impl CheckedProvider {
+    pub(crate) fn write(self, _guard: &std::sync::MutexGuard<'_, ()>, paths: &bastion_core::Paths) -> Result<(), EngineError> {
+        // Read again so that a concurrent save of the other service survives.
+        let mut file = ProvidersFile::for_update(paths)?;
+        let now = now_ms() as i64;
+        match self {
+            Self::Azure(mut azure) => {
+                azure.set_ms = crate::vault::key_set_ms(now, file.azure.as_ref().map(|old| old.set_ms))?;
+                if let Some(old) = &file.azure
+                    && old.key != azure.key
+                {
+                    crate::vault::retire_labels(paths, AZURE, &old.key)?;
+                }
+                azure_models::retain_list(&mut azure, file.azure.take());
+                file.azure = Some(azure);
+            }
+            Self::OpenRouter(key) => {
+                let set_ms = crate::vault::key_set_ms(now, file.openrouter.as_ref().map(|old| old.set_ms))?;
+                if let Some(old) = &file.openrouter
+                    && old.key != key.expose()
+                {
+                    crate::vault::retire_labels(paths, OPENROUTER_ID, &old.key)?;
+                }
+                file.openrouter = Some(KeyProvider {
+                    key: key.expose().to_owned(),
+                    set_ms,
+                });
+            }
+        }
+        file.write(paths)
+    }
+}
+
 pub(crate) async fn check_backup(provider: &str, endpoint: &str, value: &str) -> Result<(), EngineError> {
     match provider {
         AZURE => check_azure(endpoint, value).await.map(|_| ()),
@@ -436,10 +455,16 @@ pub(crate) fn remove_provider_locked(
     let mut file = ProvidersFile::for_update(paths)?;
     match provider_id {
         AZURE => {
-            file.azure = None;
+            if let Some(old) = file.azure.take() {
+                crate::vault::retire_labels(paths, AZURE, &old.key)?;
+            }
             file.legacy_off = true;
         }
-        OPENROUTER_ID => file.openrouter = None,
+        OPENROUTER_ID => {
+            if let Some(old) = file.openrouter.take() {
+                crate::vault::retire_labels(paths, OPENROUTER_ID, &old.key)?;
+            }
+        }
         other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
     }
     file.write(paths)
@@ -785,44 +810,7 @@ impl Engine {
 
     /// `set_voice_provider` (1.2): the key is checked with the provider first.
     pub(crate) async fn set_voice_provider(&self, set: pb::SetVoiceProvider) -> Result<pb::VoiceProviders, EngineError> {
-        let key = set.key.trim();
-        if key.is_empty() || key.contains(char::is_whitespace) || key.chars().any(char::is_control) {
-            return Err(EngineError::invalid("This key is empty or has a space in it."));
-        }
-        match set.provider_id.as_str() {
-            AZURE => {
-                let azure = check_azure(&set.endpoint, key).await.map_err(EngineError::invalid)?;
-                let engine = self.clone();
-                crate::helpers::blocking(move || {
-                    let _guard = crate::vault::guard_primary(engine.paths(), AZURE, &azure.endpoint, &azure.key)?;
-                    let mut file = ProvidersFile::for_update(engine.paths())?;
-                    file.azure = Some(azure);
-                    file.write(engine.paths())
-                })
-                .await?;
-            }
-            OPENROUTER_ID => {
-                check_openrouter(key).await.map_err(EngineError::invalid)?;
-                let engine = self.clone();
-                let key = key.to_owned();
-                crate::helpers::blocking(move || {
-                    let _guard = crate::vault::guard_primary(engine.paths(), OPENROUTER_ID, "", &key)?;
-                    let mut file = ProvidersFile::for_update(engine.paths())?;
-                    file.openrouter = Some(KeyProvider {
-                        key,
-                        set_ms: now_ms() as i64,
-                    });
-                    file.write(engine.paths())
-                })
-                .await?;
-            }
-            ELEVENLABS_ID => return Err(EngineError::invalid("The key of ElevenLabs is in its own row of the Vault.")),
-            CLAUDE_ID => return Err(EngineError::invalid("Claude Code needs no key.")),
-            CODEX_ID => return Err(EngineError::invalid("Codex needs no key.")),
-            OPENCODE_ID => return Err(EngineError::invalid("OpenCode needs no key.")),
-            ANTIGRAVITY_ID => return Err(EngineError::invalid("Antigravity needs no key.")),
-            other => return Err(EngineError::invalid(format!("There is no voice provider {other}."))),
-        }
+        crate::vault::save_provider(self.paths(), set, None).await?;
         self.list_voice_providers().await
     }
 
@@ -1244,6 +1232,57 @@ pub(crate) fn default_voice(now: &Providers) -> Option<String> {
         return Some(format!("{AZURE}:{VOICE_DEFAULT_AZURE_VOICE}"));
     }
     now.openrouter.as_ref().map(|_| format!("{OPENROUTER_ID}:{GEMINI_TTS}:Kore"))
+}
+
+#[cfg(test)]
+mod e3877 {
+    use super::requests::e3508::{Reply, serve};
+    use super::*;
+
+    #[tokio::test]
+    async fn e3877_each_check_uses_one_key_and_preserves_a_refusal_with_an_unfinished_body() -> Result<(), Box<dyn std::error::Error>> {
+        let key = new_id();
+        let auth = format!("Bearer {key}");
+        for status in [401, 402, 403, 429] {
+            let azure = serve("ocp-apim-subscription-key", &[(&key, Reply::Held(status))], async |base| {
+                check_azure_at(base, &key, true).await
+            })
+            .await?;
+            let router = serve("authorization", &[(&auth, Reply::Held(status))], async |base| {
+                check_openrouter_at(&base, &key, true).await
+            })
+            .await?;
+            if matches!(status, 401 | 403) {
+                assert_eq!(azure.err().as_deref(), Some("Azure refused this key for this endpoint."));
+                assert_eq!(router, Err("OpenRouter refused this key.".into()));
+            } else {
+                assert_eq!(azure.err(), Some(format!("Azure answered HTTP {status}.")));
+                assert_eq!(router, Err(format!("OpenRouter answered HTTP {status}.")));
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3877_success_still_requires_a_complete_response_and_azure_region() -> Result<(), Box<dyn std::error::Error>> {
+        let key = new_id();
+        let auth = format!("Bearer {key}");
+        let azure = serve("ocp-apim-subscription-key", &[(&key, Reply::Complete(200, "{}"))], async |base| {
+            check_azure_at(base, &key, true).await
+        })
+        .await?;
+        assert_eq!(azure.err().as_deref(), Some("Azure gave a token with no region."));
+        let partial = serve("authorization", &[(&auth, Reply::Partial)], async |base| {
+            check_openrouter_at(&base, &key, true).await
+        })
+        .await?;
+        assert!(partial.is_err());
+        serve("authorization", &[(&auth, Reply::Complete(200, "{}"))], async |base| {
+            check_openrouter_at(&base, &key, true).await
+        })
+        .await??;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

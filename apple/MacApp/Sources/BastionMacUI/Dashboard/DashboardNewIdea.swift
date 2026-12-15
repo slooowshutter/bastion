@@ -6,6 +6,7 @@ struct DashboardNewIdeaHost: Hashable, Identifiable {
     let id: String
     let name: String
     let connection: ObjectIdentifier?
+    var generation: Int?
 }
 
 @MainActor

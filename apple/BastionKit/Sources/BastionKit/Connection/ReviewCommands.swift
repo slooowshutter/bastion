@@ -4,6 +4,52 @@ import Foundation
 // diff, pushes and pull requests, usage. CONTRACTS-6.md sections 3, 4, 5
 // and 10. An error of the host is thrown as `CommandError`.
 
+extension BNWorkspaceDiff {
+    /// A Git path as returned by the host. A tool's more restrictive file
+    /// reference rules apply separately to the one path selected in chat.
+    public static func validStepPath(_ path: String) -> Bool {
+        !path.unicodeScalars.contains {
+            $0.properties.generalCategory == .control || $0.properties.isBidiControl
+        } && validPathComponents(path)
+    }
+
+    // list_files can include names with controls that cannot be opened, e.g. tabs.
+    static func validPathComponents(_ path: String) -> Bool {
+        guard !path.isEmpty, !path.utf8.contains(0) else { return false }
+        return path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
+            let part = String(decoding: $0, as: UTF8.self)
+            return !part.isEmpty && part != "." && part != ".." && part.lowercased() != ".git"
+        }
+    }
+
+    /// The phone can only resolve a link when one entry owns its path.
+    /// A rename must also be unambiguous at its old path.
+    public func checkForStep() throws {
+        guard !cut, files.count <= Limits.diffFilesMax, skipped.count <= Limits.checkpointSkippedMax else {
+            throw CommandError(code: .failedPrecondition, message: "The Mac returned only part of the list of changes.")
+        }
+        var paths = Set<String>()
+        var bytes = 0
+        for file in files {
+            bytes += try file.serializedData().count
+            guard bytes <= Limits.diffListBytes, Self.validStepPath(file.path), paths.insert(file.path).inserted else {
+                throw Connection.otherKind
+            }
+            switch file.status {
+            case .renamed:
+                guard Self.validStepPath(file.oldPath), paths.insert(file.oldPath).inserted else { throw Connection.otherKind }
+            case .added, .modified, .deleted, .typeChanged:
+                guard file.oldPath.isEmpty else { throw Connection.otherKind }
+            case .unspecified, .UNRECOGNIZED:
+                throw Connection.otherKind
+            }
+        }
+        for file in skipped {
+            guard Self.validStepPath(file.path), paths.insert(file.path).inserted else { throw Connection.otherKind }
+        }
+    }
+}
+
 /// Every page of `list_files` of a workspace, together.
 public struct FileListing: Equatable, Sendable {
     public var items: [FileItem] = []
@@ -265,10 +311,30 @@ extension Connection {
             history.toMs = toMs
             history.bucketMs = bucketMs
             guard case .limitSamples(let page) = try await result(of: .limitHistory(history)) else { throw Self.otherKind }
+            // The host may only cut between timestamps. Validate each paginated
+            // reply before advancing the cursor, including the last page.
+            if page.cut || all.cut {
+                var previous = from
+                for sample in page.samples {
+                    guard sample.tsMs >= previous, sample.tsMs < toMs else {
+                        throw CommandError(code: .internal, message: "The Mac returned limit history outside the requested time range or out of order.")
+                    }
+                    previous = sample.tsMs
+                }
+                guard !page.samples.isEmpty else {
+                    throw CommandError(code: .internal, message: "The Mac returned an empty page of limit history.")
+                }
+                if page.cut {
+                    // previous is strictly below toMs, so the successor fits.
+                    from = previous + 1
+                    guard from < toMs else {
+                        throw CommandError(code: .internal, message: "The Mac reported more limit history beyond the requested time range.")
+                    }
+                }
+            }
             all.samples.append(contentsOf: page.samples)
             all.cut = page.cut
-            guard page.cut, let last = page.samples.last?.tsMs, last + 1 > from else { return all }
-            from = last + 1
+            if !page.cut { return all }
         }
         return all
     }

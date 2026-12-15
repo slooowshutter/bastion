@@ -28,14 +28,28 @@ struct DictationBar: View {
     /// When the mic started; nil before.
     var startedAt: Date?
     var picture: DictationPicture? = nil
+    var feedback: String? = nil
     var cancel: @MainActor () -> Void = {}
     var done: @MainActor () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var setting
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let feedback {
+                Text(verbatim: feedback)
+                    .phoneFont(Z.pillSize, .medium)
+                    .foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("composer.dictateHold")
+            }
+            controls
+        }
+    }
+
+    private var controls: some View {
         let side = Z.send * PhoneTheme.factor(setting)
-        HStack(spacing: 0) {
+        return HStack(spacing: 0) {
             cancelButton
             if phase == .finishing {
                 transcribing
@@ -153,7 +167,10 @@ struct DictationWave: View {
     /// The level now, where the clock of the bars reads it.
     @State private var latest: Float = 0
 
-    init(level: Float, listening: Bool, picture: [Float]? = nil) {
+    private let sample: (@MainActor () -> Float)?
+
+    init(level: Float, listening: Bool, picture: [Float]? = nil, sample: (@MainActor () -> Float)? = nil) {
+        self.sample = sample
         self.level = level
         self.listening = listening
         self.picture = picture
@@ -181,10 +198,14 @@ struct DictationWave: View {
         .onChange(of: level, initial: true) { latest = level }
         .task {
             guard picture == nil else { return }
+            // Discard the interval before the live panel opened.
+            _ = sample?()
             while true {
                 do { try await Task.sleep(for: .seconds(Z.waveStep)) } catch { return }
                 // The bars slide one place as the next step comes: they never stop.
-                withAnimation(.linear(duration: Z.waveStep)) { push(latest) }
+                guard !Task.isCancelled else { return }
+                let value = sample?() ?? latest
+                withAnimation(.linear(duration: Z.waveStep)) { push(value) }
             }
         }
     }

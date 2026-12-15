@@ -185,6 +185,9 @@ final class MachinesFeed: ObservableObject {
     private static var feeds: [ObjectIdentifier: MachinesFeed] = [:]
     /// The pages (a list of rows) that show the hosts now.
     private var watchers = 0
+    // A reconnect can replace a socket even if every visible fact stays the same.
+    let loadVisits = NSHashTable<DashboardMachineLoad>.weakObjects()
+    let latencyVisits = NSHashTable<MachinesLatency>.weakObjects()
 
     /// The feed of `app`, made at the first ask.
     static func of(_ app: AppModel) -> MachinesFeed {
@@ -225,6 +228,8 @@ final class MachinesFeed: ObservableObject {
     func refresh() {
         let now = shown(app?.machineFacts ?? [])
         if now != facts { facts = now }
+        for load in loadVisits.allObjects { load.refresh() }
+        for visit in latencyVisits.allObjects { visit.refresh() }
     }
 
     /// The hosts as the app has them now, read at the ask: for the window's search and the command bar, which ask

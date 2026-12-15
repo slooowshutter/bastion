@@ -59,6 +59,13 @@ struct MachineHealthPanel: View {
                 healthLines(health)
                 if health.os == "macos", mac.link == .connected {
                     keepAwake(health, entry: entry)
+                    if let target = store.loadTarget(mac) {
+                        VStack(alignment: .leading, spacing: A.buttonsTop) {
+                            PhoneMachineLoadButton(store: store, mac: mac, target: target)
+                            PhoneMachineLoadButton(store: store, mac: mac, target: target, details: true)
+                        }
+                        .id(target.healthID)
+                    }
                 }
                 restartButton(health, busy: entry.busy)
             }
@@ -85,6 +92,7 @@ struct MachineHealthPanel: View {
     private func keepAwake(_ health: BNMachineHealth, entry: PhoneMachineHealth.Entry) -> some View {
         let choices = MachineHealthWords.keepAwakeChoices
         let id = "machines.health.\(mac.recordID).keepAwake"
+        let status = store.sleepStatus(mac, from: entry)
         return VStack(alignment: .leading, spacing: W.rowLineGap) {
             Text("Keep awake")
                 .phoneFont(A.titleSize, .semibold)
@@ -126,18 +134,29 @@ struct MachineHealthPanel: View {
                 }
                 .menuStyle(.button)
                 .buttonStyle(PhonePlainStyle())
-                .disabled(entry.busy)
+                .disabled(entry.busy || status == nil)
                 .accessibilityLabel("Keep awake on \(mac.machine.name)")
                 .accessibilityValue(current.label)
                 .accessibilityIdentifier(id)
                 if entry.settingAwake {
                     ProgressView("Saving Keep awake…")
-                } else {
-                    Text(health.awakeHeld ? "Bastion is preventing idle sleep now." : "Bastion is allowing idle sleep now.")
-                        .phoneFont(W.detailSize, .medium)
-                        .foregroundStyle(C.body)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("\(id).hold")
+                } else if let status {
+                    HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
+                        Image(systemName: "circle.fill")
+                            .phoneFont(W.machineDot)
+                            .foregroundStyle(status.warning ? C.amber : health.awakeHeld ? C.add : C.soft)
+                        Text(verbatim: status.text)
+                            .phoneFont(W.detailSize, .medium)
+                            .foregroundStyle(status.warning ? C.amber : C.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: (status.warning ? "Warning. " : "") + status.text))
+                    .accessibilityIdentifier("\(id).hold")
+                } else if !entry.busy {
+                    Text("No current sleep reading.")
+                        .phoneFont(W.detailSize).foregroundStyle(C.soft)
+                    pill("Check again", filled: false, enabled: true) { store.read(mac.recordID) }
                 }
                 Text("The display can still turn off and lock.")
                     .phoneFont(W.detailSize)

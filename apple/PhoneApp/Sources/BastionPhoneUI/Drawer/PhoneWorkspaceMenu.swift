@@ -121,6 +121,14 @@ extension PhoneDrawerRow {
                       $0.workspaceID == workspace.id && ($0.pendingApprovals > 0 || ($0.state != .idle && $0.state != .exited))
                   })
             else { return nil }
+            if review?.checksPending == true {
+                guard host.work.workspaces.count(where: { $0.workspaceID == workspace.id }) == 1,
+                      host.work.projects.count(where: { $0.projectID == projectID }) == 1,
+                      let project = host.work.projects.first(where: { $0.projectID == projectID }),
+                      host.work.organizations.count(where: { $0.organizationID == project.organizationID }) == 1,
+                      PhoneDrawerReview(progress, menu: menu, project: project, epoch: host.host.epoch) == review
+                else { return nil }
+            }
         }
         return .ship(key)
     }
@@ -129,12 +137,15 @@ extension PhoneDrawerRow {
 struct PhoneWorkspacePreview: View {
     let row: PhoneDrawerRow
     let machine: String
+    var review: PhoneDrawerReview?
 
     var body: some View {
         let space = row.workspace
         let count = row.chats.count
         let changes = row.menu?.changes ?? ""
-        let pull = row.menu?.pull.map { "PR #\($0)" } ?? ""
+        let pending = row.pendingChecks(review)
+        let number = row.group == .inReview ? review?.number : row.menu?.pull
+        let pull = review?.title ?? number.map { "PR #\($0)" } ?? ""
         let summary = ["\(count) \(count == 1 ? "chat" : "chats")", changes, pull].filter { !$0.isEmpty }.joined(separator: " · ")
         VStack(alignment: .leading, spacing: PhoneTheme.Drawer.placeGap) {
             HStack {
@@ -146,11 +157,14 @@ struct PhoneWorkspacePreview: View {
                     }
                 }
             }
-            if row.fromSyncedHost, row.menu?.canShip == true,
-               let progress = PhoneCompactProgress(row.stage, number: row.menu?.pull) {
-                PhoneCompactTrack(progress: progress)
+            if row.fromSyncedHost, row.menu?.canShip == true, row.group != .inReview || review != nil,
+               let progress = PhoneCompactProgress(row.stage, number: number, checksRunning: pending) {
+                HStack {
+                    PhoneCompactTrack(progress: progress)
+                    if pending { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+                }
             }
-            Text(verbatim: space.detail).phoneFont(PhoneTheme.Drawer.detailSize)
+            Text(verbatim: pending ? "Checks pending" : space.detail).phoneFont(PhoneTheme.Drawer.detailSize)
             Text(verbatim: machine).phoneFont(PhoneTheme.Drawer.detailSize, .medium)
             Text(verbatim: summary).phoneFont(PhoneTheme.Drawer.detailSize).monospacedDigit()
                 .foregroundStyle(PhoneTheme.Color.soft)

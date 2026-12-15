@@ -14,7 +14,10 @@ struct PhoneRailNeeds: View {
     let open: @MainActor () -> Void
     let back: @MainActor () -> Void
     let chat: @MainActor (PhoneHomeNeedsChat) -> Bool
+    var active: @MainActor () -> Bool = { false }
     @State private var response: String?
+    @State private var visit: PhoneUsageWaitChoice?
+    @Environment(\.scenePhase) private var phase
 
     var status: String {
         if waiting.stale || source == nil { return NeedsYouValues.notUpToDate }
@@ -35,6 +38,18 @@ struct PhoneRailNeeds: View {
             }
         }
         return matches
+    }
+
+    /// Additional waits do not borrow an approval watch. Asking for an
+    /// account checks the exact displayed card before presenting Usage.
+    func choice(for card: PhoneHomeNeedsChat) -> PhoneUsageWaitChoice? {
+        guard active(), let model = source?.model, card.status == .limit, card.available,
+              cards.count(where: { $0.ref == card.ref }) == 1, cards.contains(card),
+              !PhoneHomeNeedsChat.shortlist(cards, preview: true).contains(card),
+              let ask = waiting.asks[card.ref], ask.workspaceID == card.id.workspaceID,
+              values.asks.count(where: { $0.recordID == ask.recordID && $0.chatID == ask.chatID }) == 1,
+              card.current(model, allWaiting: true) else { return nil }
+        return PhoneUsageWaitChoice.forAsk(ask, model: model, visible: active)
     }
 
     var body: some View {
@@ -78,8 +93,12 @@ struct PhoneRailNeeds: View {
                         .accessibilityIdentifier("rail.needs.status")
                     if !cards.isEmpty {
                         PhoneHomeNeedsChats(
-                            cards: cards, asks: waiting.asks, source: source, report: { response = $0 },
-                            railActions: actionable, open: chat)
+                            cards: cards, asks: waiting.asks, source: visit == nil ? source : nil, report: { response = $0 },
+                            railActions: actionable, railChoice: choice, presentChoice: { pick in
+                                guard phase == .active, active(), visit == nil, let model = source?.model,
+                                      pick.current(in: model) == pick.target else { return }
+                                visit = pick
+                            }, open: chat)
                     }
                     if !waiting.items.isEmpty || waiting.more > 0 {
                         PhoneHomeNeedsList(needs: waiting, open: open)
@@ -91,5 +110,18 @@ struct PhoneRailNeeds: View {
             .scrollIndicators(.hidden)
         }
         .accessibilityAction(.escape, back)
+        .sheet(item: Binding(get: { visit }, set: { if $0 == nil { close() } })) { pick in
+            PhoneUsageWaitPicker(pick: pick, model: source?.model, close: close, report: {
+                response = $0
+                close()
+            }, fromRail: true)
+        }
+        .onChange(of: phase == .active && active()) { _, current in if !current { close() } }
+        .onDisappear { close() }
+    }
+
+    private func close() {
+        visit?.close()
+        visit = nil
     }
 }

@@ -67,11 +67,17 @@ impl Origin {
 /// Reads the stored events of a journal from `origin` on, numbered, up to
 /// the number `last`. Transient events are dropped. `each` returns false to
 /// end the read. The answer is the number of the last event that was read.
-pub(super) fn read_stored(
+pub(super) fn read_stored(dir: &Path, origin: Origin, last: u64, mut each: impl FnMut(pb::AgentEvent) -> bool) -> Result<u64, EngineError> {
+    read_stored_with_frames(dir, origin, last, |event, _| each(event))
+}
+
+/// A turn preview also needs the parent of an assistant frame. Claude's
+/// decoder retains that field only for tool calls.
+pub(super) fn read_stored_with_frames(
     dir: &Path,
     mut origin: Origin,
     last: u64,
-    mut each: impl FnMut(pb::AgentEvent) -> bool,
+    mut each: impl FnMut(pb::AgentEvent, Option<&Value>) -> bool,
 ) -> Result<u64, EngineError> {
     let mut seq = origin.seq;
     if seq >= last {
@@ -79,11 +85,14 @@ pub(super) fn read_stored(
     }
     for record in journal::read(dir, origin.at).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
-        let events = origin.decoder.push(record.source, record.ts_ms, &record.payload, Some(record.at));
+        let frame = bastion_agent::decode::parse(&record.payload);
+        let events = origin
+            .decoder
+            .push_parsed(record.source, record.ts_ms, frame.as_ref(), Some(record.at));
         for mut event in events.into_iter().filter(|event| event.raw_ref.is_some()) {
             seq += 1;
             event.seq = seq;
-            if !each(event) || seq >= last {
+            if !each(event, frame.as_ref()) || seq >= last {
                 return Ok(seq);
             }
         }
@@ -120,7 +129,20 @@ fn listed_len(event: &pb::AgentEvent) -> usize {
 /// many as fit in `READ_EVENTS_MAX_BYTES`, and at least one.
 // ponytail: a page inside a very long turn reads that turn from its start
 // each time. An index of places inside a turn when a chat shows it.
-fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
+pub(super) fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
+    page_with_frames(store, dir, kind, chat_id, end, |_, _| {})
+}
+
+/// Turns are visited newest first. An observed event can fall outside the
+/// final page, so check the returned sequence range before using it.
+pub(super) fn page_with_frames(
+    store: &SharedStore,
+    dir: &Path,
+    kind: AgentKind,
+    chat_id: &str,
+    end: u64,
+    mut observe: impl FnMut(&pb::AgentEvent, Option<&Value>),
+) -> Result<pb::EventList, EngineError> {
     let mut window: VecDeque<pb::AgentEvent> = VecDeque::new();
     let mut size = 0;
     let mut upto = end;
@@ -133,7 +155,8 @@ fn page(store: &SharedStore, dir: &Path, kind: AgentKind, chat_id: &str, end: u6
         // The events of this turn up to `upto`: of those, the end that fits.
         let mut chunk: VecDeque<pb::AgentEvent> = VecDeque::new();
         let mut full = false;
-        let read = read_stored(dir, Origin::of(kind, turn.as_ref())?, upto, |event| {
+        let read = read_stored_with_frames(dir, Origin::of(kind, turn.as_ref())?, upto, |event, frame| {
+            observe(&event, frame);
             size += listed_len(&event);
             chunk.push_back(event);
             while size > READ_EVENTS_MAX_BYTES && chunk.len() + window.len() > 1 {

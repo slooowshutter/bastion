@@ -78,6 +78,10 @@ public final class DockAppHost: AppHost {
     private var closing: Set<String> = []
     /// The workspace whose layout the dock shows, "" for none; `nil` before the first.
     private var layoutKey: String?
+    private var layoutHost: String?
+    /// Layouts on disk are shared by workspace ID. A kept editor belongs
+    /// only to this window, its host and its workspace.
+    private var keptLayouts: [ReviewController.Key: (layout: DockLayout, choice: UUID?, terminal: String?)] = [:]
     /// The selected terminal and the drawer of the model last shown.
     private var selectedTab: String?
     private var drawer: DrawerKind?
@@ -151,6 +155,7 @@ public final class DockAppHost: AppHost {
         controller.work = work
         controller.chat = chat
         controller.review = review
+        controller.projectTab = DockProjectTab(owner: controller, style: style)
         // Card A919. The archived workspaces are the last group of the list
         // itself, in the web's look: the group that design 15's panel shows
         // under the list stays empty here.
@@ -204,6 +209,9 @@ public final class DockAppHost: AppHost {
     private func syncOnce() {
         let selection = work?.selected
         let key = selection?.workspace.workspaceID ?? ""
+        let entering = key != layoutKey || selection?.hostID != layoutHost
+        // The title refresh follows Feed before the new layout is installed.
+        if entering { root.feed?.leave() }
         if let workspace = selection?.workspace {
             root.show(title: shown.title, branch: workspace.branch, detail: DockRootView.detail(of: selection))
         } else {
@@ -216,8 +224,8 @@ public final class DockAppHost: AppHost {
         let terms = updateTerminals()
         let added = chats.added + terms.added
         let removed = chats.removed + terms.removed
-        if key != layoutKey {
-            enter(key, added: added, removed: removed)
+        if entering {
+            enter(key, host: selection?.hostID, added: added, removed: removed)
         } else if !added.isEmpty || !removed.isEmpty {
             change(added: added, removed: removed)
         }
@@ -269,10 +277,13 @@ public final class DockAppHost: AppHost {
     /// Another workspace: its chats and terminals take the place of the old
     /// one's, in the layout saved for it, else the standard one, and each
     /// change of the layout is saved for it from now on.
-    private func enter(_ key: String, added: [DockPanel], removed: [String]) {
+    private func enter(_ key: String, host: String?, added: [DockPanel], removed: [String]) {
         // Card A955c. An open Dashboard follows across workspaces, as the Search tab is always there: where it is now.
         let dashboard = controller.dashboard.flatMap { _ in DashboardController.place(in: dock.model) }
         dock.onChange = nil
+        if let prior = reviewHost.keptOwner, prior.workspaceID == layoutKey, prior.hostID == layoutHost {
+            keptLayouts[prior] = (dock.model, chat?.chatChoices[prior.workspaceID], selectedTab)
+        }
         reviewHost.leaveWorkspace()
         for id in removed { dock.forget(id) }
         for panel in added { dock.register(panel) }
@@ -280,16 +291,45 @@ public final class DockAppHost: AppHost {
         // Card A940: the tab "Get started" is a panel of its own layout only,
         // so the "+" of a workspace does not list it as a closed tab.
         layoutKey = key
+        layoutHost = host
         if let panel = getStarted {
             if key == getStartedKey { dock.register(panel) } else { dock.forget(panel.id) }
         }
-        let stored = store?.load(workspace: key)
+        var stored: DockLayout?
+        if let host {
+            let owner = ReviewController.Key(hostID: host, workspaceID: key)
+            if let kept = keptLayouts.removeValue(forKey: owner),
+               reviewHost.restoreKept(kept.layout, for: owner, explicitChat: kept.choice != chat?.chatChoices[key]) {
+                stored = kept.layout
+                // AppModel also remembers the selected terminal when its tab
+                // is behind a file. Only a fresh selection should raise it.
+                if let terminal = shown.selectedTabID, kept.terminal == terminal, shown.drawer != .terminal,
+                   let active = kept.layout.group(holding: Self.terminalPanelID(terminal))?.active,
+                   dock.panel(active)?.filePath != nil {
+                    selectedTab = terminal
+                }
+                if let shown = chat?.shown, shown.hostID == host, shown.workspaceID == key,
+                   let active = kept.layout.group(holding: DockChatHost.panelID(shown.chatID))?.active,
+                   dock.panel(active)?.filePath != nil {
+                    chatHost.restoreBehindEditor(shown, choice: kept.choice)
+                }
+            }
+        }
+        if stored == nil { stored = store?.load(workspace: key) }
+        controller.projectTab?.enter(saved: stored)
+        // Register before filtering unknown tabs. A saved omission stays closed until a reopen or Reset.
+        if let selected = work?.selected, selected.project?.chief == false, root.chiefHost == nil,
+           NeedsYouWorkState.counts(selected.workspace),
+           AppearanceSettings.current.layout == .notion || stored?.panels.contains(WorkspaceFeedPanel.id) == true {
+            controller.feed.register()
+        }
         // Card A955: the Dashboard's tab, when this workspace's layout holds it.
         controller.dashboard?.keep(for: stored)
         let saved = stored.flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
-        var next = saved ?? fronted(standardLayout())
+        var next = saved ?? fronted(standardLayout(includingFeed: stored == nil))
         if let dashboard { controller.dashboard?.carry(dashboard, into: &next) }
         dock.use(next)
+        controller.projectTab?.refresh()
         guard let store else { return }
         dock.onChange = { layout in
             do {
@@ -308,7 +348,7 @@ public final class DockAppHost: AppHost {
     private func change(added: [DockPanel], removed: [String]) {
         // Card A913. A chat or a terminal that the "+" of a group asked for
         // opens in that group, in front, and the layout stays the person's.
-        let target = added.contains { $0.id.hasPrefix("chat:") || $0.id.hasPrefix("term:") } ? dock.takeExpectedGroup() : nil
+        let target = dock.takeExpectedTab(in: added)
         if isStandard, target == nil {
             for id in removed { dock.forget(id) }
             for panel in added { dock.register(panel) }
@@ -319,8 +359,8 @@ public final class DockAppHost: AppHost {
         for id in removed { dock.remove(id) }
         for panel in added {
             dock.register(panel)
-            if let target, panel.id.hasPrefix("chat:") || panel.id.hasPrefix("term:") {
-                dock.change { $0.add(panel.id, to: target) }
+            if let target, panel.id == target.panel, dock.model.group(target.group) != nil {
+                dock.change { $0.add(panel.id, to: target.group) }
             } else if panel.id.hasPrefix("chat:") {
                 addBehind(panel.id, to: workHome)
             }
@@ -384,11 +424,18 @@ public final class DockAppHost: AppHost {
     /// the left, the chats and the open file in the middle, the tools at
     /// the right, and the terminals under them. With no chat and no file
     /// the terminals take the middle, as in design 15. Tools is closed.
-    private func standardLayout() -> DockLayout {
+    private func standardLayout(includingFeed: Bool = true) -> DockLayout {
         let chats = chatHost.views.map { DockChatHost.panelID($0.chatID) }
         let files = dock.panels.map(\.id).filter { $0.hasPrefix("file:") && dock.model.group(holding: $0) != nil }
         // Card A3001: only the tools the dock has now (Chief's place sets them aside).
-        let tools = (DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]).filter { dock.panel($0) != nil }
+        var tools = DockReviewHost.kinds.map(DockReviewHost.panelID).filter { dock.panel($0) != nil }
+        if includingFeed, AppearanceSettings.current.layout == .notion, dock.panel(WorkspaceFeedPanel.id) != nil {
+            tools.append(WorkspaceFeedPanel.id)
+        }
+        if dock.panel(Self.searchID) != nil { tools.append(Self.searchID) }
+        if AppearanceSettings.current.layout == .notion, dock.panel(DockProjectTab.id) != nil {
+            tools.append(DockProjectTab.id)
+        }
         let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
         // Card A940. The tab "Get started" is the first of the chats' group, in its own layout.
         let work = (hasGetStarted ? [GetStartedController.panelID] : []) + chats + files
@@ -438,6 +485,7 @@ public final class DockAppHost: AppHost {
     /// closed is closed.
     private func placed() {
         let open = Set(terminals.keys.filter { dock.model.group(holding: Self.terminalPanelID($0)) != nil })
+        if !applying { controller.projectTab?.refresh(placementOnly: true) }
         let closed = openTerminals.subtracting(open)
         openTerminals = open
         guard !applying else { return }
@@ -614,6 +662,8 @@ public final class DockAppHost: AppHost {
 
     public func setCover(_ view: NSView?, path: String?) {
         reviewHost.setCover(view, path: path)
+        // Each render updates the file listing and the project, even with no change to the window title.
+        controller.projectTab?.refresh()
     }
 
     // MARK: WorkShell

@@ -42,6 +42,36 @@ final class NotificationSettings: ObservableObject {
         var defaultsKey: String { "settings.notifications.\(rawValue)" }
     }
 
+    enum Review: String, CaseIterable {
+        case readyToMerge, merged
+
+        var defaultsKey: String { "settings.notifications.reviews.\(rawValue)" }
+        var label: String {
+            switch self {
+            case .readyToMerge: "Ready to merge"
+            case .merged: "Merged"
+            }
+        }
+    }
+
+    var reviewAlerts: BNReviewAlerts {
+        var value = BNReviewAlerts()
+        value.readyToMerge = reviewEnabled(.readyToMerge)
+        value.merged = reviewEnabled(.merged)
+        return value
+    }
+
+    func reviewEnabled(_ review: Review) -> Bool {
+        defaults.object(forKey: review.defaultsKey) as? Bool ?? false
+    }
+
+    func setReview(_ review: Review, enabled: Bool) {
+        guard enabled != reviewEnabled(review) else { return }
+        objectWillChange.send()
+        defaults.set(enabled, forKey: review.defaultsKey)
+        NotificationCenter.default.post(name: Self.didChange, object: self)
+    }
+
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults) {
@@ -90,11 +120,15 @@ final class NotificationSettings: ObservableObject {
 
 /// Card A944. "Restore the defaults" puts the web's values back; the Dock icon follows at once (`didChange`).
 extension NotificationSettings: SettingsStore {
-    var isChanged: Bool { sound != .glass || Self.switches.contains { isOn($0) != Self.initial($0) } }
+    var isChanged: Bool {
+        sound != .glass || Self.switches.contains { isOn($0) != Self.initial($0) }
+            || Review.allCases.contains(where: { reviewEnabled($0) })
+    }
 
     func restore() {
         for key in Self.switches where isOn(key) != Self.initial(key) { set(key, to: Self.initial(key)) }
         if sound != .glass { sound = .glass }
+        for kind in Review.allCases { setReview(kind, enabled: false) }
     }
 }
 
@@ -135,6 +169,31 @@ struct NotificationRow: Identifiable, Sendable {
 }
 
 /// The page: its title, then the rows under their headings.
+struct ReviewAlertMenu: View {
+    @ObservedObject var settings: NotificationSettings
+
+    func choice(_ review: NotificationSettings.Review) -> Binding<Bool> {
+        Binding(get: { settings.reviewEnabled(review) }, set: { settings.setReview(review, enabled: $0) })
+    }
+
+    var body: some View {
+        Menu {
+            Section("On this Mac") {
+                ForEach(NotificationSettings.Review.allCases, id: \.self) { review in
+                    Toggle(review.label, isOn: choice(review))
+                }
+            }
+        } label: {
+            Label("Pull request alerts", systemImage: "bell")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Notify this Mac when a pull request becomes ready to merge or is merged.")
+        .accessibilityLabel("Pull request alerts on this Mac")
+        .accessibilityIdentifier("notifications.reviews")
+    }
+}
+
 private struct NotificationsPageView: View {
     @ObservedObject var model: SettingsModel
     let settings: NotificationSettings
@@ -170,7 +229,9 @@ private struct NotificationRowList: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                 if headings {
-                    SettingsHeading(title: group.name, tokens: model.tokens, first: index == 0) { EmptyView() }
+                    SettingsHeading(title: group.name, tokens: model.tokens, first: index == 0) {
+                        if index == 0 { ReviewAlertMenu(settings: settings) }
+                    }
                 }
                 ForEach(group.rows) { row in
                     NotificationRowView(model: model, settings: settings, row: row).settingsRow(row.id, model: model)

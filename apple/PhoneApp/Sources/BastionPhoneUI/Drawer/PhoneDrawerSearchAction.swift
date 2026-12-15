@@ -16,23 +16,25 @@ struct PhoneDrawerSearchAction: Identifiable {
 
     let id: ID
     let title: String
-    let detail: String
+    private let branch: String
+    fileprivate var context = ""
     let symbol: String
     let source: PhoneDrawerGroups
     let target: Target
 
+    var detail: String { [source.machine, context, branch].filter { !$0.isEmpty }.joined(separator: " · ") }
     var spoken: String { "Action, \(title), \(detail)" }
 
     private init(
         _ action: String, _ item: String, _ title: String, _ symbol: String, _ source: PhoneDrawerGroups,
-        _ target: Target, detail: String = ""
+        _ target: Target, branch: String = ""
     ) {
         id = ID(action: action, record: source.recordID, item: item)
         self.title = title
         self.symbol = symbol
         self.source = source
         self.target = target
-        self.detail = detail.isEmpty ? source.machine : "\(source.machine) · \(detail)"
+        self.branch = branch
     }
 
     static func find(
@@ -53,7 +55,7 @@ struct PhoneDrawerSearchAction: Identifiable {
             else { continue }
             let name = row.workspace.name
             func item(_ code: String, _ title: String, _ symbol: String, _ action: PhoneWorkspaceMenu.Action) -> Self {
-                Self(code, row.workspace.id, title, symbol, source, .workspace(action, row), detail: row.workspace.branch)
+                Self(code, row.workspace.id, title, symbol, source, .workspace(action, row), branch: row.workspace.branch)
             }
             switch row.stageAction?.stage {
             case .readyForPr:
@@ -94,7 +96,8 @@ struct PhoneDrawerSearchAction: Identifiable {
 
     /// Ages can advance while a result is visible. The pairing and the offered action must not change.
     func stillOffers(_ shown: Self) -> Bool {
-        guard id == shown.id, source == shown.source, title == shown.title, detail == shown.detail else { return false }
+        guard id == shown.id, source == shown.source, title == shown.title,
+              branch.utf8.elementsEqual(shown.branch.utf8), context == shown.context else { return false }
         switch (target, shown.target) {
         case (.talk, .talk): return true
         case (.project(let selected), .project(let previous)): return selected == previous
@@ -142,8 +145,37 @@ struct PhoneDrawerActionSearch {
             }
             if projects.count != 1 { projects = [] }
         }
-        return PhoneDrawerSearchAction.find(
+        let matches = PhoneDrawerSearchAction.find(
             terms, rows: values.rows, hosts: values.groupHosts, projects: projects, talk: !values.talking && talkReady())
+        guard !matches.isEmpty else { return [] }
+        // Counts and review numbers must not turn ambiguous labels into different destinations.
+        let current = PhoneDrawerGroups.live(model)
+        return matches.map { match in
+            var result = match
+            if match.source.epoch != nil, current.contains(match.source),
+               current.count(where: { $0.hostID == match.source.hostID }) == 1 {
+                result.context = context(for: match, in: current)
+            }
+            return result
+        }
+    }
+
+    private func context(for match: PhoneDrawerSearchAction, in hosts: [PhoneDrawerGroups]) -> String {
+        switch match.target {
+        case .project(let selection):
+            return GitHubOrigin.repository(selection.project.originURL) ?? ""
+        case .workspace(.ship, let row):
+            guard let action = row.stageAction, let host = row.currentHost(match.source, in: model) else { return "" }
+            if action.stage == .inReview {
+                guard let review = PhoneHomeReview(row, in: hosts), review.checksPending, review.sheet(on: host) != nil
+                else { return "" }
+                return action.subtitle(pending: true)
+            }
+            guard NeedsYouShipping.current(row, model: model, stage: action.stage) != nil else { return "" }
+            if action.stage == .readyToMerge, let number = row.review?.number { return "PR #\(number)" }
+            return action.stage == .readyForPr ? row.menu?.changes ?? "" : ""
+        default: return ""
+        }
     }
 
     func open(

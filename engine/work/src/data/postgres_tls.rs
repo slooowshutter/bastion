@@ -99,6 +99,16 @@ impl Tls {
     }
 }
 
+/// Non-Postgres TLS clients must always verify both the chain and the name.
+pub(super) async fn verified_connector() -> Result<TlsConnector, bastion_core::EngineError> {
+    let Tls(config) = Tls::new(SslMode::Require, Check::Full)
+        .await
+        .map_err(|error| bastion_core::EngineError::internal("Could not load trusted certificates", error))?;
+    config
+        .map(TlsConnector::from)
+        .ok_or_else(|| bastion_core::EngineError::invalid("A verified TLS client is required."))
+}
+
 /// The roots of the system (`rustls-native-certs`). Blocking.
 fn system_roots() -> Result<RootCertStore, String> {
     let native = rustls_native_certs::load_native_certs();

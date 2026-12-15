@@ -109,13 +109,19 @@ extension Connection {
     /// `choiceID` (part 5): the `id` of one of the `choices` of the request;
     /// `decision` is then the kind of that choice (CONTRACTS-5.md 9.3).
     public func answerApproval(_ requestID: String, in chatID: String, decision: BNApprovalOption, message: String = "", choiceID: String = "") async throws {
+        try await done(Self.approvalCommand(requestID, in: chatID, decision: decision, message: message, choiceID: choiceID))
+    }
+
+    static func approvalCommand(
+        _ requestID: String, in chatID: String, decision: BNApprovalOption, message: String, choiceID: String
+    ) -> BNCommand.OneOf_Body {
         var answer = BNAnswerApproval()
         answer.chatID = chatID
         answer.requestID = requestID
         answer.decision = decision
         answer.message = message
         answer.choiceID = choiceID
-        try await done(.answerApproval(answer))
+        return .answerApproval(answer)
     }
 
     /// Stops the agent process of the chat. The queue stays.
@@ -130,12 +136,6 @@ extension Connection {
         var retry = BNRetryChat()
         retry.chatID = chatID
         try await done(.retryChat(retry))
-    }
-
-    /// The host checks the displayed chat and turn under its lock. An older host must never get an unchecked retry.
-    public func checkedChatAction(_ request: BNCheckedChatAction, generation: Int) async throws {
-        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
-        try await done(.checkedChatAction(request))
     }
 
     /// The stored events that end just before `beforeSeq`, oldest first: one

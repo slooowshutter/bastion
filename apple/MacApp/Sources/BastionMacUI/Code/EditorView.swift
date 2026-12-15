@@ -311,6 +311,21 @@ public final class EditorView: NSView {
     private var lastDirty = false
 
     private let backButton = NSButton()
+    private let counts = DiffCountView(webAdded: 0, removed: 0)
+    var changeCounts: EditorNavigationCounts? {
+        didSet {
+            guard oldValue != changeCounts else { return }
+            if let changeCounts {
+                counts.added = changeCounts.added
+                counts.removed = changeCounts.removed
+                counts.setAccessibilityLabel("\(changeCounts.added) lines added, \(changeCounts.removed) lines removed")
+            } else {
+                counts.isHidden = true
+                counts.setAccessibilityLabel(nil)
+            }
+            needsLayout = true
+        }
+    }
     var onBack: (@MainActor () -> Void)? {
         didSet {
             backButton.isHidden = onBack == nil
@@ -322,11 +337,49 @@ public final class EditorView: NSView {
         set { backButton.isEnabled = newValue }
     }
     private let pathLabel = NSTextField(labelWithString: "")
+    private let fileGlyph = ReviewGlyphView()
+    private let chatButton = EditorKeepOpenButton()
+    private(set) var onChatReturn: (@MainActor () -> Void)?
+
+    func setChatReturn(_ title: String?, action: (@MainActor () -> Void)? = nil) {
+        onChatReturn = action
+        let label = title.map { "Back to \($0)" }
+        guard chatButton.toolTip != label else { return }
+        chatButton.toolTip = label
+        chatButton.setAccessibilityLabel(label)
+        if label == nil { chatButton.isHidden = true }
+        refreshChatButton()
+        needsLayout = true
+    }
+
+    private func refreshChatButton() {
+        chatButton.layer?.backgroundColor = Theme.Color.raised.cgColor
+        setTitle(chatButton, chatButton.toolTip ?? "", font: Theme.Font.ui(Theme.Code.footSize, .medium), color: Theme.Color.text)
+    }
+
+    /// A sash or floating scrollbar can intersect the editor's edges.
+    /// A queued press belongs to this button only while it is still reachable.
+    var chatReturnVisible: Bool {
+        guard chatButton.acceptsFirstResponder, !chatButton.visibleRect.isEmpty,
+              let root = window?.contentView, let frame = root.superview else { return false }
+        let point = NSPoint(x: chatButton.bounds.midX, y: chatButton.bounds.midY)
+        guard let hit = root.hitTest(chatButton.convert(point, to: frame)) else { return false }
+        return hit === chatButton || hit.isDescendant(of: chatButton)
+    }
     /// Card A936. "Hold ⌘ and click a name to open its definition".
     private let hintLabel = NSTextField(labelWithString: CodeLook.hint)
     /// Card A916: the web's icon button.
     private let closeButton: NSButton = EditorCloseButton()
     private let saveButton = NSButton()
+    private let keepButton = EditorKeepOpenButton()
+    var onKeepOpen: (@MainActor () -> Void)? {
+        didSet {
+            if (oldValue == nil) != (onKeepOpen == nil) {
+                keepButton.isHidden = onKeepOpen == nil
+                needsLayout = true
+            }
+        }
+    }
 
     private let noticeView = NSView()
     private let noticeLabel = NSTextField(labelWithString: "")
@@ -445,10 +498,19 @@ public final class EditorView: NSView {
         backButton.isBordered = false
         backButton.image = NSImage(systemSymbolName: "arrow.left", accessibilityDescription: "Go back")
         backButton.toolTip = "Go back to the previous file (⌃-)"
+        backButton.setAccessibilityLabel("Go back to the previous file")
         backButton.target = self
         backButton.action = #selector(backPressed)
         backButton.isHidden = true
         backButton.isEnabled = false
+        counts.identifier = NSUserInterfaceItemIdentifier("editor.changes")
+        for field in counts.subviews {
+            if let id = field.identifier { field.identifier = NSUserInterfaceItemIdentifier("editor." + id.rawValue) }
+        }
+        counts.setAccessibilityElement(true)
+        counts.setAccessibilityRole(.staticText)
+        counts.isHidden = true
+        addSubview(counts)
 
         closeButton.identifier = NSUserInterfaceItemIdentifier(EditorID.close)
         closeButton.isBordered = false
@@ -457,6 +519,19 @@ public final class EditorView: NSView {
         closeButton.action = #selector(closePressed)
 
         configureChipButton(saveButton, id: EditorID.save, action: #selector(savePressed))
+        configureChipButton(keepButton, id: "editor.keepOpen", action: #selector(keepOpenPressed))
+        configureChipButton(chatButton, id: "editor.backToChat", action: #selector(chatPressed))
+        chatButton.isHidden = true
+        chatButton.cell?.lineBreakMode = .byTruncatingTail
+        addSubview(chatButton)
+        fileGlyph.identifier = .init("editor.fileGlyph")
+        fileGlyph.size = DockMetrics.fileGlyph
+        fileGlyph.stroke = DockMetrics.fileGlyphStroke
+        fileGlyph.isHidden = true
+        addSubview(fileGlyph)
+        keepButton.isHidden = true
+        keepButton.toolTip = "Keep this file open when opening another file"
+        keepButton.setAccessibilityLabel("Keep Open")
 
         noticeView.wantsLayer = true
         noticeLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.notice)
@@ -494,6 +569,7 @@ public final class EditorView: NSView {
         languageLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.language)
         lineEndsLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.lineEnds)
         stateLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.state)
+        stateLabel.lineBreakMode = .byTruncatingTail
         hostDot.wantsLayer = true
         hostDot.layer?.cornerRadius = Theme.Code.footDot / 2
 
@@ -514,19 +590,24 @@ public final class EditorView: NSView {
         noticeView.addSubview(noticeCloseButton)
         noticeView.addSubview(noticeRule)
 
-        // The web's path line has no glyph and no line under it; its foot no line above.
-        for view in [pathLabel, hintLabel, backButton, closeButton, saveButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
+        // The path line has no line under it, the foot no line above.
+        for view in [pathLabel, hintLabel, backButton, closeButton, saveButton, keepButton, noticeView, codeView, conflictView, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
             addSubview(view)
         }
         conflictView.isHidden = true
         noticeView.isHidden = true
         saveButton.layer?.cornerRadius = Theme.Code.saveRadius
+        keepButton.layer?.cornerRadius = Theme.Code.saveRadius
         paint()
     }
 
     /// The colors of the parts that `updateViews` does not draw again.
     private func paint() {
         layer?.backgroundColor = Theme.Color.bg.cgColor
+        fileGlyph.color = Theme.Color.soft
+        refreshChatButton()
+        keepButton.layer?.backgroundColor = Theme.Color.raised.cgColor
+        setTitle(keepButton, "Keep Open", font: Theme.Font.ui(Theme.Code.pathSize, .medium), color: Theme.Color.soft)
         for rule in [noticeRule, conflictRule, divider] {
             rule.layer?.backgroundColor = Theme.Color.line.cgColor
         }
@@ -597,6 +678,7 @@ public final class EditorView: NSView {
         var path = storedModel.document?.path ?? ""
         if case .deleted(let missing, _) = storedModel.fileState, AppearanceSettings.current.layout == .notion { path = missing }
         pathLabel.attributedStringValue = Self.webPath(path)
+        fileGlyph.glyph = .file(path)
         updateHint()
     }
 
@@ -677,11 +759,11 @@ public final class EditorView: NSView {
     }
 
     @objc private func fileLayoutChanged() {
+        needsLayout = true
         guard storedModel.fileState != nil else { return }
         updateHead()
         updateFileMessage()
         updateFoot()
-        needsLayout = true
     }
 
     private func updateFileMessage() {
@@ -758,7 +840,6 @@ public final class EditorView: NSView {
         case .mixed: lineEndsLabel.stringValue = "Mixed line ends"
         case nil: lineEndsLabel.stringValue = ""
         }
-        utf8Label.isHidden = !(model.document != nil && model.document?.readOnly == nil)
         if model.isSaving {
             stateLabel.stringValue = "Saving…"
         } else if isDirty {
@@ -768,7 +849,6 @@ public final class EditorView: NSView {
         } else {
             stateLabel.stringValue = model.hostName.isEmpty ? "Saved" : "Saved on \(model.hostName)"
         }
-        hostDot.isHidden = model.hostName.isEmpty
         hostDot.layer?.backgroundColor = (NSColor(hexString: model.hostColorHex) ?? Theme.Color.mute).cgColor
     }
 
@@ -795,6 +875,15 @@ public final class EditorView: NSView {
                 height: look.saveHeight)
             pathMaxX = saveButton.frame.minX - look.saveGap
         }
+        if onKeepOpen != nil {
+            let size = chipWidth(keepButton.attributedTitle.string, font: Theme.Font.ui(look.pathSize, .medium), padding: look.savePaddingX)
+            keepButton.isHidden = pathMaxX < look.headPaddingX + side + size
+            if !keepButton.isHidden {
+                keepButton.frame = NSRect(x: pathMaxX - size, y: height - (headHeight + look.saveHeight) / 2,
+                                          width: size, height: look.saveHeight)
+                pathMaxX = keepButton.frame.minX - look.saveGap
+            }
+        }
         // Card A936. The hint at the right of the path line, while the editor is wide enough for it.
         updateHint()
         if !hintLabel.isHidden, width >= CodeLook.hintMinWidth {
@@ -809,15 +898,37 @@ public final class EditorView: NSView {
             hintLabel.frame = .zero
         }
         let pathSize = pathLabel.fittingSize
+        let notion = AppearanceSettings.current.layout == .notion
+        var pathMinX = look.headPaddingX
         let fitsBack = onBack != nil && pathMaxX > look.headPaddingX + side + look.saveGap
         backButton.isHidden = !fitsBack
         if fitsBack {
-            backButton.frame = NSRect(x: pathMaxX - side, y: closeButton.frame.minY, width: side, height: side)
-            pathMaxX = backButton.frame.minX - look.saveGap
+            backButton.contentTintColor = notion ? Theme.Color.soft : nil
+            backButton.frame = NSRect(x: notion ? pathMinX : pathMaxX - side, y: closeButton.frame.minY, width: side, height: side)
+            if notion {
+                pathMinX = backButton.frame.maxX + look.saveGap
+            } else {
+                pathMaxX = backButton.frame.minX - look.saveGap
+            }
+        }
+        let file = notion && storedModel.document.map { !EnvFile.isEnvFile($0.path) } == true && storedModel.fileState == nil
+        let glyph = DockMetrics.fileGlyph
+        fileGlyph.isHidden = !file || pathMaxX - pathMinX < glyph + look.saveGap + side
+        if !fileGlyph.isHidden {
+            fileGlyph.frame = NSRect(x: pathMinX, y: (height - (headHeight + glyph) / 2).rounded(), width: glyph, height: glyph)
+            pathMinX = fileGlyph.frame.maxX + look.saveGap
+        }
+        let countSize = counts.intrinsicContentSize
+        let room = pathMaxX - pathMinX - countSize.width - look.saveGap
+        counts.isHidden = !notion || changeCounts == nil || room < look.button
+        if !counts.isHidden {
+            pathMaxX = pathMinX + min(ceil(pathSize.width), room)
+            counts.frame = NSRect(x: pathMaxX + look.saveGap, y: (height - (headHeight + countSize.height) / 2).rounded(),
+                                  width: countSize.width, height: countSize.height)
         }
         pathLabel.frame = NSRect(
-            x: look.headPaddingX, y: (height - (headHeight - pathSize.height) / 2 - pathSize.height).rounded(),
-            width: max(0, pathMaxX - look.headPaddingX), height: pathSize.height)
+            x: pathMinX, y: (height - (headHeight - pathSize.height) / 2 - pathSize.height).rounded(),
+            width: max(0, pathMaxX - pathMinX), height: pathSize.height)
 
         layoutNotice(width: width, height: height, headHeight: headHeight)
         let codeTop = noticeView.isHidden ? headHeight : headHeight + Theme.Code.noticeHeight
@@ -831,17 +942,40 @@ public final class EditorView: NSView {
         }
         layoutConflict(width: width, height: height, headHeight: headHeight, footHeight: footHeight)
 
-        var x = look.headPaddingX
-        for label in [languageLabel, lineEndsLabel, utf8Label] where !label.isHidden {
-            let size = label.fittingSize
-            label.frame = NSRect(x: x, y: ((footHeight - size.height) / 2).rounded(), width: ceil(size.width), height: size.height)
-            x += ceil(size.width) + look.footGap
-        }
-        let stateSize = stateLabel.fittingSize
-        let stateX = width - look.headPaddingX - ceil(stateSize.width)
-        stateLabel.frame = NSRect(x: stateX, y: ((footHeight - stateSize.height) / 2).rounded(), width: ceil(stateSize.width), height: stateSize.height)
+        // Keep save status readable first. Reconsider all metadata on every
+        // resize, including labels that did not fit in the previous split.
+        let available = max(0, width - 2 * look.headPaddingX)
         let dot = look.footDot
-        hostDot.frame = NSRect(x: stateX - look.footDotGap - dot, y: (footHeight - dot) / 2, width: dot, height: dot)
+        let indicator = dot + look.footDotGap
+        hostDot.isHidden = storedModel.hostName.isEmpty || available <= indicator
+        let stateSize = stateLabel.fittingSize
+        let stateWidth = min(ceil(stateSize.width), available - (hostDot.isHidden ? 0 : indicator))
+        let stateX = width - look.headPaddingX - stateWidth
+        stateLabel.frame = NSRect(x: stateX, y: ((footHeight - stateSize.height) / 2).rounded(), width: stateWidth, height: stateSize.height)
+        stateLabel.toolTip = stateWidth < stateSize.width ? stateLabel.stringValue : nil
+        hostDot.frame = NSRect(x: stateX - indicator, y: (footHeight - dot) / 2, width: dot, height: dot)
+
+        var x = look.headPaddingX
+        let edge = hostDot.isHidden ? stateX : hostDot.frame.minX
+        let editable = storedModel.document != nil && storedModel.document?.readOnly == nil
+        for label in [languageLabel, lineEndsLabel, utf8Label] {
+            let size = label.fittingSize
+            let end = x + ceil(size.width) + look.footGap
+            label.isHidden = end > edge || (label === utf8Label && !editable)
+            label.frame = NSRect(x: x, y: ((footHeight - size.height) / 2).rounded(), width: ceil(size.width), height: size.height)
+            x = end
+        }
+        // Reuse the status bar's language label. The chat action takes only unoccupied space.
+        languageLabel.drawsBackground = file
+        if file { languageLabel.backgroundColor = Theme.Color.raised }
+        let roomForChat = edge - look.footGap - x
+        let font = Theme.Font.ui(look.footSize, .medium)
+        let minimum = chipWidth("Back to …", font: font, padding: look.savePaddingX)
+        chatButton.isHidden = !file || onChatReturn == nil || roomForChat < minimum
+        if !chatButton.isHidden {
+            let size = min(roomForChat, chipWidth(chatButton.attributedTitle.string, font: font, padding: look.savePaddingX))
+            chatButton.frame = NSRect(x: edge - look.footGap - size, y: (footHeight - look.saveHeight) / 2, width: size, height: look.saveHeight)
+        }
     }
 
     /// From the edge to the text of a notice: lined up with the path.
@@ -906,6 +1040,16 @@ public final class EditorView: NSView {
         if backEnabled { onBack?() }
     }
 
+    @objc private func chatPressed() {
+        if chatButton.acceptsFirstResponder { onChatReturn?() }
+    }
+
+    @objc private func keepOpenPressed() {
+        let focused = window?.firstResponder === keepButton
+        onKeepOpen?()
+        if focused, keepButton.isHidden { _ = takeKeyboard() }
+    }
+
     @objc private func closePressed() {
         onAction?(.close)
     }
@@ -928,6 +1072,19 @@ public final class EditorView: NSView {
 
     @objc private func takeTheirsPressed() {
         onAction?(.takeTheirs)
+    }
+}
+
+private final class EditorKeepOpenButton: NSButton {
+    override var acceptsFirstResponder: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
+
+    override func keyDown(with event: NSEvent) {
+        guard window?.firstResponder === self, window?.attachedSheet == nil, acceptsFirstResponder,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              let key = event.charactersIgnoringModifiers, [" ", "\r", "\u{3}"].contains(key) else {
+            return super.keyDown(with: event)
+        }
+        if !event.isARepeat { performClick(nil) }
     }
 }
 

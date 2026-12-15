@@ -1,0 +1,216 @@
+import BastionKit
+import SwiftUI
+
+private typealias C = PhoneTheme.Color
+private typealias H = PhoneTheme.Home
+private typealias M = PhoneTheme.Metric
+
+struct PhoneWorkspaceBreakdown: View {
+    let data: WorkspaceBreakdown
+    let names: [String: String]
+    let verified: Bool
+    let reader: ScrollViewProxy
+    @Binding var measure: WorkspaceBreakdown.Measure?
+    var turns: PhoneWorkspaceTurns?
+    @State private var selected: (id: String, visit: UUID)?
+    @Environment(\.scenePhase) private var phase
+    @State private var jump: String?
+    @AccessibilityFocusState private var focused: String?
+
+    private var expanded: Bool { verified && measure != nil }
+
+    var body: some View {
+        let rows = data.rows(by: expanded ? measure ?? .tokens : .tokens)
+        VStack(alignment: .leading, spacing: 0) {
+            if verified {
+                Button {
+                    measure = expanded ? nil : .cost
+                    selected = nil
+                    jump = nil
+                } label: {
+                    HStack {
+                        Text("Explore cost and tokens")
+                        Spacer(minLength: 0)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    }
+                    .phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
+                    .frame(minHeight: M.tap)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("usage.workspace.explore")
+            }
+            if expanded { totals(rows) }
+            LazyVStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    VStack(alignment: .leading, spacing: 0) {
+                        if index > 0 || expanded { PhoneHairline() }
+                        if expanded {
+                            workspace(row, index: index)
+                        } else {
+                            amount(row, value: exact(row.tokens))
+                                .padding(.vertical, H.gap)
+                                .accessibilityElement(children: .combine)
+                        }
+                    }
+                    .id(row.id)
+                }
+            }
+        }
+        .padding(.horizontal, M.cardInside)
+        .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
+        .onChange(of: turns?.request.attempt) { selected = nil }
+        .onChange(of: phase) { if phase != .active { selected = nil } }
+        .onDisappear { selected = nil }
+    }
+
+    private func totals(_ rows: [WorkspaceBreakdown.Row]) -> some View {
+        VStack(alignment: .leading, spacing: H.gap) {
+            HStack(spacing: 0) {
+                ForEach(WorkspaceBreakdown.Measure.allCases, id: \.rawValue) { option in
+                    Button { measure = option } label: {
+                        Text(option.rawValue)
+                            .phoneFont(H.rowSize, .medium)
+                            .foregroundStyle(measure == option ? C.text : C.soft)
+                            .frame(maxWidth: .infinity, minHeight: M.tap)
+                            .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(measure == option ? C.sunk : .clear))
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(measure == option ? .isSelected : [])
+                    .accessibilityIdentifier(option == .cost ? "usage.workspace.cost" : "usage.workspace.tokens")
+                }
+            }
+            Text(verbatim: "Total cost " + cost(data.totalCost))
+                .phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text)
+            Text(verbatim: "Total tokens " + exact(data.totalTokens))
+                .phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+            HStack(spacing: H.gap) {
+                Label("Input \(exact(data.input))", systemImage: "circle.fill").foregroundStyle(C.accent)
+                Label("Output \(exact(data.output))", systemImage: "circle.fill").foregroundStyle(C.blue)
+            }
+            .accessibilityElement(children: .combine)
+            if let id = data.topID, let name = names[id],
+               names.values.count(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) == 1,
+               let top = rows.first(where: { $0.id == id }) {
+                Button {
+                    selected = (id, UUID())
+                    jump = id
+                    reader.scrollTo(id, anchor: .center)
+                } label: {
+                    Text(verbatim: "Most expensive · \(name) · \(cost(top.cost))")
+                        .phoneFont(H.rowSize, .medium).foregroundStyle(C.accent)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, minHeight: M.tap, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityHint("Show this workspace’s details")
+                .accessibilityIdentifier("usage.workspace.top")
+            }
+            Text("Only reported amounts are included. Bars compare the values shown.")
+            if data.costPartial { Text("Some workspace costs are missing.") }
+            if data.tokensPartial { Text("Some token counts are missing.") }
+        }
+        .phoneFont(H.detailSize).foregroundStyle(C.soft)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.bottom, H.gap)
+    }
+
+    private func workspace(_ row: WorkspaceBreakdown.Row, index: Int) -> some View {
+        let open = selected?.id == row.id
+        let value = measure == .cost ? cost(row.cost) : UsageBoard.tokensText(row.tokens)
+        return VStack(alignment: .leading, spacing: H.gap) {
+            Button { selected = open ? nil : (row.id, UUID()) } label: {
+                VStack(alignment: .leading, spacing: H.gap) {
+                    amount(row, value: value)
+                    bar(row)
+                }
+                .frame(minHeight: M.tap)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(verbatim: [names[row.id] ?? "Unknown workspace", value, model(row)]
+                .compactMap { $0 }.joined(separator: ", ")))
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("usage.workspace.row.\(index)")
+            .accessibilityFocused($focused, equals: row.id)
+            if open {
+                let price = row.cost.map { $0 == 0 ? WorkspaceSpend.reportedDollars($0) : "USD \($0)" } ?? "Not reported"
+                let time = row.durationMs == 0 ? "Not reported" : "\(ChatRows.duration(row.durationMs)) (\(row.durationMs.formatted()) ms)"
+                Text(verbatim: "Reported cost \(price)\nTokens \(exact(row.tokens))\n\(split(row.input, row.output))\nTurn time \(time)")
+                    .phoneFont(H.detailSize).foregroundStyle(C.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("usage.workspace.details")
+                    .task(id: jump) {
+                        // Focus once the destination has entered the lazy stack.
+                        if jump == row.id {
+                            focused = row.id
+                            jump = nil
+                        }
+                    }
+                if phase == .active, let visit = selected?.visit, let turns, names[row.id] != nil {
+                    turns.view(row.id, visit: visit) {
+                        expanded && selected?.id == row.id && selected?.visit == visit
+                    }
+                }
+            }
+        }
+        .padding(.vertical, H.gap)
+    }
+
+    private func model(_ row: WorkspaceBreakdown.Row) -> String? {
+        verified && names[row.id] != nil ? row.modelSummary : nil
+    }
+
+    private func amount(_ row: WorkspaceBreakdown.Row, value: String) -> some View {
+        VStack(alignment: .leading, spacing: H.gap) {
+            HStack(spacing: H.gap) {
+                Text(verbatim: names[row.id] ?? "Unknown workspace")
+                    .foregroundStyle(C.text).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Text(verbatim: value)
+                    .monospacedDigit().foregroundStyle(C.soft).multilineTextAlignment(.trailing)
+                if expanded {
+                    Image(systemName: selected?.id == row.id ? "chevron.up" : "chevron.down").foregroundStyle(C.accent)
+                }
+            }
+            .phoneFont(H.rowSize)
+            if let summary = model(row) {
+                Text(verbatim: summary)
+                    .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func bar(_ row: WorkspaceBreakdown.Row) -> some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width * row.width
+            HStack(spacing: 0) {
+                if measure == .tokens, let share = row.inputShare {
+                    Rectangle().fill(C.accent).frame(width: width * share)
+                    Rectangle().fill(C.blue)
+                } else {
+                    Rectangle().fill(measure == .tokens ? C.soft : C.accent)
+                }
+            }
+            .frame(width: width)
+            .offset(x: proxy.size.width * row.offset)
+        }
+        .frame(height: PhoneTheme.Workspaces.rowDot)
+        .background(C.sunk)
+        .clipShape(Capsule())
+        .accessibilityHidden(true)
+    }
+
+    private func cost(_ amount: Double?) -> String {
+        amount.map { WorkspaceSpend.reportedDollars($0) } ?? "Not reported"
+    }
+
+    private func exact(_ tokens: UInt64?) -> String {
+        tokens?.formatted() ?? "Not reported"
+    }
+
+    private func split(_ input: UInt64?, _ output: UInt64?) -> String {
+        "Input \(exact(input)) · Output \(exact(output))"
+    }
+}

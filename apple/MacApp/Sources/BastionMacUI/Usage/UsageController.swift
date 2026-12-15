@@ -21,9 +21,8 @@ public final class UsageController: ObservableObject {
     /// Card A42: the chats and the registry of agents of a host, for the
     /// limit lines (`showsLimits`).
     var chatsAndAgents: @MainActor (_ hostID: String) -> (chats: [BNChat], agents: [BNAgent]) = { _ in ([], []) }
-    /// The app draws itself again. Card A928b: the page draws from this controller's own published values, so
-    /// this is called only when the ledger's limit samples change: the status bar reads them at each render
-    /// of the app (`AppStatusSource`, the usage item's fallback).
+    /// Settings uses the published values directly. Status bar meters refresh
+    /// when the ledger's samples or the verified summary change.
     var changed: @MainActor () -> Void = {}
     /// Card A928b: brings the app's window in front, over the Settings window, after a click on a turn. A test
     /// gives its own, which shows nothing.
@@ -38,6 +37,30 @@ public final class UsageController: ObservableObject {
     @Published public private(set) var model: UsageSheetModel?
     /// Card A928: what the top of the page shows, the newest limits and the week's tokens by workspace.
     @Published public private(set) var summary = UsageSummary()
+    struct SummarySource: Equatable {
+        let hostID: String
+        let connection: ObjectIdentifier
+        let generation: Int
+        let interval: Range<UInt64>
+        let limitsComplete: Bool
+        let workspacesComplete: Bool
+    }
+
+    private(set) var summarySource: SummarySource?
+    private weak var summaryConnection: Connection?
+
+    /// A reconnect can reuse the same Connection object. A disconnected
+    /// source cannot vouch for the new generation when it comes back.
+    func invalidateSummarySource() {
+        summarySource = nil
+        summaryConnection = nil
+    }
+
+    func verifiedSummary(for hostID: String, on connection: Connection) -> SummarySource? {
+        guard let current = host(), current.id == hostID, current.connection === connection,
+              summaryConnection === connection, summarySource?.hostID == hostID else { return nil }
+        return summarySource
+    }
     /// Grows with each ask: an older answer changes nothing.
     private var asked = 0
     private var summaryAsked = 0
@@ -126,7 +149,10 @@ public final class UsageController: ObservableObject {
     private func loadSummary() {
         summaryAsked += 1
         guard let host = host() else {
+            let hadSource = summarySource != nil
+            invalidateSummarySource()
             summary = UsageSummary(error: "No host is connected.")
+            if hadSource { changed() }
             return
         }
         let mine = summaryAsked
@@ -138,22 +164,40 @@ public final class UsageController: ObservableObject {
         let shows = Self.showsLimits(chats: known.chats, agents: known.agents)
         let connection = host.connection
         Task {
+            let generation = await connection.chatActionGeneration
+            var limitsComplete = false
+            var workspacesComplete = false
             var summary = UsageSummary(names: names)
             do {
                 let samples = try await connection.limitHistory(fromMs: fromMs, toMs: toMs)
+                limitsComplete = !samples.cut
                 summary.points = samples.samples.filter { shows($0.agent, $0.account) }.map(LimitPoint.init)
             } catch {
                 summary.error = "The limits could not be read: \(AppModel.text(of: error))."
             }
             do {
                 let report = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
-                summary.workspaces = report.rows.map(UsageRowValue.init)
+                workspacesComplete = !report.cut
+                summary.workspaces = UsageRowValue.pricedRows(in: report)
             } catch {
                 // With both refused, the line says the limits' error.
                 if summary.error.isEmpty { summary.error = "The week by workspace could not be read: \(AppModel.text(of: error))." }
             }
+            let current = await connection.chatActionGeneration
             guard mine == self.summaryAsked else { return }
+            let previous = self.summarySource
+            if let generation, generation == current, let active = self.host(), active.id == host.id,
+               active.connection === connection, limitsComplete || workspacesComplete {
+                self.summaryConnection = connection
+                self.summarySource = SummarySource(hostID: host.id, connection: ObjectIdentifier(connection), generation: generation,
+                                                   interval: fromMs..<toMs, limitsComplete: limitsComplete, workspacesComplete: workspacesComplete)
+            } else {
+                self.invalidateSummarySource()
+            }
+            let refresh = previous != self.summarySource || (self.summarySource != nil &&
+                (self.summary.points != summary.points || self.summary.workspaces != summary.workspaces))
             self.summary = summary
+            if refresh { self.changed() }
         }
     }
 

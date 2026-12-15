@@ -9,13 +9,19 @@ use std::path::{Path, PathBuf};
 
 use bastion_core::EngineError;
 use bastion_core::limits::GIT_CAUSE_MAX_BYTES;
+use bastion_protocol::ids::is_valid_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
 use bastion_protocol::pb::command_result::Result as Outcome;
 use bastion_store::ProjectRow;
 
 use crate::engine::{Engine, check_folder_access, failed, workspace_env, workspace_folder};
+use crate::project_file::check_branch_name;
+use crate::pulls::checked_merge;
 use crate::{diff, files, git, pulls, search, shared};
+
+mod artifacts;
+mod commits;
 
 /// The cause of a git failure that the app is told (CONTRACTS-17.md 2.2
 /// rule 3): the last line that is not empty of what git printed, with the
@@ -81,6 +87,7 @@ struct Ready {
 /// A workspace of a GitHub project, ready for a command of 5.7.
 struct OnGithub {
     ready: Ready,
+    login: String,
     repo: String,
     env: Vec<(String, String)>,
     tmp: PathBuf,
@@ -98,6 +105,31 @@ impl OnGithub {
             tmp: &self.tmp,
         }
     }
+}
+
+fn same_workspace(workspace: &pb::Workspace, target: &pb::PullMergeTarget) -> bool {
+    workspace.workspace_id == target.workspace_id
+        && workspace.created_ms == target.workspace_created_ms
+        && workspace.project_id == target.project_id
+        && workspace.branch == target.branch
+        && workspace.state == pb::WorkspaceState::Ready as i32
+        && workspace.archived_ms == 0
+        && workspace.moved_ms == 0
+        && workspace.moved_to_host_id.is_empty()
+        && workspace.move_id.is_empty()
+}
+
+fn same_project(project: &ProjectRow, target: &pb::PullMergeTarget) -> bool {
+    !project.chief
+        && project.kind == pb::ProjectKind::Git
+        && project.project_id == target.project_id
+        && project.created_ms == target.project_created_ms
+        && project.organization_id == target.organization_id
+        && pulls::github_repo(&project.origin_url).as_deref() == Some(target.repo.as_str())
+}
+
+fn merge_changed() -> EngineError {
+    failed(ErrorCode::FailedPrecondition, checked_merge::CHANGED)
 }
 
 impl Engine {
@@ -285,8 +317,9 @@ impl Engine {
     // ------------------------------------- pushes and pull requests (E44)
 
     /// What 5.1 asks of a workspace before a push: a GitHub origin and a
-    /// login. Gives `<owner>/<name>` and the environment of the workspace.
-    fn github(&self, ready: &Ready) -> Result<(String, Vec<(String, String)>), EngineError> {
+    /// login. Resolve both the environment and its login from the same observation.
+    fn on_github(&self, workspace_id: &str) -> Result<OnGithub, EngineError> {
+        let ready = self.ready_git(workspace_id)?;
         let repo = pulls::github_repo(&ready.project.origin_url)
             .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "this project has no GitHub origin"))?;
         // `git push origin :` would push every branch that origin has.
@@ -300,24 +333,29 @@ impl Engine {
                 "the organization of this project has no GitHub login",
             ));
         }
-        Ok((repo, workspace_env(self.paths(), &ready.project, &ready.workspace, &login)))
+        let env = workspace_env(self.paths(), &ready.project, &ready.workspace, &login);
+        Ok(OnGithub {
+            ready,
+            login,
+            repo,
+            env,
+            tmp: self.paths().tmp(),
+        })
+    }
+
+    // Keep the existing commands' temporary-folder precondition. Preparing a
+    // checked merge reads its answer in memory without creating a folder.
+    fn github_command(&self, workspace_id: &str) -> Result<OnGithub, EngineError> {
+        let on = self.on_github(workspace_id)?;
+        self.tmp_folder()?;
+        Ok(on)
     }
 
     /// Gives `pull_request` when the branch has an open one, else `done`.
     pub(crate) async fn push_branch(&self, push: pb::PushBranch) -> Result<Outcome, EngineError> {
-        let ready = self.ready_git(&push.workspace_id)?;
-        let (repo, env) = self.github(&ready)?;
-        let place = pulls::Place {
-            tools: self.tools()?,
-            worktree: &ready.folder,
-            env: &env,
-            repo: &repo,
-            branch: &ready.workspace.branch,
-            base_branch: &ready.project.settings.base_branch,
-            tmp: &self.tmp_folder()?,
-        };
-        let pull_request = pulls::push_branch(place, push.force).await?;
-        self.pushed(&ready.project.project_id, &ready.workspace.branch, pull_request.as_ref());
+        let on = self.github_command(&push.workspace_id)?;
+        let pull_request = pulls::push_branch(on.place(self.tools()?), push.force).await?;
+        self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, pull_request.as_ref());
         Ok(match pull_request {
             Some(pull_request) => Outcome::PullRequest(pull_request),
             None => Outcome::Done(pb::Done {}),
@@ -325,66 +363,149 @@ impl Engine {
     }
 
     pub(crate) async fn create_pull_request(&self, create: pb::CreatePullRequest) -> Result<pb::PullRequest, EngineError> {
-        let ready = self.ready_git(&create.workspace_id)?;
-        let (repo, env) = self.github(&ready)?;
-        let place = pulls::Place {
-            tools: self.tools()?,
-            worktree: &ready.folder,
-            env: &env,
-            repo: &repo,
-            branch: &ready.workspace.branch,
-            base_branch: &ready.project.settings.base_branch,
-            tmp: &self.tmp_folder()?,
-        };
-        let made = pulls::create_pull_request(place, &create.title, &create.body, create.draft).await;
+        let on = self.github_command(&create.workspace_id)?;
+        let made = pulls::create_pull_request(on.place(self.tools()?), &create.title, &create.body, create.draft).await;
         // The push of step 2 can have worked when a later step failed.
-        self.pushed(&ready.project.project_id, &ready.workspace.branch, made.as_ref().ok());
+        self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, made.as_ref().ok());
         made
     }
 
     // ------------------------------- merge and details (CONTRACTS-6.md 5.7)
 
-    /// The workspace of a command of 5.7, with the refusals of
-    /// `push_branch` (5.1).
-    fn on_github(&self, workspace_id: &str) -> Result<OnGithub, EngineError> {
-        let ready = self.ready_git(workspace_id)?;
-        let (repo, env) = self.github(&ready)?;
-        Ok(OnGithub {
-            ready,
-            repo,
-            env,
-            tmp: self.tmp_folder()?,
-        })
-    }
-
     /// 5.7.1. The `git:` streams show the merged pull request at once.
     pub(crate) async fn merge_pull_request(&self, merge: pb::MergePullRequest) -> Result<pb::PullRequest, EngineError> {
-        let on = self.on_github(&merge.workspace_id)?;
+        let on = self.github_command(&merge.workspace_id)?;
         let merged = pulls::merge_pull_request(on.place(self.tools()?), merge.method).await?;
         self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, Some(&merged));
         Ok(merged)
     }
 
+    /// Recheck the whole binding under a single store lock. Publishing under
+    /// that lock keeps a replaced workspace from inheriting this readback.
+    async fn current_merge(
+        &self,
+        target: &pb::PullMergeTarget,
+        publish: Option<(pb::PullRequest, Vec<pb::CheckTiming>)>,
+    ) -> Result<(), EngineError> {
+        let target = target.clone();
+        self.store_blocking(move |engine| {
+            let current = engine.store(|store| {
+                if !store
+                    .workspace(&target.workspace_id)?
+                    .is_some_and(|row| same_workspace(&row, &target))
+                    || !store.project(&target.project_id)?.is_some_and(|row| same_project(&row, &target))
+                    || !store
+                        .organization(&target.organization_id)?
+                        .is_some_and(|row| row.git_login_id == target.git_login_id)
+                    || store.git_login(&target.git_login_id)?.is_none()
+                {
+                    return Ok(false);
+                }
+                if let Some((pull, timings)) = publish {
+                    engine.record_pull(&target.project_id, &target.branch, Some(&pull), timings, false);
+                }
+                Ok(true)
+            })?;
+            if !current {
+                return Err(merge_changed());
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn verify_merge(
+        &self,
+        ask: pb::PreparePullMerge,
+        approved: Option<&pb::PullMergeTarget>,
+    ) -> Result<(OnGithub, pb::PullMergeTarget), EngineError> {
+        if !is_valid_id(&ask.workspace_id) || ask.workspace_created_ms == 0 || ask.number == 0 {
+            return Err(EngineError::invalid("Choose a workspace and an open pull request."));
+        }
+        let id = ask.workspace_id.clone();
+        let on = self.store_blocking(move |engine| engine.on_github(&id)).await?;
+        let project = &on.ready.project;
+        let workspace = &on.ready.workspace;
+        let mut target = approved.cloned().unwrap_or_else(|| pb::PullMergeTarget {
+            workspace_id: ask.workspace_id,
+            workspace_created_ms: ask.workspace_created_ms,
+            project_id: project.project_id.clone(),
+            project_created_ms: project.created_ms,
+            organization_id: project.organization_id.clone(),
+            git_login_id: on.login.clone(),
+            repo: on.repo.clone(),
+            branch: workspace.branch.clone(),
+            number: ask.number,
+            ..Default::default()
+        });
+        if !same_workspace(workspace, &target)
+            || !same_project(project, &target)
+            || on.login != target.git_login_id
+            || !is_valid_id(&target.git_login_id)
+            || !is_valid_id(&target.organization_id)
+            || !is_valid_id(&target.project_id)
+            || target.project_created_ms == 0
+            || check_branch_name(&target.branch).is_err()
+        {
+            return Err(merge_changed());
+        }
+        (target.base, target.head) = checked_merge::verify(on.place(self.tools()?), target.number).await?;
+        if approved.is_some_and(|expected| *expected != target) {
+            return Err(merge_changed());
+        }
+        self.current_merge(&target, None).await?;
+        Ok((on, target))
+    }
+
+    pub(crate) async fn prepare_pull_merge(&self, ask: pb::PreparePullMerge) -> Result<pb::PullMergeTarget, EngineError> {
+        Ok(self.verify_merge(ask, None).await?.1)
+    }
+
+    pub(crate) async fn confirm_pull_merge(&self, ask: pb::ConfirmPullMerge) -> Result<pb::PullRequest, EngineError> {
+        let flag = pulls::merge_flag(ask.method).ok_or_else(|| EngineError::invalid("the merge method is missing"))?;
+        let target = ask.target.ok_or_else(|| EngineError::invalid("Review the pull request first."))?;
+        if check_branch_name(&target.base).is_err() || !pulls::valid_head(&target.head) {
+            return Err(EngineError::invalid("Review the pull request first."));
+        }
+        let request = pb::PreparePullMerge {
+            workspace_id: target.workspace_id.clone(),
+            workspace_created_ms: target.workspace_created_ms,
+            number: target.number,
+        };
+        let (on, _) = self.verify_merge(request, Some(&target)).await?;
+        let (pull, timings) = checked_merge::merge(on.place(self.tools()?), &target, flag).await?;
+        self.current_merge(&target, Some((pull.clone(), timings)))
+            .await
+            .map_err(checked_merge::uncertain)?;
+        Ok(pull)
+    }
+
     /// 5.7.2. What it read goes to the `git:` streams too: it is fresh.
     pub(crate) async fn read_pull_request(&self, read: pb::ReadPullRequest) -> Result<pb::PullRequestDetails, EngineError> {
-        let on = self.on_github(&read.workspace_id)?;
-        let details = pulls::read_pull_request(on.place(self.tools()?)).await?;
-        self.pushed(
+        let on = self.github_command(&read.workspace_id)?;
+        let (details, timings) = pulls::read_with_timings(on.place(self.tools()?)).await?;
+        self.observed_pull(
             &on.ready.project.project_id,
             &on.ready.workspace.branch,
             details.pull_request.as_ref(),
+            timings,
         );
         Ok(details)
     }
 
     /// 5.7.3. Gives `pull_request`, or `done` when the branch has none.
-    // ponytail: `pushed` keeps the last round's review when this read gives
+    // ponytail: `observed_pull` keeps the last round's review when this read gives
     // none; a review that GitHub dropped shows until the next round, at
     // most `PR_INTERVAL` later.
     pub(crate) async fn refresh_pull_request(&self, refresh: pb::RefreshPullRequest) -> Result<Outcome, EngineError> {
-        let on = self.on_github(&refresh.workspace_id)?;
-        let pull_request = pulls::refresh_pull_request(on.place(self.tools()?)).await?;
-        self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, pull_request.as_ref());
+        let on = self.github_command(&refresh.workspace_id)?;
+        let (pull_request, timings) = pulls::refresh_with_timings(on.place(self.tools()?)).await?;
+        self.observed_pull(
+            &on.ready.project.project_id,
+            &on.ready.workspace.branch,
+            pull_request.as_ref(),
+            timings,
+        );
         Ok(match pull_request {
             Some(pull_request) => Outcome::PullRequest(pull_request),
             None => Outcome::Done(pb::Done {}),

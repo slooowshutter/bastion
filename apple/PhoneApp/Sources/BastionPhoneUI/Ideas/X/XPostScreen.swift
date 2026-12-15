@@ -45,6 +45,7 @@ struct XPostScreen: View {
     @State private var sheet: Bool
     @State private var viewing: Int?
     @State private var started: BuildStartedNote?
+    @Environment(\.phoneBuildReceipt) private var receipt
     /// The post that "New category…" asks a name for.
     @State private var naming: String?
 
@@ -101,9 +102,9 @@ struct XPostScreen: View {
             BuildItSheet(
                 source: source, choices: build,
                 start: { [build, $started] request, askID in
-                    try await actions.startBuild(request, askID)
-                    let project = build.projects.first { $0.id == request.projectID }?.name ?? ""
-                    BuildStartedNote.show(BuildStartedNote(askID: askID, project: project), in: $started)
+                    try await BuildStartedNote.start(request, askID, choices: build, receipt: receipt, in: $started) {
+                        try await actions.startBuild(request, askID)
+                    }
                 })
         }
         #if os(iOS)
@@ -116,6 +117,9 @@ struct XPostScreen: View {
         }
         #endif
         .xNewCategoryAlert(postID: $naming) { [actions] postID, name in actions.mark(postID, .category(name)) }
+        .onChange(of: viewing) { started = nil }
+        .onChange(of: naming) { started = nil }
+        .onChange(of: sheet) { if sheet { started = nil } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.xPost")
     }
@@ -308,8 +312,8 @@ struct XPostScreen: View {
     /// over them after a Build it.
     private var bar: some View {
         VStack(spacing: 0) {
-            if let started {
-                BuildStartedBanner(project: started.project, showAsks: actions.showAsks)
+            if started != nil {
+                BuildStartedBanner(shown: $started, showAsks: actions.showAsks)
                     .padding(.bottom, X.bannerBottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -539,6 +543,25 @@ struct OpenOnXButton: View {
 struct BuildStartedNote: Equatable, Sendable {
     var askID: String
     var project: String
+    var receipt: PhoneBuildReceipt.Confirmed?
+    var checking = false
+    var message: String?
+
+    @MainActor static func start(_ request: BuildRequest, _ askID: String, choices: BuildItChoices,
+                                 receipt: PhoneBuildReceipt?, in shown: Binding<BuildStartedNote?>,
+                                 submit: @MainActor () async throws -> Void) async throws {
+        let target = receipt?.target(request.source, request.projectID, request.agent)
+        shown.wrappedValue = nil
+        try await submit()
+        if let receipt, receipt.ideas.x.latestBuild != askID { return }
+        let project = choices.projects.first { $0.id == request.projectID }?.name ?? ""
+        var note = BuildStartedNote(askID: askID, project: project)
+        if let target, target.version == request.version {
+            note.receipt = receipt?.confirm(target, askID: askID)
+        }
+        if receipt != nil && note.receipt == nil { note.message = "Chat unconfirmed. Check Asks." }
+        show(note, in: shown)
+    }
 
     /// Shows `note` in `shown`, then takes it away after `seconds`, unless
     /// another Build it came since: a timer only clears its own note.
@@ -554,10 +577,54 @@ struct BuildStartedNote: Equatable, Sendable {
 
 /// "Started in <project>" with a link to Asks, after a Build it (6.3).
 struct BuildStartedBanner: View {
-    var project: String
+    @Binding var shown: BuildStartedNote?
     var showAsks: @MainActor @Sendable () -> Void
+    @Environment(\.phoneBuildReceipt) private var receipt
 
     var body: some View {
+        if let note = shown {
+            VStack(alignment: .leading, spacing: 0) {
+                line(note.project)
+                if let receipt, note.receipt != nil {
+                    Divider()
+                    Button {
+                        Task { await receipt.open(note, in: $shown) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bubble.left")
+                            Text(note.checking ? "Checking…" : "Open chat")
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").phoneFont(X.bannerSize - 3, .bold)
+                        }
+                        .phoneFont(X.bannerSize, .semibold)
+                        .foregroundStyle(C.accent)
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .disabled(note.checking)
+                    .accessibilityLabel(note.checking ? "Checking…" : "Open chat")
+                    .accessibilityIdentifier("build.started.chat")
+                }
+                if let message = note.message {
+                    Text(verbatim: message)
+                        .phoneFont(X.bannerSize)
+                        .foregroundStyle(C.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, X.bannerBottom)
+                        .accessibilityIdentifier("build.started.message")
+                }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 16)
+            .background(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).fill(C.surface))
+            .overlay(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("build.started")
+        }
+    }
+
+    private func line(_ project: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .phoneFont(X.bannerSize + 2)
@@ -568,7 +635,7 @@ struct BuildStartedBanner: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)
-            Button { showAsks() } label: {
+            Button { shown = nil; showAsks() } label: {
                 HStack(spacing: 3) {
                     Text("Asks")
                         .phoneFont(X.bannerSize, .semibold)
@@ -576,20 +643,14 @@ struct BuildStartedBanner: View {
                         .phoneFont(X.bannerSize - 3, .bold)
                 }
                 .foregroundStyle(C.accent)
-                .tapTarget()
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PhonePlainStyle())
             .accessibilityLabel("See the asks")
             .accessibilityIdentifier("build.started.asks")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 16)
         .phoneMinHeight(X.bannerHeight, text: X.bannerSize)
-        .background(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).fill(C.surface))
-        .overlay(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("build.started")
     }
 }
 

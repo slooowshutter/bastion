@@ -29,10 +29,22 @@ public enum McpLoginFlow {
     public static func run(
         serverID: String, serverURL: URL, on connection: Connection, wait: TimeInterval, open: @escaping @MainActor (URL) -> Void
     ) async throws -> BNMcpServer {
+        let (flowID, redirect) = try await authorize(serverURL: serverURL, wait: wait, begin: { port in
+            try await connection.beginMcpLogin(serverID: serverID, redirectPort: port)
+        }, open: open)
+        return try await connection.finishMcpLogin(
+            serverID: serverID, flowID: flowID, code: redirect.code, state: redirect.state, error: redirect.error)
+    }
+
+    /// The dashboard revalidates the live Mac before sending or opening anything.
+    static func authorize(
+        serverURL: URL, wait: TimeInterval, begin: @MainActor (UInt16) async throws -> BNMcpLogin,
+        open: @MainActor (URL) throws -> Void
+    ) async throws -> (String, OAuthRedirect) {
         let catcher = OAuthCatcher(wait: wait)
         defer { catcher.stop() }
         let port = try await catcher.start()
-        let login = try await connection.beginMcpLogin(serverID: serverID, redirectPort: port)
+        let login = try await begin(port)
         guard let page = URL(string: normalized(login.authorizeURL)), OAuthCatcher.mayOpen(page, serverURL: serverURL) else {
             throw RefusedPage()
         }
@@ -40,10 +52,11 @@ public enum McpLoginFlow {
         // Card A971c. The host may answer `begin_mcp_login` after the catcher's wait (it was offline): then the
         // catcher is closed, and a page opened now would send the owner's login to a port that no longer listens.
         guard catcher.isOpen else { throw LateHost() }
-        open(page)
-        let redirect = try await catcher.redirect(forState: state)
-        return try await connection.finishMcpLogin(
-            serverID: serverID, flowID: login.flowID, code: redirect.code, state: redirect.state, error: redirect.error)
+        try open(page)
+        let redirect = try await withTaskCancellationHandler {
+            try await catcher.redirect(forState: state)
+        } onCancel: { catcher.stop() }
+        return (login.flowID, redirect)
     }
 
     /// The URL with each percent-encoded unreserved character (`A-Z`,

@@ -49,12 +49,22 @@ struct PhoneRailProject: Identifiable {
         let connection: ObjectIdentifier
         let project: String
         let name: String
+        let organization: String
+        let created: UInt64
+        let kind: Int
+        let repository: String?
+
+        func matches(_ value: BNProject) -> Bool {
+            !value.chief && value.projectID == project && value.name == name &&
+                value.organizationID == organization && value.createdMs == created && value.kind.rawValue == kind &&
+                (value.kind == .git ? GitHubOrigin.repository(value.originURL) : nil) == repository
+        }
     }
 
     let id: ID
     let source: PhoneDrawerGroups
     let face: ProjectFace?
-    let state: PhoneAgentState
+    let state: PhoneAgentState?
     let selected: Bool
 
     static func list(_ values: PhoneDrawerValues, hosts: [PhoneHost]) -> [Self] {
@@ -65,19 +75,24 @@ struct PhoneRailProject: Identifiable {
         for host in hosts {
             guard let matches = sources[host.id], matches.count == 1, let source = matches.first, source.current,
                   let paired = source.hostID, !paired.isEmpty, paired == host.record.firstHostID, source.epoch == host.host.epoch,
-                  let connection = source.connectionID, let rows = grouped[host.id] else { continue }
+                  let connection = source.connectionID else { continue }
             let projects = Dictionary(grouping: host.work.projects, by: \.projectID)
-            let members = Dictionary(grouping: rows, by: \.projectID)
+            let members = Dictionary(grouping: grouped[host.id] ?? [], by: \.projectID)
             for project in host.work.projects {
                 let key = project.projectID
+                let spaces = members[key] ?? []
                 guard !key.isEmpty, !project.chief, !project.name.isEmpty, projects[key]?.count == 1,
-                      let spaces = members[key], let state = spaces.map(\.workspace.state).min(by: { $0.rawValue < $1.rawValue })
+                      !spaces.isEmpty || project.kind == .git || project.kind == .folder
                 else { continue }
+                let state = spaces.map(\.workspace.state).min(by: { $0.rawValue < $1.rawValue })
                 let selected = record == host.id && spaces.contains { row in
                     row.workspace.id == workspace && row.chats.contains { $0.id == chat }
                 }
-                let id = ID(record: host.id, host: paired, epoch: source.epoch, connection: connection, project: key, name: project.name)
-                result.append(Self(id: id, source: source, face: spaces.first?.face, state: state, selected: selected))
+                let id = ID(record: host.id, host: paired, epoch: source.epoch, connection: connection, project: key,
+                            name: project.name, organization: project.organizationID, created: project.createdMs,
+                            kind: project.kind.rawValue, repository: project.kind == .git ? GitHubOrigin.repository(project.originURL) : nil)
+                result.append(Self(id: id, source: source, face: spaces.first?.face ?? ProjectFace.of(project),
+                                   state: state, selected: selected))
             }
         }
         return result.filter(\.selected).count == 1 ? result : []
@@ -94,7 +109,7 @@ struct PhoneRailProject: Identifiable {
               let connection = model.connection(ofRecord: id.record), source.isLive(on: host, connection: connection)
         else { return false }
         let projects = host.work.projects.filter { $0.projectID == id.project }
-        return projects.count == 1 && projects.first?.name == id.name && projects.first?.chief == false
+        return projects.count == 1 && projects.first.map(id.matches) == true
     }
 
     @MainActor func startTarget(in model: PhoneModel, busy: Bool) -> PhoneWorkspaceProject? {
@@ -126,7 +141,7 @@ extension EnvironmentValues {
 
 struct PhoneRail: View {
     enum Pick {
-        case reveal, all, home, needs, ideas, machines, settings
+        case reveal, all, home, dashboard, needs, ideas, machines, settings
         case project(PhoneRailProject), start(PhoneWorkspaceProject)
     }
 
@@ -140,9 +155,26 @@ struct PhoneRail: View {
     var target: PhoneWorkspaceProject?
     var owner = PhoneDrawerValues()
     var usage: PhoneDrawerUsage?
+    var meter: Binding<PhoneUsageLoader?>?
+    var home: PhoneRailHome?
     var attention: PhoneRailNeeds?
     var ideas: PhoneRailIdeas?
-    var hasPanel: Bool { panel != nil || attention != nil || ideas != nil }
+    var archive: PhoneRailArchive?
+    var hasPanel: Bool { panel != nil || home != nil || attention != nil || ideas != nil }
+
+    func panelTarget(_ project: PhoneRailProject, in model: PhoneModel) -> PhoneWorkspaceProject? {
+        guard !shown, panel == project.id, let target, target.id.recordID == project.id.record,
+              target.id.pairedID == project.id.host, target.connection == project.id.connection,
+              project.id.matches(target.project), let host = target.current(model), host.host.epoch == project.id.epoch,
+              PhoneDrawerGroups.live(model).filter({ $0.recordID == host.id }) == [project.source],
+              project.source.machine == target.choice.machine.name,
+              OrganizationAccounts.display(project.source.machine) == project.source.machine,
+              OrganizationAccounts.display(project.id.name) == project.id.name,
+              model.hosts.count(where: { $0.record.name.caseInsensitiveCompare(project.source.machine) == .orderedSame }) == 1,
+              host.work.projects.count(where: { !$0.chief && $0.name.caseInsensitiveCompare(project.id.name) == .orderedSame }) == 1
+        else { return nil }
+        return target
+    }
 
     var body: some View {
         VStack(spacing: R.spacing) {
@@ -152,7 +184,7 @@ struct PhoneRail: View {
             .scrollIndicators(.hidden)
             if shown || hasPanel {
                 machines
-                PhoneDrawerAccount(values: owner, usage: usage, open: { pick(.settings) }, rail: true)
+                PhoneDrawerAccount(values: owner, usage: usage, open: { pick(.settings) }, rail: true, meter: meter)
                     .id(usage?.id)
             }
         }
@@ -171,17 +203,17 @@ struct PhoneRail: View {
 
     private var places: some View {
         VStack(spacing: 0) {
-            place("Home", "house", "home", .home)
+            place("Home", "house", "home", .home, active: home != nil)
             place("Needs you", "hand.raised", "needs", .needs, count: needs, active: attention != nil)
             place("Ideas", "lightbulb", "ideas", .ideas, active: ideas != nil)
             Capsule().fill(C.lineStrong)
                 .frame(width: R.divider, height: PhoneTheme.Metric.hairline * 2)
                 .padding(.vertical, R.news)
             ForEach(projects) { project in
-                let active = attention == nil && ideas == nil && (panel.map { $0 == project.id } ?? project.selected)
+                let active = home == nil && attention == nil && ideas == nil && (panel.map { $0 == project.id } ?? project.selected)
                 let fresh = project.state == .needsYou || project.state == .failed || project.state == .unread
                 Button { pick(.project(project)) } label: {
-                    PhoneProjectBadge(face: project.face, size: PhoneTheme.Metric.tap, state: project.state)
+                    PhoneProjectBadge(face: project.face, size: PhoneTheme.Metric.tap, state: project.state ?? .idle)
                         .frame(width: R.width)
                         .padding(.vertical, R.spacing)
                         .overlay(alignment: .leading) {
@@ -192,7 +224,7 @@ struct PhoneRail: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PhonePlainStyle())
-                .accessibilityLabel(Text(verbatim: "\(project.id.name), \(project.source.machine), \(project.state.spoken)"))
+                .accessibilityLabel(Text(verbatim: "\(project.id.name), \(project.source.machine), \(project.state?.spoken ?? "No active workspaces")"))
                 .accessibilityAddTraits(active ? .isSelected : [])
                 .accessibilityHint(panel == project.id ? "Back to project rail" : "Show this project's workspaces")
                 .accessibilityIdentifier("rail.project.\(project.id.record).\(project.id.project)")

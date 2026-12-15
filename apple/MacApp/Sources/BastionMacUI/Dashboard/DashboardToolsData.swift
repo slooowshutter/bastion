@@ -42,6 +42,11 @@ final class DashboardToolsSource: ObservableObject {
     let hosts: @MainActor () -> [WorkHost]
     /// What `check_agent` last said of each agent of a host, by agent.
     let statuses: @MainActor (String) -> [String: BNAgentStatus]
+    let isReady: @MainActor (String) -> Bool
+    @Published private(set) var checkMacs: [DashboardCheckMac] = []
+    private var watchingChecks = false
+    private(set) var hub: DashboardHub?
+    private(set) var currentApp: @MainActor (DashboardModel) -> Bool = { _ in true }
     /// The host's MCP servers as its stream gives them; nil: a host the app does not know.
     let servers: @MainActor (String) -> [BNMcpServer]?
     /// Card A967b. What "Always" allowed on this Mac for a host's agents.
@@ -71,10 +76,12 @@ final class DashboardToolsSource: ObservableObject {
         servers: @escaping @MainActor (String) -> [BNMcpServer]?, allowed: @escaping @MainActor (String) -> DashboardToolsAllowedList,
         calls: @escaping @MainActor () -> [DashboardToolsCall], readTools: (@MainActor (String, String) async -> BNChatTools?)?,
         openSettings: @escaping @MainActor (SettingsPageID) -> Void, openServers: @escaping @MainActor (String) -> Void,
-        lists: [String: [DashboardToolsList]] = [:]
+        lists: [String: [DashboardToolsList]] = [:],
+        isReady: @escaping @MainActor (String) -> Bool = { _ in false }
     ) {
         self.hosts = hosts
         self.statuses = statuses
+        self.isReady = isReady
         self.servers = servers
         self.allowed = allowed
         self.calls = calls
@@ -143,7 +150,7 @@ final class DashboardToolsSource: ObservableObject {
     static func app(_ app: AppModel) -> DashboardToolsSource {
         let work = app.work
         let chat = app.chat
-        return DashboardToolsSource(
+        let source = DashboardToolsSource(
             hosts: { [weak work] in work?.hosts() ?? [] },
             statuses: { [weak chat] hostID in chat?.part5.statuses[hostID] ?? [:] },
             // Every host's servers, as its stream gives them: what the Agents page lists.
@@ -162,7 +169,27 @@ final class DashboardToolsSource: ObservableObject {
             },
             // The window's opener of Settings pages, as the workspace list's gear uses it.
             openSettings: { [weak work] page in work?.openSettings(page) },
-            openServers: { [weak app] hostID in app?.openServersSheet(onHost: hostID) })
+            openServers: { [weak app] hostID in app?.openServersSheet(onHost: hostID) },
+            isReady: { [weak chat] hostID in chat?.isReady(hostID) == true })
+        source.hub = DashboardHub(app: app, source: source)
+        app.followChanges { [weak source] in source?.refreshChecks() }
+        return source
+    }
+
+    func watchChecks(_ active: Bool) {
+        watchingChecks = active
+        if active {
+            refreshChecks()
+        } else if !checkMacs.isEmpty {
+            checkMacs.removeAll()
+        }
+    }
+
+    /// Connection changes can leave every count in DashboardState unchanged.
+    func refreshChecks() {
+        guard watchingChecks else { return }
+        let current = DashboardCheckMac.connected(in: self)
+        if current != checkMacs { checkMacs = current }
     }
 
     /// The fixture's: its window's hosts and sample chats, and the sample of part 4 (the Tools drawer's list and
@@ -207,6 +234,7 @@ final class DashboardToolsSource: ObservableObject {
     /// A test's source for `model`'s page.
     static func register(_ source: DashboardToolsSource, for model: DashboardModel) {
         kept = kept.filter { $0.value.model != nil }
+        source.hub?.owner = model
         kept[ObjectIdentifier(model)] = Kept(model: model, source: source)
     }
 
@@ -220,6 +248,10 @@ final class DashboardToolsSource: ObservableObject {
         let source: DashboardToolsSource
         if let app = model.registeredApp(), app.work === work {
             source = .app(app)
+            source.currentApp = { [weak app] model in
+                guard let app else { return false }
+                return model.registeredApp() === app
+            }
         } else if model.isFixture {
             // Card A974: the fixture's sample only where the model says it is the fixture's.
             source = .sample(work: work, chat: chat)

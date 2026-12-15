@@ -60,6 +60,37 @@ enum WorkspaceDiffNote: Equatable {
 /// line actions and scroll positions stay the same.
 @MainActor
 final class WorkspaceDiffHeading: FlippedView {
+    /// Only the declaration at the start of Git's context names a place.
+    /// A mention in a comment, import or expression stays the original line.
+    static func location(_ context: String, compact: Bool) -> NSAttributedString? {
+        let modifiers = #/
+            (?:(?:export|default|declare|public|private|internal|open|fileprivate|protected|pub|final|abstract|
+                  static|async|override|mutating|nonisolated|indirect|class(?=[\x20\t]+(?:func|var)\b))[\x20\t]+)*
+            /#
+        let declaration = #/
+            (function|class|interface|type|enum|struct|trait|impl|fn|def|func|mod|extension|protocol|actor|message|service|const|let|var)
+            [\x20\t]+([A-Za-z_$][\w$]*)(?=[\x20\t{(<=:;]|$)
+            /#
+        guard let prefix = context.prefixMatch(of: modifiers),
+              let match = context[prefix.range.upperBound...].prefixMatch(of: declaration) else { return nil }
+        let size = Theme.Review.codeSize
+        if !compact {
+            let label = NSMutableAttributedString(string: context, attributes: [
+                .font: Theme.Font.mono(size), .foregroundColor: Theme.Review.faint,
+            ])
+            let name = match.2
+            label.addAttribute(.foregroundColor, value: Theme.Color.soft, range: NSRange(name.startIndex..<name.endIndex, in: context))
+            return label
+        }
+        let label = NSMutableAttributedString(string: String(match.1) + " ", attributes: [
+            .font: Theme.Font.ui(size), .foregroundColor: Theme.Review.faint,
+        ])
+        label.append(NSAttributedString(string: String(match.2), attributes: [
+            .font: Theme.Font.ui(size, .medium), .foregroundColor: Theme.Color.soft,
+        ]))
+        return label
+    }
+
     private let tagLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.chipSize, .medium), color: Theme.Color.soft)
     private let detail = NSTextField(wrappingLabelWithString: "")
 

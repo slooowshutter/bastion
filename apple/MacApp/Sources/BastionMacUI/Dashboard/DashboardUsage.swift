@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import BastionKit
+import os
 
 // Card A968. What the Dashboard's Usage page shows (testing-ui/app/dashboard/pages/usage.tsx), from the app's own
 // data only, and how it asks for it. It reuses card A928's pieces, read as they are: the app's `UsageController`
@@ -36,6 +37,7 @@ struct DashboardUsageData: Equatable {
     var accounts: [UsageAccount] = []
     var period = DashboardUsagePeriod.today
     var workspaces = DashboardUsageBreakdown()
+    var breakdown: WorkspaceBreakdown?
     var chats = DashboardUsageBreakdown()
     var byWorkspace: [UsageRowValue] { workspaces.rows }
     var byChat: [UsageRowValue] { chats.rows }
@@ -76,7 +78,9 @@ final class DashboardUsage: ObservableObject {
     /// The ledger under the accounts: the limit history first; its tabs and pickers ask for another view.
     @Published private(set) var ledger = DashboardUsage.history(of: DashboardUsageData())
     /// "5 hours" or "Week": the window each account's card shows in large, as the web's.
-    @Published var window = Window.session
+    @Published var window = Window.session {
+        didSet { if window != oldValue { closeSplit() } }
+    }
 
     enum Window: String, CaseIterable {
         case session, week
@@ -102,7 +106,74 @@ final class DashboardUsage: ObservableObject {
     private var asks = 0
     private var ledgerAsks = 0
     private var reportAsks = 0
+    private var turnOrigin: DashboardWorkspaceTurns.Origin?
+    private var modelWorkspaces: [String: ModelWorkspace] = [:]
+    let turnsChanged = ObservableObjectPublisher()
     private weak var connection: Connection?
+    private weak var switchingApp: AppModel?
+    @Published private(set) var switching: [AccountSwitchAction.Target] = []
+    @Published private(set) var resetDefaults: [UsageChange<ResetDefault>.Target] = []
+    @Published private(set) var waiting: Waiting?
+    @Published private var limitOwners: [BNOrganization]?
+    private var limitReport: DashboardUsageWarning.Report?
+    @Published private(set) var split: WindowSplit?
+    private var splitTask: Task<Void, Never>?
+    let orderChange = UsageChange<ClaudePreference>()
+    let move = DashboardUsageMove()
+    @Published private(set) var chosen: UsageChange<ClaudePreference>.Target?
+
+    /// The Dashboard's existing clock redraws the page. Check expiration
+    /// against the current clock without asking the host for another reading.
+    var warnings: DashboardUsageWarning? {
+        guard let dashboard, !dashboard.isFixture, dashboard.registeredApp() != nil else { return nil }
+        return DashboardUsageWarning(owners: hostChanged ? nil : limitOwners, report: limitReport,
+                                     now: usage()?.now() ?? data.now, zone: data.timeZone, error: data.summary.error)
+    }
+
+    struct Waiting: Equatable {
+        let machine: String
+        let rows: [UsageWaitAction.Target]?
+
+        var summary: String {
+            guard let rows else { return "Waiting chats couldn’t be verified on \(machine)." }
+            return UsageWait.summary(rows.map(\.policy))
+        }
+    }
+
+    private func waitHost() -> (origin: DashboardUsageWarning.Report.WaitOrigin, work: WorkState, now: Date)? {
+        guard let source = verifiedHost(), source.unambiguous, let app = switchingApp, !app.stopping,
+              let stream = app.dashboardGeneration(source.id) else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first,
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, host.work == source.work,
+              let offset = host.verifiedClockOffset, offset.isFinite else { return nil }
+        return (.init(host: source.id, welcome: host.welcomeHostID, stream: stream, epoch: epoch),
+                host.work, app.usage.now().addingTimeInterval(offset))
+    }
+
+    func waitUpdates(local: Date) -> [Date] {
+        guard let rows = waiting?.rows, let first = rows.first, let live = waitHost(),
+              first.hostID == live.origin.host, first.connection === connection else { return [] }
+        return UsageWait.accountUpdates(rows.map(\.policy), now: live.now, local: local)
+    }
+
+    /// The chat stream remains useful even while the limits report is loading.
+    /// A reconnect retires the window names until a report from that visit arrives.
+    func waitingAccounts(locale: Locale) -> String? {
+        guard let rows = waiting?.rows, let first = rows.first, let live = waitHost(),
+              first.hostID == live.origin.host, first.connection === connection else { return nil }
+        var latest: [LimitPoint] = []
+        if !data.loadingLimits, data.summary.error.isEmpty, let report = limitReport,
+           report.waitOrigin == live.origin, report.matches(live.work.organizations),
+           !report.cut, report.waitWindows.allSatisfy({
+               live.now.timeIntervalSince1970 * 1000 - Double($0.tsMs) <= Double(UsageSummary.span)
+           }) {
+            latest = report.waitWindows
+        }
+        return UsageWait.accountSummary(rows.map(\.policy), in: live.work, latest: latest,
+                                        now: live.now, timeZone: data.timeZone, locale: locale)
+    }
 
     /// A reconnect can replace the connection without changing the machine's ID.
     var hostChanged: Bool {
@@ -111,7 +182,195 @@ final class DashboardUsage: ObservableObject {
         return data.hostID != host.id || connection !== host.connection
     }
 
+    /// Organization changes need not change a chat or a usage report.
+    /// Follow the existing host stream once, without re-requesting usage.
+    func refreshSwitching() {
+        let app = dashboard?.registeredApp()
+        if switchingApp !== app {
+            switchingApp = app
+            app?.followChanges { [weak app, weak self] in
+                guard let self, let app, self.switchingApp === app else { return }
+                self.updateSwitching()
+            }
+        }
+        updateSwitching()
+    }
+
+    private func updateSwitching() {
+        if let app = switchingApp, usage() === app.usage, data.reportInterval != nil || data.loadingRows,
+           hostChanged || !app.work.isConnected(data.hostID) {
+            reportAsks += 1
+            var stale = data
+            stale.loadingRows = false
+            stale.reportInterval = nil
+            stale.workspaces = DashboardUsageBreakdown()
+            stale.breakdown = nil
+            stale.chats = DashboardUsageBreakdown()
+            stale.dayError = "Reconnect to this Mac and refresh usage."
+            data = stale
+        }
+        let source = verifiedHost()
+        if let chosen, preference(for: chosen.policy.account.name) != chosen { clearPreference() }
+        let next = source?.switches ?? []
+        if switching != next { switching = next }
+        let defaults = restartTargets(source)
+        if resetDefaults != defaults { resetDefaults = defaults }
+        let waits = source?.waiting
+        if waiting != waits { waiting = waits }
+        let owners = source?.work.organizations
+        if let limitReport, let owners, !limitReport.matches(owners) { self.limitReport = nil }
+        if source == nil, switchingApp?.work.isConnected(data.hostID) != true { limitReport = nil }
+        if limitOwners != owners { limitOwners = owners }
+        if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
+        move.updated(in: self)
+        syncDaily()
+        turnsChanged.send()
+    }
+
+    private struct Source {
+        let id: String
+        let machine: String
+        let unambiguous: Bool
+        let connection: Connection
+        let work: WorkState
+
+        var switches: [AccountSwitchAction.Target] {
+            work.organizations.compactMap { organization in
+                guard let policy = AccountSwitch(organization, in: work.organizations) else { return nil }
+                return .init(hostID: id, machine: machine, connection: connection, policy: policy)
+            }
+        }
+
+        var waiting: Waiting {
+            let rows = UsageWait.list(in: work)?.map {
+                UsageWaitAction.Target(hostID: id, machine: machine, connection: connection, policy: $0)
+            }
+            return Waiting(machine: machine, rows: rows)
+        }
+    }
+
+    /// Check the current selection even if a streamed update has not redrawn the row yet.
+    func currentSwitches() -> [AccountSwitchAction.Target] { verifiedHost()?.switches ?? [] }
+
+    func currentResetDefault(_ id: String) -> UsageChange<ResetDefault>.Target? {
+        restartTargets(verifiedHost()).first { $0.policy.id == id }
+    }
+
+    private func restartTargets(_ source: Source?) -> [UsageChange<ResetDefault>.Target] {
+        // Protocol 1 omits the preference. Its empty field cannot establish the default.
+        guard let source, source.unambiguous, !source.work.organizations.isEmpty, let app = switchingApp, !app.stopping,
+              app.pairing.protocolVersion(ofHost: source.id) == Limits.protocolVersion,
+              let stream = app.dashboardGeneration(source.id) else { return [] }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first, fact.name.utf8.elementsEqual(source.machine.utf8),
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, host.work.organizations == source.work.organizations
+        else { return [] }
+        let owners = host.work.organizations
+        return owners.compactMap { owner in
+            guard let policy = ResetDefault(owner, in: owners) else { return nil }
+            return .init(hostID: source.id, machine: source.machine, connection: source.connection,
+                         policy: policy, revision: stream, epoch: epoch)
+        }
+    }
+
+    func preference(for name: String) -> UsageChange<ClaudePreference>.Target? {
+        guard let source = verifiedHost(), source.unambiguous, limitOwners == source.work.organizations,
+              let policy = ClaudePreference(name, in: source.work.organizations),
+              policy.owner.accounts.allSatisfy({ OrganizationAccounts.display($0.name) == $0.name }),
+              policy.owner.accountChange.isEmpty || ChatAccounts.Change(rawValue: policy.owner.accountChange) != nil
+        else { return nil }
+        return .init(hostID: source.id, machine: source.machine, connection: source.connection, policy: policy)
+    }
+
+    /// There is one pending order for the page, even when several cards can change it.
+    func choose(_ target: UsageChange<ClaudePreference>.Target) async {
+        guard move.pending == nil, !target.policy.first, !orderChange.busy, !orderChange.prepared,
+              preference(for: target.policy.account.name) == target else { return }
+        chosen = target
+        _ = await orderChange.prepare(target, current: { self.preference(for: target.policy.account.name) })
+    }
+
+    func confirm(_ target: UsageChange<ClaudePreference>.Target) async {
+        guard chosen == target else { return }
+        await orderChange.confirm(current: { self.preference(for: target.policy.account.name) })
+    }
+
+    func clearPreference() {
+        guard chosen != nil else { return }
+        orderChange.updated(nil)
+        chosen = nil
+    }
+
+    func currentWait(_ target: UsageWaitAction.Target, order: [String]) -> UsageWaitAction.Target? {
+        let current = wait(id: target.policy.id, order: order)
+        return current == target ? current : nil
+    }
+
+    func wait(id: String, order: [String]) -> UsageWaitAction.Target? {
+        guard let rows = verifiedHost()?.waiting.rows, rows.map(\.policy.id) == order else { return nil }
+        return rows.first { $0.policy.id == id }
+    }
+
+    /// Hit testing can trigger layout. Only check for covers when acting, never
+    /// when building a SwiftUI row.
+    func moveSource(checkCover: Bool) -> DashboardUsageMove.Source? {
+        guard let source = verifiedHost(), source.unambiguous, let dashboard, let app = switchingApp,
+              !app.stopping, !orderChange.busy, !orderChange.prepared,
+              let owner = dashboard.owner, let board = owner.dashboard, board.model === dashboard,
+              !data.loadingLimits, data.summary.error.isEmpty, let report = limitReport,
+              let generation = report.generation, report.matches(source.work.organizations),
+              let stream = app.dashboardGeneration(source.id),
+              let rows = source.waiting.rows, rows == waiting?.rows else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first,
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
+              host.work == source.work else { return nil }
+        if checkCover, !uncovered(in: app) { return nil }
+        let visit = DashboardUsageMove.Visit(host: host.record, welcome: host.welcomeHostID, epoch: epoch,
+                                             generation: generation, stream: stream, app: ObjectIdentifier(app),
+                                             registration: dashboard.appGeneration, forward: dashboard.forward,
+                                             home: board.isInHome, revision: asks, offset: host.clockOffset, placement: board.placement)
+        return .init(visit: visit, work: host.work, rows: rows, report: report,
+                     now: app.usage.now().addingTimeInterval(host.clockOffset))
+    }
+
+    /// Hit testing while drawing a row would lay out that row again.
+    private func uncovered(in app: AppModel) -> Bool {
+        guard let dashboard, let owner = dashboard.owner, let board = owner.dashboard,
+              board.allowsPresentationAction, let window = board.presentationWindow, !board.view.isHiddenOrHasHiddenAncestor,
+              !app.anySheetOpen(), !owner.root.hasSheet, !owner.palette.isOpen, dashboard.activeAtWorkMenu == nil,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, window.attachedSheet == nil,
+              NSApp.modalWindow == nil, !PageCover.isCovered(board.view) else { return false }
+        return true
+    }
+
+    private func verifiedHost() -> Source? {
+        guard let dashboard, dashboard.page == .usage, !dashboard.isFixture, !dashboard.needsYou.windowHidden,
+              let app = dashboard.registeredApp(), switchingApp === app, usage() === app.usage,
+              let selected = app.usage.host(), !selected.id.isEmpty, selected.id == data.hostID,
+              selected.connection === connection, app.work.currentHostID == selected.id,
+              app.work.isConnected(selected.id), app.work.connection(selected.id) === selected.connection,
+              let owner = dashboard.owner, owner.work === app.work, !owner.chief.isOn,
+              let controller = owner.dashboard, controller.isInHome || controller.isInFront,
+              controller.allowsPresentationAction else { return nil }
+        let hosts = app.work.hosts()
+        let matching = hosts.filter { $0.chip.id == selected.id }
+        guard matching.count == 1, let host = matching.first,
+              let name = OrganizationAccounts.display(host.chip.name) else { return nil }
+        let machine = HomeOrganization.label(name, id: selected.id, duplicate: hosts.count(where: { $0.chip.name == name }) > 1)
+        let unique = hosts.count(where: { OrganizationAccounts.display($0.chip.name)?.lowercased() == name.lowercased() }) == 1
+        return Source(id: selected.id, machine: machine, unambiguous: unique, connection: selected.connection, work: host.work)
+    }
+
     private static let kept = NSMapTable<DashboardModel, DashboardUsage>.weakToStrongObjects()
+
+    static func presentationChanged(_ dashboard: DashboardModel) {
+        guard let usage = kept.object(forKey: dashboard) else { return }
+        usage.clearPreference()
+        usage.move.updated(in: usage)
+    }
 
     /// The usage of the page of `dashboard`, made once.
     static func of(_ dashboard: DashboardModel) -> DashboardUsage {
@@ -121,6 +380,30 @@ final class DashboardUsage: ObservableObject {
         return usage
     }
 
+    // The Usage picker and Classic Overview share a period. Notion's Limits block always reports today.
+    private var homeDay: DashboardUsage?
+
+    static func forHome(_ dashboard: DashboardModel) -> DashboardUsage {
+        let page = of(dashboard)
+        if page.data.period == .today { return page }
+        if let day = page.homeDay { return day }
+        let day = DashboardUsage(dashboard: dashboard)
+        day.usage = { [weak page] in page?.usage() }
+        day.accounts = { [weak page] in page?.accounts() ?? [] }
+        page.homeDay = day
+        return day
+    }
+
+    var homeLimits: DashboardUsageData {
+        let disconnected = DashboardUsageData(notConnected: true)
+        guard data.period == .today, !hostChanged else { return disconnected }
+        if let app = dashboard?.registeredApp(), usage() === app.usage {
+            guard !data.hostID.isEmpty, app.work.isConnected(data.hostID),
+                  app.work.connection(data.hostID) === connection else { return disconnected }
+        }
+        return data
+    }
+
     private init(dashboard: DashboardModel) {
         self.dashboard = dashboard
         openWorkspace = { _, _ in }
@@ -128,10 +411,14 @@ final class DashboardUsage: ObservableObject {
         usage = { [weak dashboard] in dashboard?.registeredApp()?.usage }
         accounts = { [weak dashboard] in UsagePageData.accounts(of: dashboard?.registeredApp()) }
         openWorkspace = { [weak self] hostID, workspaceID in
-            guard let owner = self?.hostWindow?.windowController as? DockWindowController else { return }
+            guard let self, let window = hostWindow, let owner = DashboardWindow.owner(of: window),
+                  let board = owner.dashboard, board.model === dashboard, board.presentationWindow === window,
+                  board.allowsPresentationAction else { return }
             owner.work?.show(workspaceID: workspaceID, onHost: hostID)
+            if board.isDetached { owner.window?.makeKeyAndOrderFront(nil) }
         }
         openSettings = { [weak self] in
+            guard self?.dashboard?.owner?.dashboard?.allowsPresentationAction != false else { return }
             if let usage = self?.usage() {
                 usage.open()
             } else if let style = self?.dashboard?.style {
@@ -144,13 +431,18 @@ final class DashboardUsage: ObservableObject {
 
     /// The limits and the breakdown have independent lifetimes. Switching period never asks for limits.
     func show() {
+        defer { if dashboard?.page == .usage { refreshSwitching() } }
         let controller = usage()
         let host = controller?.host()
         let changed = host?.id != data.hostID || connection !== host?.connection
         guard changed || !data.isLoading else { return }
+        move.clear()
+        clearDaily()
+        closeSplit()
         asks += 1
         reportAsks += 1
         let mine = asks
+        limitReport = nil
         connection = host?.connection
         if changed { ledgerAsks += 1 }
         let historyAsk = ledgerAsks
@@ -183,15 +475,28 @@ final class DashboardUsage: ObservableObject {
         let fromMs = toMs > UsageSummary.span ? toMs - UsageSummary.span : 0
         Task {
             var summary = next.summary
+            let owners = self.verifiedHost()?.work.organizations
+            let waitOrigin = self.waitHost()?.origin
+            var report: DashboardUsageWarning.Report?
             do {
+                let generation = await host.connection.chatActionGeneration
                 let samples = try await host.connection.limitHistory(fromMs: fromMs, toMs: toMs)
-                summary.points = samples.samples.filter { shows($0.agent, $0.account) }.map(LimitPoint.init)
+                let visible = samples.samples.filter { shows($0.agent, $0.account) }
+                summary.points = visible.map(LimitPoint.init)
+                if let owners {
+                    report = DashboardUsageWarning.Report(owners: owners, samples: visible, range: fromMs..<toMs, cut: samples.cut)
+                    if let generation, await host.connection.chatActionGeneration == generation {
+                        report?.generation = generation
+                        report?.waitOrigin = waitOrigin
+                    }
+                }
             } catch {
                 summary.points = []
                 summary.error = "The limits could not be read: \(AppModel.text(of: error))."
             }
             guard mine == self.asks else { return }
             guard !self.hostChanged else { self.show(); return }
+            self.limitReport = report
             self.data.summary = summary
             self.data.loadingLimits = false
             if historyAsk == self.ledgerAsks, self.ledger.view == .limits, self.ledger.range == .week {
@@ -215,6 +520,9 @@ final class DashboardUsage: ObservableObject {
 
     /// Both groupings use one time span and one connection. Publish both together or neither.
     private func loadRows(on connection: Connection, now: Date, timeZone: TimeZone) {
+        clearDaily()
+        turnOrigin = nil
+        modelWorkspaces = [:]
         reportAsks += 1
         let mine = reportAsks
         var loading = data
@@ -222,6 +530,7 @@ final class DashboardUsage: ObservableObject {
         loading.dayError = ""
         loading.reportInterval = nil
         loading.workspaces = DashboardUsageBreakdown()
+        loading.breakdown = nil
         loading.chats = DashboardUsageBreakdown()
         data = loading
         let toMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
@@ -229,12 +538,21 @@ final class DashboardUsage: ObservableObject {
         let offset = timeZone.secondsFromGMT(for: now) / 60
         Task {
             let reports: (BNUsageReport, BNUsageReport)
+            let loadedGeneration: Int
+            let source: DashboardWorkspaceTurns.Source?
             do {
+                guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
+                guard mine == self.reportAsks else { return }
+                guard !self.hostChanged else { self.show(); return }
+                source = self.turnSource(generation: generation)
                 let workspaces = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
+                guard await connection.chatActionGeneration == generation else { throw ConnectionError.stopped }
                 guard mine == self.reportAsks else { return }
                 guard !self.hostChanged else { self.show(); return }
                 let chats = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.chat], utcOffsetMinutes: offset)
+                guard await connection.chatActionGeneration == generation else { throw ConnectionError.stopped }
                 reports = (workspaces, chats)
+                loadedGeneration = generation
             } catch {
                 guard mine == self.reportAsks else { return }
                 guard !self.hostChanged else { self.show(); return }
@@ -249,9 +567,23 @@ final class DashboardUsage: ObservableObject {
             result.now = now
             result.timeZone = timeZone
             result.workspaces = DashboardUsageBreakdown(reports.0)
-            result.chats = DashboardUsageBreakdown(reports.1)
+            result.breakdown = WorkspaceBreakdown(rows: result.workspaces.rows, cut: result.workspaces.cut,
+                                                  partial: result.workspaces.partial)
+            var chats = reports.1.rows.map(UsageRowValue.init)
+            // CHAT has no price coverage. Keep the token counts if the host sends unexpected pricing metadata.
+            if !reports.1.priceCoverage.isEmpty {
+                for index in chats.indices { chats[index].costUsd = 0 }
+            }
+            result.chats = DashboardUsageBreakdown(rows: chats, cut: reports.1.cut,
+                                                  partial: WorkspaceBreakdown.partialTokens(reports.1))
             result.loadingRows = false
+            self.turnOrigin = source?.origin
+            if let source, !reports.0.workspaceModels.isEmpty {
+                self.modelWorkspaces = ModelWorkspace.index(source.work, through: toMs)
+            }
             self.data = result
+            self.dailyGeneration = loadedGeneration
+            self.syncDaily()
         }
     }
 
@@ -345,6 +677,9 @@ final class DashboardUsage: ObservableObject {
         if isChat {
             openChat(row.id)
         } else {
+            if dashboard?.registeredApp() != nil {
+                guard workspaceRequest != nil, allWorkspaceRows.contains(row) else { return }
+            }
             openWorkspace(data.hostID, row.id)
         }
     }
@@ -355,6 +690,90 @@ final class DashboardUsage: ObservableObject {
             dashboard.openChat(agent)
         } else {
             usage()?.openChat(chatID)
+        }
+    }
+
+    struct SplitRequest: Equatable {
+        let account: String
+        let host: String
+        let machine: String
+        let connection: ObjectIdentifier
+        let generation: Int
+        let revision: Int
+        let zone: TimeZone
+        let reading: Date
+        let query: UsageSplitCosts.Request
+    }
+
+    struct WindowSplit: Equatable {
+        enum Result: Equatable {
+            case costs(UsageSplitCosts)
+            case unavailable(String)
+        }
+
+        let request: SplitRequest
+        var result: Result?
+    }
+
+    func splitRequest(for account: String) -> SplitRequest? {
+        guard !data.loadingLimits, data.summary.error.isEmpty,
+              let report = limitReport, let generation = report.generation,
+              let host = verifiedHost(), host.unambiguous, report.matches(host.work.organizations),
+              let point = report.latest.first(where: { $0.account.utf8.elementsEqual(account.utf8) && $0.window == window.key }),
+              let now = usage()?.now(),
+              let query = UsageSplitCosts.Request(point: point, cut: report.cut, in: host.work, now: now)
+        else { return nil }
+        return SplitRequest(account: account, host: host.id, machine: host.machine,
+                            connection: ObjectIdentifier(host.connection), generation: generation, revision: asks,
+                            zone: data.timeZone, reading: Date(timeIntervalSince1970: Double(point.tsMs) / 1000), query: query)
+    }
+
+    func closeSplit() {
+        splitTask?.cancel()
+        splitTask = nil
+        if split != nil { split = nil }
+    }
+
+    /// Only a disclosure press starts the scan. A new reading or selection closes it.
+    func openSplit(_ request: SplitRequest) {
+        guard split?.request != request, splitRequest(for: request.account) == request, let connection else { return }
+        closeSplit()
+        split = WindowSplit(request: request)
+        splitTask = Task { [weak self] in
+            guard await connection.chatActionGeneration == request.generation, !Task.isCancelled,
+                  self?.splitRequest(for: request.account) == request else {
+                if !Task.isCancelled { self?.closeSplit() }
+                return
+            }
+            let query = request.query
+            let answer: WindowSplit.Result
+            do {
+                let report = try await connection.usageQuery(
+                    fromMs: query.fromMs, toMs: query.toMs, groupBy: query.groupBy,
+                    utcOffsetMinutes: request.zone.secondsFromGMT(for: request.reading) / 60)
+                if report.cut {
+                    answer = .unavailable("This report was cut short. Shares are unavailable.")
+                } else if report.rows.isEmpty {
+                    answer = .unavailable("No reported costs in this window.")
+                } else if let costs = UsageSplitCosts(report, request: query) {
+                    answer = .costs(costs)
+                } else {
+                    answer = .unavailable("No complete workspace prices are available for this account and window.")
+                }
+            } catch {
+                let cause = (error as? CommandError).map { String(describing: $0.code) } ?? String(describing: error)
+                Logger(subsystem: "com.marclamy.bastion", category: "usage")
+                    .error("Workspace costs unavailable: \(cause, privacy: .private)")
+                answer = .unavailable("Couldn’t read workspace costs. Check the Mac’s connection and try again.")
+            }
+            let generation = await connection.chatActionGeneration
+            guard !Task.isCancelled, let self else { return }
+            guard generation == request.generation, splitRequest(for: request.account) == request else {
+                closeSplit()
+                return
+            }
+            split?.result = answer
+            splitTask = nil
         }
     }
 
@@ -375,6 +794,230 @@ final class DashboardUsage: ObservableObject {
                             interval: interval, timeZone: data.timeZone, revision: reportAsks)
     }
 
+    var workspaceRequest: SpendRequest? {
+        guard let request = spendRequest, data.breakdown != nil else { return nil }
+        if dashboard?.registeredApp() != nil, verifiedHost() == nil { return nil }
+        return request
+    }
+
+    // A project or workspace recreated under the same ID cannot inherit the earlier model.
+    private struct ModelWorkspace: Equatable {
+        let project: String
+        let projectCreated: UInt64
+        let created: UInt64
+        let chief: Bool
+        let title: String
+
+        static func index(_ work: WorkState, through end: UInt64) -> [String: Self] {
+            let projects = Dictionary(grouping: work.projects, by: \.projectID)
+            return Dictionary(grouping: work.workspaces, by: \.workspaceID).compactMapValues { matches in
+                guard matches.count == 1, let space = matches.first, BastionID.isValid(space.workspaceID),
+                      space.createdMs > 0, space.createdMs < end, space.state == .ready, space.archivedMs == 0,
+                      space.moveID.isEmpty, space.movedMs == 0, space.movedToHostID.isEmpty,
+                      BastionID.isValid(space.projectID), let owners = projects[space.projectID], owners.count == 1,
+                      let project = owners.first, project.createdMs > 0, project.createdMs <= space.createdMs else { return nil }
+                if project.chief {
+                    guard let home = work.chief.home, home.projectID == project.projectID,
+                          home.workspaceID == space.workspaceID, project.kind == .folder else { return nil }
+                } else if work.chief.home?.workspaceID == space.workspaceID { return nil }
+                return Self(project: project.projectID, projectCreated: project.createdMs, created: space.createdMs,
+                            chief: project.chief, title: WorkspaceHeader.title(space))
+            }
+        }
+    }
+
+    func workspaceModelTitles(in period: SpendRequest) -> [String: String] {
+        guard !modelWorkspaces.isEmpty, period == workspaceRequest, let visit = turnOrigin?.visit,
+              let app = switchingApp, app.usage.timeZone == period.timeZone,
+              Self.startOfDay(data.now, timeZone: period.timeZone) == Self.startOfDay(app.usage.now(), timeZone: period.timeZone),
+              let current = workspaceHost(generation: visit.generation), current.visit == visit,
+              current.visit.welcome.utf8.elementsEqual(visit.welcome.utf8) else { return [:] }
+        let live = ModelWorkspace.index(current.host.work, through: period.interval.upperBound)
+        return live.filter { modelWorkspaces[$0.key] == $0.value }.mapValues(\.title)
+    }
+
+    // Keep the report's original addresses. A workspace or chat created under
+    // a reused ID must never inherit an older report, even before the first tap.
+    private func workspaceHost(generation: Int) -> (visit: DashboardUsageMove.Visit, host: AppModel.Host)? {
+        guard let source = verifiedHost(), let dashboard, let app = switchingApp, !app.stopping,
+              let board = dashboard.owner?.dashboard, board.model === dashboard,
+              let stream = app.dashboardGeneration(source.id) else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first,
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              host.work == source.work, let epoch = host.state.epoch, !host.welcomeHostID.isEmpty else { return nil }
+        let visit = DashboardUsageMove.Visit(host: host.record, welcome: host.welcomeHostID, epoch: epoch,
+                                            generation: generation, stream: stream, app: ObjectIdentifier(app),
+                                            registration: dashboard.appGeneration, forward: dashboard.forward,
+                                            home: board.isInHome, revision: reportAsks, offset: host.clockOffset,
+                                            placement: board.placement)
+        return (visit, host)
+    }
+
+    private func turnSource(generation: Int) -> DashboardWorkspaceTurns.Source? {
+        guard let (visit, host) = workspaceHost(generation: generation), let app = switchingApp else { return nil }
+        let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
+        return .init(
+            origin: .init(visit: visit, targets: targets), connection: host.connection,
+            work: host.work, verifiedOffset: host.verifiedClockOffset)
+    }
+
+    func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
+        guard row.opens, period == workspaceRequest, row.hostID == period.host, allWorkspaceRows.contains(row),
+              let app = switchingApp, app.usage.timeZone == period.timeZone,
+              Self.startOfDay(data.now, timeZone: period.timeZone) == Self.startOfDay(app.usage.now(), timeZone: period.timeZone),
+              let turnOrigin, let generation = dailyGeneration, let source = turnSource(generation: generation),
+              source.origin.visit == turnOrigin.visit, source.origin.visit.welcome.utf8.elementsEqual(turnOrigin.visit.welcome.utf8),
+              source.allows(row.id, from: turnOrigin, through: period.interval.upperBound, chat: app.chat),
+              !checkCover || uncovered(in: app)
+        else { return nil }
+        return source
+    }
+
+    // MARK: Daily prices
+
+    @Published private(set) var daily: Daily?
+    private var dailyGeneration: Int?
+    private var dailyTask: Task<Void, Never>?
+
+    /// Use the loaded period's connection and the current verified account list.
+    /// No account lookup or report is requested from here.
+    private var dailyTarget: Daily.Target? {
+        guard let generation = dailyGeneration, let period = spendRequest,
+              let source = verifiedHost(), let dashboard, let app = switchingApp, !app.stopping,
+              app.usage.timeZone == period.timeZone, let controller = dashboard.owner?.dashboard,
+              controller.model === dashboard else { return nil }
+        let matches = app.machineFacts.filter { $0.id == source.id }
+        guard matches.count == 1, let fact = matches.first, fact.id.utf8.elementsEqual(source.id.utf8),
+              let host = DashboardMachinesSource.readyHost(fact, in: app), host.connection === source.connection,
+              let epoch = host.state.epoch, !host.welcomeHostID.isEmpty, !host.welcomeHostID.contains(where: \.isWhitespace),
+              let query = DailyAccountSpend.Request(interval: period.interval, timeZone: period.timeZone, work: host.work)
+        else { return nil }
+        return Daily.Target(spend: period, host: host.record, machine: source.machine, welcome: host.welcomeHostID,
+                            generation: generation, epoch: epoch, app: ObjectIdentifier(app), registration: dashboard.appGeneration,
+                            forward: dashboard.forward, home: controller.isInHome, query: query)
+    }
+
+    var displayedDaily: Daily? {
+        guard let daily, daily.target == dailyTarget else { return nil }
+        return daily
+    }
+
+    private func syncDaily() {
+        let target = dailyTarget
+        guard daily?.target != target else { return }
+        resetDaily(target)
+    }
+
+    private func resetDaily(_ target: Daily.Target?) {
+        if daily?.target != target { modelVisit = UUID() }
+        dailyTask?.cancel()
+        dailyTask = nil
+        daily = target.map { Daily(target: $0, phase: .closed) }
+    }
+
+    private func clearDaily() {
+        dailyGeneration = nil
+        leaveDaily()
+    }
+
+    /// Dropping the view clears its chart. The paired workspace and chat
+    /// reports may still be current if a limits read is in progress.
+    func leaveDaily() {
+        if daily != nil { resetDaily(nil) }
+    }
+
+    func closeDaily(_ id: UUID) {
+        guard let daily = displayedDaily, daily.id == id else { return }
+        resetDaily(daily.target)
+    }
+
+    /// A click refreshes only this chart. Each button belongs to one reading,
+    /// including when two successive readings otherwise describe the same period.
+    func readDaily(_ id: UUID) {
+        guard dailyTask == nil, let shown = displayedDaily, shown.id == id, let connection else { return }
+        let target = shown.target
+        let reading = Daily(target: target, phase: .reading)
+        daily = reading
+        dailyTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.daily?.id == reading.id else { return }
+            guard self?.dailyTarget == target else { self?.syncDaily(); return }
+            let result: Daily.Phase
+            do {
+                result = .report(try await connection.dailyAccountSpend(
+                    target.query, generation: target.generation, expectedHostID: target.welcome))
+            } catch {
+                if (error as? CommandError)?.code == .failedPrecondition {
+                    result = .failed("The Mac couldn’t provide a complete daily report. Refresh to try again.")
+                } else {
+                    result = .failed("Couldn’t read daily costs. Check the Mac’s connection and try again.")
+                }
+            }
+            let generation = await connection.chatActionGeneration
+            guard let self, !Task.isCancelled, daily?.id == reading.id else { return }
+            guard generation == target.generation else { clearDaily(); return }
+            guard target == dailyTarget else { syncDaily(); return }
+            dailyTask = nil
+            daily = Daily(target: target, phase: result)
+        }
+    }
+
+    enum ModelReport: Equatable {
+        case reported(ModelSpend)
+        case failed(String)
+    }
+
+    // Both charts use the same verified Mac and loaded interval. Reading or closing
+    // the daily chart alone should not invalidate a comparison of models.
+    private(set) var modelVisit = UUID()
+
+    struct ModelComparison: Equatable {
+        let visit: UUID
+        fileprivate let target: Daily.Target
+        let request: ModelSpendChange.Request
+    }
+
+    func comparison(for spend: ModelSpend, period: SpendRequest) -> ModelComparison? {
+        guard let target = displayedDaily?.target, target.spend == period,
+              let request = ModelSpendChange.Request(
+                shown: spend, interval: period.interval, period: period.period == .today ? .previousDay : .rolling,
+                zone: period.timeZone)
+        else { return nil }
+        return ModelComparison(visit: modelVisit, target: target, request: request)
+    }
+
+    func compareModels(_ shown: ModelComparison) async throws -> ModelSpendChange {
+        let target = shown.target
+        guard let connection, !Task.isCancelled, shown.visit == modelVisit, displayedDaily?.target == target
+        else { throw CancellationError() }
+        let result = try await connection.modelSpendChange(
+            shown.request, generation: target.generation, expectedHostID: target.welcome)
+        guard await connection.chatActionGeneration == target.generation, !Task.isCancelled,
+              shown.visit == modelVisit, displayedDaily?.target == target else { throw CancellationError() }
+        return result
+    }
+
+    /// The extra grouping is read only while the owner has the model list open.
+    func modelSpend(_ request: SpendRequest) async -> ModelReport? {
+        guard request == spendRequest, let connection, !Task.isCancelled else { return nil }
+        let disconnected = ModelReport.failed("Reconnect to this Mac and refresh usage.")
+        guard let generation = await connection.chatActionGeneration else { return disconnected }
+        guard request == spendRequest, !Task.isCancelled else { return nil }
+        let range = request.interval
+        let end = Date(timeIntervalSince1970: Double(range.upperBound) / 1000)
+        let offset = request.timeZone.secondsFromGMT(for: end) / 60
+        do {
+            let report = try await connection.usageQuery(fromMs: range.lowerBound, toMs: range.upperBound,
+                                                         groupBy: [.model], utcOffsetMinutes: offset)
+            guard await connection.chatActionGeneration == generation else { return disconnected }
+            guard request == spendRequest, !Task.isCancelled else { return nil }
+            return .reported(ModelSpend(report))
+        } catch {
+            guard request == spendRequest, !Task.isCancelled else { return nil }
+            return .failed("Couldn’t load model prices. \(AppModel.text(of: error))")
+        }
+    }
+
     enum Comparison: Equatable {
         case change(Double)
         case failed(String)
@@ -385,7 +1028,7 @@ final class DashboardUsage: ObservableObject {
               let range = WorkspaceSpend.previous(request.interval, relativeTo: request.period == .today ? .previousDay : .rolling,
                                                   in: request.timeZone) else { return nil }
         let current = data.spend
-        guard current.total != nil, !current.partial else { return nil }
+        guard let total = current.total, total > 0, !current.partial else { return nil }
         let end = Date(timeIntervalSince1970: Double(range.upperBound) / 1000)
         let offset = request.timeZone.secondsFromGMT(for: end) / 60
         do {
@@ -406,7 +1049,14 @@ final class DashboardUsage: ObservableObject {
     /// knows, "Deleted workspace" for one that is gone (A928's words).
     var workspaceRows: [DashboardUsageShare] { DashboardUsageData.preview(allWorkspaceRows) }
     var allWorkspaceRows: [DashboardUsageShare] {
-        let names = data.summary.names
+        // The ledger's names also include organizations and chats. Only a
+        // current, unambiguous workspace can stand in for a live destination.
+        let names = verifiedHost().map { source in
+            Dictionary(grouping: source.work.workspaces, by: \.workspaceID).compactMapValues { matches -> String? in
+                guard matches.count == 1, let workspace = matches.first else { return nil }
+                return WorkspaceHeader.title(workspace)
+            }
+        } ?? data.summary.names
         return data.workspaces.ranked(hostID: data.hostID) { id in
             if id.isEmpty || id == "unknown" { return ("Unknown workspace", "", false) }
             guard let name = names[id] else { return ("Deleted workspace", "", false) }

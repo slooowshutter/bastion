@@ -141,7 +141,11 @@ public final class AppModel {
         var welcomeOS = ""
         /// Part 30, card A3001. How far the host's clock is ahead of this Mac's, in seconds, from `Welcome.host_time_ms`
         /// of the last connection (`hostClockOffset`): the ring of a held action of Chief counts on the host's clock.
-        var clockOffset: TimeInterval = 0
+        var verifiedClockOffset: TimeInterval?
+        var clockOffset: TimeInterval {
+            get { verifiedClockOffset ?? 0 }
+            set { verifiedClockOffset = newValue }
+        }
         /// Card A976. The token that `connect` read for this connection: a
         /// forward to the host carries it (CONTRACTS-6.md 11.2), and the
         /// Keychain is not asked again on the main thread.
@@ -372,10 +376,12 @@ public final class AppModel {
 
     // MARK: - What every controller of the window gets (fix wave "mac")
 
+    var artifactSheet: WorkspaceArtifactsSheet?
+
     /// The owners of the sheets over the window: a sheet of one holds back
     /// the sheets of the others, and the keyboard stays with it.
     enum SheetOwner {
-        case work, chat, review, usage, archive, pairing, moves
+        case work, chat, review, usage, archive, pairing, moves, artifacts
     }
 
     /// True while a sheet of another owner than `owner` is over the window.
@@ -383,7 +389,7 @@ public final class AppModel {
         // Card A28c: the review has no sheet of its own; it is an owner only to be held back by the others.
         let open: [SheetOwner: Bool] = [
             .work: work.sheet != nil, .chat: chat.hasSheet, .usage: usage.hasSheet,
-            .archive: archive.hasSheet, .pairing: pairing.hasSheet, .moves: moveSheetIsOpen,
+            .archive: archive.hasSheet, .pairing: pairing.hasSheet, .moves: moveSheetIsOpen, .artifacts: artifactSheet != nil,
         ]
         return open.contains { $0.key != owner && $0.value }
     }
@@ -500,9 +506,7 @@ public final class AppModel {
     /// received at `now`. 0 for a host that sends no time (an engine before the field), or one more than a day
     /// off: this Mac's clock then. A host's number never makes the ring's arithmetic trap.
     nonisolated static func hostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval {
-        guard hostTimeMs > 0 else { return 0 }
-        let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
-        return offset.isFinite && abs(offset) <= 86_400 ? offset : 0
+        Connection.verifiedHostClockOffset(hostTimeMs: hostTimeMs, now: now) ?? 0
     }
 
     /// The usage sheet (card A32b) and the archive of a workspace (cards
@@ -574,6 +578,7 @@ public final class AppModel {
         chat.saveDrafts()
         chat.saveSeen()
         stopping = true
+        artifactSheet?.dismiss()
         endMachineRun()
         presence.stop()
         for id in order {
@@ -707,6 +712,7 @@ public final class AppModel {
             guard confirmQuitMoved(files, !rest.isEmpty) == .discard else {
                 quitLeaves = []
                 work.show(workspaceID: asked[0].item.key.workspaceID, onHost: asked[0].item.key.hostID)
+                review.revealUnsaved(asked[0].item)
                 return false
             }
             quitLeaves.formUnion(asked.map { identity($0.item) })
@@ -734,6 +740,7 @@ public final class AppModel {
                 quitLeaves = []
                 notice("Bastion did not quit: \((left.path as NSString).lastPathComponent) was not saved")
                 work.show(workspaceID: left.key.workspaceID, onHost: left.key.hostID)
+                review.revealUnsaved(left)
             }
             return false
         }
@@ -862,6 +869,7 @@ public final class AppModel {
         // second connect while the read waited, "Connect again", a machine
         // added again) ends first; no wait between the last look and the insert.
         while let old = hosts.removeValue(forKey: id) {
+            notifier.reviewDisconnected(id)
             await end(old)
         }
         guard !stopping else {
@@ -1012,15 +1020,53 @@ public final class AppModel {
 
     // MARK: - What a connection tells
 
+    /// Only accepted frames of the verified host stream reach the alert rule.
+    private func reviewNotification(_ message: BNHostMessage, from id: String, previous: UInt64) {
+        let progress: BNWorkspaceProgress?
+        let snapshot: [BNWorkspaceProgress]?
+        switch message.body {
+        case .resumeReset(let reset):
+            guard case .host(let initial) = reset.state else { return }
+            snapshot = initial.snapshot.workspaceProgress
+            progress = nil
+        case .hostEvent(let event):
+            guard event.seq > previous, event.seq - previous == 1, hosts[id]?.state.seq == event.seq else {
+                notifier.reviewDisconnected(id)
+                return
+            }
+            guard case .workspaceProgressUpserted(let value) = event.event else { return }
+            progress = value
+            snapshot = nil
+        default: return
+        }
+        guard let live = LiveMachineTarget.resolve(id, in: self), !live.welcome.isEmpty,
+              let host = hosts[id], let epoch = host.state.epoch, let generation = connections[id]
+        else {
+            notifier.reviewDisconnected(id)
+            return
+        }
+        let source = MacReviewAlerts.Source(
+            recordID: id, hostID: live.welcome, connection: ObjectIdentifier(live.connection),
+            generation: generation, epoch: epoch)
+        if let snapshot {
+            notifier.reviewSnapshot(source, work: host.work, progress: snapshot)
+        } else if let progress {
+            notifier.reviewChanged(source, work: host.work, progress: progress, appActive: appIsActive(), now: Date())
+        }
+    }
+
     private func handle(_ event: ConnectionEvent, from hostID: String) {
         guard var host = hosts[hostID] else { return }
         switch event {
         case .state(let state):
             host.connectionState = state
+            if state != .ready { host.state.clearTerminalActivity() }
             if state == .ready {
                 host.failure = nil
                 host.updateRetry?.cancel()
                 host.updateRetry = nil
+            } else {
+                host.ports.clearTreeLabels()
             }
             hosts[hostID] = host
             if state == .ready {
@@ -1028,6 +1074,7 @@ public final class AppModel {
                 chat.reconnected(hostID)
             }
             if state != .ready {
+                notifier.reviewDisconnected(hostID)
                 presence.hostGone(hostID)
                 // The reason of the last failure, for the "+" menu.
                 let (connection, name) = (host.connection, host.record.name)
@@ -1048,31 +1095,45 @@ public final class AppModel {
                 reviveLocalEngine(host.record)
             }
         case .welcome(let welcome):
+            host.state.clearTerminalActivity()
             host.record = firstWelcome(welcome, of: host)
             // A host of an older part has no `move`: it gets no move item (3.4).
             host.features = welcome.features
             host.welcomeHostID = welcome.hostID
             host.welcomeBuild = welcome.build
             host.welcomeOS = welcome.os
-            host.clockOffset = Self.hostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
+            host.verifiedClockOffset = Connection.verifiedHostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
             hosts[hostID] = host
             connections[hostID, default: 0] += 1
             presence.hostReady(hostID, version: welcome.protocol)
         case .host(let message):
             // Card A725. Drawn by the `render` at the end.
             newerHosts.received(message, from: hostID)
+            let previous = host.state.seq
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
+            if host.state.seq != previous, case .hostEvent(let event) = message.body,
+               case .terminalRemoved(let gone) = event.event {
+                work.machineTerminal.removed(gone.terminalID, hostID: hostID, connection: host.connection)
+            }
             if effect == .subscribeAgain {
+                host.state.clearTerminalActivity()
                 // The connection follows the `host` stream by itself: a gap
                 // there ends with a new snapshot at the next connection.
                 log("\(host.record.name): an event of the terminal list is missing")
             }
             WorkStore.reduce(&host.work, message)
             PortsStore.reduce(&host.ports, message)
+            if effect == .subscribeAgain {
+                host.ports.clearTreeLabels()
+            } else if case .hostEvent(let event)? = message.body, case .workspacePorts = event.event, host.state.seq == previous {
+                // Never attach process metadata from an event the host cursor rejected.
+                host.ports.clearTreeLabels()
+            }
             hosts[hostID] = host
             // A snapshot after a start or a reconnect: what changed while
             // the app did not look notifies nothing (CONTRACTS-6.md section 8).
             if case .resumeReset? = message.body { notifier.reset() }
+            reviewNotification(message, from: hostID, previous: previous)
             chat.receive(message, from: hostID)
             followTerminals(of: hostID)
             if case .resumeReset(let reset)? = message.body { hostStream(of: hostID, epoch: reset.epoch) }
@@ -1674,6 +1735,8 @@ public final class AppModel {
     private var resizesWaiting: [String: Int] = [:]
     /// The welcomes of each host: the number of its connection.
     private var connections: [String: Int] = [:]
+    /// The same Connection can receive a new Welcome after losing its transport.
+    func dashboardGeneration(_ hostID: String) -> Int? { connections[hostID] }
     /// The epoch of each host's `host` stream: the start count of its engine.
     private var engineStarts: [String: UInt32] = [:]
 
@@ -1869,6 +1932,7 @@ public final class AppModel {
         // terminals are in the Terminal drawer then.
         chat.follow()
         review.follow()
+        artifactSheet?.checkPresentation()
         // A terminal of `open_agent_login` belongs to no workspace: it shows
         // in every one while it is open (card A42).
         let shown = inputs.map { input in
@@ -1910,7 +1974,11 @@ public final class AppModel {
         }
         if !tabs.contains(where: { $0.id == selectedTabID }) {
             // Back in a workspace: the tab that was selected there last.
-            selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last?.id
+            // A machine shell can reach the list before its command reply. Its
+            // action decides whether to focus it once both have arrived.
+            selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last {
+                !work.machineTerminal.awaiting($0, on: hosts[$0.hostID])
+            }?.id
         }
         lastTabs[workspaceID] = selectedTabID
         let selected = tabs.first { $0.id == selectedTabID }
@@ -2276,6 +2344,7 @@ extension AppModel {
         // The record of the app, not the one read at Check time: its switches may be newer.
         let current = hosts[record.id]?.record ?? record
         if let old = hosts[record.id] {
+            notifier.reviewDisconnected(record.id)
             hosts[record.id] = nil
             old.updateRetry?.cancel()
             await old.connection.stop()
@@ -2405,6 +2474,7 @@ extension AppModel {
             NSPasteboard.general.setString(text, forType: .string)
         }
         getStarted.opensAtFirstStart = config.opensGetStarted
+        getStarted.app = self
         getStarted.source = source
         getStarted.dock = dock
     }

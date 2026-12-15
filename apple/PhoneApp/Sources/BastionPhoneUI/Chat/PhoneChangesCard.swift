@@ -22,6 +22,7 @@ struct PhoneChangesPreview {
 
     let id: ID
     let entry: PhoneChangesEntry
+    var steps: PhoneStepFile.Source?
 
     @MainActor
     static func live(_ model: PhoneModel, entry: PhoneChangesEntry?, values: ChatValues) -> Self? {
@@ -43,7 +44,7 @@ struct PhoneChangesPreview {
         return Self(id: id, entry: PhoneChangesEntry(id: key) {
             guard current() == id else { return nil }
             return entry.source()
-        })
+        }, steps: PhoneStepFile.Source(model, values: values))
     }
 
     static func revision(source: PhoneChangesSource, chat: String, hosts: [PhoneHost], git: PhoneGit?) -> ID? {
@@ -70,8 +71,18 @@ struct PhoneChangesPreview {
     @MainActor
     func read() async -> PhoneChangesSummary? {
         guard let source = entry.source(), source.key == id.key, source.connectionID == id.connection else { return nil }
+        let owner = steps?.owner
+        let state = steps?.current()?.state
         let load = PhoneChangesLoad<PhoneChangesSummary?>()
-        await load.read(machine: source.machine) { try await PhoneChangesSummary(source.list()) }
+        await load.read(machine: source.machine) {
+            let diff = try await source.list()
+            var summary = PhoneChangesSummary(diff)
+            if let state, let owner {
+                summary?.stepOwner = owner
+                summary?.stepFiles = PhoneStepFile.links(in: state, diff: diff)
+            }
+            return summary
+        }
         guard case .success(let summary) = load.result, let current = entry.source(),
             current.key == id.key, current.connectionID == id.connection else { return nil }
         return summary
@@ -115,6 +126,8 @@ struct PhoneChangesSummary: Sendable {
     let totals: (added: UInt64, removed: UInt64)?
     let notes: String
     let spoken: String
+    var stepOwner: PhoneStepFile.Owner?
+    var stepFiles: [String: PhoneStepFile] = [:]
 
     init?(_ diff: BNWorkspaceDiff) {
         let count = diff.files.count

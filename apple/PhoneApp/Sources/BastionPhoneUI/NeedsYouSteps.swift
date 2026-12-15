@@ -5,6 +5,7 @@ import SwiftUI
 /// notification watch knows pending requests, but not their preceding tools.
 struct NeedsYouSteps: Equatable {
     typealias Review = @MainActor (PhoneChatRef, String) -> Void
+    typealias Inspector = @MainActor (Self) -> Review?
 
     let ref: PhoneChatRef
     let workspaceID: String
@@ -85,14 +86,72 @@ struct NeedsYouSteps: Equatable {
         guard !Task.isCancelled, self == Self.current(in: model, approval: approval) else { return }
         review(ref, workspaceID)
     }
+
+    /// Names can repeat across Macs, workspaces and even siblings. Only a
+    /// complete chain of verified sessions can lead into the Agents browser.
+    @MainActor func agent(in home: PhoneHomeValues, model: PhoneModel, controls: PhoneAgentControls) -> PhoneAgentFamily.ID? {
+        let rows = home.rows.filter { $0.recordID == ref.recordID && $0.workspace.id == workspaceID }
+        guard rows.count == 1, let row = rows.first, row.recordID.utf8.elementsEqual(ref.recordID.utf8),
+              row.workspace.id.utf8.elementsEqual(workspaceID.utf8), row.projectID.utf8.elementsEqual(projectID.utf8),
+              PhoneRoot.canOpenAgent(row, chatID: ref.chatID, in: model.hosts),
+              home.organizations.current(row, in: model.hosts),
+              let link = model.connection(ofRecord: ref.recordID), ObjectIdentifier(link) == connection,
+              !model.chatCatchingUp, model.chatRecordID == ref.recordID, let chat = model.chat,
+              ObjectIdentifier(chat) == session, chat.holdsCurrentTranscript(on: link),
+              chat.state.lastSeq == sequence,
+              model.hosts.first(where: { $0.id == ref.recordID })?.work.chats.first(where: { $0.chatID == ref.chatID }) == published
+        else { return nil }
+        let details = controls.details(in: home)
+        let matches = details.agents(row).filter { $0.chat.id == ref.chatID }
+        guard matches.count == 1, let target = matches.first?.target, target.start == nil,
+              target.generation == generation, target.connection == connection, target.epoch == epoch,
+              target.pairing.utf8.elementsEqual(pairing.utf8), target.workspaceCreated == created,
+              target.chat.created == published.createdMs, target.chat.native.utf8.elementsEqual(published.nativeSessionID.utf8),
+              target.chat.parent.utf8.elementsEqual(published.parentChatID.utf8),
+              target.chat.agent.utf8.elementsEqual(published.agent.utf8) else { return nil }
+        return PhoneAgentFamily(target, in: details)?.id
+    }
 }
 
 private typealias C = PhoneTheme.Color
 private typealias N = PhoneTheme.NeedsYou
 
+/// A separate selection for this sheet. Dismissing it restores Needs you
+/// without touching Home's filters, the watched chat or its composer.
+struct NeedsYouStepsBrowser: View {
+    let home: PhoneHomeValues
+    let open: @MainActor (PhoneDrawerRow, String?) -> Bool
+    @State private var selected: PhoneAgentDetails.Target?
+
+    init(target: PhoneAgentDetails.Target, home: PhoneHomeValues, open: @escaping @MainActor (PhoneDrawerRow, String?) -> Bool) {
+        self.home = home
+        self.open = open
+        _selected = State(initialValue: target)
+    }
+
+    var body: some View {
+        PhoneAgentsScreen(home: home, page: .agents, selection: $selected, open: open)
+    }
+}
+
 struct NeedsYouStepsView: View {
     let run: NeedsYouSteps
     let open: @MainActor () -> Void
+    private let inspect: (@MainActor () -> Void)?
+
+    init(run: NeedsYouSteps, open: @escaping @MainActor () -> Void) {
+        self.run = run
+        self.open = open
+        inspect = nil
+    }
+
+    init(run: NeedsYouSteps, review: @escaping NeedsYouSteps.Review, inspector: NeedsYouSteps.Inspector?,
+         perform: @escaping @MainActor (NeedsYouSteps.Review) -> Void) {
+        self.run = run
+        open = { perform(review) }
+        if let agent = inspector?(run) { inspect = { perform(agent) } }
+        else { inspect = nil }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: N.stepGap) {
@@ -119,16 +178,24 @@ struct NeedsYouStepsView: View {
                 .accessibilityLabel(Text(verbatim: "\(step.name), \(status)"))
                 .accessibilityIdentifier("needsYou.before.step.\(index)")
             }
-            Button(action: open) {
-                Label("See its whole run", systemImage: "text.bubble")
-                    .phoneFont(N.stepSize, .medium)
-                    .foregroundStyle(C.accent)
-                    .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
-                    .contentShape(Rectangle())
+            if let inspect {
+                link("See its whole run", symbol: "person.crop.circle", action: inspect)
+                    .accessibilityIdentifier("needsYou.before.agent")
             }
-            .buttonStyle(PhonePlainStyle())
-            .accessibilityHint(Text(verbatim: "Opens " + run.context))
-            .accessibilityIdentifier("needsYou.before.open")
+            link("Open chat", symbol: "text.bubble", action: open)
+                .accessibilityIdentifier("needsYou.before.open")
         }
+    }
+
+    private func link(_ title: String, symbol: String, action: @escaping @MainActor () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .phoneFont(N.stepSize, .medium)
+                .foregroundStyle(C.accent)
+                .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityHint(Text(verbatim: "Opens " + run.context))
     }
 }

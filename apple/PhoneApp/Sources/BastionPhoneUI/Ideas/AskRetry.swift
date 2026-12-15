@@ -3,11 +3,13 @@ import Foundation
 
 extension BNStartBuild {
     func hasSource(_ ask: BNAsk) -> Bool {
-        !ask.sourceID.isEmpty && ((ask.door == "idea" && ask.sourceID == ideaID) || (ask.door == "x_post" && ask.sourceID == xPostID))
+        !ask.sourceID.isEmpty && ((ask.door == "idea" && ask.sourceID.utf8.elementsEqual(ideaID.utf8))
+            || (ask.door == "x_post" && ask.sourceID.utf8.elementsEqual(xPostID.utf8)))
     }
 
     func matchesRetry(_ ask: BNAsk) -> Bool {
-        ask.askID == askID && hasSource(ask) && ask.projectID == projectID && (agent.isEmpty || ask.agent == agent)
+        ask.askID.utf8.elementsEqual(askID.utf8) && hasSource(ask) && ask.projectID.utf8.elementsEqual(projectID.utf8)
+            && (agent.isEmpty || ask.agent.utf8.elementsEqual(agent.utf8))
     }
 }
 
@@ -15,14 +17,23 @@ extension BNStartBuild {
 /// when the first build got far enough to leave files on the host.
 struct AskRetryDraft: Identifiable, Sendable {
     let owner: Int
+    let version: Int
+    let machine: PhoneMachineLink.ID?
     let failed: BNAsk
     let source: BuildItSource
     let choices: BuildItChoices
+    private let projects: [BNProject]
+    private let agents: [BNAgent]
     var id: String { failed.askID }
 
-    init?(_ ask: BNAsk, owner: Int, choices: BuildItChoices) {
+    init?(_ ask: BNAsk, owner: Int, choices: BuildItChoices, version: Int = 0, machine: PhoneMachineLink.ID? = nil,
+          work: WorkState = WorkState()) {
         guard ask.state == "failed", !ask.askID.isEmpty, !ask.sourceID.isEmpty else { return nil }
         self.owner = owner
+        self.version = version
+        self.machine = machine
+        projects = work.projects
+        agents = work.agents
         failed = ask
         switch ask.door {
         case "idea":
@@ -40,6 +51,22 @@ struct AskRetryDraft: Identifiable, Sendable {
         picked.project = ask.projectID
         picked.agent = ask.agent.isEmpty ? choices.agents.first?.id ?? "" : ask.agent
         self.choices = picked
+    }
+
+    // The menu hides duplicate agents and non-git projects. Check the original rows too.
+    func accepts(_ start: BNStartBuild, in work: WorkState) -> Bool {
+        guard BuildItSheet.canStart(choices, project: start.projectID, agent: start.agent) else { return false }
+        let before = projects.filter { $0.projectID == start.projectID }
+        let now = work.projects.filter { $0.projectID == start.projectID }
+        guard before.count == 1, now.count == 1, let project = before.first, let current = now.first,
+              project.createdMs == current.createdMs, project.name.utf8.elementsEqual(current.name.utf8),
+              project.organizationID.utf8.elementsEqual(current.organizationID.utf8),
+              project.originURL.utf8.elementsEqual(current.originURL.utf8) else { return false }
+        if start.agent.isEmpty { return agents.isEmpty && work.agents.isEmpty }
+        let reviewed = agents.filter { $0.agentID == start.agent }
+        let selected = work.agents.filter { $0.agentID == start.agent }
+        guard reviewed.count == 1, selected == reviewed, let agent = reviewed.first, let currentAgent = selected.first else { return false }
+        return agent.name.utf8.elementsEqual(currentAgent.name.utf8)
     }
 }
 

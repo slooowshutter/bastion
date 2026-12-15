@@ -48,7 +48,8 @@ impl Store {
     /// this `ask_id` is stored already, and nothing changes. `device_name`
     /// is not stored: it comes from the devices file.
     pub fn insert_ask(&self, ask: &pb::Ask, effort: &str) -> Result<bool> {
-        let inserted = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let inserted = tx.execute(
             &format!(
                 "INSERT INTO ask ({COLUMNS}, effort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT (ask_id) DO NOTHING"
@@ -71,6 +72,12 @@ impl Store {
                 effort
             ],
         )?;
+        // The build read its source before checking the project. Serialize
+        // this check with deletion, keeping duplicate ask IDs idempotent.
+        if inserted == 1 && ask.door == "idea" && ask.state == "starting" {
+            self.check_idea_not_deleted(&ask.source_id)?;
+        }
+        tx.commit()?;
         Ok(inserted == 1)
     }
 

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use prost::Message;
 use rusqlite::params;
 
-use bastion_core::limits::{LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
+use bastion_core::limits::{HABIT_BUCKET_MS, HABIT_PAST_MS, LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
 use bastion_protocol::pb;
 
 use crate::{Result, Store, StoreError};
@@ -166,16 +166,27 @@ struct Filter {
     values: Vec<String>,
 }
 
-/// `TOOL` and `SOURCE` are the keys of the family tools (10.1).
+/// Keys specific to ended tool calls (10.1).
 fn is_tool_key(key: pb::UsageKey) -> bool {
-    matches!(key, pb::UsageKey::Tool | pb::UsageKey::Source)
+    use pb::UsageKey::*;
+    matches!(
+        key,
+        Tool | Source | ToolItem | ToolTurn | ToolStatus | ToolApproval | ToolDurationReported
+    )
 }
 
 /// The keys that only a row of `usage_turn` has.
 fn is_turn_only(key: pb::UsageKey) -> bool {
     matches!(
         key,
-        pb::UsageKey::Agent | pb::UsageKey::Account | pb::UsageKey::Model | pb::UsageKey::Organization | pb::UsageKey::Turn
+        pb::UsageKey::Agent
+            | pb::UsageKey::Account
+            | pb::UsageKey::Model
+            | pb::UsageKey::Organization
+            | pb::UsageKey::Turn
+            | pb::UsageKey::TurnStatus
+            | pb::UsageKey::CostReported
+            | pb::UsageKey::DurationReported
     )
 }
 
@@ -204,7 +215,7 @@ fn time_value(key: pb::UsageKey, ts_ms: u64, utc_offset_minutes: i32) -> Option<
 
 /// The columns of `usage_turn` that a query reads.
 const TURN_COLUMNS: &str = "chat_id, turn_id, model, ts_ms, organization_id, workspace_id, agent, account, input_new, cache_read, \
-     cache_write, output, reasoning, cost_reported_usd, duration_ms";
+     cache_write, output, reasoning, cost_reported_usd, duration_ms, status";
 
 /// One row of `usage_turn`, as a query reads it. Only what the answer uses.
 struct QTurn {
@@ -223,6 +234,7 @@ struct QTurn {
     reasoning: Option<u64>,
     cost_reported_usd: Option<f64>,
     duration_ms: Option<u64>,
+    status: String,
 }
 
 fn q_turn_of(row: &rusqlite::Row<'_>) -> Result<QTurn> {
@@ -247,6 +259,7 @@ fn q_turn_of(row: &rusqlite::Row<'_>) -> Result<QTurn> {
         cache_write: opt_u64_of(cache_write, "cache_write")?,
         output: opt_u64_of(output, "output")?,
         reasoning: opt_u64_of(reasoning, "reasoning")?,
+        status: row.get("status")?,
         cost_reported_usd: row.get("cost_reported_usd")?,
         duration_ms: opt_u64_of(duration_ms, "duration_ms")?,
     })
@@ -265,6 +278,12 @@ fn turn_value(row: &QTurn, key: pb::UsageKey, utc_offset_minutes: i32) -> String
         pb::UsageKey::Workspace => row.workspace_id.clone(),
         pb::UsageKey::Chat => row.chat_id.clone(),
         pb::UsageKey::Turn => format!("{}/{}", row.chat_id, row.turn_id),
+        pb::UsageKey::TurnStatus => match row.status.as_str() {
+            "completed" | "failed" | "interrupted" | "max_turns" => row.status.clone(),
+            _ => "unknown".into(),
+        },
+        pb::UsageKey::CostReported => if row.cost_reported_usd.is_some() { "reported" } else { "missing" }.into(),
+        pb::UsageKey::DurationReported => if row.duration_ms.is_some() { "reported" } else { "missing" }.into(),
         _ => String::new(),
     }
 }
@@ -319,6 +338,8 @@ struct TurnGroup {
     output: TokenSum,
     reasoning: TokenSum,
     cost_reported_usd: f64,
+    price_rows: u64,
+    priced: u64,
 }
 
 impl TurnGroup {
@@ -332,6 +353,8 @@ impl TurnGroup {
             output: TokenSum::default(),
             reasoning: TokenSum::default(),
             cost_reported_usd: 0.0,
+            price_rows: 0,
+            priced: 0,
         }
     }
 
@@ -357,7 +380,9 @@ impl TurnGroup {
         self.cache_write.add(row.cache_write);
         self.output.add(row.output);
         self.reasoning.add(row.reasoning);
+        self.price_rows += 1;
         if let Some(cost) = row.cost_reported_usd {
+            self.priced += 1;
             self.cost_reported_usd += cost;
         }
     }
@@ -487,6 +512,9 @@ fn turn_is_shared(index: &SharedIndex, turn: &TurnAgg) -> bool {
 /// chat has no row any more).
 struct QTool {
     chat_id: String,
+    turn_id: String,
+    item_id: String,
+    approval: Option<String>,
     ts_ms: u64,
     tool: String,
     source: String,
@@ -501,6 +529,9 @@ fn q_tool_of(row: &rusqlite::Row<'_>) -> Result<QTool> {
     let duration_ms: Option<i64> = row.get("duration_ms")?;
     let output_bytes: i64 = row.get("output_bytes")?;
     Ok(QTool {
+        turn_id: row.get("turn_id")?,
+        item_id: row.get("item_id")?,
+        approval: row.get("approval")?,
         chat_id: row.get("chat_id")?,
         ts_ms: u64_of(ts_ms, "ts_ms")?,
         tool: row.get("tool")?,
@@ -520,52 +551,23 @@ fn tool_value(row: &QTool, key: pb::UsageKey, utc_offset_minutes: i32) -> String
     match key {
         pb::UsageKey::Tool => row.tool.clone(),
         pb::UsageKey::Source => row.source.clone(),
+        pb::UsageKey::ToolItem => row.item_id.clone(),
+        pb::UsageKey::ToolTurn => row.turn_id.clone(),
+        pb::UsageKey::ToolDurationReported => if row.duration_ms.is_some() { "reported" } else { "missing" }.into(),
+        pb::UsageKey::ToolStatus => match row.status.as_str() {
+            status @ ("completed" | "failed" | "declined" | "cancelled") => status,
+            _ => "unknown",
+        }
+        .into(),
+        pb::UsageKey::ToolApproval => match row.approval.as_deref() {
+            None => "none",
+            Some(answer @ ("allow_once" | "deny" | "expired" | "cancelled")) => answer,
+            Some(_) => "unknown",
+        }
+        .into(),
         pb::UsageKey::Workspace => row.workspace_id.clone().unwrap_or_else(|| UNKNOWN_WORKSPACE.to_string()),
         pb::UsageKey::Chat => row.chat_id.clone(),
         _ => String::new(),
-    }
-}
-
-/// One group of a query of tools.
-struct ToolGroup {
-    keys: Vec<String>,
-    calls: u64,
-    failures: u64,
-    duration_ms: u64,
-    output_bytes: u64,
-}
-
-impl ToolGroup {
-    fn new(keys: Vec<String>) -> ToolGroup {
-        ToolGroup {
-            keys,
-            calls: 0,
-            failures: 0,
-            duration_ms: 0,
-            output_bytes: 0,
-        }
-    }
-
-    fn add(&mut self, row: &QTool) {
-        self.calls += 1;
-        if row.status == "failed" {
-            self.failures += 1;
-        }
-        if let Some(duration) = row.duration_ms {
-            self.duration_ms = self.duration_ms.saturating_add(duration);
-        }
-        self.output_bytes = self.output_bytes.saturating_add(row.output_bytes);
-    }
-
-    fn row(&self) -> pb::UsageRow {
-        pb::UsageRow {
-            keys: self.keys.clone(),
-            calls: self.calls,
-            failures: self.failures,
-            duration_ms: self.duration_ms,
-            output_bytes: self.output_bytes,
-            ..Default::default()
-        }
     }
 }
 
@@ -672,10 +674,106 @@ fn cut_rows(rows: Vec<pb::UsageRow>) -> pb::UsageReport {
         bytes += len;
         out.push(row);
     }
-    pb::UsageReport { rows: out, cut }
+    pb::UsageReport {
+        rows: out,
+        cut,
+        ..Default::default()
+    }
 }
 
 impl Store {
+    /// Completed calls across this Mac's retained non-Chief workspaces.
+    /// Anchor buckets at the start of the requested history, not at a wall-clock boundary.
+    pub fn habit_activity(&self, checked_ms: u64) -> Result<Vec<u64>> {
+        if checked_ms < HABIT_PAST_MS || i64::try_from(checked_ms).is_err() {
+            return Err(StoreError::Invalid("Invalid habit activity interval".into()));
+        }
+        let mut statement = self.conn().prepare(
+            "SELECT (a.ts_ms - ?1) / ?3 AS bucket, COUNT(*)
+             FROM tool_call a JOIN chat h ON h.chat_id = a.chat_id
+             JOIN workspace s ON s.workspace_id = h.workspace_id
+             JOIN project p ON p.project_id = s.project_id
+             WHERE a.ts_ms >= ?1 AND a.ts_ms < ?2 AND a.ts_ms >= s.created_ms
+               AND a.status = 'completed' AND p.chief = 0 AND s.state IN (?4, ?5)
+               AND s.moved_ms = 0 AND s.moved_to_host_id = '' AND s.move_id = ''
+             GROUP BY bucket",
+        )?;
+        let mut rows = statement.query(params![
+            clamp_i64(checked_ms - HABIT_PAST_MS),
+            clamp_i64(checked_ms),
+            clamp_i64(HABIT_BUCKET_MS),
+            pb::WorkspaceState::Ready as i32,
+            pb::WorkspaceState::Archived as i32,
+        ])?;
+        let mut calls = vec![0; (HABIT_PAST_MS / HABIT_BUCKET_MS) as usize];
+        while let Some(row) = rows.next()? {
+            let count = usize::try_from(row.get::<_, i64>(0)?)
+                .ok()
+                .and_then(|index| calls.get_mut(index))
+                .ok_or_else(|| StoreError::Corrupt("Invalid habit activity bucket".into()))?;
+            *count = u64_of(row.get(1)?, "calls")?;
+        }
+        Ok(calls)
+    }
+
+    /// One project, its retained workspaces and its activity in [from_ms, to_ms).
+    /// Keep the identity check and the counts in one snapshot. A turn may have
+    /// several model rows, while a call has no workspace of its own.
+    pub fn habit_report(&self, project_id: &str, project_created_ms: u64, from_ms: u64, to_ms: u64) -> Result<pb::HabitRun> {
+        if from_ms >= to_ms || i64::try_from(to_ms).is_err() {
+            return Err(StoreError::Invalid("Invalid habit report interval".into()));
+        }
+        let mut statement = self.conn().prepare(
+            "WITH spaces AS (
+                 SELECT workspace_id, created_ms FROM workspace
+                 WHERE project_id = ?1 AND state IN (?2, ?3)
+                   AND moved_ms = 0 AND moved_to_host_id = '' AND move_id = ''
+             ), turns AS (
+                 SELECT u.chat_id, u.turn_id, MAX(u.status = 'failed') AS failed
+                 FROM usage_turn u JOIN spaces s ON s.workspace_id = u.workspace_id
+                 WHERE u.ts_ms >= ?4 AND u.ts_ms < ?5 AND u.ts_ms >= s.created_ms
+                 GROUP BY u.chat_id, u.turn_id
+             )
+             SELECT p.created_ms, p.chief, (SELECT COUNT(*) FROM spaces),
+                    t.chats, t.turns, t.failed_turns, c.calls, c.failed_calls
+             FROM project p
+             CROSS JOIN (
+                 SELECT COUNT(DISTINCT chat_id) AS chats, COUNT(*) AS turns,
+                        COUNT(*) FILTER (WHERE failed) AS failed_turns
+                 FROM turns
+             ) t
+             CROSS JOIN (
+                 SELECT COUNT(*) AS calls, COUNT(*) FILTER (WHERE a.status = 'failed') AS failed_calls
+                 FROM tool_call a JOIN chat h ON h.chat_id = a.chat_id
+                 JOIN spaces s ON s.workspace_id = h.workspace_id
+                 WHERE a.ts_ms >= ?4 AND a.ts_ms < ?5 AND a.ts_ms >= s.created_ms
+             ) c
+             WHERE p.project_id = ?1",
+        )?;
+        let mut rows = statement.query(params![
+            project_id,
+            pb::WorkspaceState::Ready as i32,
+            pb::WorkspaceState::Archived as i32,
+            clamp_i64(from_ms),
+            clamp_i64(to_ms),
+        ])?;
+        let row = rows.next()?.ok_or_else(|| StoreError::NotFound("habit project".into()))?;
+        if u64_of(row.get(0)?, "created_ms")? != project_created_ms || row.get::<_, bool>(1)? {
+            return Err(StoreError::Refused("The habit project is unavailable".into()));
+        }
+        Ok(pb::HabitRun {
+            from_ms,
+            to_ms,
+            workspaces: u64_of(row.get(2)?, "workspaces")?,
+            chats: u64_of(row.get(3)?, "chats")?,
+            turns: u64_of(row.get(4)?, "turns")?,
+            failed_turns: u64_of(row.get(5)?, "failed_turns")?,
+            calls: u64_of(row.get(6)?, "calls")?,
+            failed_calls: u64_of(row.get(7)?, "failed_calls")?,
+            ..Default::default()
+        })
+    }
+
     /// The rows of `usage_turn` of the whole table that end at or after
     /// `from`, grouped by account and agent, for `shared_turns`. One
     /// statement, whatever the number of turns of the answer. A row that
@@ -720,6 +818,7 @@ impl Store {
         let data: Vec<QTurn> = statement.query_and_then(params![from, to], q_turn_of)?.collect::<Result<_>>()?;
 
         let mut groups: BTreeMap<Vec<String>, TurnGroup> = BTreeMap::new();
+        let mut models = BTreeMap::new();
         for row in &data {
             let passes = filters.iter().all(|filter| {
                 let value = turn_value(row, filter.key, utc_offset_minutes);
@@ -727,6 +826,11 @@ impl Store {
             });
             if !passes {
                 continue;
+            }
+            // usage_turn has one row per (chat, turn, model). Borrow its names
+            // and stop collecting as soon as the complete list cannot fit.
+            if group_by == [pb::UsageKey::Workspace] && models.len() <= USAGE_ROWS_MAX {
+                *models.entry((&row.workspace_id, &row.model)).or_insert(0_u64) += 1;
             }
             let keys: Vec<String> = group_by.iter().map(|key| turn_value(row, *key, utc_offset_minutes)).collect();
             groups.entry(keys.clone()).or_insert_with(|| TurnGroup::new(keys)).add(row);
@@ -745,7 +849,42 @@ impl Store {
         }
 
         let rows: Vec<pb::UsageRow> = groups.values().map(|group| group.row(group_by)).collect();
-        Ok(cut_rows(rows))
+        let mut report = cut_rows(rows);
+        if matches!(group_by, [pb::UsageKey::Model | pb::UsageKey::Workspace]) {
+            // Coverage is optional and must never displace a returned row.
+            report.price_coverage = groups
+                .values()
+                .take(report.rows.len())
+                .map(|group| pb::UsagePriceCoverage {
+                    key: group.keys[0].clone(),
+                    rows: group.price_rows,
+                    reported: group.priced,
+                })
+                .collect();
+            if report.encoded_len() > USAGE_REPORT_BYTES {
+                report.price_coverage.clear();
+            }
+        }
+        if !report.cut && !report.price_coverage.is_empty() && models.len() <= USAGE_ROWS_MAX {
+            let mut remaining = USAGE_REPORT_BYTES.saturating_sub(report.encoded_len());
+            for ((workspace, model), turns) in models {
+                // Check the strings before allocating. Count framing once below.
+                let Some(left) = remaining.checked_sub(workspace.len()).and_then(|n| n.checked_sub(model.len())) else {
+                    report.workspace_models.clear();
+                    break;
+                };
+                remaining = left;
+                report.workspace_models.push(pb::UsageWorkspaceModel {
+                    workspace_id: workspace.clone(),
+                    model: model.clone(),
+                    turns,
+                });
+            }
+            if report.encoded_len() > USAGE_REPORT_BYTES {
+                report.workspace_models.clear();
+            }
+        }
+        Ok(report)
     }
 
     /// A query of the family tools.
@@ -757,26 +896,38 @@ impl Store {
         from: i64,
         to: i64,
     ) -> Result<pb::UsageReport> {
-        let sql = "SELECT t.chat_id, t.ts_ms, t.tool, t.source, t.duration_ms, t.status, t.output_bytes, \
+        let sql = "SELECT t.chat_id, t.turn_id, t.item_id, t.approval, t.ts_ms, t.tool, t.source, t.duration_ms, t.status, t.output_bytes, \
                    c.workspace_id FROM tool_call t LEFT JOIN chat c ON c.chat_id = t.chat_id \
                    WHERE t.ts_ms >= ?1 AND t.ts_ms < ?2 ORDER BY t.ts_ms, t.chat_id, t.item_id";
         let mut statement = self.conn().prepare(sql)?;
-        let data: Vec<QTool> = statement.query_and_then(params![from, to], q_tool_of)?.collect::<Result<_>>()?;
-
-        let mut groups: BTreeMap<Vec<String>, ToolGroup> = BTreeMap::new();
-        for row in &data {
-            let passes = filters.iter().all(|filter| {
-                let value = tool_value(row, filter.key, utc_offset_minutes);
-                filter.values.iter().any(|wanted| wanted == &value)
-            });
-            if !passes {
+        let data = statement.query_and_then(params![from, to], q_tool_of)?;
+        // Item IDs are unique only inside one chat. Never attach a time
+        // or a turn to a group that could contain more than one call.
+        let single = group_by.contains(&pb::UsageKey::Chat) && group_by.contains(&pb::UsageKey::ToolItem);
+        let mut groups: BTreeMap<Vec<String>, pb::UsageRow> = BTreeMap::new();
+        for row in data {
+            let row = row?;
+            if !filters
+                .iter()
+                .all(|filter| filter.values.contains(&tool_value(&row, filter.key, utc_offset_minutes)))
+            {
                 continue;
             }
-            let keys: Vec<String> = group_by.iter().map(|key| tool_value(row, *key, utc_offset_minutes)).collect();
-            groups.entry(keys.clone()).or_insert_with(|| ToolGroup::new(keys)).add(row);
+            let keys = group_by.iter().map(|key| tool_value(&row, *key, utc_offset_minutes)).collect();
+            let group = groups.entry(keys).or_default();
+            group.calls += 1;
+            group.failures += u64::from(row.status == "failed");
+            if let Some(duration) = row.duration_ms {
+                group.duration_ms = group.duration_ms.saturating_add(duration);
+            }
+            group.output_bytes = group.output_bytes.saturating_add(row.output_bytes);
+            if single {
+                group.ts_ms = row.ts_ms;
+                group.chat_id = row.chat_id;
+                group.turn_id = row.turn_id;
+            }
         }
-
-        let rows: Vec<pb::UsageRow> = groups.into_values().map(|group| group.row()).collect();
+        let rows = groups.into_iter().map(|(keys, row)| pb::UsageRow { keys, ..row }).collect();
         Ok(cut_rows(rows))
     }
 
@@ -789,13 +940,14 @@ impl Store {
     ///   `query.filter`, that is no value of `pb::UsageKey`, or that is
     ///   `USAGE_KEY_UNSPECIFIED`.
     /// - A query of the family tools (below) with one of the keys `AGENT`,
-    ///   `ACCOUNT`, `MODEL`, `ORGANIZATION` or `TURN` in `group_by` or in a
+    ///   `ACCOUNT`, `MODEL`, `ORGANIZATION`, `TURN`, `TURN_STATUS`,
+    ///   `COST_REPORTED` or `DURATION_REPORTED` in `group_by` or in a
     ///   filter.
     ///
     /// # The family of the query
     ///
-    /// **Tools** when `group_by` holds `TOOL` or `SOURCE`, or a filter has
-    /// one of them as its key. Else **turns**. A query of turns reads the
+    /// **Tools** when any group or filter key belongs only to tools
+    /// (see `is_tool_key`). Else **turns**. A query of turns reads the
     /// table `usage_turn` only, a query of tools the table `tool_call`
     /// (and `chat`, for the workspace).
     ///
@@ -818,7 +970,10 @@ impl Store {
     /// - A row of `tool_call`: `TOOL` is `tool`, `SOURCE` is `source`,
     ///   `CHAT` is `chat_id`, `WORKSPACE` is the `workspace_id` of the row
     ///   of the table `chat` with that `chat_id`, and `UNKNOWN_WORKSPACE`
-    ///   when the chat has no row.
+    ///   when the chat has no row. `TOOL_ITEM` and `TOOL_TURN` are the raw
+    ///   IDs within a chat. `TOOL_STATUS` and `TOOL_APPROVAL` are the
+    ///   recognized outcomes. `TOOL_DURATION_REPORTED` distinguishes a
+    ///   missing duration from a reported one, including zero.
     ///
     /// # Filters
     ///
@@ -875,8 +1030,9 @@ impl Store {
     ///   over the rows where it is not NULL. `output_bytes`: the sum of
     ///   the column.
     /// - `turns` and `shared_turns` are 0, the five sums of tokens are not
-    ///   set (`None`), `cost_reported_usd` is 0, `ts_ms` is 0, `chat_id`
-    ///   and `turn_id` are empty.
+    ///   set (`None`), `cost_reported_usd` is 0. Only grouping by both
+    ///   `CHAT` and `TOOL_ITEM` gives the call end in `ts_ms` and sets
+    ///   `chat_id` and `turn_id`. Else zero and empty.
     ///
     /// # The order and the cut
     ///
@@ -1126,6 +1282,263 @@ mod tests {
             key: key as i32,
             values: values.iter().map(|value| value.to_string()).collect(),
         }
+    }
+
+    fn habit_store() -> Result<Store> {
+        let store = Store::open_in_memory(T - MINUTE)?;
+        for id in ["project", "elsewhere", "chief"] {
+            store.insert_project(&crate::ProjectRow {
+                project_id: id.into(),
+                name: id.into(),
+                organization_id: store.first_organization_id()?,
+                main_path: format!("/{id}"),
+                kind: pb::ProjectKind::Git,
+                origin_url: String::new(),
+                settings: pb::ProjectSettings::default(),
+                branch_prefix: String::new(),
+                created_ms: T - MINUTE,
+                chief: id == "chief",
+            })?;
+        }
+        Ok(store)
+    }
+
+    fn activity_chat(store: &Store, id: &str, project: &str, state: pb::WorkspaceState) -> Result<()> {
+        let archived = state == pb::WorkspaceState::Archived;
+        store.insert_workspace(&pb::Workspace {
+            workspace_id: id.into(),
+            project_id: project.into(),
+            state: state as i32,
+            created_ms: if archived { T + 1 } else { T - MINUTE },
+            archived_ms: if archived { T + MINUTE } else { 0 },
+            moved_ms: if id == "moved-time" { T } else { 0 },
+            moved_to_host_id: if id == "moved-host" { "away".into() } else { String::new() },
+            move_id: if id == "move-id" { "transfer".into() } else { String::new() },
+            came_from_host_id: if id == "incoming" { "previous".into() } else { String::new() },
+            ..Default::default()
+        })?;
+        store.insert_chat(&crate::ChatRow {
+            chat_id: format!("chat-{id}"),
+            workspace_id: id.into(),
+            agent: "claude".into(),
+            account: String::new(),
+            title: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: String::new(),
+            last_seq: 0,
+            cuts: 0,
+            created_ms: T + 1,
+            active_ms: T + 1,
+        })
+    }
+
+    #[test]
+    fn e4094_completed_calls_fill_half_open_buckets_from_the_exact_host_time() -> Result<()> {
+        let store = habit_store()?;
+        activity_chat(&store, "active", "project", pb::WorkspaceState::Ready)?;
+        let start = T + 1;
+        let end = start + HABIT_PAST_MS;
+        let mut rows = UsageRows::default();
+        for at in [
+            start - 1,
+            start,
+            start + HABIT_BUCKET_MS - 1,
+            start + HABIT_BUCKET_MS,
+            end - 2,
+            end - 1,
+            end,
+            end + 1,
+        ] {
+            rows.tools.push(tool_row("chat-active", "Read", at));
+        }
+        rows.tools.push(tool_row("chat-active", "List", end - 1));
+        for status in ["failed", "declined", "cancelled", "pending", "unknown"] {
+            rows.tools.push(ToolCallRow {
+                status: status.into(),
+                ..tool_row("chat-active", status, start)
+            });
+        }
+        store.insert_usage(&rows)?;
+        let before = store.conn().total_changes();
+        let mut expected = vec![0; (HABIT_PAST_MS / HABIT_BUCKET_MS) as usize];
+        expected[0] = 2;
+        expected[1] = 1;
+        expected[(HABIT_PAST_MS / HABIT_BUCKET_MS) as usize - 1] = 3;
+        assert_eq!(store.habit_activity(end)?, expected);
+        assert_eq!(store.conn().total_changes(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn e4094_activity_includes_other_local_projects_but_excludes_chief_moved_and_pre_creation_calls() -> Result<()> {
+        use pb::WorkspaceState::{Archived, Moved, Moving, Ready};
+        let store = habit_store()?;
+        let mut rows = UsageRows::default();
+        for (id, project, state) in [
+            ("active", "project", Ready),
+            ("archived", "project", Archived),
+            ("incoming", "elsewhere", Ready),
+            ("private", "chief", Ready),
+            ("moving", "project", Moving),
+            ("moved", "project", Moved),
+            ("moved-time", "project", Ready),
+            ("moved-host", "project", Archived),
+            ("move-id", "project", Ready),
+        ] {
+            activity_chat(&store, id, project, state)?;
+            rows.tools.push(tool_row(&format!("chat-{id}"), "Read", T + 1));
+        }
+        rows.tools.push(tool_row("chat-archived", "Read", T));
+        rows.tools.push(tool_row("chat-deleted", "Read", T + 1));
+        store.insert_usage(&rows)?;
+        let calls = store.habit_activity(T + HABIT_PAST_MS)?;
+        assert_eq!(calls[0], 3);
+        assert!(calls[1..].iter().all(|count| *count == 0));
+        assert_eq!(habit_store()?.habit_activity(T + HABIT_PAST_MS)?, vec![0; calls.len()]);
+        Ok(())
+    }
+
+    #[test]
+    fn e4094_activity_rejects_bad_clocks_and_keeps_the_last_signed_millisecond_exact() -> Result<()> {
+        let store = habit_store()?;
+        activity_chat(&store, "active", "project", pb::WorkspaceState::Ready)?;
+        let last = i64::MAX as u64;
+        for end in [0, HABIT_PAST_MS - 1, last + 1, u64::MAX] {
+            assert!(matches!(store.habit_activity(end), Err(StoreError::Invalid(_))));
+        }
+        let buckets = (HABIT_PAST_MS / HABIT_BUCKET_MS) as usize;
+        assert_eq!(store.habit_activity(HABIT_PAST_MS)?, vec![0; buckets]);
+        store.insert_usage(&UsageRows {
+            tools: [last - HABIT_PAST_MS, last - 1, last]
+                .map(|at| tool_row("chat-active", "Read", at))
+                .to_vec(),
+            ..Default::default()
+        })?;
+        let calls = store.habit_activity(last)?;
+        assert_eq!(calls.len(), buckets);
+        assert_eq!(calls[0], 1);
+        assert_eq!(calls[buckets - 1], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn e4060_empty_project_identity_and_checked_bounds() -> Result<()> {
+        let store = habit_store()?;
+        let report = |id, created, from, to| store.habit_report(id, created, from, to);
+        assert_eq!(
+            report("project", T - MINUTE, 0, T)?,
+            pb::HabitRun {
+                to_ms: T,
+                ..Default::default()
+            }
+        );
+        assert!(matches!(report("gone", T - MINUTE, 0, T), Err(StoreError::NotFound(_))));
+        assert!(matches!(report("chief", T - MINUTE, 0, T), Err(StoreError::Refused(_))));
+        assert!(matches!(report("project", T, 0, T), Err(StoreError::Refused(_))));
+        for (from, to) in [(0, 0), (T, T), (T, T - 1), (0, u64::MAX)] {
+            assert!(matches!(report("project", T - MINUTE, from, to), Err(StoreError::Invalid(_))));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4060_distinct_turns_and_ended_calls_have_separate_workspace_sources() -> Result<()> {
+        use pb::WorkspaceState::{Archived, Moved, Moving, Ready};
+        let store = habit_store()?;
+        for (id, project, state) in [
+            ("ws-1", "project", Ready),
+            ("archive", "project", Archived),
+            ("quiet", "project", Ready),
+            ("away", "project", Moved),
+            ("moving", "project", Moving),
+            ("stale", "project", Ready),
+            ("other", "elsewhere", Ready),
+        ] {
+            store.insert_workspace(&pb::Workspace {
+                workspace_id: id.into(),
+                project_id: project.into(),
+                state: state as i32,
+                created_ms: if state == Archived { T + 1 } else { T - MINUTE },
+                archived_ms: if state == Archived { T + MINUTE } else { 0 },
+                moved_ms: if id == "stale" { T } else { 0 },
+                came_from_host_id: if id == "ws-1" { "previous".into() } else { String::new() },
+                ..Default::default()
+            })?;
+            store.insert_chat(&crate::ChatRow {
+                chat_id: id.into(),
+                workspace_id: id.into(),
+                agent: "claude".into(),
+                account: String::new(),
+                title: String::new(),
+                model: String::new(),
+                effort: String::new(),
+                native_session_id: String::new(),
+                last_seq: 0,
+                cuts: 0,
+                created_ms: T + 1,
+                active_ms: T + 1,
+            })?;
+        }
+        let mut rows = UsageRows::default();
+        for (chat, workspace, turn, model, at, status) in [
+            ("ws-1", "ws-1", "first", "a", T, "completed"),
+            ("ws-1", "ws-1", "first", "b", T, "failed"),
+            ("ws-1", "ws-1", "first", "c", T, "failed"),
+            ("ws-1", "ws-1", "second", "a", T + 1, "interrupted"),
+            ("other", "archive", "first", "a", T + 1, "completed"),
+            ("removed", "ws-1", "first", "a", T + MINUTE - 1, "failed"),
+            ("archive", "archive", "earlier", "a", T, "failed"),
+            ("ws-1", "ws-1", "before", "a", T - 1, "failed"),
+            ("ws-1", "ws-1", "end", "a", T + MINUTE, "failed"),
+        ] {
+            rows.turns.push(UsageTurnRow {
+                workspace_id: workspace.into(),
+                model: model.into(),
+                status: status.into(),
+                ..turn_row(chat, turn, at)
+            });
+        }
+        for (chat, at, status) in [
+            ("ws-1", T - 1, "failed"),
+            ("ws-1", T, "failed"),
+            ("ws-1", T + MINUTE, "failed"),
+            ("archive", T, "failed"),
+            ("archive", T + 1, "declined"),
+            ("archive", T + MINUTE - 1, "completed"),
+            ("removed", T + 1, "failed"),
+        ] {
+            rows.tools.push(ToolCallRow {
+                status: status.into(),
+                ..tool_row(chat, "Read", at)
+            });
+        }
+        for id in ["moving", "away", "stale", "other"] {
+            rows.turns.push(UsageTurnRow {
+                workspace_id: id.into(),
+                ..turn_row(id, "outside", T + 1)
+            });
+            rows.tools.push(tool_row(id, "Read", T + 1));
+        }
+        store.insert_usage(&rows)?;
+        let before = store.conn().total_changes();
+        let report = store.habit_report("project", T - MINUTE, T, T + MINUTE)?;
+        assert_eq!(store.conn().total_changes(), before);
+        assert_eq!(
+            report,
+            pb::HabitRun {
+                from_ms: T,
+                to_ms: T + MINUTE,
+                workspaces: 3,
+                chats: 3,
+                turns: 4,
+                failed_turns: 2,
+                calls: 3,
+                failed_calls: 1,
+                ..Default::default()
+            }
+        );
+        Ok(())
     }
 
     #[test]
@@ -1420,5 +1833,334 @@ mod tests {
             .expect("a report");
         assert_eq!(report.rows.len(), 1);
         assert_eq!((report.rows[0].turns, report.rows[0].shared_turns), (TURNS, 0));
+    }
+
+    #[test]
+    fn e4050_prices_count_matching_model_rows_not_turns() -> Result<()> {
+        use pb::UsageKey::{Account, Model, Workspace};
+        let store = Store::open_in_memory(1_000)?;
+        let mut free = turn_row("source", "a", T);
+        free.cost_reported_usd = Some(0.0);
+        let mut unknown = free.clone();
+        unknown.model = "other".into();
+        unknown.cost_reported_usd = None;
+        let mut paid = turn_row("source", "b", T);
+        paid.cost_reported_usd = Some(0.5);
+        store.insert_usage(&UsageRows {
+            turns: vec![free, unknown, paid],
+            ..Default::default()
+        })?;
+        let report = store.usage_query(&ask(&[Workspace]))?;
+        assert_eq!(report.rows[0].turns, 2);
+        assert_eq!(report.rows[0].cost_reported_usd, 0.5);
+        assert_eq!(
+            report.price_coverage,
+            [pb::UsagePriceCoverage {
+                key: "ws-1".into(),
+                rows: 3,
+                reported: 2
+            }]
+        );
+        let models = store.usage_query(&ask(&[Model]))?;
+        assert_eq!(
+            models.price_coverage,
+            [
+                pb::UsagePriceCoverage {
+                    key: "fable".into(),
+                    rows: 2,
+                    reported: 2
+                },
+                pb::UsagePriceCoverage {
+                    key: "other".into(),
+                    rows: 1,
+                    reported: 0
+                },
+            ]
+        );
+        let mut filtered = ask(&[Workspace]);
+        filtered.filter = vec![only(Model, &["other"])];
+        let missing = store.usage_query(&filtered)?;
+        assert_eq!(
+            missing.price_coverage,
+            [pb::UsagePriceCoverage {
+                key: "ws-1".into(),
+                rows: 1,
+                reported: 0
+            }]
+        );
+        for keys in [vec![], vec![Account], vec![Model, Workspace]] {
+            assert!(store.usage_query(&ask(&keys))?.price_coverage.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4050_price_coverage_does_not_displace_rows_or_exceed_the_budget() -> Result<()> {
+        let store = Store::open_in_memory(1_000)?;
+        let mut turns = vec![];
+        for i in 0..=USAGE_ROWS_MAX {
+            let mut row = turn_row("source", &i.to_string(), T);
+            row.model = format!("{i:0>96}");
+            row.workspace_id = format!("w{i:05}");
+            row.cost_reported_usd = Some(0.0);
+            turns.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            turns,
+            ..Default::default()
+        })?;
+        let long = store.usage_query(&ask(&[pb::UsageKey::Model]))?;
+        assert!(long.cut);
+        assert_eq!(long.rows.len(), USAGE_ROWS_MAX);
+        assert!(long.price_coverage.is_empty());
+        assert!(long.encoded_len() <= USAGE_REPORT_BYTES);
+        let short = store.usage_query(&ask(&[pb::UsageKey::Workspace]))?;
+        assert!(short.cut);
+        assert_eq!(short.rows.len(), USAGE_ROWS_MAX);
+        assert_eq!(short.price_coverage.len(), USAGE_ROWS_MAX);
+        for (row, price) in short.rows.iter().zip(short.price_coverage) {
+            assert_eq!(row.keys[0], price.key);
+            assert_eq!((price.rows, price.reported), (1, 1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e3764_reports_turn_facts_only_when_present_and_keeps_model_rows_distinct() -> Result<()> {
+        use pb::UsageKey::{CostReported, DurationReported, Turn, TurnStatus};
+        let store = Store::open_in_memory(1_000)?;
+        let mut free = turn_row("source", "same", T);
+        free.duration_ms = Some(0);
+        free.cost_reported_usd = Some(0.0);
+        let mut missing = free.clone();
+        missing.model = "other".into();
+        missing.cost_reported_usd = None;
+        let mut turns = vec![free, missing];
+        for status in ["failed", "interrupted", "max_turns", "unexpected"] {
+            let mut row = turn_row("other", status, T);
+            row.status = status.into();
+            row.duration_ms = None;
+            row.cost_reported_usd = Some(0.25);
+            turns.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            turns,
+            ..Default::default()
+        })?;
+        let original = store.usage_query(&ask(&[]))?;
+        assert_eq!(original.rows[0].turns, 5);
+        assert_eq!(original.rows[0].cost_reported_usd, 1.0);
+        let mut split = ask(&[Turn, TurnStatus, CostReported, DurationReported]);
+        split.filter = vec![only(TurnStatus, &["completed"])];
+        let rows = store.usage_query(&split)?.rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].keys, ["source/same", "completed", "missing", "reported"]);
+        assert_eq!(rows[1].keys, ["source/same", "completed", "reported", "reported"]);
+        assert!(
+            rows.iter()
+                .all(|row| row.duration_ms == 0 && row.cost_reported_usd == 0.0 && row.ts_ms == T)
+        );
+        split.filter = vec![only(CostReported, &["reported"]), only(DurationReported, &["missing"])];
+        let mut statuses: Vec<_> = store.usage_query(&split)?.rows.into_iter().map(|row| row.keys[1].clone()).collect();
+        statuses.sort();
+        assert_eq!(statuses, ["failed", "interrupted", "max_turns", "unknown"]);
+        Ok(())
+    }
+
+    #[test]
+    fn e3764_turn_facts_cannot_be_applied_to_tool_queries() -> Result<()> {
+        use pb::UsageKey::{CostReported, DurationReported, Source, Tool, TurnStatus};
+        let store = Store::open_in_memory(1_000)?;
+        for key in [TurnStatus, CostReported, DurationReported] {
+            assert!(matches!(store.usage_query(&ask(&[Tool, key])), Err(StoreError::Invalid(_))));
+            let mut filtered = ask(&[Source]);
+            filtered.filter.push(only(key, &["missing"]));
+            assert!(matches!(store.usage_query(&filtered), Err(StoreError::Invalid(_))));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e3813_item_and_chat_identify_one_call_without_time_or_name_matching() -> Result<()> {
+        use pb::UsageKey::{Chat, Tool, ToolApproval, ToolDurationReported, ToolItem, ToolStatus, ToolTurn};
+        let store = Store::open_in_memory(1_000)?;
+        let mut missing = tool_row("a", "Read", T);
+        missing.item_id = "same".into();
+        missing.duration_ms = None;
+        let mut zero = missing.clone();
+        zero.item_id = "other".into();
+        zero.duration_ms = Some(0);
+        zero.approval = Some("deny".into());
+        zero.status = "declined".into();
+        let mut other = missing.clone();
+        other.chat_id = "b".into();
+        other.status = "failed".into();
+        let mut next = missing.clone();
+        next.turn_id = "turn-2".into();
+        next.item_id = "second".into();
+        store.insert_usage(&UsageRows {
+            tools: vec![missing, zero, other, next],
+            ..Default::default()
+        })?;
+
+        let mut query = ask(&[Chat, ToolItem, Tool, ToolTurn, ToolStatus, ToolApproval, ToolDurationReported]);
+        query.filter = vec![only(Chat, &["a"]), only(ToolTurn, &["turn-1"])];
+        let answer = store.usage_query(&query)?;
+        assert!(!answer.cut);
+        assert_eq!(answer.rows.len(), 2);
+        let rows = answer.rows;
+        assert_eq!(rows[0].keys, ["a", "other", "Read", "turn-1", "declined", "deny", "reported"]);
+        assert_eq!(rows[1].keys, ["a", "same", "Read", "turn-1", "completed", "none", "missing"]);
+        for row in rows {
+            assert_eq!(row.calls, 1);
+            assert_eq!(row.duration_ms, 0);
+            assert_eq!(row.chat_id, "a");
+            assert_eq!(row.turn_id, "turn-1");
+            assert_eq!(row.ts_ms, T);
+        }
+        let mut cross = ask(&[ToolItem]);
+        cross.filter.push(only(ToolItem, &["same"]));
+        let answer = store.usage_query(&cross)?;
+        assert_eq!(answer.rows.len(), 1);
+        let row = &answer.rows[0];
+        assert_eq!((row.calls, row.failures), (2, 1));
+        assert_eq!(row.ts_ms, 0);
+        assert!(row.chat_id.is_empty() && row.turn_id.is_empty());
+
+        let legacy = store.usage_query(&ask(&[Tool]))?;
+        assert_eq!(legacy.rows.len(), 1);
+        let row = &legacy.rows[0];
+        assert_eq!((row.calls, row.failures, row.output_bytes), (4, 1, 8));
+        assert_eq!(row.ts_ms, 0);
+        assert!(row.chat_id.is_empty() && row.turn_id.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn e3813_tool_outcomes_and_approvals_use_only_known_words() -> Result<()> {
+        use pb::UsageKey::{ToolApproval, ToolDurationReported, ToolItem, ToolStatus, ToolTurn, Turn};
+        let store = Store::open_in_memory(1_000)?;
+        let mut tools = Vec::new();
+        for (number, (status, approval)) in [
+            ("completed", "allow_once"),
+            ("failed", "expired"),
+            ("cancelled", "cancelled"),
+            ("declined", "deny"),
+            ("other status", "other answer"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut row = tool_row("a", "Read", T);
+            row.item_id = number.to_string();
+            row.status = status.into();
+            row.approval = Some(approval.into());
+            tools.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            tools,
+            ..Default::default()
+        })?;
+        let answer = store.usage_query(&ask(&[ToolItem, ToolStatus, ToolApproval]))?;
+        assert_eq!(answer.rows.len(), 5);
+        assert_eq!(answer.rows[0].keys, ["0", "completed", "allow_once"]);
+        assert_eq!(answer.rows[1].keys, ["1", "failed", "expired"]);
+        assert_eq!(answer.rows[2].keys, ["2", "cancelled", "cancelled"]);
+        assert_eq!(answer.rows[3].keys, ["3", "declined", "deny"]);
+        assert_eq!(answer.rows[4].keys, ["4", "unknown", "unknown"]);
+        for key in [ToolItem, ToolStatus, ToolApproval, ToolDurationReported, ToolTurn] {
+            assert!(matches!(store.usage_query(&ask(&[key, Turn])), Err(StoreError::Invalid(_))));
+            let mut filtered = ask(&[Turn]);
+            filtered.filter.push(only(key, &["anything"]));
+            assert!(matches!(store.usage_query(&filtered), Err(StoreError::Invalid(_))));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4214_workspace_models_follow_the_filtered_turns_including_shared_models() -> Result<()> {
+        use pb::UsageKey::{Account, Model, Workspace};
+        let store = Store::open_in_memory(1_000)?;
+        let first = turn_row("source", "a", T);
+        let mut second_model = first.clone();
+        second_model.model = "other".into();
+        second_model.cost_reported_usd = None;
+        let mut other = turn_row("another", "a", T);
+        other.workspace_id = "ws-2".into();
+        let mut excluded = turn_row("source", "c", T);
+        excluded.account = "different".into();
+        store.insert_usage(&UsageRows {
+            turns: vec![
+                other,
+                second_model,
+                first,
+                turn_row("source", "b", T),
+                excluded,
+                turn_row("source", "d", T + 1),
+            ],
+            ..Default::default()
+        })?;
+        let mut query = ask(&[Workspace]);
+        query.filter.push(only(Account, &["a"]));
+        query.to_ms = T + 1;
+        let report = store.usage_query(&query)?;
+        assert!(!report.cut);
+        assert_eq!(report.rows[0].turns, 2);
+        assert_eq!(report.price_coverage[0].rows, 3);
+        let counts: Vec<_> = report
+            .workspace_models
+            .iter()
+            .map(|m| (m.workspace_id.as_str(), m.model.as_str(), m.turns))
+            .collect();
+        assert_eq!(counts, [("ws-1", "fable", 2), ("ws-1", "other", 1), ("ws-2", "fable", 1)]);
+        query.filter.push(only(Model, &["other"]));
+        let filtered = store.usage_query(&query)?;
+        assert_eq!(filtered.workspace_models, [report.workspace_models[1].clone()]);
+        for keys in [vec![], vec![Model], vec![Workspace, Model], vec![Account]] {
+            assert!(store.usage_query(&ask(&keys))?.workspace_models.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4214_workspace_models_never_displace_rows_or_prices() -> Result<()> {
+        use pb::UsageKey::Workspace;
+        let store = Store::open_in_memory(1_000)?;
+        let mut turns = vec![];
+        for i in 0..=USAGE_ROWS_MAX {
+            let mut row = turn_row("source", &i.to_string(), T);
+            row.model = format!("model-{i}");
+            turns.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            turns,
+            ..Default::default()
+        })?;
+        let report = store.usage_query(&ask(&[Workspace]))?;
+        assert!(!report.cut);
+        assert!(report.workspace_models.is_empty());
+        assert_eq!(report.price_coverage.len(), 1);
+        assert_eq!(report.rows[0].turns, report.price_coverage[0].rows);
+        store.conn().execute("UPDATE usage_turn SET workspace_id = model", [])?;
+        let cut = store.usage_query(&ask(&[Workspace]))?;
+        assert!(cut.cut);
+        assert!(cut.workspace_models.is_empty());
+        assert_eq!(cut.rows.len(), USAGE_ROWS_MAX);
+        assert_eq!(cut.price_coverage.len(), USAGE_ROWS_MAX);
+
+        let store = Store::open_in_memory(1_000)?;
+        let mut row = turn_row("source", "a", T);
+        row.model = "m".repeat(USAGE_REPORT_BYTES);
+        store.insert_usage(&UsageRows {
+            turns: vec![row],
+            ..Default::default()
+        })?;
+        let report = store.usage_query(&ask(&[Workspace]))?;
+        assert!(!report.cut);
+        assert!(report.workspace_models.is_empty());
+        assert_eq!(report.price_coverage.len(), 1);
+        assert_eq!(report.rows[0].turns, 1);
+        assert!(report.encoded_len() <= USAGE_REPORT_BYTES);
+        Ok(())
     }
 }

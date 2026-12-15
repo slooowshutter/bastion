@@ -94,6 +94,10 @@ public final class WorkspaceListView: NSView {
         didSet { rebuild() }
     }
 
+    var pinnedProjects: [String: String] = [:] {
+        didSet { if pinnedProjects != oldValue { rebuild() } }
+    }
+
     public var onAction: ((WorkspaceListAction) -> Void)?
 
     /// Card A914. The state of the agents of each workspace, as design 15's
@@ -307,10 +311,27 @@ public final class WorkspaceListView: NSView {
     /// button sends what design 15's sends.
     private func rebuildWeb() {
         var gap: CGFloat = 0
+        if !pinnedProjects.isEmpty {
+            let pins = sections.flatMap(\.projects).flatMap { project in
+                project.rows.filter { pinnedProjects[$0.id] == project.id }
+            }
+            if !pins.isEmpty {
+                let open = !folded.contains("pinned")
+                let heading = ListHeading(id: "work.pinned", name: "Pinned", count: pins.count, open: open, isProject: false)
+                heading.onClick = { [weak self] in self?.fold("pinned") }
+                addWeb(heading, key: "pinned", height: Theme.List.headingHeight, gap: gap)
+                if open { addRows(pins) }
+                gap = Theme.List.groupGap
+            }
+        }
         for organization in sections {
             let key = "o:" + organization.id
             let open = !folded.contains(key)
-            let count = organization.projects.reduce(0) { $0 + $1.rows.count }
+            let projects = organization.projects.map { project in
+                let rows = pinnedProjects.isEmpty ? project.rows : project.rows.filter { pinnedProjects[$0.id] != project.id }
+                return (project: project, rows: rows)
+            }
+            let count = projects.reduce(0) { $0 + $1.rows.count }
             let heading = ListHeading(
                 id: WorkID.organization(organization.id), name: organization.name, count: count, open: open, isProject: false)
             heading.addButton(symbol: "gearshape", id: WorkID.organizationSettings(organization.id), tip: "Organization settings") { [weak self] in
@@ -321,10 +342,11 @@ public final class WorkspaceListView: NSView {
             gap = Theme.List.groupGap
             guard open else { continue }
 
-            for (index, project) in organization.projects.enumerated() {
+            for (index, group) in projects.enumerated() {
+                let project = group.project
                 let key = "p:" + project.id
                 let open = !folded.contains(key)
-                let heading = ListHeading(id: WorkID.project(project.id), name: project.name, count: project.rows.count, open: open, isProject: true)
+                let heading = ListHeading(id: WorkID.project(project.id), name: project.name, count: group.rows.count, open: open, isProject: true)
                 if project.isGit {
                     heading.addButton(symbol: "plus", id: WorkID.newWorkspace(project.id), tip: "New workspace") { [weak self] in
                         self?.send(.newWorkspace(projectID: project.id))
@@ -344,19 +366,7 @@ public final class WorkspaceListView: NSView {
                     first.onClick = { [weak self] in self?.send(.newWorkspace(projectID: project.id)) }
                     addWeb(first, key: "f:" + project.id, height: Theme.List.rowHeight, gap: Theme.List.rowGap)
                 }
-                let moment = now()
-                for row in project.rows {
-                    let moving = moveStates[row.id]
-                    let view = ListRow(
-                        row: row, selected: row.id == selectedWorkspaceID, mark: Self.mark(of: row, dot: agentDots[row.id], moving: moving == .moving),
-                        machine: machine, readOnly: moving != nil, progress: progress[row.id], now: moment,
-                        retrying: retrying.contains(row.id))
-                    view.onClick = { [weak self] in self?.send(.select(workspaceID: row.id)) }
-                    view.contextMenu = { [weak self] in self?.rowMenu?(row.id) }
-                    view.onRetry = { [weak self] in self?.send(.retry(workspaceID: row.id)) }
-                    view.onDiscard = { [weak self] in self?.send(.discard(workspaceID: row.id)) }
-                    addWeb(view, key: "r:" + row.id, height: ListRow.height(for: row), gap: Theme.List.rowGap)
-                }
+                addRows(group.rows)
             }
         }
 
@@ -364,6 +374,22 @@ public final class WorkspaceListView: NSView {
         add.onClick = { [weak self] in self?.send(.addProject) }
         addWeb(add, key: "add", height: Theme.List.rowHeight, gap: sections.isEmpty ? 0 : Theme.List.groupGap)
         rebuildArchived()
+    }
+
+    private func addRows(_ rows: [WorkspaceRow]) {
+        let moment = now()
+        for row in rows {
+            let moving = moveStates[row.id]
+            let view = ListRow(
+                row: row, selected: row.id == selectedWorkspaceID, mark: Self.mark(of: row, dot: agentDots[row.id], moving: moving == .moving),
+                machine: machine, readOnly: moving != nil, progress: progress[row.id], now: moment,
+                retrying: retrying.contains(row.id))
+            view.onClick = { [weak self] in self?.send(.select(workspaceID: row.id)) }
+            view.contextMenu = { [weak self] in self?.rowMenu?(row.id) }
+            view.onRetry = { [weak self] in self?.send(.retry(workspaceID: row.id)) }
+            view.onDiscard = { [weak self] in self?.send(.discard(workspaceID: row.id)) }
+            addWeb(view, key: "r:" + row.id, height: ListRow.height(for: row), gap: Theme.List.rowGap)
+        }
     }
 
     /// Card A919. The group "Archived" at the end of the list, as design 15

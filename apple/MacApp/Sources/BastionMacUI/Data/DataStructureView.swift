@@ -30,7 +30,9 @@ struct DataStructureView: View {
 
     var body: some View {
         if let table = model.currentStructure {
-            DataStructureDocument(model: model, table: table, target: model.structureTarget, writeDefinition: writeDefinition)
+            DataStructureDocument(model: model, table: table, target: model.structureTarget,
+                                  activity: DataIndexActivity(table, kind: model.selected?.kind),
+                                  writeDefinition: writeDefinition)
                 .id(model.structureID)
         } else if let object = model.object, model.structure?.object == object {
             // Workspace search uses the current selection, not the previous host’s metadata.
@@ -44,28 +46,43 @@ struct DataStructureView: View {
 
     /// format_type can qualify a type and quote either identifier.
     static func enumLabels(in schema: BNDataSchema?, namespace: String) -> [String: [String]] {
-        var labels: [String: [String]] = [:]
-        for space in schema?.namespaces ?? [] {
-            for item in space.enums {
-                for name in [item.name, Connection.quotedDataName(item.name)] {
-                    for prefix in [space.name, Connection.quotedDataName(space.name)] {
-                        labels["\(prefix).\(name)"] = item.labels
-                    }
-                    if space.name == namespace || labels[name] == nil { labels[name] = item.labels }
-                }
-            }
+        DataEnumCatalog(schema?.namespaces ?? []).labels(in: namespace)
+    }
+
+    static func policyRoles(_ policy: BNDataPolicy) -> String? {
+        guard !policy.roles.isEmpty, policy.roles.allSatisfy({ role in
+            !role.isEmpty && !role.unicodeScalars.contains { $0.properties.isBidiControl || CharacterSet.controlCharacters.contains($0) }
+        }) else { return nil }
+        return policy.roles.map { $0 == "public" ? "PUBLIC" : Connection.quotedDataName($0) }.joined(separator: ", ")
+    }
+
+    static func policySummary(_ policy: BNDataPolicy) -> String? {
+        guard let roles = policyRoles(policy) else { return nil }
+        let action: String
+        switch policy.command {
+        case "SELECT": action = "reading rows"
+        case "INSERT": action = "adding rows"
+        case "UPDATE": action = "changing rows"
+        case "DELETE": action = "deleting rows"
+        case "ALL": action = "reading, adding, changing and deleting rows"
+        default: return nil
         }
-        return labels
+        return "This policy covers \(action) for \(roles)."
     }
 }
 
 private struct DataStructureDocument: View {
-    let model: DataModel
+    @ObservedObject var model: DataModel
     let table: BNDataStructure
     let target: DataModel.StructureTarget?
+    let activity: DataIndexActivity
     let writeDefinition: @MainActor (String) -> Bool
     @State private var current: DataStructureSection?
     @State private var lastHeight: CGFloat = 0
+    @State private var activeEnum: DataEnumSelection?
+    @State private var touches: (source: DataColumnTouches.Source, details: DataColumnTouches?)?
+
+    private struct ColumnAnchor: Hashable { let index: Int }
 
     var body: some View {
         GeometryReader { box in
@@ -97,10 +114,16 @@ private struct DataStructureDocument: View {
                                                 Text("\(part.count(table))").foregroundStyle(DataLook.mute)
                                             }
                                         }
-                                        if part.count(table) == 0 {
+                                        let keyless = part == .keys && DataIndexActivity.noPrimary(table)
+                                        if keyless {
+                                            Text("No primary key is declared. The grid is read only.").foregroundStyle(DataLook.mute)
+                                                .accessibilityIdentifier("data.structure.primary.none")
+                                        }
+                                        if part.count(table) > 0 {
+                                            let wraps = part == .definition || part == .keys || part == .indexes
+                                            content(part, width: wraps ? min(width, available) : width)
+                                        } else if !keyless {
                                             Text("No entries in \(part.rawValue).").foregroundStyle(DataLook.mute)
-                                        } else {
-                                            content(part, width: part == .definition ? min(width, available) : width)
                                         }
                                     }
                                     .id(part)
@@ -126,7 +149,11 @@ private struct DataStructureDocument: View {
                         guard let target else { return }
                         await Task.yield()
                         guard !Task.isCancelled, model.structureTarget == target else { return }
-                        reader.scrollTo(target.part, anchor: .topLeading)
+                        if let index = target.column {
+                            reader.scrollTo(ColumnAnchor(index: index), anchor: .topLeading)
+                        } else {
+                            reader.scrollTo(target.part, anchor: .topLeading)
+                        }
                     }
                     VStack(spacing: 2) {
                         ForEach(DataStructureSection.allCases, id: \.self) { part in
@@ -174,8 +201,9 @@ private struct DataStructureDocument: View {
         }
     }
 
-    private func bytes(_ value: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .memory)
+    private var storage: DataStorageBreakdown? {
+        guard model.selected?.kind == .postgres else { return nil }
+        return DataStorageBreakdown(table, activity: activity)
     }
 
     private func header(definitionWidth: CGFloat) -> some View {
@@ -197,18 +225,39 @@ private struct DataStructureDocument: View {
                 .frame(width: definitionWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             }
+            let postgresTable = object.kind == .table && model.selected?.kind == .postgres
             HStack(spacing: 24) {
-                if object.hasEstimate_p { Text("About \(object.rowEstimate.formatted()) rows") }
-                if table.hasSize_p { Text("\(bytes(table.totalBytes)) on disk") }
-                if object.kind == .table && model.selected?.kind == .postgres {
-                    HStack(spacing: 7) {
-                        Circle().fill(table.rowSecurity ? DataLook.green : DataLook.mute).frame(width: 7, height: 7)
-                        Text(table.rowSecurity ? "Row level security on" : "Row level security off")
-                        if table.rowSecurityForced { Text("Forced") }
+                if object.kind != .view {
+                    HStack(spacing: 8) {
+                        if let count = model.count {
+                            DataCountLabel(summary: "Exactly \(count) \(count == "1" ? "row" : "rows")",
+                                           elapsedMs: model.countElapsedMs)
+                                .accessibilityIdentifier("data.structure.count")
+                        } else if object.hasEstimate_p {
+                            Text("About \(object.rowEstimate.formatted()) \(object.rowEstimate == 1 ? "row" : "rows")")
+                        }
+                        if model.canCountStructure { DataCountAction(model: model) }
                     }
+                }
+                if let storage { Text("\(DataStorageBreakdown.size(storage.total)) on disk") }
+                if postgresTable {
+                    HStack(spacing: 7) {
+                        Circle().fill(table.rowSecurity ? DataLook.green : DataLook.amber).frame(width: 7, height: 7)
+                        Text(table.rowSecurity ? "Row level security on" : "Row level security off")
+                        if table.rowSecurity && table.rowSecurityForced { Text("Forced") }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("data.structure.rls")
                 }
             }
             .foregroundStyle(DataLook.mute)
+            if let source = model.selected {
+                DataStructureNotes(table: table, namespace: model.namespace, kind: source.kind, activity: activity) {
+                    [grid = model.gridID, revision = model.structureID] part in
+                    model.showStructureFact(part, grid: grid, revision: revision)
+                }
+                .frame(width: definitionWidth, alignment: .leading)
+            }
         }
     }
 
@@ -217,7 +266,7 @@ private struct DataStructureDocument: View {
         case .columns:
             columns(width: width)
         case .keys:
-            keys
+            keys.frame(width: width, alignment: .leading)
         case .indexes:
             ForEach(table.indexes.indices, id: \.self) { i in
                 let index = table.indexes[i]
@@ -227,8 +276,14 @@ private struct DataStructureDocument: View {
                         if index.primary { Text("Primary").foregroundStyle(DataLook.mute) }
                         if index.unique { Text("Unique").foregroundStyle(DataLook.mute) }
                     }
+                    if let entry = activity.entries[i] {
+                        DataIndexActivityView(entry: entry, fraction: activity.fraction(at: i), index: i)
+                    } else if model.selected?.kind == .postgres {
+                        Text("Index activity not reported.").foregroundStyle(DataLook.mute)
+                    }
                     if !index.definition.isEmpty { sql(index.definition) }
                 }
+                .frame(width: width, alignment: .leading)
             }
         case .checks, .triggers:
             let items = part == .checks ? table.checks : table.triggers
@@ -243,9 +298,17 @@ private struct DataStructureDocument: View {
                 let policy = table.policies[i]
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: policy.name).font(DataLook.ui(13, .medium))
+                    if let summary = DataStructureView.policySummary(policy) {
+                        Text(verbatim: summary).foregroundStyle(DataLook.soft)
+                            .accessibilityIdentifier("data.structure.policy.\(i)")
+                    }
                     let mode = policy.permissive ? "PERMISSIVE" : "RESTRICTIVE"
-                    let roles = policy.roles.isEmpty ? "PUBLIC" : policy.roles.joined(separator: ", ")
-                    sql("AS \(mode) FOR \(policy.command) TO \(roles)")
+                    if let roles = DataStructureView.policyRoles(policy) {
+                        sql("AS \(mode) FOR \(policy.command) TO \(roles)")
+                    } else {
+                        sql("AS \(mode) FOR \(policy.command)")
+                        Text("Roles unavailable.").foregroundStyle(DataLook.mute)
+                    }
                     if !policy.using.isEmpty { sql("USING \(policy.using)") }
                     if !policy.withCheck.isEmpty { sql("WITH CHECK \(policy.withCheck)") }
                 }
@@ -277,7 +340,7 @@ private struct DataStructureDocument: View {
     }
 
     private func columns(width: CGFloat) -> some View {
-        let labels = DataStructureView.enumLabels(in: model.schema, namespace: model.namespace)
+        let catalog = DataEnumCatalog(model.selected?.kind == .postgres ? model.browserNamespaces : [])
         let nameWidth = width * 0.36
         let typeWidth = width * 0.24
         let nullWidth = max(90, width * 0.125)
@@ -291,9 +354,11 @@ private struct DataStructureDocument: View {
             .font(DataLook.ui(12)).foregroundStyle(DataLook.mute).padding(.bottom, 8)
             ForEach(table.object.columns.indices, id: \.self) { i in
                 let column = table.object.columns[i]
+                let source = DataColumnTouches.Source(column: i, grid: model.gridID, revision: model.structureID, picker: model.pickerID)
                 HStack(alignment: .top, spacing: 0) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
+                            disclosure(source, name: column.name)
                             Text(verbatim: column.name).font(DataLook.mono(12.5)).textSelection(.enabled)
                             if column.keyPosition > 0 {
                                 Image(systemName: "key").font(DataLook.ui(11)).foregroundStyle(DataLook.soft)
@@ -305,40 +370,98 @@ private struct DataStructureDocument: View {
                         }
                         ForEach(table.keysOut.indices, id: \.self) { k in
                             let key = table.keysOut[k]
-                            if let position = key.fromColumns.firstIndex(of: column.name) {
-                                let target = key.toColumns.indices.contains(position) ? key.toColumns[position] : ""
+                            if let position = key.fromColumns.firstIndex(where: { $0.utf8.elementsEqual(column.name.utf8) }) {
                                 HStack(spacing: 5) {
                                     Text("Points to").foregroundStyle(DataLook.mute)
-                                    link(key.toNamespace, key.toName, target)
+                                    link(key, index: k, outgoing: true, position: position)
                                 }
                             }
                         }
                     }
                     .padding(.trailing, 10).frame(width: nameWidth, alignment: .leading)
-                    DataColumnType(type: column.type, labels: labels[column.type])
+                    columnType(column.type, index: i, catalog: catalog)
                         .padding(.trailing, 10).frame(width: typeWidth, alignment: .leading)
                     Text(column.nullable ? "Yes" : "No")
                         .foregroundStyle(column.nullable ? DataLook.soft : DataLook.faint)
                         .frame(width: nullWidth, alignment: .leading)
-                    sql(column.defaultValue)
+                    Text(DataDefinition.highlightedDefault(column, kind: model.selected?.kind))
+                        .font(DataLook.mono()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(width: width, alignment: .leading)
                 .padding(.vertical, 12)
+                .background(target?.column == i ? DataLook.wash : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .id(ColumnAnchor(index: i))
+                if let touches, touches.source == source, source.current(in: model) {
+                    DataColumnTouchesView(details: touches.details)
+                }
+                if let selection = activeEnum, selection.column == i, selection.grid == model.gridID,
+                   selection.picker == model.pickerID, model.currentNavigation(grid: selection.grid, revision: selection.revision) {
+                    DataEnumDetails(selection: selection) { index in
+                        guard activeEnum?.id == selection.id, model.showEnumUse(index, in: selection) else { return }
+                        activeEnum = nil
+                    }
+                }
             }
         }
     }
 
-    private func link(_ namespace: String, _ table: String, _ columns: String) -> some View {
+    private func disclosure(_ source: DataColumnTouches.Source, name: String) -> some View {
+        let open = touches?.source == source
+        let toggle = {
+            guard source.current(in: model) else { return }
+            activeEnum = nil
+            touches = open ? nil : (source, source.inspect(in: model))
+        }
+        return Button(action: toggle) {
+            Image(systemName: open ? "chevron.down" : "chevron.right")
+                .font(DataLook.ui(11, .medium)).foregroundStyle(DataLook.mute)
+                .frame(width: 16, height: 16).contentShape(Rectangle())
+        }
+        .disabled(model.busy || model.failures[model.selectedID] != nil)
+        .focusable()
+        .onKeyPress(.return) { toggle(); return .handled }
+        .help("What touches it")
+        .accessibilityLabel(Text(verbatim: "What touches it, \(ToolCallText.safe(name))"))
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("data.structure.touches.\(source.column)")
+    }
+
+    @ViewBuilder private func columnType(_ type: String, index: Int, catalog: DataEnumCatalog) -> some View {
+        let title = Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft)
+        if catalog.resolve(type, in: model.namespace) != nil {
+            let open = activeEnum?.column == index && activeEnum?.picker == model.pickerID
+            Button { [grid = model.gridID, revision = model.structureID, picker = model.pickerID] in
+                guard grid == model.gridID, revision == model.structureID, picker == model.pickerID else { return }
+                touches = nil
+                activeEnum = open ? nil : model.enumSelection(column: index, grid: grid, revision: revision, picker: picker)
+            } label: {
+                title.underline(color: DataLook.faint)
+            }
+            .disabled(model.busy || model.failures[model.selectedID] != nil)
+            .accessibilityLabel(Text(verbatim: "\(open ? "Hide" : "Show") enum \(type)"))
+            .accessibilityIdentifier("data.structure.enum")
+        } else {
+            title
+        }
+    }
+
+    private func link(_ key: BNDataForeignKey, index: Int, outgoing: Bool, position: Int? = nil) -> some View {
+        let namespace = outgoing ? key.toNamespace : key.fromNamespace
+        let table = outgoing ? key.toName : key.fromName
+        let names = outgoing ? key.toColumns : key.fromColumns
+        let columns = position.map { names.indices.contains($0) ? names[$0] : "" } ?? names.joined(separator: ", ")
         let prefix = namespace == model.namespace || namespace.isEmpty ? "" : namespace + "."
         let label = prefix + table + (columns.isEmpty ? "" : "." + columns)
-        return Button {
-            model.showTable(namespace: namespace.isEmpty ? model.namespace : namespace, name: table)
+        return Button { [grid = model.gridID, revision = model.structureID] in
+            model.showStructureKey(index, outgoing: outgoing, position: position, grid: grid, revision: revision)
         } label: {
             HStack(spacing: 3) {
                 Text(verbatim: label).font(DataLook.mono()).underline(color: DataLook.faint)
                 Image(systemName: "arrow.up.right").font(DataLook.ui(9)).foregroundStyle(DataLook.mute)
             }
         }
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier("data.structure.link")
     }
 
     private var keys: some View {
@@ -347,86 +470,57 @@ private struct DataStructureDocument: View {
             if !primary.isEmpty {
                 GridRow {
                     Text("Primary key").foregroundStyle(DataLook.mute)
-                    HStack {
-                        Text(verbatim: primary.map(\.name).joined(separator: ", ")).font(DataLook.mono())
-                        Text(verbatim: table.primaryKeyName).foregroundStyle(DataLook.mute)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(verbatim: primary.map(\.name).joined(separator: ", ")).font(DataLook.mono())
+                            Text(verbatim: table.primaryKeyName).foregroundStyle(DataLook.mute)
+                        }
+                        if let index = activity.primary, index.scans != nil {
+                            Text(verbatim: "Its index recorded \(index.scanSummary).")
+                                .foregroundStyle(DataLook.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("data.structure.primary.scans")
+                        }
                     }
                 }
             }
             ForEach(table.keysOut.indices, id: \.self) { i in
-                foreignKey(table.keysOut[i], outgoing: true, first: i == 0)
+                foreignKey(table.keysOut[i], outgoing: true, index: i)
             }
             ForEach(table.keysIn.indices, id: \.self) { i in
-                foreignKey(table.keysIn[i], outgoing: false, first: i == 0)
+                foreignKey(table.keysIn[i], outgoing: false, index: i)
             }
         }
     }
 
-    private func foreignKey(_ key: BNDataForeignKey, outgoing: Bool, first: Bool) -> some View {
+    private func foreignKey(_ key: BNDataForeignKey, outgoing: Bool, index: Int) -> some View {
         let from = key.fromColumns.joined(separator: ", ")
         let to = key.toColumns.joined(separator: ", ")
         return GridRow {
-            Text(first ? (outgoing ? "Points to" : "Pointed at by") : "").foregroundStyle(DataLook.mute)
+            Text(index == 0 ? (outgoing ? "Points to" : "Pointed at by") : "").foregroundStyle(DataLook.mute)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    if outgoing { sql(from) } else { link(key.fromNamespace, key.fromName, from) }
+                    if outgoing { sql(from) } else { link(key, index: index, outgoing: false) }
                     Image(systemName: "arrow.right").font(DataLook.ui(11)).foregroundStyle(DataLook.faint)
-                    if outgoing { link(key.toNamespace, key.toName, to) } else { sql(to) }
+                    if outgoing { link(key, index: index, outgoing: true) } else { sql(to) }
                 }
                 Text(verbatim: "ON UPDATE \(key.onUpdate)   ON DELETE \(key.onDelete)")
                     .font(DataLook.mono(11.5)).foregroundStyle(DataLook.mute)
+                if let effect = DataKeyEffects.deletion(key, outgoing: outgoing, table: table, namespace: model.namespace) {
+                    Text(verbatim: effect).foregroundStyle(DataLook.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(outgoing ? "data.keys.outgoing.delete" : "data.keys.incoming.delete")
+                }
             }
             .help(key.name)
         }
     }
 
-    private var size: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("\(bytes(table.totalBytes)) on disk").font(DataLook.ui(14, .medium))
-            if table.totalBytes > 0 {
-                GeometryReader { box in
-                    HStack(spacing: 0) {
-                        DataLook.soft.frame(width: box.size.width * CGFloat(table.tableBytes) / CGFloat(table.totalBytes))
-                        DataLook.faint.frame(width: box.size.width * CGFloat(table.indexBytes) / CGFloat(table.totalBytes))
-                    }
-                }
-                .frame(height: 8).background(DataLook.wash).clipShape(Capsule())
-            }
-            HStack(spacing: 20) {
-                Text("Table   \(bytes(table.tableBytes))")
-                Text("Indexes   \(bytes(table.indexBytes))")
-            }
-            .foregroundStyle(DataLook.soft)
-        }
-    }
-}
-
-private struct DataColumnType: View {
-    let type: String
-    let labels: [String]?
-    @State private var open = false
-
-    var body: some View {
-        if let labels {
-            Button { open.toggle() } label: {
-                Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft).underline(color: DataLook.faint)
-            }
-            .popover(isPresented: $open) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(verbatim: type).font(DataLook.mono(13))
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(labels.indices, id: \.self) { i in
-                                Text(verbatim: labels[i]).font(DataLook.mono()).textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 260)
-                }
-                .padding(16).frame(width: 250)
-            }
+    @ViewBuilder private var size: some View {
+        if let storage {
+            DataStorageView(report: storage, connection: model.selected?.name)
         } else {
-            Text(verbatim: type).font(DataLook.mono()).foregroundStyle(DataLook.soft)
+            Text("Storage measurements unavailable.").foregroundStyle(DataLook.mute)
         }
     }
 }

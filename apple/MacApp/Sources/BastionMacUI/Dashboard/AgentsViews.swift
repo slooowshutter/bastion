@@ -92,32 +92,41 @@ struct AgentsHead: View {
 /// at first, as on the web.
 struct AgentsTree: View {
     @ObservedObject var model: DashboardModel
+    @ObservedObject var link: AgentsLink
     let state: DashboardState
     let front: String?
     let folded: Set<String>
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor (String) -> Void
+    @State private var width: CGFloat = 0
 
     var body: some View {
         let rows = AgentsData.tree(state, folded: folded)
+        let turns = DashboardRunningTurn.readings(rows.map(\.agent), in: model)
+        let report = model.branchUsage.flatMap {
+            $0.request.rootID == front && $0.matches(in: model, link: link) ? $0.report : nil
+        }
         let depth = max(1, rows.map { $0.branches.count }.max() ?? 0)
+        // The summary can wrap, so the card determines the height of its branch lines.
+        let indent = min(DashboardAgentsMetrics.indent, width / CGFloat(depth) / 3)
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
             ForEach(rows) { row in
-                GeometryReader { proxy in
-                    // Leave room for the card even when a long chain opens in a narrow split.
-                    let indent = min(DashboardAgentsMetrics.indent, proxy.size.width / CGFloat(depth) / 3)
-                    HStack(spacing: 0) {
-                        if !row.branches.isEmpty {
-                            AgentsLines(branches: row.branches, indent: indent, look: model.look)
-                                .frame(width: CGFloat(row.branches.count) * indent)
+                HStack(spacing: 0) {
+                    if !row.branches.isEmpty {
+                        GeometryReader { proxy in
+                            AgentsLines(branches: row.branches, indent: indent, height: proxy.size.height, look: model.look)
                         }
-                        AgentsCard(model: model, agent: row.agent, isFront: row.id == front, children: row.childCount,
-                                   open: !folded.contains(row.id), select: select) { fold(row.id) }
+                        .frame(width: CGFloat(row.branches.count) * indent)
                     }
+                    AgentsCard(model: model, agent: row.agent, turn: turns[row.id],
+                               usage: report?.summary(for: row.id, includingChildren: row.childCount > 0),
+                               isFront: row.id == front, children: row.childCount, open: !folded.contains(row.id),
+                               keys: AgentsTreeKeys(row.agent, in: model, link: link),
+                               select: select) { fold(row.id) }
                 }
-                .frame(height: DashboardAgentsMetrics.cardHeight)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 
@@ -125,6 +134,7 @@ struct AgentsTree: View {
 private struct AgentsLines: View {
     let branches: [Bool]
     let indent: CGFloat
+    let height: CGFloat
     let look: DashboardLook
 
     var body: some View {
@@ -136,7 +146,7 @@ private struct AgentsLines: View {
                 let top = CGPoint(x: x, y: -DashboardAgentsMetrics.cardGap)
                 if continues {
                     path.move(to: top)
-                    path.addLine(to: CGPoint(x: x, y: DashboardAgentsMetrics.cardHeight))
+                    path.addLine(to: CGPoint(x: x, y: height))
                 }
                 if depth == branches.count - 1 {
                     let y = DashboardAgentsMetrics.elbowY
@@ -157,12 +167,17 @@ private struct AgentsLines: View {
 struct AgentsCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
+    let turn: DashboardRunningTurn?
+    let usage: String?
     let isFront: Bool
     let children: Int
     let open: Bool
+    let keys: AgentsTreeKeys
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor () -> Void
     @State private var hovering = false
+    @State private var visible = false
+    @FocusState private var focus: AgentsTreeKeys.Focus?
 
     var body: some View {
         let look = model.look
@@ -186,8 +201,19 @@ struct AgentsCard: View {
             HStack(spacing: 8) {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: model.ago(at)))
+                        .accessibilityIdentifier("\(AgentsID.card(agent.id)).activity")
                 }
                 Spacer(minLength: 0)
+                if let turn {
+                    Text(verbatim: "Turn \(turn.elapsed)")
+                        .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.body).lineLimit(1)
+                        .help(turn.label)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: turn.label))
+                        .accessibilityIdentifier("\(AgentsID.card(agent.id)).elapsed")
+                }
                 if children > 0 {
                     Button(action: fold) {
                         HStack(spacing: 3) {
@@ -201,25 +227,51 @@ struct AgentsCard: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .focused($focus, equals: .fold)
                     .help(open ? "Fold its sub-agents" : "Show its sub-agents")
                     .accessibilityIdentifier("\(AgentsID.card(agent.id)).fold")
                 }
             }
+            if let usage {
+                Text(verbatim: children > 0 ? "Branch · \(usage)" : usage)
+                    .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, DashboardAgentsMetrics.toolGap)
+                    .accessibilityIdentifier("\(AgentsID.card(agent.id)).usage")
+            }
         }
         .padding(DashboardAgentsMetrics.cardPadding)
-        .frame(height: DashboardAgentsMetrics.cardHeight)
+        .frame(minHeight: DashboardAgentsMetrics.cardHeight)
         .dashboardCard(look, radius: look.innerRadius, lifted: hovering)
         .overlay {
-            if isFront {
-                RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous).strokeBorder(look.accent, lineWidth: DashboardAgentsMetrics.ring)
+            if isFront || focus == .card {
+                RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous)
+                    .strokeBorder(look.accent, lineWidth: focus == .card ? SettingsMetrics.cardOutlineOn : DashboardAgentsMetrics.ring)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
         // The first click puts it in front at once (no wait for a second); a second opens its chat.
         .gesture(TapGesture(count: 2).onEnded { model.openChat(agent) }.simultaneously(with: TapGesture().onEnded { select(agent) }))
         .onHover { hovering = $0 }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focus, equals: .card)
+        .onKeyPress(keys: [.return, .space], phases: .down) { event in
+            keys.handle(event.key, modifiers: event.modifiers, phase: event.phase, focus: focus,
+                        visible: visible, select: select) ? .handled : .ignored
+        }
+        .onAppear { visible = true }
+        .onChange(of: keys.target) { focus = nil }
+        .onDisappear {
+            visible = false
+            focus = nil
+        }
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: "\(agent.name), \(agent.status.word)"))
         .accessibilityAddTraits(isFront ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default) { keys.press(visible: visible, select: select) }
         .accessibilityIdentifier(AgentsID.card(agent.id))
     }
 }
@@ -231,6 +283,7 @@ struct AgentsMonitor: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var link: AgentsLink
     let detail: AgentsDetail
+    @State private var displayed: (follow: AgentsRequest.Follow, generation: Int)?
     /// The visible part of the page's scroll view, in its space: the request and its buttons must be in it.
     var visible: CGRect = .zero
 
@@ -243,31 +296,54 @@ struct AgentsMonitor: View {
     var body: some View {
         let look = model.look
         let agent = detail.agent
+        let callout = detail.request != nil && model.layout() == .notion
+        let result = detail.request == nil ? agent.lastTurn?.line(for: agent, in: model, link: link) : nil
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: agent.id, look: look)
+                    .overlay {
+                        if let request = detail.request, let displayed, displayed.follow == request.live,
+                           request.commandKeys != nil, !link.arming.tooTall,
+                           !link.isSending(request.requestID, of: agent) {
+                            AgentsApprovalKeys(model: model, link: link, agent: agent, request: request,
+                                               generation: displayed.generation)
+                                .frame(width: DashboardMetrics.tile, height: DashboardMetrics.tile)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
-                    Text(role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
+                    Text(callout ? agent.model : role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
                     if let project = agent.project {
-                        HStack(spacing: 5) {
-                            project.mark
-                            Text(project.name).lineLimit(1).truncationMode(.middle)
-                        }
-                        .font(look.ui(DashboardMetrics.smallFont))
-                        .foregroundStyle(look.body)
-                        .help(project.title)
-                        .accessibilityIdentifier("\(AgentsID.monitor).project")
+                        AgentsProjectLink(model: model, link: link, agent: agent, project: project,
+                                          callout: callout, viewport: visible)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                DashboardBadge(status: agent.status, look: look)
+                // A read/unread dot cannot distinguish a completed turn from a stopped one.
+                if result == nil || agent.status == .failed {
+                    DashboardBadge(status: agent.status, look: look)
+                }
+            }
+            if detail.request == nil, let turn = DashboardRunningTurn.readings([agent], in: model)[agent.id] {
+                Text(verbatim: turn.label)
+                    .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
+                    .foregroundStyle(look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("agents.turn.elapsed")
             }
             if let request = detail.request {
-                AgentsRequestBox(model: model, request: request)
+                let machine = callout ? request.verifiedMachine(for: agent, in: model, link: link) : nil
+                AgentsRequestBox(model: model, request: request, machine: machine)
+                    .onChange(of: machine) { link.pageMoved() }
                     .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
                         link.saw(.request, $0.frame, in: $0.visible)
                     }
+            } else if let result {
+                Text(verbatim: result)
+                    .font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit()
+                    .foregroundStyle(agent.status == .failed ? look.red : look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("agents.turn.outcome")
             } else if agent.status.needsOwner {
                 Text(agent.ask)
                     .font(look.ui(DashboardMetrics.bodyFont))
@@ -277,6 +353,8 @@ struct AgentsMonitor: View {
             steps(look)
             if detail.request == nil, let action = link.action(for: agent) {
                 AgentsActionButton(model: model, link: link, action: action)
+            } else if detail.request == nil, result != nil, agent.lastTurn?.eligibleFailure != nil {
+                AgentsSetAside(model: model, agent: agent)
             }
             footer(look, agent)
                 .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in
@@ -297,6 +375,15 @@ struct AgentsMonitor: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.monitor)
+        .task(id: detail.request?.live) {
+            displayed = nil
+            guard let follow = detail.request?.live,
+                  let connection = follow.target.displayedConnection(in: model, link: link),
+                  let generation = await connection.chatActionGeneration, !Task.isCancelled,
+                  follow.target.current(in: model, link: link) === connection else { return }
+            displayed = (follow, generation)
+            link.arming.restart()
+        }
     }
 
     /// Why the request's buttons take no click yet, while they show; nil when they do, or do not show.
@@ -324,9 +411,12 @@ struct AgentsMonitor: View {
                             .font(look.ui(12.5)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("\(AgentsID.monitor).tooShort")
                     } else {
-                        let armed = link.isArmed(request, of: agent)
+                        let generation = displayed?.follow == request.live ? displayed?.generation : nil
+                        let armed = link.isArmed(request, of: agent) && (request.live == nil || generation != nil)
                         ForEach(request.buttons) { button in
-                            AgentsAnswerButton(button: button, armed: armed, look: look) { link.answer(button, request: request, of: agent) }
+                            AgentsAnswerButton(button: button, armed: armed, look: look) {
+                                link.answer(button, request: request, of: agent, generation: generation)
+                            }
                         }
                     }
                     if let why = request.why {
@@ -370,49 +460,44 @@ struct AgentsMonitor: View {
 
     @ViewBuilder
     private func steps(_ look: DashboardLook) -> some View {
+        let source = link.toolSource(detail.agent)
         if link.chat == nil {
             // Before the page finds its window's chats (its first drawing): no word that may not hold.
             EmptyView()
-        } else if !detail.known {
-            Text("Its steps show here while its chat shows in a group beside this tab: the app follows only those.")
+        } else if detail.request?.follow != nil {
+            if model.layout() != .notion, let machine = detail.agent.project?.machine {
+                // A narrow header can truncate the machine name just before the decision.
+                Text("Waiting for your answer on \(machine).")
+                    .font(look.ui(12.5))
+                    .foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(AgentsID.monitor).waitingHost")
+            }
+        } else if !detail.known || source == nil {
+            Text("Open its chat beside this tab to follow its steps live.")
                 .font(look.ui(12.5))
                 .foregroundStyle(look.muted)
                 .fixedSize(horizontal: false, vertical: true)
         } else if detail.steps.isEmpty {
-            Text("No tool call yet.").font(look.ui(12.5)).foregroundStyle(look.muted)
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(detail.steps) { step in
-                    HStack(spacing: 10) {
-                        AgentsStepMark(step: step, look: look)
-                        Text(step.label)
-                            .font(look.ui(DashboardMetrics.bodyFont))
-                            .foregroundStyle(step.status == .failed || step.status == .declined ? look.red : look.body)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 8)
-                        if !step.status.label.isEmpty, step.status != .done {
-                            Text(step.status.label).font(look.ui(12)).foregroundStyle(look.muted)
-                        }
-                        if let at = step.atMs {
-                            Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000))).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
-                        }
-                    }
-                    .frame(height: 26)
-                }
-            }
+            Text("No tool calls in the loaded history.").font(look.ui(12.5)).foregroundStyle(look.muted)
+        } else if let source {
+            AgentsSteps(model: model, link: link, detail: detail, choices: detail.steps.map {
+                AgentsStepChoice(step: $0, source: source, visit: link.accessVisit)
+            })
+                .id(source.id)
+                .id(link.accessVisit)
         }
     }
 }
 
 /// A step's mark: its tool, or a turning arc while it runs.
-private struct AgentsStepMark: View {
+struct AgentsStepMark: View {
     let step: AgentsStep
     let look: DashboardLook
 
     var body: some View {
         Group {
-            if step.status == .running {
+            if step.activity.running {
                 DashboardGlyph(icon: .spinner, size: 13, color: look.accent, line: 1.5)
             } else {
                 Image(systemName: step.tool.symbol).font(.system(size: 11, weight: .regular)).foregroundStyle(look.muted)
@@ -430,15 +515,44 @@ private struct AgentsStepMark: View {
 struct AgentsRequestBox: View {
     @ObservedObject var model: DashboardModel
     let request: AgentsRequest
+    var machine: String? = nil
     /// The height of the input's text laid out at the box's width.
     @State private var textHeight: CGFloat = 0
 
     var body: some View {
         let look = model.look
+        if model.layout() == .notion {
+            NotionCallout(tone: .orange) {
+                Image(systemName: "hand.raised")
+            } content: {
+                contents(look, callout: true)
+            }
+            .notionTokens(look.tokens)
+        } else {
+            contents(look, callout: false)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(look.well))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+        }
+    }
+
+    private func contents(_ look: DashboardLook, callout: Bool) -> some View {
         let summary = request.summary
-        VStack(alignment: .leading, spacing: 6) {
-            if request.readOnly || summary.body != nil || summary.box.isEmpty || summary.box.contains("\n") {
-                head(look, inline: false)
+        return VStack(alignment: .leading, spacing: 6) {
+            if callout || request.readOnly || summary.body != nil || summary.box.isEmpty || summary.box.contains("\n") {
+                if callout {
+                    if let machine {
+                        Text(verbatim: "\(request.title) on \(machine)")
+                            .fontWeight(.medium)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("\(AgentsID.monitor).waitingHost")
+                    } else {
+                        Text(verbatim: request.title).fontWeight(.medium)
+                    }
+                    timestamp(look)
+                } else {
+                    head(look, inline: false)
+                }
                 if let detail = summary.detail { detailLine(detail, look) }
                 if request.readOnly {
                     Text("Its input is too long to show here (\(request.lineCount) lines): read it whole in its chat, and answer it there.")
@@ -476,9 +590,6 @@ struct AgentsRequestBox: View {
                 Text(verbatim: note).font(look.ui(12)).foregroundStyle(look.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(look.well))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
     }
 
     /// The agent's words about the call, under the title.
@@ -514,9 +625,14 @@ struct AgentsRequestBox: View {
             } else {
                 Spacer(minLength: 0)
             }
-            if let at = request.atMs {
-                Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000))).font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
-            }
+            timestamp(look)
+        }
+    }
+
+    @ViewBuilder private func timestamp(_ look: DashboardLook) -> some View {
+        if let at = request.atMs {
+            Text(model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000)))
+                .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.muted)
         }
     }
 
@@ -593,45 +709,71 @@ struct AgentsTools: View {
     let front: DashboardAgent
     let detail: AgentsDetail
     let select: @MainActor (DashboardAgent) -> Void
+    @Environment(\.layoutDirection) private var layout
+    @FocusState private var focused: String?
+    @State private var visible = false
 
     var body: some View {
         let look = model.look
+        let source = link.toolSource(front)
         let calls = detail.tools.reduce(0) { $0 + $1.calls }
+        let running = detail.tools.reduce(0) { $0 + $1.running }
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 DashboardGlyph(icon: .sparkle, size: 14, color: look.strong)
                 Text("Tools").font(look.ui(DashboardMetrics.blockTitleFont, .medium)).foregroundStyle(look.strong)
                 Spacer(minLength: 8)
-                if detail.known {
+                if detail.known, source != nil {
                     Text("\(detail.tools.count == 1 ? "1 tool" : "\(detail.tools.count) tools") · \(calls == 1 ? "1 call" : "\(calls) calls")")
                         .font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if detail.known, source != nil {
+                Text("\(running) running · Loaded history only. Current permissions may differ.")
+                    .font(look.ui(DashboardMetrics.smallFont))
+                    .foregroundStyle(running > 0 ? look.accent : look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("\(running) running, \(calls == 1 ? "1 loaded call" : "\(calls) loaded calls"). Current permissions may differ.")
+                    .accessibilityIdentifier("dashboard.agents.activity")
             }
             family(look)
             if link.chat == nil {
                 EmptyView()
             } else if !detail.known {
-                Text("The tools it used show here while its chat shows in a group beside this tab.").font(look.ui(12.5)).foregroundStyle(look.muted)
-            } else if let source = link.toolSource(front) {
+                Text("Live tool activity appears here while the chat is open beside this tab.")
+                    .font(look.ui(12.5)).foregroundStyle(look.muted)
+                if !model.isFixture, detail.request == nil, front.status != .needsYou,
+                   let work = model.registeredApp()?.work, model.owner?.work === work {
+                    AgentsRecentCalls(model: model, link: link, agent: front, updates: work.objectWillChange)
+                }
+            } else if let source {
                 AgentsGraph(model: model, agent: front, tools: detail.tools, source: source,
                             current: { link.showsTools(source.id, in: model) })
                     .id(source.id)
             } else {
                 Text("No verified tool history is loaded.").font(look.ui(12.5)).foregroundStyle(look.muted)
             }
+            AgentsToolAccess(model: model, link: link, agent: front)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.tools)
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            focused = nil
+        }
     }
 
     /// The agent's lead and the agents it started, to switch the block between them.
     @ViewBuilder
     private func family(_ look: DashboardLook) -> some View {
         if let lead = AgentsData.lead(of: front.id, in: state), !lead.children.isEmpty {
+            let team = AgentsFamily(lead: lead, front: front, model: model, link: link)
             DashboardFlow(spacing: 6) {
-                ForEach([lead] + lead.children) { member in
+                ForEach(team.members) { member in
                     Button {
-                        select(member)
+                        _ = choose(member, in: team)
                     } label: {
                         HStack(spacing: 7) {
                             DashboardAgentMark(id: member.id, look: look, size: 20)
@@ -642,13 +784,33 @@ struct AgentsTools: View {
                         .padding(.trailing, 9)
                         .frame(height: 30)
                         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(member.id == front.id ? look.control : look.card))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(focused == member.id ? look.accent : look.hairline, lineWidth: focused == member.id ? 1.5 : 0.5))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(model.destination(for: member) == nil)
+                    .focusable()
+                    .focused($focused, equals: member.id)
+                    .accessibilityLabel("Switch to \(member.name)")
+                    .accessibilityAddTraits(member.id == front.id ? .isSelected : [])
+                    .accessibilityIdentifier("dashboard.agents.member.\(member.id)")
                 }
             }
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end]) { key in
+                guard let member = team.neighbor(of: focused, key: key.key, modifiers: key.modifiers, rtl: layout == .rightToLeft),
+                      choose(member, in: team) else { return .ignored }
+                return .handled
+            }
+            .onDisappear { focused = nil }
         }
+    }
+
+    private func choose(_ member: DashboardAgent, in team: AgentsFamily) -> Bool {
+        guard visible, team.canSelect(member, model: model, link: link) else { return false }
+        select(member)
+        focused = member.id
+        return true
     }
 }
 
@@ -665,14 +827,21 @@ private struct AgentsGraph: View {
 
     var body: some View {
         if let opened {
-            AgentsToolCalls(model: model, kind: opened, calls: source.calls(of: opened, model: model)) {
+            AgentsToolCalls(model: model, kind: opened, calls: source.calls(of: opened, model: model),
+                            clock: AgentsToolClock(source, in: model)) {
                 returning = opened
                 self.opened = nil
             }
         } else if tools.isEmpty {
             Text("No tool calls in the loaded history.").font(model.look.ui(12.5)).foregroundStyle(model.look.muted)
         } else {
-            graph
+            ViewThatFits(in: .horizontal) {
+                graph.frame(minWidth: 2 * DashboardAgentsMetrics.toolWidth + DashboardAgentsMetrics.centerLeast + 2 * DashboardAgentsMetrics.toolBridge)
+                VStack(spacing: DashboardAgentsMetrics.toolGap) {
+                    middle(model.look)
+                    column(tools, look: model.look)
+                }
+            }
         }
     }
 
@@ -681,27 +850,32 @@ private struct AgentsGraph: View {
         let left = Array(tools.prefix((tools.count + 1) / 2))
         let right = Array(tools.dropFirst((tools.count + 1) / 2))
         let rows = max(left.count, right.count, 1)
-        let height = CGFloat(rows) * DashboardAgentsMetrics.toolTile + CGFloat(rows - 1) * DashboardAgentsMetrics.toolGap
+        let height = max(DashboardAgentsMetrics.cardHeight,
+                         CGFloat(rows) * DashboardAgentsMetrics.toolTile + CGFloat(rows - 1) * DashboardAgentsMetrics.toolGap)
         return GeometryReader { room in
             let width = room.size.width
-            // Below about 400 wide the agent's card keeps `centerLeast`, and the tools' tiles give way.
-            let center = max(DashboardAgentsMetrics.centerLeast, min(DashboardAgentsMetrics.toolCenter, width - 2 * DashboardAgentsMetrics.toolWidth - 2 * 24))
-            let tile = max(0, min(DashboardAgentsMetrics.toolWidth, (width - center - 2 * 24) / 2))
+            let tile = DashboardAgentsMetrics.toolWidth
+            let center = max(DashboardAgentsMetrics.centerLeast,
+                             min(DashboardAgentsMetrics.toolCenter, width - 2 * (tile + DashboardAgentsMetrics.toolBridge)))
             let centerX = (width - center) / 2
             ZStack(alignment: .topLeading) {
-                lines(left: left.count, right: right.count, width: width, center: center, tile: tile, height: height)
-                    .stroke(Color(look.tokens.accent, alpha: 0.55), lineWidth: 1.5)
-                column(left, height: height, look: look).frame(width: tile).position(x: tile / 2, y: height / 2)
+                lines(left: left, right: right, width: width, center: center, tile: tile, height: height)
+                    .stroke(look.hairline, lineWidth: 1.5)
+                if tools.contains(where: { $0.running > 0 }) {
+                    lines(left: left, right: right, width: width, center: center, tile: tile, height: height, running: true)
+                        .stroke(look.accent, lineWidth: 1.5)
+                }
+                column(left, look: look).frame(width: tile).position(x: tile / 2, y: height / 2)
                 if !right.isEmpty {
-                    column(right, height: height, look: look).frame(width: tile).position(x: width - tile / 2, y: height / 2)
+                    column(right, look: look).frame(width: tile).position(x: width - tile / 2, y: height / 2)
                 }
                 middle(look).frame(width: center).position(x: centerX + center / 2, y: height / 2)
             }
         }
-        .frame(height: max(height, 112))
+        .frame(height: height)
     }
 
-    private func column(_ tools: [AgentsTool], height: CGFloat, look: DashboardLook) -> some View {
+    private func column(_ tools: [AgentsTool], look: DashboardLook) -> some View {
         VStack(spacing: DashboardAgentsMetrics.toolGap) {
             ForEach(tools, id: \.kind) { tool in
                 let name = AgentsToolCall.name(tool.kind)
@@ -712,6 +886,7 @@ private struct AgentsGraph: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Show loaded calls for \(name), \(tool.calls)")
+                .accessibilityValue(tool.summary)
                 .accessibilityIdentifier("dashboard.agents.tool.\(self.tools.firstIndex(of: tool) ?? 0)")
                 .focused($focused, equals: tool.kind)
                 .onAppear {
@@ -733,8 +908,8 @@ private struct AgentsGraph: View {
                     Spacer(minLength: 2)
                     Text("\(tool.calls)×").font(look.ui(11.5)).monospacedDigit().foregroundStyle(look.muted)
                 }
-                Text(tool.lastMs.map { "Last call \(model.clock(of: Date(timeIntervalSince1970: Double($0) / 1000)))" } ?? "Time not known")
-                    .font(look.ui(11.5)).foregroundStyle(look.muted).lineLimit(1)
+                Text(verbatim: tool.summary).font(look.ui(11.5)).lineLimit(1)
+                    .foregroundStyle(tool.running > 0 ? look.accent : tool.latest.failed ? look.red : look.muted)
             }
         }
         .padding(.horizontal, 10)
@@ -761,7 +936,7 @@ private struct AgentsGraph: View {
     }
 
     /// From each tile to a bus beside the middle card, and the bus into it.
-    private func lines(left: Int, right: Int, width: CGFloat, center: CGFloat, tile: CGFloat, height: CGFloat) -> Path {
+    private func lines(left: [AgentsTool], right: [AgentsTool], width: CGFloat, center: CGFloat, tile: CGFloat, height: CGFloat, running: Bool = false) -> Path {
         Path { path in
             let midY = height / 2
             let centerX = (width - center) / 2
@@ -770,23 +945,23 @@ private struct AgentsGraph: View {
                 return (height - column) / 2 + CGFloat(index) * (DashboardAgentsMetrics.toolTile + DashboardAgentsMetrics.toolGap) + DashboardAgentsMetrics.toolTile / 2
             }
             let leftBus = (tile + centerX) / 2
-            for index in 0..<left {
-                path.move(to: CGPoint(x: tile, y: y(index, of: left)))
-                path.addLine(to: CGPoint(x: leftBus, y: y(index, of: left)))
+            for index in left.indices where !running || left[index].running > 0 {
+                path.move(to: CGPoint(x: tile, y: y(index, of: left.count)))
+                path.addLine(to: CGPoint(x: leftBus, y: y(index, of: left.count)))
                 path.addLine(to: CGPoint(x: leftBus, y: midY))
             }
-            if left > 0 {
+            if left.contains(where: { !running || $0.running > 0 }) {
                 path.move(to: CGPoint(x: leftBus, y: midY))
                 path.addLine(to: CGPoint(x: centerX, y: midY))
             }
             let rightEdge = width - tile
             let rightBus = (centerX + center + rightEdge) / 2
-            for index in 0..<right {
-                path.move(to: CGPoint(x: rightEdge, y: y(index, of: right)))
-                path.addLine(to: CGPoint(x: rightBus, y: y(index, of: right)))
+            for index in right.indices where !running || right[index].running > 0 {
+                path.move(to: CGPoint(x: rightEdge, y: y(index, of: right.count)))
+                path.addLine(to: CGPoint(x: rightBus, y: y(index, of: right.count)))
                 path.addLine(to: CGPoint(x: rightBus, y: midY))
             }
-            if right > 0 {
+            if right.contains(where: { !running || $0.running > 0 }) {
                 path.move(to: CGPoint(x: rightBus, y: midY))
                 path.addLine(to: CGPoint(x: centerX + center, y: midY))
             }

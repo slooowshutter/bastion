@@ -5,6 +5,7 @@ import SwiftUI
 struct HomeProjectChoice: Equatable {
     let project: AgentsProject
     let repository: BNProject
+    let addition: HomeRepositoryTarget?
     let connection: ObjectIdentifier
     let host: String?
     let filter: String?
@@ -18,10 +19,85 @@ struct HomeProjectChoice: Equatable {
     }
 }
 
+/// Keep the same organization and GitHub account from the displayed choice through the first listing.
+struct HomeRepositoryTarget: Equatable {
+    let machine: LiveMachineTarget
+    let generation: Int
+    let epoch: UInt32
+    let organization: BNOrganization?
+    let login: BNGitLogin?
+
+    @MainActor init?(_ project: BNProject, on host: WorkHost, in app: AppModel?) {
+        self.init(organizationID: project.organizationID, on: host, in: app)
+    }
+
+    @MainActor init?(organizationID owner: String, on host: WorkHost, in app: AppModel?) {
+        let id = host.chip.id
+        let state = host.work
+        guard let app, let machine = LiveMachineTarget.resolve(id, in: app),
+              let generation = app.dashboardGeneration(id), let live = app.hosts[id],
+              let epoch = live.state.epoch, live.work == state else { return nil }
+        let owners = state.organizations.filter { $0.organizationID == owner }
+        // An empty organization in a populated store would silently select its first record.
+        if owner.isEmpty {
+            guard state.organizations.isEmpty else { return nil }
+        } else {
+            guard !owner.contains(where: \.isWhitespace), owners.count == 1, let match = owners.first,
+                  owner.utf8.elementsEqual(match.organizationID.utf8) else { return nil }
+        }
+        let chosen = AddProjectModel.chosenLogin(organizationID: owner, organizations: state.organizations, logins: state.gitLogins)
+        let matches = state.gitLogins.filter { $0.gitLoginID == chosen }
+        if chosen.isEmpty {
+            guard !state.gitLogins.contains(where: { $0.state == .loggedIn }) else { return nil }
+        } else {
+            guard !chosen.contains(where: \.isWhitespace), matches.count == 1, let match = matches.first,
+                  match.gitLoginID.utf8.elementsEqual(chosen.utf8) else { return nil }
+        }
+        self.machine = machine
+        self.generation = generation
+        self.epoch = epoch
+        organization = owners.first
+        login = matches.first
+    }
+}
+
+struct HomeFirstRepositoryChoice: Equatable {
+    let place: HomeOrganizationTarget
+    let addition: HomeRepositoryTarget
+    let appGeneration: Int
+}
+
+struct HomeFirstRepository: View {
+    @ObservedObject var controller: WorkController
+    @ObservedObject var model: DashboardModel
+    let owner: HomeOrganization
+    let selected: @MainActor () -> Bool
+    @State private var visible = false
+
+    var body: some View {
+        let choice = controller.firstRepository(owner, in: model)
+        Button("Add repository…") {
+            guard visible, selected(), let choice else { return }
+            let showing = $visible
+            controller.addFirstRepository(choice, for: owner, in: model) { showing.wrappedValue }
+        }
+        .buttonStyle(.bordered)
+        .disabled(choice == nil)
+        .accessibilityLabel(Text(verbatim: "Add repository. Clone from GitHub for \(owner.name) on \(owner.machine)"))
+        .accessibilityIdentifier("home.organization.addRepository")
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
+        if choice == nil, !owner.unavailable, controller.sheet == nil {
+            Text("Check the Mac and organization before adding a repository.")
+        }
+    }
+}
+
 struct HomeProjectActions: View {
     @ObservedObject var controller: WorkController
     @ObservedObject var model: DashboardModel
     let item: HomeProjectSummary
+    let showAdd: Bool
     let selected: @MainActor () -> Bool
     @Environment(\.notionTokens) private var tokens
 
@@ -65,13 +141,15 @@ struct HomeProjectActions: View {
                         .disabled(!ready || current?.canCreate != true)
                         .accessibilityIdentifier("home.projects.create")
                     }
-                    Button("Add repository…") {
-                        guard visible, selected(), let current, ready else { return }
-                        controller.addHomeRepository(current, in: model)
+                    if showAdd {
+                        Button("Add repository…") {
+                            guard visible, selected(), let current, ready else { return }
+                            controller.addHomeRepository(current, in: model)
+                        }
+                        .disabled(!ready || current?.addition == nil)
+                        .help("Add a new project on \(item.project.machine)")
+                        .accessibilityIdentifier("home.projects.add")
                     }
-                    .disabled(!ready)
-                    .help("Add a new project on \(item.project.machine)")
-                    .accessibilityIdentifier("home.projects.add")
                 }
                 if item.projectKind == .folder {
                     Text("A folder has one workspace. Add a Git repository to create more.").foregroundStyle(Color(tokens.soft))

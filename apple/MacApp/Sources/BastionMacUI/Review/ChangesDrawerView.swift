@@ -430,8 +430,7 @@ public final class ChangesDrawerView: NSView {
     }
 
     @objc private func diffLayoutChanged() {
-        fileNote.show(storedModel.fileNote)
-        needsLayout = true
+        applyColors()
     }
 
     /// Card A915. The web's `ChangesPanel` and `Diff`: the notes in its
@@ -581,7 +580,8 @@ public final class ChangesDrawerView: NSView {
         }
         for (index, file) in storedModel.files.enumerated() {
             let button = ChangeRowButton(frame: NSRect(x: 0, y: CGFloat(index) * Theme.Review.changeRowHeight, width: listContent.bounds.width, height: Theme.Review.changeRowHeight))
-            button.configure(file: file, selected: storedModel.selectedPath?.utf8.elementsEqual(file.path.utf8) == true)
+            button.configure(file: file, selected: storedModel.selectedPath?.utf8.elementsEqual(file.path.utf8) == true,
+                             separated: AppearanceSettings.current.layout == .notion && index < storedModel.files.count - 1)
             button.onClick = { [weak self] in self?.onAction?(.select(file.path)) }
             listContent.addSubview(button)
         }
@@ -638,9 +638,16 @@ public final class ChangesDrawerView: NSView {
         guard range.location != NSNotFound else { return }
         for row in range.location..<(range.location + range.length) {
             guard row >= 0, row < cachedRows.count else { continue }
-            _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+            // A long code line can keep the table wider than the pane on
+            // either side of a resize. Use the actual drawer for headings.
+            if let view = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? DiffRowView,
+               case .hunk = cachedRows[row], view.compact != compact {
+                view.configure(cachedRows[row], compact: compact)
+            }
         }
     }
+
+    private var compact: Bool { bounds.width < Theme.Metric.drawerWidth }
 }
 
 extension ChangesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
@@ -655,7 +662,7 @@ extension ChangesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row >= 0, row < cachedRows.count else { return nil }
         let view = DiffRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: height(of: row)))
-        view.configure(cachedRows[row], language: storedModel.selectedPath.flatMap { CodeLanguage.of(path: $0) })
+        view.configure(cachedRows[row], compact: compact, language: storedModel.selectedPath.flatMap { CodeLanguage.of(path: $0) })
         view.identifier = NSUserInterfaceItemIdentifier(ChangesID.diffRow(row))
         return view
     }
@@ -678,6 +685,7 @@ private final class ChangeRowButton: ShellButton {
     private let binaryField = shellLabel("", font: Theme.Review.metaFont, color: Theme.Color.mute)
     private var countsView: DiffCountView?
     private var countsHost: NSView?
+    private var separator: NSView?
     private var isSelected = false
     private var isHovered = false
     private var tracking: NSTrackingArea?
@@ -692,10 +700,17 @@ private final class ChangeRowButton: ShellButton {
         addSubview(dirField)
     }
 
-    func configure(file: ChangedFile, selected: Bool) {
+    func configure(file: ChangedFile, selected: Bool, separated: Bool) {
         identifier = NSUserInterfaceItemIdentifier(ChangesID.file(file.path))
         isSelected = selected
         configureTheWebsWay(file)
+        separator?.removeFromSuperview()
+        separator = separated ? shellLine() : nil
+        if let separator {
+            separator.identifier = .init("changes.separator")
+            separator.setAccessibilityElement(false)
+            addSubview(separator)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -773,6 +788,7 @@ private final class ChangeRowButton: ShellButton {
         let width = bounds.width
         let height = bounds.height
         var x = look.rowPaddingX
+        separator?.frame = NSRect(x: 0, y: height - Theme.Bar.rule, width: width, height: Theme.Bar.rule)
         glyphView.frame = NSRect(x: x, y: ((height - look.glyph) / 2).rounded(), width: look.glyph, height: look.glyph)
         x += look.glyph + look.rowGap
 
@@ -803,6 +819,7 @@ private final class DiffRowView: FlippedView {
     private let signField: NSTextField
     private let textField: NSTextField
     private var isHunk = false
+    private(set) var compact = false
 
     override init(frame frameRect: NSRect) {
         newField = shellLabel("", font: font, color: Theme.Color.faint)
@@ -838,15 +855,23 @@ private final class DiffRowView: FlippedView {
     /// line) in `faint`, or in the line's green or red at 60 percent; its
     /// mark "+" or "−" in that color; the code in the colors of the editor;
     /// an added line on the green wash, a removed one on the red.
-    func configure(_ row: DiffRow, language: CodeLanguage? = nil) {
+    func configure(_ row: DiffRow, compact: Bool, language: CodeLanguage? = nil) {
+        self.compact = compact
         let look = Theme.Review.self
+        textField.font = font
         switch row {
         case .hunk(let header, let newStart):
             isHunk = true
             newField.stringValue = ""
             signField.stringValue = ""
-            textField.stringValue = Self.place(header, newStart: newStart)
-            textField.textColor = look.mute
+            let place = Self.place(header, newStart: newStart)
+            if AppearanceSettings.current.layout == .notion, header.hasPrefix("@@ -"),
+               let location = WorkspaceDiffHeading.location(place, compact: compact) {
+                textField.attributedStringValue = location
+            } else {
+                textField.stringValue = place
+                textField.textColor = look.mute
+            }
             layer?.backgroundColor = nil
             toolTip = "Open at line \(newStart)"
         case .line(let line, let target):
@@ -877,7 +902,13 @@ private final class DiffRowView: FlippedView {
         let string = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: Theme.Code.fg])
         let length = string.length
         let rules = SyntaxRules.spans(text, language: language)
-        for span in CodeKind.spans(in: text, language: language, rules: rules) where span.start >= 0 && span.start + span.length <= length {
+        let highlights = code.highlights(in: text, language: language, rules: rules)
+        if let color = code.custom[.functions]?.color() {
+            for call in highlights.functions {
+                string.addAttribute(.foregroundColor, value: color, range: NSRange(call))
+            }
+        }
+        for span in highlights.kinds where span.start >= 0 && span.start + span.length <= length {
             string.addAttribute(.foregroundColor, value: code[span.kind].color(), range: NSRange(location: span.start, length: span.length))
         }
         return string

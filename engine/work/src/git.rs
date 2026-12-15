@@ -410,6 +410,22 @@ async fn merge_base(tools: &Tools, worktree: &Path, env: &Env, base_ref: &str) -
     (!hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_string())
 }
 
+/// Only the first two tabs delimit fields. Binary files have two dashes.
+pub(crate) fn numstat_record(record: &[u8]) -> Option<(u64, u64, &[u8])> {
+    let mut parts = record.splitn(3, |byte| *byte == b'\t');
+    let (plus, minus, path) = (parts.next()?, parts.next()?, parts.next()?);
+    if plus == b"-" && minus == b"-" {
+        return Some((0, 0, path));
+    }
+    let count = |text: &[u8]| {
+        if !text.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(text).ok()?.parse::<u64>().ok()
+    };
+    Some((count(plus)?, count(minus)?, path))
+}
+
 /// The sums of the two counts of the records of `git diff --numstat -z`.
 /// A record is `<added>\t<removed>\t<path>\0`, and the path can hold a tab
 /// or a newline; a rename or a copy has an empty path, and its two paths
@@ -421,20 +437,15 @@ fn sum_numstat(listed: &[u8]) -> Option<(u64, u64)> {
     let Some(records) = listed.strip_suffix(b"\0") else {
         return listed.is_empty().then_some(sum);
     };
-    let count = |text: &[u8]| std::str::from_utf8(text).ok()?.parse::<u64>().ok();
     let mut fields = records.split(|byte| *byte == 0);
     while let Some(record) = fields.next() {
-        let mut parts = record.splitn(3, |byte| *byte == b'\t');
-        let (plus, minus, path) = (parts.next()?, parts.next()?, parts.next()?);
+        let (plus, minus, path) = numstat_record(record)?;
         if path.is_empty() {
             fields.next()?;
             fields.next()?;
         }
-        if plus == b"-" && minus == b"-" {
-            continue;
-        }
-        sum.0 = sum.0.saturating_add(count(plus)?);
-        sum.1 = sum.1.saturating_add(count(minus)?);
+        sum.0 = sum.0.saturating_add(plus);
+        sum.1 = sum.1.saturating_add(minus);
     }
     Some(sum)
 }

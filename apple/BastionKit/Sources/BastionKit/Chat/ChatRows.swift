@@ -281,6 +281,14 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
     /// `input_json` of the item, as it is. `ChatStore` keeps the input that
     /// a call had when a newer item has none (CONTRACTS-3.md 5.10 rule 1).
     public var inputJSON: String
+    /// Changes confirmed by this call, independent of the workspace's diff.
+    public fileprivate(set) var editCount: EditCount?
+    /// The recorded outside server and tool, independent of the agent's title.
+    public fileprivate(set) var hubCall: HubCallName?
+    /// Elapsed time between the recorded start and result of this exact call.
+    public fileprivate(set) var recordedDuration: String?
+    /// A numeric outcome from the complete, recorded tool response.
+    public fileprivate(set) var recordedResult: String?
 
     public init(id: String, verb: String, name: String, isPath: Bool, status: ToolLineStatus, command: String, output: String, outputCut: Bool, inputJSON: String) {
         self.id = id
@@ -664,6 +672,7 @@ public enum ChatRows {
 
         var rows: [ChatRow] = []
         var group: [(item: BNItem, line: ToolLine)] = []
+        lazy var observations = LoadedToolCall.Observations(in: state)
 
         func flush() {
             guard let first = group.first else { return }
@@ -702,12 +711,20 @@ public enum ChatRows {
                         flush()
                         rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
                     } else {
-                        var line = toolLine(item)
-                        // Some agents send only the basename. A title cut at the host's
-                        // limit could also happen to name a different file.
-                        if fileReferences, line.isPath, line.status == .done, item.title.contains("/"),
-                           item.title.unicodeScalars.count < Limits.toolTitleMax, relativeFile(item.title) != nil {
-                            line.fileBytes = Data(item.title.utf8)
+                        let recorded = !entry.isStreaming && !entry.turnID.isEmpty && !entry.id.isEmpty
+                            && entry.id.utf8.elementsEqual(item.itemID.utf8)
+                        var line = toolLine(item, recorded: recorded, fileReferences: fileReferences)
+                        if recorded, entry.toolDurationMs != nil || item.toolKind == .mcp || line.recordedResult != nil
+                            || line.editCount != nil || line.fileBytes != nil {
+                            if let call = observations[line] {
+                                line.hubCall = HubCallName(item)
+                                line.recordedDuration = call.duration
+                            } else {
+                                // Another entry claiming this ID leaves the text, but no verified result or destination.
+                                line.recordedResult = nil
+                                line.editCount = nil
+                                line.fileBytes = nil
+                            }
                         }
                         group.append((item, line))
                     }
@@ -1042,13 +1059,26 @@ public enum ChatRows {
         return (String(path), line)
     }
 
-    private static func toolLine(_ item: BNItem) -> ToolLine {
+    private static func toolLine(_ item: BNItem, recorded: Bool, fileReferences: Bool) -> ToolLine {
         let input = jsonObject(item.inputJson)
         let isExecute = item.toolKind == .execute
         let command = isExecute ? (input?["command"] as? String ?? "") : ""
-        return ToolLine(
+        var line = ToolLine(
             id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
             status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
+        if recorded, item.toolKind != .edit, let input {
+            line.recordedResult = ToolCallResult.summary(item, input: input)
+        }
+        guard recorded, line.isPath, line.status == .done, !item.redacted, !item.synthetic,
+              !item.inputCut, !item.textCut, !item.outputCut, input?["cut"] == nil,
+              item.inputJson.utf8.count <= Limits.toolInputEventMaxBytes else { return line }
+        if item.toolKind == .edit, let input { line.editCount = EditCount(tool: item.name, input: input) }
+        // A basename or a title cut at the host's limit could name a different file.
+        if fileReferences, item.title.contains("/"), item.title.unicodeScalars.count < Limits.toolTitleMax,
+           relativeFile(item.title) != nil {
+            line.fileBytes = Data(item.title.utf8)
+        }
+        return line
     }
 
     private static func toolName(item: BNItem, input: [String: Any]?) -> String {
@@ -1091,7 +1121,7 @@ public enum ChatRows {
         }
     }
 
-    private static func status(_ status: BNToolStatus) -> ToolLineStatus {
+    static func status(_ status: BNToolStatus) -> ToolLineStatus {
         switch status {
         case .pending, .running: return .running
         case .completed: return .done
@@ -1371,6 +1401,34 @@ public enum ChatTextBlock: Equatable, Sendable {
     case table(header: [[InlineRun]], rows: [[[InlineRun]]])
     /// A line across the column ("---").
     case rule
+}
+
+extension WorkspaceArtifact {
+    /// These are candidate names only. A click must still verify the current
+    /// chat and find the exact path in a fresh listing of the same workspace.
+    public static func references(in reply: String) -> [String] {
+        guard reply.contains(directory) else { return [] }
+        var seen = Set<Data>()
+        return ChatMarkdown.blocks(reply, fileReferences: true, assistant: true)
+            .flatMap { references(in: $0) }
+            .filter { seen.insert(Data($0.utf8)).inserted }
+    }
+
+    public static func references(in block: ChatTextBlock) -> [String] {
+        let runs: [InlineRun]
+        switch block {
+        case .paragraph(let items), .heading(_, let items), .listItem(_, _, let items): runs = items
+        case .quote, .code, .table, .rule: return []
+        }
+        var seen = Set<Data>()
+        return runs.compactMap { run in
+            guard run.link == nil, !run.style.contains(.strike),
+                  let path = run.fileReference ?? (run.style.contains(.code) ? run.text : nil),
+                  accepts(path: path), !path.contains(where: { "%?#".contains($0) }),
+                  seen.insert(Data(path.utf8)).inserted else { return nil }
+            return path
+        }
+    }
 }
 
 public enum ChatMarkdown {

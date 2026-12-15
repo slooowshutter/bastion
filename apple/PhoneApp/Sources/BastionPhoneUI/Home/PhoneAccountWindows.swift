@@ -18,6 +18,16 @@ extension EnvironmentValues {
 }
 
 extension PhoneUsageSource {
+    /// Connections supply an epoch and a session generation. An offline picture has neither.
+    @MainActor func currentLimits(on recordID: String) -> Bool {
+        guard now.timeIntervalSince1970 > 0, now < .distantFuture else { return false }
+        guard let connectionID else { return homeLimits == nil }
+        guard let verified = homeLimits, let epoch = verified.id.epoch else { return false }
+        let machine = verified.id.machine
+        return machine.recordID == recordID && machine.connection == connectionID && !machine.hostID.isEmpty
+            && machine.epoch == epoch && verified.current()
+    }
+
     /// Agent IDs name registry entries. The limit history instead keys each alias by agent kind,
     /// without its organization. An alias shared by two Claude accounts is ambiguous.
     static func activeClaude(in work: WorkState, chatID: String) -> String? {
@@ -52,31 +62,39 @@ enum PhoneAccountWindow: String, CaseIterable {
 extension PhoneHomeUsageAccount {
     /// Configured accounts remain visible even if the Mac has never reported either window.
     /// A vendor-specific weekly window never stands in for the all-model week.
-    static func claudeRows(_ report: PhoneUsageReport, organizations: [BNOrganization]) -> [Self] {
+    static func claudeRows(_ report: PhoneUsageReport, organizations: [BNOrganization], source: PhoneUsageSource? = nil) -> [Self] {
         let kind = AgentKinds.claude.id
-        var rows = rows(report, organizations: organizations).filter { $0.id.kind == kind }
-        var seen = Set(rows.map(\.id.name))
-        for org in organizations {
-            for account in org.accounts where AgentKinds.orClaude(account.agent) == kind {
-                guard !account.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    seen.insert(account.name).inserted else { continue }
-                let owners = organizations.filter { org in
-                    org.accounts.contains { AgentKinds.orClaude($0.agent) == kind && $0.name == account.name }
-                }
-                rows.append(Self(id: ID(kind: kind, name: account.name), title: account.name,
-                    organization: owners.count == 1 ? org.name : nil, windows: []))
-            }
-        }
-        return rows.map { account in
+        let accounts = PhoneUsageWarning.checkedAccounts(report, organizations: organizations, source: source)
+            .filter { $0.id.kind == kind }
+        var rows = Dictionary(grouping: accounts, by: \.id.name)
+        let configured = organizations.flatMap(\.accounts).filter { AgentKinds.orClaude($0.agent) == kind }
+        let names = configured.map(\.name) + accounts.map(\.id.name)
+        return names.compactMap { name in
+            guard let row = rows.removeValue(forKey: name)?.first else { return nil }
+            let readings = row.organization == nil ? [] : row.windows
             let windows = PhoneAccountWindow.allCases.map { window in
-                account.windows.first { $0.id.name == window.rawValue } ??
+                readings.first { $0.id.name == window.rawValue } ??
                     PhoneUsageReport.Limit(
-                        id: .init(kind: kind, account: account.id.name, name: window.rawValue), percent: nil, reset: nil, expired: false)
+                        id: .init(kind: kind, account: name, name: window.rawValue), percent: nil, reset: nil, expired: false)
             }
-            return Self(
-                id: account.id, title: account.id.name.isEmpty ? account.title : account.id.name,
-                organization: account.organization, windows: windows)
+            return Self(id: row.id, title: row.organization == nil ? row.title : name,
+                        organization: row.organization, windows: windows, usageNote: row.usageNote)
         }
+    }
+
+    func matchedAllowance(for name: String, now: Date) -> PhoneUsageWarning? {
+        guard organization != nil, usageNote == nil else { return nil }
+        let matches = windows.filter { $0.id.name == name }
+        guard matches.count == 1, let window = matches.first, window.id.kind == id.kind,
+              window.id.account.utf8.elementsEqual(id.name.utf8) else { return nil }
+        return PhoneUsageWarning(window, now: now)
+    }
+
+    func warns(_ choice: PhoneAccountWindow, now: Date) -> Bool {
+        guard id.kind == AgentKinds.claude.id,
+              let allowance = matchedAllowance(for: choice.rawValue, now: now) else { return false }
+        if case .remaining = allowance { return false }
+        return true
     }
 
     func windows(first choice: PhoneAccountWindow) -> [PhoneUsageReport.Limit] {
@@ -94,11 +112,29 @@ extension PhoneHomeUsageAccount {
         let candidates = accounts.filter { account in
             account.id.kind == AgentKinds.claude.id && (host.activeClaude.map { account.id.name == $0 } ?? true)
         }
-        guard candidates.count == 1, let account = candidates.first, !account.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard candidates.count == 1, let account = candidates.first, account.usageNote == nil,
+              !account.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               host.organizations.flatMap(\.accounts).filter({
                   AgentKinds.orClaude($0.agent) == account.id.kind && $0.name == account.id.name
               }).count == 1 else { return nil }
         return account.windows.first { $0.id.name == PhoneAccountWindow.five.rawValue }?.id
+    }
+}
+
+/// The summary and the account rows expire on the same host clock, without polling.
+struct PhoneAccountTimeline<Content: View>: View {
+    let accounts: [PhoneHomeUsageAccount]
+    let now: Date
+    @ViewBuilder let content: (Date) -> Content
+
+    var body: some View {
+        let local = Date()
+        let offset = now.timeIntervalSince(local)
+        let resets = accounts.flatMap(\.windows).compactMap(\.reset)
+            .filter { $0 > now }.map { $0.addingTimeInterval(-offset) }.sorted()
+        TimelineView(.explicit([local] + resets)) { time in
+            content(time.date.addingTimeInterval(offset))
+        }
     }
 }
 
@@ -108,35 +144,151 @@ struct PhoneAccountWindows: View {
     let scope: String
     @Binding var choice: PhoneAccountWindow
     var settings: (@MainActor () -> Void)? = nil
+    var priority: (picker: PhoneAccountPicker, recordID: String)?
+    var showAllowances = false
+    var splitRevision: UUID?
+    @State private var confirmation: PhoneAccountPicker.Confirmation?
+    @State private var action: Task<Void, Never>?
+
+    // Account preference order stays authoritative in Settings. On Home,
+    // keep the same account in front when switching between windows.
+    var display: (rows: [PhoneHomeUsageAccount], highlighted: PhoneUsageReport.Window?) {
+        guard settings != nil, let session = PhoneHomeUsageAccount.highlightedSession(accounts, host: host),
+              let index = accounts.firstIndex(where: { $0.id.kind == session.kind && $0.id.name == session.account })
+        else { return (accounts, nil) }
+        var rows = accounts
+        if index != rows.startIndex { rows.insert(rows.remove(at: index), at: 0) }
+        return (rows, choice == .five ? session : nil)
+    }
 
     var body: some View {
-        let highlighted = settings == nil || choice != .five ? nil : PhoneHomeUsageAccount.highlightedSession(accounts, host: host)
-        let local = Date()
-        let offset = host.now.timeIntervalSince(local)
-        let resets = accounts.flatMap(\.windows).compactMap(\.reset).filter { $0 > host.now }.map { $0.addingTimeInterval(-offset) }.sorted()
+        let (rows, highlighted) = display
         VStack(alignment: .leading, spacing: H.gap) {
             if accounts.contains(where: { $0.windows.contains { PhoneAccountWindow(rawValue: $0.id.name) != nil } }) {
                 selector
             }
-            // Expire the displayed readings at the reported reset times, without polling.
-            TimelineView(.explicit([local] + resets)) { time in
+            if let priority, let message = priority.picker.message(on: priority.recordID) {
+                Text(verbatim: message).phoneFont(H.rowSize).foregroundStyle(C.text)
+                    .accessibilityIdentifier(scope + ".message")
+            }
+            PhoneAccountTimeline(accounts: accounts, now: host.now) { now in
                 VStack(alignment: .leading, spacing: H.gap) {
-                    ForEach(accounts) { account in
+                    ForEach(rows) { account in
+                        let openSettings = accountAction(account, highlighted: highlighted, now: now)
                         PhoneHairline()
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: H.gap) { title(account) }
-                            VStack(alignment: .leading) { title(account) }
+                        heading(account, openSettings: openSettings)
+                        if let note = account.usageNote {
+                            Text(verbatim: note).phoneFont(H.detailSize).foregroundStyle(C.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel(Text(verbatim: account.title + ", " + note))
+                                .accessibilityIdentifier("usage.accounts.note")
                         }
-                        .accessibilityElement(children: .combine)
+                        if account.id.kind == AgentKinds.claude.id,
+                           let priority, let order = priority.picker.option(account.id.name, on: priority.recordID),
+                           order.owner.name == account.organization, order.identity.connection == host.connectionID,
+                           host.organizations.contains(order.owner) {
+                            priorityRow(order, picker: priority.picker, warning: showAllowances && account.warns(choice, now: now))
+                        }
                         ForEach(account.windows(first: choice)) { limit in
                             PhoneHomeUsageMeter(
-                                limit: limit, now: time.date.addingTimeInterval(offset),
+                                limit: limit, now: now,
                                 prominent: limit.id.name == choice.rawValue, scope: scope,
-                                settings: highlighted == limit.id ? settings : nil)
+                                settings: openSettings,
+                                allowance: showAllowances ? PhoneUsageWarning(limit, now: now)
+                                    : settings == nil ? nil : account.matchedAllowance(for: limit.id.name, now: now))
+                            if let revision = splitRevision, let source = host.split,
+                               limit.id.name == choice.rawValue, account.usageNote == nil, account.organization != nil,
+                               let target = source.target(limit, revision: revision, now: now) {
+                                PhoneUsageSplit(source: source, target: target)
+                            }
                         }
                     }
                 }
             }
+        }
+        .alert("Try this account first?", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+            presenting: confirmation
+        ) { decision in
+            Button("Use first") {
+                guard let priority, decision.order.identity.recordID == priority.recordID, action == nil else { return }
+                action = Task {
+                    defer { action = nil }
+                    await priority.picker.confirm(decision)
+                }
+            }
+            Button("Cancel", role: .cancel) { priority?.picker.cancel() }
+        } message: { decision in
+            Text(verbatim: decision.order.explanation)
+        }
+        .onChange(of: host.organizations) { _, _ in
+            confirmation = nil
+            priority?.picker.updated()
+        }
+        .onDisappear {
+            confirmation = nil
+            action?.cancel()
+            priority?.picker.cancel()
+        }
+    }
+
+    private func accountAction(
+        _ account: PhoneHomeUsageAccount, highlighted: PhoneUsageReport.Window?, now: Date
+    ) -> (@MainActor () -> Void)? {
+        guard let highlighted, highlighted.kind == account.id.kind,
+              highlighted.account.utf8.elementsEqual(account.id.name.utf8),
+              account.matchedAllowance(for: highlighted.name, now: now) != nil else { return nil }
+        return settings
+    }
+
+    @ViewBuilder private func heading(_ account: PhoneHomeUsageAccount, openSettings: (@MainActor () -> Void)?) -> some View {
+        let name = ViewThatFits(in: .horizontal) {
+            HStack(spacing: H.gap) { title(account) }
+            VStack(alignment: .leading) { title(account) }
+        }
+        .accessibilityElement(children: .combine)
+        if let openSettings {
+            Button(action: openSettings) {
+                HStack(spacing: H.gap) {
+                    name
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").phoneFont(H.detailSize, .medium)
+                        .foregroundStyle(C.soft).accessibilityHidden(true)
+                }
+                .frame(minHeight: M.tap)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Opens Settings on this Mac’s accounts")
+            .accessibilityIdentifier(scope + ".account")
+        } else {
+            name
+        }
+    }
+
+    @ViewBuilder private func priorityRow(_ order: PhoneAccountOrder, picker: PhoneAccountPicker, warning: Bool) -> some View {
+        if order.first {
+            Label("First for new chats", systemImage: "checkmark")
+                .phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
+                .accessibilityLabel(Text(verbatim: "\(order.account.name), first for new chats in \(order.owner.name)"))
+                .accessibilityIdentifier(scope + ".first")
+        } else {
+            Button {
+                guard action == nil else { return }
+                action = Task {
+                    defer { action = nil }
+                    confirmation = await picker.prepare(order)
+                }
+            } label: {
+                Text("Use first for new chats").phoneFont(H.rowSize, .medium)
+                    .foregroundStyle(warning ? C.bg : C.accent)
+                    .padding(.horizontal, warning ? H.gap : 0)
+                    .frame(minHeight: M.tap)
+                    .background(warning ? C.text : Color.clear, in: RoundedRectangle(cornerRadius: M.cardRadius))
+            }
+            .disabled(picker.busy || action != nil)
+            .accessibilityLabel(Text(verbatim: "Use \(order.account.name) first for new chats in \(order.owner.name)"))
+            .accessibilityIdentifier(scope + ".pick")
         }
     }
 
@@ -162,7 +314,10 @@ struct PhoneAccountWindows: View {
 
     @ViewBuilder private func title(_ account: PhoneHomeUsageAccount) -> some View {
         Text(verbatim: account.title).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
-        if account.id.kind == AgentKinds.claude.id && account.id.name == host.activeClaude {
+        // The current chat still owns this account after a priority change,
+        // even while its old limit readings are withheld.
+        if account.id.kind == AgentKinds.claude.id, account.organization != nil,
+           host.activeClaude?.utf8.elementsEqual(account.id.name.utf8) == true {
             Text("In use").phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
                 .padding(.horizontal, H.gap / 2)
                 .background(Capsule().fill(C.accent.opacity(0.12)))

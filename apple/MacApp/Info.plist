@@ -30,7 +30,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Bastion listens while you dictate into a chat, and sends the sound to your server Mac, which writes your words.</string>
+	<string>Bastion sends speech to the selected Mac and its voice providers when you dictate or start a Talk.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>SUAutomaticallyUpdate</key>

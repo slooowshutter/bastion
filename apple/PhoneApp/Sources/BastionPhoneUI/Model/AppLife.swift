@@ -134,6 +134,9 @@ private final class SystemBackgroundTask {
 @MainActor
 public final class AppLife {
     let model: PhoneModel
+    private var started = false
+    private var inBackground = true
+    private var trip: BackgroundTrip?
     let keep: TimeInterval
     let wait: @MainActor @Sendable (TimeInterval) async throws -> Void
     /// The talk of the Ideas tab, with the dictation of the chats, or nil.
@@ -166,27 +169,49 @@ public final class AppLife {
     /// Follows `model.life.phases` until the stream ends, by the rows above.
     /// `PhoneRoot` runs it in the `task` of its view.
     public func run() async {
-        var started = false
-        var trip: BackgroundTrip?
         for await phase in model.life.phases {
             switch phase {
             case .inactive:
                 break
             case .background:
+                inBackground = true
                 // Two background phases with no active one between them: one trip.
-                if trip == nil { trip = BackgroundTrip(model: model, life: model.life, keep: keep, wait: wait, talk: talk) }
+                beginTrip()
             case .active:
-                // A stop that already began finishes before the app starts again.
-                if let back = trip {
-                    trip = nil
-                    await back.cancel()
-                }
+                inBackground = false
+                await cancelTrip()
                 becomeActive(first: !started)
                 started = true
             }
         }
         // The scene is gone: a task that is still open ends, with no stop.
-        await trip?.cancel()
+        inBackground = true
+        await cancelTrip()
+    }
+
+    private func beginTrip() {
+        if trip == nil { trip = BackgroundTrip(model: model, life: model.life, keep: keep, wait: wait, talk: talk) }
+    }
+
+    private func cancelTrip() async {
+        guard let back = trip else { return }
+        // A stop that already began finishes before the app starts again.
+        await back.cancel()
+        if trip === back { trip = nil }
+    }
+
+    /// A button press after lock can arrive while the keep is counting down,
+    /// while sockets are closing, or before the first scene exists.
+    func startForVoice() async {
+        await cancelTrip()
+        if inBackground { beginTrip() }
+        guard talk?.isRunning == true else { return }
+        if !started {
+            model.start()
+            started = true
+        } else if let host = model.hosts.first, host.state == .disconnected || host.row == .noTailnet || host.row == .secureStorage {
+            model.start(recordID: host.id)
+        }
     }
 
     /// The row "Becomes active" of section 10.

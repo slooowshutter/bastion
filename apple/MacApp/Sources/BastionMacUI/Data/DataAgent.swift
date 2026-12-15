@@ -6,6 +6,7 @@ enum DataAgentError: String, Error {
     case source = "Refresh the connection list and open a verified Local or Remote database."
     case destination = "Select an idle chat with a known agent and model on this connected machine."
     case rows = "Select at least one row to attach."
+    case redisName = "Only plain, nonsensitive Redis key names can be attached."
     case changed = "The result, selection or chat changed. Preview again."
     case definition = "Only a complete CREATE definition without comments, sensitive values or string literals can be attached."
     case invalid = "The displayed result is incomplete or too large to attach."
@@ -55,6 +56,48 @@ struct DataAgentFile: Sendable {
         if export.shortened { notes.append("Long values shortened.") }
         if export.omitted { notes.append("Sensitive or binary values masked as [omitted].") }
         disclosure = notes.joined(separator: " ")
+    }
+
+    static func safeRedisName(_ name: String) -> Bool {
+        !name.contains(/(?i)(?:^|[.:_-])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[\w-]+\.)/) &&
+            !name.contains(/(?i)(?:^|[.:_-])(?:\.?env|pass(?:word|wd)?|pwd|token|key|auth|authorization|access|secret|credentials?|cookie|session|signature|dsn|api[_-]?key|bearer|private)(?:[.:_-]|$)/) &&
+            !DataExport.unsafeForChat(name) && !DataExport.hasPrivateContent(name) &&
+            !name.split(separator: ":").contains(where: { DataExport.hasPrivateContent(String($0)) })
+    }
+
+    init(redis key: BNRedisKey, count: UInt64?, source: BNRedisSource) throws {
+        guard source.tag != .production,
+              !source.source.key.localizedCaseInsensitiveContains("prod"),
+              !source.source.path.localizedCaseInsensitiveContains("prod") else { throw DataAgentError.production }
+        guard source.tag == .local || source.tag == .remote, source.hasSource,
+              !source.source.key.isEmpty, !source.source.path.isEmpty, !source.sourceID.isEmpty,
+              key.request.target.sourceID == source.sourceID else { throw DataAgentError.source }
+
+        let bytes = key.request.key
+        guard !bytes.isEmpty, bytes.count <= Limits.dataCellMaxBytes,
+              let name = String(bytes: bytes, encoding: .utf8),
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-:".contains($0)) }),
+              name.split(separator: ":", omittingEmptySubsequences: false).allSatisfy({ part in
+                  guard let first = part.first else { return false }
+                  return (first.isLetter || first.isNumber) && part.caseInsensitiveCompare(source.host) != .orderedSame
+              }),
+              Self.safeRedisName(name)
+        else { throw DataAgentError.redisName }
+
+        let type = switch key.kind {
+        case "string", "hash", "list", "set", "stream": key.kind
+        case "zset": "sorted set"
+        case "ReJSON-RL": "JSON"
+        default: throw DataAgentError.changed
+        }
+        var summary = name + ": " + type
+        if let size = key.sizeLabel(count: count) { summary += ", " + size }
+        guard summary.utf8.count <= Limits.attachmentMaxBytes else { throw DataAgentError.invalid }
+        self.name = "redis-key.txt"
+        label = "Redis key"
+        mediaType = "text/plain"
+        text = summary
+        disclosure = "Only this key label. No values, connection details or live access."
     }
 
     init(definition: String, kind: BNDataObjectKind) throws {
@@ -116,11 +159,9 @@ final class DataAgentProposal: Identifiable {
             guard let result = model.console, model.stoppedQuery == nil, model.consoleStatement?.matchesDocument(model.sql) == true
             else { throw DataAgentError.changed }
             render = { try DataAgentFile(result: result, selected: nil) }
-        case .structure:
+        case .structure, .sql:
             guard source.kind == .sqlite, let table = model.currentStructure else { throw DataAgentError.definition }
             render = { try DataAgentFile(definition: table.definition, kind: table.object.kind) }
-        case .sql:
-            throw DataAgentError.definition
         }
         guard let chat = model.attachmentChat(), let target = chat.dataTarget(), target.chat.hostID == model.hostID,
               target.chat.workspaceID == model.workspaceID, let link = chat.connection(model.hostID)
@@ -138,6 +179,26 @@ final class DataAgentProposal: Identifiable {
         let file = try await Task.detached(operation: render).value
         guard await link.chatActionGeneration == epoch, !Task.isCancelled, current(), model.attachmentChat() === chat
         else { throw DataAgentError.changed }
+        return DataAgentProposal(file: file, target: target, generation: epoch, controller: chat, link: link, source: model, current: current)
+    }
+
+    static func prepare(_ model: DataModel, redis: RedisBrowserModel, revision: UUID) async throws -> DataAgentProposal {
+        guard !model.browsing, !model.busy, redis.revision == revision,
+              let key = redis.detail, let source = redis.selected else { throw DataAgentError.changed }
+        let file = try DataAgentFile(redis: key, count: redis.entryCount, source: source)
+        guard let chat = model.attachmentChat(), let target = chat.dataTarget(), target.chat.hostID == model.hostID,
+              target.chat.workspaceID == model.workspaceID, let link = chat.connection(model.hostID),
+              let epoch = redis.keyUpload(revision, workspaceID: model.workspaceID, connection: link)
+        else { throw DataAgentError.destination }
+        let current: @MainActor () -> Bool = { [weak model, weak chat, weak redis, weak link] in
+            guard let model, let chat, let redis, let link else { return false }
+            return !model.busy && !model.browsing && model.hostID == target.chat.hostID
+                && model.workspaceID == target.chat.workspaceID && model.attachmentChat() === chat
+                && redis.keyUpload(revision, workspaceID: model.workspaceID, connection: link) == epoch
+                && chat.dataTarget() == target
+        }
+        guard await link.chatActionGeneration == epoch, await link.connectionVersion == Limits.protocolVersion,
+              !Task.isCancelled, current() else { throw DataAgentError.changed }
         return DataAgentProposal(file: file, target: target, generation: epoch, controller: chat, link: link, source: model, current: current)
     }
 

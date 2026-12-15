@@ -31,6 +31,8 @@ public struct TerminalRecord: Equatable, Sendable, Identifiable {
     public var workspaceID: String
     /// Part 2: a name that the host gave, for example "Setup". Empty: none.
     public var name: String
+    /// The last verified foreground-group check, independent of the shell state.
+    public var foregroundCommand: Bool?
 
     public init(
         id: String, title: String, folder: String, state: TerminalRunState, epoch: UInt32, cols: Int, rows: Int, createdMs: UInt64, restarts: Int,
@@ -64,6 +66,9 @@ public struct TerminalRecord: Equatable, Sendable, Identifiable {
         self.restarts = Int(info.restarts)
         self.workspaceID = info.workspaceID
         self.name = info.name
+        if state == .running, info.hasForegroundCommand {
+            foregroundCommand = info.foregroundCommand
+        }
     }
 
     /// A state that this build does not know, and `UNSPECIFIED`, read as
@@ -95,6 +100,15 @@ public struct HostState: Equatable, Sendable {
     public var seq: UInt64
     /// In the order of `createdMs`, then of `id`.
     public var terminals: [TerminalRecord]
+    fileprivate var awaitingTerminalSnapshot = false
+
+    /// A reconnect or gap invalidates samples, but retains the tabs while the host catches up.
+    public mutating func clearTerminalActivity() {
+        awaitingTerminalSnapshot = true
+        for index in terminals.indices where terminals[index].foregroundCommand != nil {
+            terminals[index].foregroundCommand = nil
+        }
+    }
     /// Part 7 (CONTRACTS-7.md 4.5): the pairing offer that lives on the
     /// host, with its asker when one proved the code. `nil`: none lives.
     /// Only a connection of version 2 gets it.
@@ -148,6 +162,7 @@ public enum HostStore {
             state.epoch = reset.epoch
             state.seq = host.seq
             state.terminals = terminals
+            state.awaitingTerminalSnapshot = false
             state.pairOffer = host.snapshot.hasPairOffer ? host.snapshot.pairOffer : nil
             state.lastPairEnd = nil
             state.commandSteps = [:]
@@ -183,7 +198,8 @@ public enum HostStore {
     private static func apply(_ state: inout HostState, _ event: BNHostEvent) {
         switch event.event {
         case .terminalUpserted(let info):
-            let record = TerminalRecord(info)
+            var record = TerminalRecord(info)
+            if state.awaitingTerminalSnapshot { record.foregroundCommand = nil }
             if let index = state.terminals.firstIndex(where: { $0.id == record.id }) {
                 state.terminals[index] = record
             } else {

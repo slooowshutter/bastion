@@ -22,7 +22,7 @@ const WORDS: [&[u8]; 10] = [
 ];
 
 /// One whole line, its line end included, as it is sent.
-pub(super) fn line(input: &[u8]) -> Cow<'_, [u8]> {
+pub(crate) fn line(input: &[u8]) -> Cow<'_, [u8]> {
     if !holds_a_secret(input) && secrets(input).next().is_none() {
         return Cow::Borrowed(input);
     }

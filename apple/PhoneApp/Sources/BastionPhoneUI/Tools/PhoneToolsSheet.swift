@@ -8,7 +8,10 @@ private typealias M = PhoneTheme.Metric
 struct PhoneToolsSheet: View {
     let machines: [PhoneMachineRow]
     let source: @MainActor (String) -> PhoneToolsSnapshot?
+    var retry: PhoneHubRetry?
+    var model: PhoneModel?
     @State var selectedID: String?
+    var pinnedProject: PhoneProject?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -26,16 +29,40 @@ struct PhoneToolsSheet: View {
             .padding(.top, M.side)
             ScrollView {
                 VStack(alignment: .leading, spacing: H.gap) {
-                    if machines.isEmpty {
+                    if let project = pinnedProject {
+                        if machines.count == 1, let machine, machine.link == .connected,
+                           machine.id == project.recordID, machine.machine == project.machine,
+                           let status = source(machine.id) {
+                            Text(verbatim: "\(project.name) · \(machine.machine.name)")
+                                .phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+                                .accessibilityIdentifier("project.tools.scope")
+                            Text("These servers are on this Mac. Organizations using the same server share its login. A workspace can override organization access.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            switch status {
+                            case .waiting:
+                                Text("This Mac hasn’t reported its tools yet.")
+                            case .connected(let accounts, let servers):
+                                PhoneToolsContent(accounts: accounts, servers: servers).serverCards(showOrigins: false)
+                            }
+                        } else {
+                            Text("This project or Mac is no longer available.")
+                        }
+                    } else if machines.isEmpty {
                         Text("Pair a Mac to see its tools.")
                     } else {
+                        if let model { PhoneToolsComparison(model: model, machines: machines) }
                         PhoneUsageSheet.machineMenu(machine, in: machines) { selectedID = $0 }
                             .accessibilityIdentifier("tools.machine")
                         if let machine {
                             switch machine.link == .connected ? source(machine.id) : nil {
                             case .waiting?: Text("Catching up…")
                             case .connected(let accounts, let servers)?:
-                                PhoneToolsContent(accounts: accounts, servers: servers)
+                                PhoneToolsContent(accounts: accounts, servers: servers, machine: machine, retry: retry,
+                                                  selected: { selectedID == machine.id })
+                                if let model, machines.count(where: { $0.id == machine.id }) == 1 {
+                                    PhoneToolsInventory(machine: machine, model: model, selected: { selectedID == machine.id })
+                                        .id(machine.id)
+                                }
                             case nil: Text("Reconnect to this Mac to see its tools.")
                             }
                         } else {
@@ -67,6 +94,9 @@ struct PhoneToolsSheet: View {
 struct PhoneToolsContent: View {
     let accounts: GitLoginAssignments
     let servers: [PhoneToolServer]
+    var machine: PhoneMachineRow?
+    var retry: PhoneHubRetry?
+    var selected: @MainActor () -> Bool = { false }
 
     var body: some View {
         heading("GitHub logins")
@@ -83,12 +113,20 @@ struct PhoneToolsContent: View {
         if !accounts.unresolved.isEmpty {
             Text("Couldn’t identify the login for \(accounts.unresolved.formatted(.list(type: .and))).")
         }
+        serverCards(showOrigins: true)
+    }
+
+    @ViewBuilder fileprivate func serverCards(showOrigins: Bool) -> some View {
         heading("MCP servers").padding(.top, H.gap)
-        Text("Only names, origins and status are shown. Manage access on your Mac.")
+        if showOrigins {
+            Text("Only names, origins and status are shown. Manage access on your Mac.")
+        } else {
+            Text("Check a chat’s tools for its actual access.")
+        }
         if servers.isEmpty { Text("No servers listed.") }
         ForEach(servers) { server in
             card(name: server.name, hub: true) {
-                Text(verbatim: server.origin)
+                if showOrigins { Text(verbatim: server.origin) }
                 HStack {
                     Image(systemName: "circle.fill")
                         .phoneFont(PhoneTheme.Drawer.machineDot)
@@ -101,6 +139,27 @@ struct PhoneToolsContent: View {
                     }
                 }
                 if let problem = server.problem { Text(verbatim: problem) }
+                if server.state == .needsLogin {
+                    Text("On your Mac, open Dashboard → Tools → MCP servers and choose Log in.")
+                }
+                if let machine, let retry, let target = retry.target(machine, server) {
+                    if retry.sending == target || retry.waiting == target {
+                        ProgressView("Connecting…").tint(C.accent)
+                            .accessibilityIdentifier("tools.connecting")
+                    } else {
+                        if retry.refused == target { Text("Couldn’t reconnect. Check this server on your Mac.") }
+                        Button("Try again") {
+                            if selected() { retry.retry(target, on: machine) }
+                        }
+                        .frame(minHeight: M.tap)
+                        .foregroundStyle(C.accent)
+                        .accessibilityLabel("Try connecting to \(server.name) again")
+                        .accessibilityIdentifier("tools.retry." + server.id)
+                        .disabled(retry.sending != nil)
+                    }
+                } else if server.state == .connecting {
+                    ProgressView().tint(C.accent).accessibilityHidden(true)
+                }
             }
         }
     }
@@ -129,6 +188,6 @@ struct PhoneToolsContent: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(M.cardInside)
         .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: hub ? .contain : .combine)
     }
 }

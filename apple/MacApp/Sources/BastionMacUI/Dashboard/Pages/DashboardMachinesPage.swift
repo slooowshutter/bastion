@@ -9,10 +9,8 @@ import SwiftUI
 // workspaces and agents), the room this Mac reads of itself, and its chip menu
 // ("…"). Under them, "Add a phone" and "Add a machine…". A click on a card
 // shows that Mac in depth below: its facts, and its workspaces, a click on
-// one opening it. What no engine reports (the processor, another Mac's memory
-// and disk) and what the app does not time (the round trip) is left out, and
-// the page says so; the web's keep-awake switch, server, setup trail and
-// allow list have no part in the app yet.
+// one opening it. Load history is read separately, only on request.
+// The web's server, setup trail and allow list have no part in the app yet.
 
 extension DashboardPage {
     static let machines = DashboardPage(id: .machines, title: "Machines") { model in AnyView(DashboardMachinesPage(model: model)) }
@@ -32,9 +30,10 @@ enum DashboardMachinesID {
 enum DashboardMachinesWords {
     /// What the page does not show, and why.
     static let leftOut =
-        "Bastion does not time the round trip to a Mac, and an engine does not report its processor, memory or disk. This Mac's memory and disk are read here; nothing else is guessed."
+        "A recent round trip includes processing at both ends and cannot identify the network route. Load history estimates processor use from matching processes. Only this Mac shows memory in use and free disk space in bytes."
+    static let usageUnavailable = "Usage unavailable"
     static let notKnown = "Not known until it connects"
-    static let notReported = "Not reported by its engine"
+    static let notReported = "Size unavailable"
     static let phone = "A phone holds no workspace: it is a screen for a Mac that stays on."
 
     static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String { "\(n) \(n == 1 ? one : many ?? "\(one)s")" }
@@ -75,7 +74,7 @@ struct DashboardMachinesPage: View {
     var body: some View {
         Group {
             if let source = DashboardMachinesSource.of(model) {
-                DashboardMachinesBody(model: model, source: source)
+                DashboardMachinesBody(model: model, source: source).id(ObjectIdentifier(source))
             } else {
                 // Card A974: no app yet, and not the fixture: nothing made up.
                 DashboardNotConnected(look: model.look)
@@ -113,7 +112,9 @@ private struct DashboardMachinesBody: View {
 
     var body: some View {
         let look = model.look
-        let machines = DashboardMachine.make(facts: source.facts(), hosts: source.hosts(), state: model.state, thisMac: source.thisMac)
+        let machines = DashboardMachine.make(
+            facts: source.facts(), hosts: source.hosts(), state: model.state, thisMac: source.thisMac,
+            roundTrip: { source.roundTrip($0) }, terminalReport: { source.terminalReport($0) })
         // Card A974: read on appearing and on the minute's tick (below), never at each draw.
         let room = machines.contains(where: \.isLocal) ? source.cachedRoom : nil
         let shown = machines.first { $0.id == chosen } ?? DashboardMachinesActions.firstShown(machines)
@@ -125,26 +126,38 @@ private struct DashboardMachinesBody: View {
                         DashboardMachinesNone(look: look, source: source)
                     } else {
                         DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, columns: Self.columns(inner), width: inner, look: look, source: source) {
+                            source.load.show($0, from: source)
                             chosen = $0
                         }
                         DashboardMachinesActionsLine(look: look, source: source)
                             .padding(.top, 12)
                         if let shown {
+                            let activity = DashboardMachineActivity(shown.id, model: model, source: source) { chosen }
                             Group {
                                 if inner >= DashboardMachinesMetrics.depthRowFrom {
                                     HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source)
+                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source, activity: activity)
                                         DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source)
                                             .frame(width: DashboardMachinesMetrics.factsWidth)
                                     }
                                 } else {
                                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                                         DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source)
-                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source)
+                                        DashboardMachinesWork(machine: shown, look: look, model: model, source: source, activity: activity)
                                     }
                                 }
                             }
                             .padding(.top, 20)
+                            DashboardMachineLoadPanel(machine: shown, look: look, load: source.load)
+                                .padding(.top, DashboardMetrics.gap)
+                        }
+                        if !source.sleepRows.isEmpty {
+                            Text("Keep awake prevents idle sleep during chat turns and terminal commands. The display can still turn off and lock.")
+                                .font(look.ui(DashboardMetrics.smallFont))
+                                .foregroundStyle(look.soft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, DashboardMetrics.gap)
+                                .padding(.horizontal, 4)
                         }
                         Text(DashboardMachinesWords.leftOut)
                             .font(look.ui(DashboardMetrics.smallFont))
@@ -164,10 +177,37 @@ private struct DashboardMachinesBody: View {
         .onAppear {
             source.watch(true)
             source.readRoom()
+            source.load.show(shown?.id, from: source)
         }
+        .onChange(of: shown?.id) { _, id in source.load.show(id, from: source) }
         // This Mac's room, again with the page's minute.
         .onChange(of: model.now) { _, _ in source.readRoom() }
-        .onDisappear { source.watch(false) }
+        .onChange(of: model.forward) { _, _ in
+            source.refreshSleep()
+            source.load.refresh()
+        }
+        .onChange(of: model.appGeneration) { _, _ in
+            source.refreshSleep()
+            source.load.refresh()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            source.load.close(source.load.visit)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)) { _ in
+            source.load.close(source.load.visit)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+            source.load.close(source.load.visit)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { note in
+            if let window = note.object as? NSWindow, window === model.owner?.dashboard?.presentationWindow {
+                source.load.close(source.load.visit)
+            }
+        }
+        .onDisappear {
+            source.load.show(nil, from: source)
+            source.watch(false)
+        }
     }
 
     /// The web's grid: one card in a row, two from 600 wide, three from 860.
@@ -353,7 +393,7 @@ private struct DashboardMachineCard: View {
     let choose: () -> Void
     @State private var hovering = false
 
-    var body: some View {
+    private var summary: some View {
         VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
             HStack(alignment: .top, spacing: 12) {
                 DashboardMachinesTile(glyph: machine.glyph, look: look)
@@ -362,8 +402,19 @@ private struct DashboardMachineCard: View {
                     Text(DashboardMachinesWords.description(machine)).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.muted).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text(machine.link).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft).lineLimit(1).fixedSize()
-                    .frame(height: 20)
+                ViewThatFits(in: .horizontal) {
+                    Text(machine.timedLink).fixedSize()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(machine.link)
+                        if let latency = machine.latency { Text(latency) }
+                    }
+                }
+                .font(look.ui(DashboardMetrics.smallFont))
+                .foregroundStyle(look.soft)
+                .lineLimit(1)
+                .frame(minHeight: 20)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(machine.timedLink)
             }
             VStack(alignment: .leading, spacing: DashboardMachinesMetrics.contentGap) {
                 DashboardMachinesState(state: machine.state, look: look, quiet: look.soft)
@@ -376,9 +427,30 @@ private struct DashboardMachineCard: View {
                     DashboardMachinesMarks(agents: machine.alive, limit: marks, look: look)
                 }
                 .frame(minHeight: DashboardMachinesMetrics.workHeight)
+                if let terminals = machine.terminals {
+                    Text(verbatim: terminals.summary)
+                        .font(look.ui(DashboardMetrics.smallFont))
+                        .foregroundStyle(look.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 DashboardMachinesRoomView(room: room, look: look)
+                if selected { DashboardMachineMeters(machine: machine, look: look, load: source.load) }
             }
             .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
+            summary.contentShape(Rectangle()).onTapGesture(perform: choose)
+            if let row = source.sleepRows[machine.id] {
+                DashboardMachineSleepView(row: row, look: look)
+                    .id(ObjectIdentifier(row))
+            } else if source.owner != nil {
+                Text(machine.system == "Linux" ? "Keep awake requires macOS." : "Sleep settings unavailable.")
+                    .font(look.ui(DashboardMetrics.smallFont))
+                    .foregroundStyle(look.soft)
+            }
             HStack(spacing: 8) {
                 Text(machine.engine.map { "Engine \($0)" } ?? "Engine not known yet")
                     .font(look.ui(DashboardMetrics.badgeFont))
@@ -404,8 +476,6 @@ private struct DashboardMachineCard: View {
                 RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).strokeBorder(look.accent, lineWidth: DashboardMachinesMetrics.selectedRing)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous))
-        .onTapGesture(perform: choose)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(machine.name)
@@ -437,7 +507,7 @@ private struct DashboardMachinesMarks: View {
     }
 }
 
-/// This Mac's memory and disk as it reads them (the web's `Load`); another Mac's engine reports neither.
+/// This Mac's memory and disk, measured locally, separate from the history of percentages.
 private struct DashboardMachinesRoomView: View {
     let room: DashboardMachinesRoom?
     let look: DashboardLook
@@ -449,7 +519,7 @@ private struct DashboardMachinesRoomView: View {
                 DashboardMachinesLoad(label: "Disk", value: room.diskText, share: room.diskShare, look: look)
             }
         } else {
-            Text("Its load and room are not reported by its engine.")
+            Text("Memory and disk sizes are unavailable.")
                 .font(look.ui(DashboardMetrics.smallFont))
                 .foregroundStyle(look.faint)
                 .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
@@ -552,21 +622,31 @@ private struct DashboardMachinesFacts: View {
                 if machine.state.tone != .ok {
                     fact("State") { DashboardMachinesState(state: machine.state, look: look, size: DashboardMetrics.bodyFont, quiet: look.ink, full: true) }
                 }
-                fact("Link", machine.link)
+                fact("Link", machine.timedLink)
                 fact("System", machine.system ?? DashboardMachinesWords.notKnown, known: machine.system != nil)
                 fact("Engine", machine.engine ?? DashboardMachinesWords.notKnown, known: machine.engine != nil)
                 fact("Workspaces", workspaces, known: machine.workspaces != nil)
                 fact("Agents", agents)
-                fact("Memory", room.map { "\($0.memoryText) in use" } ?? DashboardMachinesWords.notReported, known: room != nil)
+                fact("Memory", room.map { "\($0.memoryText) in use" } ?? DashboardMachinesWords.usageUnavailable, known: room != nil)
                 fact(
                     "Disk", room.map { "\(Int((Double($0.diskFree) / DashboardMachinesRoom.gigabyte).rounded())) of \(Int((Double($0.diskTotal) / DashboardMachinesRoom.gigabyte).rounded())) GB free" }
                         ?? DashboardMachinesWords.notReported, known: room != nil)
-                fact("Round trip", machine.isLocal ? "None: it runs here" : "Not timed by Bastion", known: machine.isLocal)
+                fact(
+                    "Round trip", machine.isLocal ? "None: it runs here" : (machine.latency ?? "No recent measurement"),
+                    known: machine.isLocal || machine.latency != nil)
             }
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 DashboardMachinesMenuButton(hostID: machine.id, name: machine.name, look: look, source: source)
+                if let action = source.app?.work.machineTerminal {
+                    DashboardMachineTerminalButton(machine: machine, look: look, source: source, action: action)
+                } else {
+                    DashboardSmallButton(title: "Open a terminal", look: look, action: {})
+                        .disabled(true).opacity(0.6)
+                        .help("The sample cannot open terminals.")
+                }
                 Spacer(minLength: 0)
             }
+            DashboardMachineFactsPanel(machine: machine, look: look, load: source.load)
         }
         .padding(DashboardMachinesMetrics.pad)
         .dashboardCard(look)
@@ -627,6 +707,7 @@ private struct DashboardMachinesWork: View {
     let look: DashboardLook
     let model: DashboardModel
     let source: DashboardMachinesSource
+    let activity: DashboardMachineActivity
 
     var body: some View {
         VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
@@ -639,10 +720,19 @@ private struct DashboardMachinesWork: View {
                 }
             }
             if let list = machine.workspaces, !list.isEmpty {
+                let turns = DashboardRunningTurn.readings(machine.alive, in: model)
                 VStack(spacing: 0) {
                     ForEach(list) { workspace in
-                        DashboardMachinesWorkspaceRow(workspace: workspace, look: look) {
-                            DashboardMachinesActions.open(workspace, on: machine, model: model, source: source)
+                        HStack(spacing: 0) {
+                            DashboardMachinesWorkspaceRow(workspace: workspace, look: look) {
+                                DashboardMachinesActions.open(workspace, on: machine, model: model, source: source)
+                            }
+                            if let lead = workspace.lead, lead.hostID == machine.id, lead.workspaceID == workspace.id {
+                                DashboardOpenAgent(model: model, agent: lead, machine: source)
+                            }
+                        }
+                        ForEach(machine.siblings(in: workspace)) { agent in
+                            sibling(agent, turn: turns[agent.id])
                         }
                     }
                 }
@@ -657,12 +747,64 @@ private struct DashboardMachinesWork: View {
                 .foregroundStyle(look.soft)
                 .fixedSize(horizontal: false, vertical: true)
             }
+            if let terminals = machine.terminals, !terminals.rows.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(terminals.complete ? "Terminals at last check" : "Terminals at last check (partial)")
+                        .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(terminals.rows) { row in
+                        HStack(spacing: 8) {
+                            Image(systemName: "terminal").foregroundStyle(look.soft).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Terminal \(row.number)").foregroundStyle(look.ink)
+                                if let name = row.workspace { Text(verbatim: name).foregroundStyle(look.soft) }
+                            }
+                            .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text("Running").foregroundStyle(look.soft).fixedSize()
+                        }
+                        .font(look.ui(DashboardMetrics.smallFont))
+                        .frame(minHeight: DashboardMachinesMetrics.rowHeight)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("dashboard.machines.terminal.\(machine.id).\(row.id)")
+                    }
+                }
+            }
         }
         .padding(DashboardMachinesMetrics.pad)
         .frame(maxWidth: .infinity, alignment: .leading)
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardMachinesID.work)
+    }
+
+    private func sibling(_ agent: DashboardAgent, turn: DashboardRunningTurn?) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 8) {
+                DashboardAgentMark(id: agent.id, look: look, size: DashboardMachinesMetrics.mark)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: agent.name).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.ink)
+                    if !agent.model.isEmpty { Text(verbatim: agent.model).foregroundStyle(look.soft) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(verbatim: agent.status.word).foregroundStyle(look.tone(agent.status).text)
+                    if let turn {
+                        Text(verbatim: "Turn \(turn.elapsed)").foregroundStyle(look.soft)
+                            .accessibilityLabel(turn.label).help(turn.label)
+                    }
+                }
+                .fixedSize()
+            }
+            .font(look.ui(DashboardMetrics.smallFont))
+            .lineLimit(1)
+            .padding(.leading, DashboardMachinesMetrics.mark)
+            .padding(.trailing, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: DashboardMachinesMetrics.rowHeight)
+            .accessibilityElement(children: .combine)
+            DashboardOpenAgent(model: model, agent: agent, machine: source, activity: activity)
+        }
     }
 }
 

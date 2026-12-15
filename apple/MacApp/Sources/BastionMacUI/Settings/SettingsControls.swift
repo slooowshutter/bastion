@@ -75,10 +75,16 @@ struct SettingsRowFlash: ViewModifier {
     func body(content: Content) -> some View {
         let alpha = Self.washAlpha(of: id, flash: model.flash)
         let washed = content.background {
-            RoundedRectangle(cornerRadius: SettingsMetrics.flashRadius)
-                .fill(Color(model.tokens.text, alpha: alpha))
-                .padding(.horizontal, outset ? -SettingsMetrics.flashOutset : 0)
-                .animation(Motion.moves ? .easeInOut(duration: SettingsMetrics.flashFade) : nil, value: alpha)
+            Group {
+                if model.flash == id, let ring = model.linkRing {
+                    ring.background(accent: model.tokens.accent)
+                } else {
+                    RoundedRectangle(cornerRadius: SettingsMetrics.flashRadius)
+                        .fill(Color(model.tokens.text, alpha: alpha))
+                        .animation(Motion.moves ? .easeInOut(duration: SettingsMetrics.flashFade) : nil, value: alpha)
+                }
+            }
+            .padding(.horizontal, outset ? -SettingsMetrics.flashOutset : 0)
         }
         if identifies {
             washed.id(id)

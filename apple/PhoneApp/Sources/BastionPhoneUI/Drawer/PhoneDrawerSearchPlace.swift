@@ -53,25 +53,44 @@ struct PhoneDrawerSearchTerms: Sendable {
 
 struct PhoneDrawerSearchPlace: Identifiable, Equatable, Sendable {
     enum ID: String, Sendable {
-        case dashboard, needsYou, ideas, settings, machines
+        case dashboard, needsYou, ideas, settings, machines, chief, bookmarks
     }
 
     let id: ID
     let title: String
     let symbol: String
     let detail: String
+    var hosts: [PhoneDrawerGroups] = []
+    var ideasVersion: Int?
 
     static func find(_ query: String, in values: PhoneDrawerValues, loadedIdeas: Int) -> [Self] {
         guard let terms = PhoneDrawerSearchTerms(query) else { return [] }
         let names = values.groupHosts.isEmpty ? values.machines.map(\.machine.name) : values.groupHosts.map(\.machine)
         let ideas = loadedIdeas == 1 ? "1 idea loaded" : "\(loadedIdeas) ideas loaded"
-        let places = [
+        var places = [
             Self(id: .dashboard, title: "Dashboard", symbol: "square.grid.2x2", detail: "Home · Usage, today, machines"),
             Self(id: .needsYou, title: "Needs you", symbol: "hand.raised", detail: values.needsDetail ?? "\(values.needsYou) waiting"),
             Self(id: .ideas, title: "Ideas", symbol: "lightbulb", detail: "\(ideas) · Talks · Asks"),
             Self(id: .settings, title: "Settings", symbol: "gearshape", detail: "Accounts, voice, network, notifications"),
             Self(id: .machines, title: "Machines", symbol: "desktopcomputer", detail: names.joined(separator: ", ")),
         ]
+        // Chief lists every connected Mac. X belongs only to the first paired Mac.
+        let hosts = values.groupHosts
+        let unique = Set(hosts.map(\.recordID)).count == hosts.count
+        func connected(_ host: PhoneDrawerGroups) -> Bool {
+            unique && !host.recordID.isEmpty && host.current && host.connectionID != nil
+                && host.hostID?.isEmpty == false && host.epoch != nil
+        }
+        if hosts.contains(where: connected) {
+            places.append(Self(id: .chief, title: "Chief", symbol: "bubble.left.and.bubble.right",
+                               detail: values.chiefWorking ? "Threads · Working" : "Threads", hosts: hosts))
+        }
+        if let first = hosts.first, connected(first) {
+            let unread = values.bookmarksUnread
+            places.append(Self(id: .bookmarks, title: "X Bookmarks", symbol: "bookmark",
+                               detail: unread > 0 ? "Saved posts · \(unread) unread" : "Saved posts",
+                               hosts: hosts, ideasVersion: values.ideasHostVersion))
+        }
         // A title (including the Home alias) outranks a matching detail like “Home Mac”.
         return terms.matches(places, title: { $0.title + ($0.id == .dashboard ? " Home" : "") }, detail: \.detail)
     }
@@ -87,11 +106,30 @@ extension PhoneDrawerValues {
 }
 
 extension PhoneDrawerActions {
-    @MainActor func openPlace(_ id: PhoneDrawerSearchPlace.ID, query: String, term: String, dismissSearch: () -> Void) {
+    @MainActor func offers(_ place: PhoneDrawerSearchPlace) -> Bool {
+        guard place.id == .chief || place.id == .bookmarks else { return true }
+        guard let model = searchActions?.model, !place.hosts.isEmpty, place.hosts == PhoneDrawerGroups.live(model)
+        else { return false }
+        if place.id == .chief { return true }
+        guard let source = searchIdea, let owner = place.hosts.first, source.owner == owner,
+              source.store.x.recordID == owner.recordID, source.version == place.ideasVersion,
+              !source.store.x.olderHost else { return false }
+        return source.state(nil) == .ready
+    }
+
+    @MainActor func openPlace(
+        _ id: PhoneDrawerSearchPlace.ID, query: String, term: String, source: PhoneDrawerSearchPlace? = nil,
+        dismissSearch: () -> Void
+    ) {
         guard !term.isEmpty, query.trimmingCharacters(in: .whitespacesAndNewlines) == term, canOpenPlaces() else { return }
+        if id == .chief || id == .bookmarks {
+            guard let source, source.id == id, offers(source) else { return }
+        }
         dismissSearch()
         switch id {
         case .dashboard: openDashboard()
+        case .chief: openChief()
+        case .bookmarks: openBookmarks()
         case .needsYou: openNeedsYou()
         case .ideas: openIdeas()
         case .settings: openSettings()

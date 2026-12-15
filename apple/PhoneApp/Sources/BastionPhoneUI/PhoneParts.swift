@@ -439,6 +439,8 @@ struct ChatValues: Equatable, Sendable {
     var recordID: String?
     /// A prompt can already be accepted or delivered before its message is visible.
     var emptyForQuickStart = true
+    var draftSource: PhoneChoices.Source?
+    var draftStarters: [ChatDraftStarter] = []
     /// The chats of the workspace, as tabs; the selected one is on screen.
     var tabs: [PhoneChatTab]
     /// An approval is a block `.approval` with its `request`, `answering`
@@ -458,6 +460,8 @@ struct ChatValues: Equatable, Sendable {
     /// True while the state of the chat is `STARTING`, `RUNNING` or
     /// `COMPACTING` (9.1): the stop button shows in place of Send.
     var running: Bool
+    /// Only for a current, fully caught-up running turn.
+    var workingModel: PhoneWorkingModel?
     /// The chat has events older than the first block (`ChatState.hasOlder`):
     /// the top of the list asks `actions.loadOlder`.
     var hasOlder: Bool
@@ -512,6 +516,7 @@ struct ChatActions: Sendable {
     /// the text in the composer; the error shows under it.
     var send: @MainActor @Sendable (String) async throws -> Void
     var canStartPrompt: @MainActor @Sendable (PhoneChatStarter) -> Bool = { _ in false }
+    var canDraftPrompt: @MainActor @Sendable (ChatValues, ChatDraftStarter) -> Bool = { _, _ in false }
     /// The current record, workspace and chat for the paperclip. Nil in a picture.
     var attachmentTarget: PhoneAttachmentTarget? = nil
     /// Resolve again at the time of a slash command, including after a reconnect.
@@ -536,6 +541,7 @@ struct ChatActions: Sendable {
     /// What the model and effort menus of a chat offer
     /// (`PhoneModel.choices`). Throws a `PhoneCreateError`.
     var choices: @MainActor @Sendable (_ chatID: String) async throws -> PhoneChoices = { _ in PhoneChoices() }
+    var choicesCurrent: @MainActor @Sendable (PhoneChoices.Source) -> Bool = { _ in false }
     /// A pick of a menu: `update_chat` with the model or the effort
     /// (`PhoneModel.pick`). Throws a `PhoneCreateError`.
     var pick: @MainActor @Sendable (_ chatID: String, _ model: String?, _ effort: String?) async throws -> Void = { _, _, _ in }
@@ -589,7 +595,8 @@ enum TerminalContent: Equatable, Sendable {
 /// the fields that `TerminalScreen` reads in card A701, plus `catchingUp`,
 /// the terminal, its size, its notice and its end.
 struct TerminalValues: Equatable, Sendable {
-    var workspace: PhoneWorkspace
+    /// A Machines visit opens the home folder and has no workspace.
+    var workspace: PhoneWorkspace?
     /// The terminals of the workspace, as tabs; the selected one is on screen.
     var tabs: [PhoneTerminalTab]
     var content: TerminalContent

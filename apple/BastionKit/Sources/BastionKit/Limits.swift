@@ -4,6 +4,21 @@ import Foundation
 /// writes one of these numbers a second time. The Rust copy is
 /// `engine/core/src/limits.rs`.
 public enum Limits {
+    /// Review payloads, CONTRACTS-6 §14 and the checkpoint skip list.
+    public static let diffFilesMax = 2_000
+    public static let diffListBytes = 786_432
+    public static let diffFileMaxBytes = 524_288
+    public static let checkpointSkippedMax = 200
+
+    /// Rows per usage report, CONTRACTS-6 §14.
+    public static let usageRowsMax = 5_000
+    /// Encoded report budget shared with local commit history, CONTRACTS-6 §14.
+    public static let usageReportBytes = 786_432
+
+    /// Machine load reuses the hot process check of CONTRACTS-8 §19.
+    public static let hotSampleEvery: TimeInterval = 180
+    public static let machineLoadHistory: TimeInterval = 30 * 86_400
+
     /// Length of the terminal header.
     public static let headerLength = 16
     /// Largest terminal frame, header included (64 KiB).
@@ -60,16 +75,41 @@ public enum Limits {
     /// The text of one prompt, all its text blocks together, in UTF-8
     /// bytes (512 KiB, `PROMPT_TEXT_MAX_BYTES` of CONTRACTS-3.md section 12).
     public static let promptTextMaxBytes = 524_288
+    /// Engine TITLE_MAX_BYTES bounds a recorded reply line (CONTRACTS-chat-preview.md).
+    public static let titleMaxBytes = 256
+    /// Per text field of a recorded turn (PROMPT_PREVIEW_MAX_BYTES, CONTRACTS-3 §12).
+    public static let promptPreviewMaxBytes = 4_096
+    /// Maximum listening ports per workspace (PORTS_MAX, CONTRACTS-6 §11.1).
+    public static let portsMax = 64
+    /// Maximum command length in Unicode scalars (PORT_COMMAND_MAX_CHARS, CONTRACTS-6 §11.1).
+    public static let portCommandMaxChars = 80
     /// The output of a tool call in an event, and the output that streams
     /// into a running tool call in the app, in UTF-8 bytes (256 KiB,
     /// `TOOL_OUTPUT_EVENT_MAX_BYTES` of CONTRACTS-3.md section 12). The
     /// start is kept.
     public static let toolOutputEventMaxBytes = 262_144
+    /// Input of one tool call in an event, in UTF-8 bytes (CONTRACTS-3.md 5.6).
+    public static let toolInputEventMaxBytes = 262_144
     /// A tool call title in Unicode scalars (`TOOL_TITLE_MAX`, CONTRACTS-3.md section 12).
     public static let toolTitleMax = 80
+    /// A964's AgentsRequest.mostShown, in characters. SwiftUI lays out the
+    /// entire request or tool detail at once, even inside a scroll view.
+    public static let toolCallMostShown = 20_000
+    /// Entries, encoded entry bytes per page, and the roots walk (CONTRACTS-6 §14).
+    public static let fileListPage = 5_000
+    public static let fileListPageBytes = 786_432
+    public static let fileListMax = 200_000
     /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
     /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
     public static let fileReadMaxBytes = 524_288
+
+    /// Viewport and deadline for a static preview of a workspace artifact.
+    public static let artifactPreviewWidth = 1_280
+    public static let artifactPreviewHeight = 800
+    public static let artifactPreviewTimeout = searchTimeout
+    public static let artifactGridTwo = 640
+    public static let artifactGridThree = 1_040
+
     /// The data of one `write_file`, in bytes (512 KiB,
     /// `FILE_WRITE_MAX_BYTES` of CONTRACTS-6.md section 14).
     public static let fileWriteMaxBytes = 524_288
@@ -168,6 +208,8 @@ public enum Limits {
 
     // Part 4: CONTRACTS-4.md section 16, the names of section 22.2.
 
+    /// The hub name before an agent adds its prefix (HUB_NAME_MAX).
+    public static let hubNameMax = 50
     /// A server name, in characters (`MCP_SERVER_NAME_MAX`).
     public static let mcpServerNameMax = 24
     /// Texts of the command of a stdio server (`MCP_COMMAND_ARGS_MAX`).
@@ -329,6 +371,18 @@ public enum Limits {
     public static let ideaListMax = 1_000
     /// Encoded `ideas` of one `ideas`, in bytes (768 KiB, `IDEA_LIST_BYTES`).
     public static let ideaListBytes = 786_432
+
+    // Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
+    public static let habitMax = 32
+    public static let habitHistory = 6
+    public static let habitUpcoming = 5
+    public static let habitEpochMs: UInt64 = 367_200_000
+    public static let habitWeekMs: UInt64 = 604_800_000
+    public static let habitCheckEvery: TimeInterval = 60
+    public static let habitPastMs: UInt64 = 14_400_000
+    public static let habitFutureMs: UInt64 = 28_800_000
+    public static let habitBucketMs: UInt64 = 600_000
+    public static let habitAxisMs: UInt64 = 7_200_000
     /// The `title` of a feedback, in UTF-8 bytes, after the trim
     /// (`FEEDBACK_TITLE_MAX_BYTES`).
     public static let feedbackTitleMaxBytes = 300
@@ -344,6 +398,9 @@ public enum Limits {
     // The voice agent, version 2: CONTRACTS-11.md section 1. Each is also in
     // `limits.rs`.
 
+    /// Talk's mono PCM sample rate and right Option tail (CONTRACTS-mac-talk.md).
+    public static let talkSampleHz = 16_000
+    public static let talkHoldTailMs = 1_200
     /// The `pcm` of one `talk_audio`, in bytes (`TALK_AUDIO_MAX_BYTES`).
     public static let talkAudioMaxBytes = 16_000
     /// Pieces of the agent's audio that wait for the phone (`TALK_AUDIO_QUEUE`).
@@ -387,6 +444,9 @@ public enum Limits {
     // The database browser: CONTRACTS-13.md section 1. Each is also in
     // `limits.rs`, but `dataHistoryMax` (the app's only).
 
+    /// Default port for a Redis URL with no explicit port (`REDIS_DEFAULT_PORT`).
+    public static let redisDefaultPort = 6379
+
     /// Connections in one `data_connections` (`DATA_CONNECTIONS_MAX`).
     public static let dataConnectionsMax = 50
     /// Env files that the finder reads in one workspace (`DATA_ENV_FILES_MAX`).
@@ -405,6 +465,8 @@ public enum Limits {
     public static let dataPageRows = 200
     /// Rows of one console result (`DATA_QUERY_ROWS_MAX`).
     public static let dataQueryRowsMax = 1_000
+    /// PostgreSQL row estimate warning factor (`DATA_PLAN_ESTIMATE_FACTOR`).
+    public static let dataPlanEstimateFactor = 4
     /// The text of one cell in a page or a console result, in bytes
     /// (`DATA_CELL_MAX_BYTES`).
     public static let dataCellMaxBytes = 4_096
@@ -481,6 +543,9 @@ public enum Limits {
     public static let startChildTextMaxBytes = 200
     /// Starts in one `chat_starts` (`CHAT_STARTS_LIST_MAX`).
     public static let chatStartsListMax = 500
+
+    /// Maximum rows per agent inventory list (INVENTORY_ITEMS_MAX).
+    public static let inventoryItemsMax = 1_000
 
     /// The inventory session waits this long for no pending server, in seconds (`INVENTORY_WAIT`).
     public static let inventoryWait: TimeInterval = 30

@@ -288,6 +288,7 @@ public final class ChatListView: NSView {
     public var onAction: (@MainActor (ChatListAction) -> Void)?
 
     var onFileReference: ((ChatFileReference) -> Void)?
+    var onArtifact: ((ChatArtifactReference, String) -> Void)?
     private let fileViews = NSHashTable<ChatTextView>.weakObjects()
     var fileListing: ChatFileListing? {
         didSet {
@@ -356,6 +357,10 @@ public final class ChatListView: NSView {
         get { currentHost }
         set {
             guard newValue != currentHost else { return }
+            if newValue?.id != currentHost?.id {
+                pendingDecisions = [:]
+                pendingArtifacts = [:]
+            }
             currentHost = newValue
             hostDirty = true
             // Card A945d: on the screen, only a frame applies it.
@@ -371,6 +376,8 @@ public final class ChatListView: NSView {
         get { currentChatID }
         set {
             guard newValue != currentChatID else { return }
+            pendingDecisions = [:]
+            pendingArtifacts = [:]
             currentChatID = newValue
             chatChanged = true
             if tableRows.isEmpty { needsLayout = true }
@@ -527,6 +534,16 @@ public final class ChatListView: NSView {
     private let table = ChatTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("chat.column"))
     private let emptyLabel = NSTextField(labelWithString: "")
+    private let emptyMachine = NSTextField(labelWithString: "")
+    var emptyMachineName: String? {
+        didSet {
+            guard oldValue != emptyMachineName else { return }
+            emptyMachine.stringValue = emptyMachineName.map { "On \($0)" } ?? ""
+            emptyMachine.toolTip = emptyMachineName
+            emptyMachine.isHidden = true
+            needsLayout = true
+        }
+    }
     /// Card A912. The web's title of an empty chat, above `emptyText`.
     static let emptyTitle = "What should we change?"
     private let emptyTitleLabel = NSTextField(labelWithString: "")
@@ -535,8 +552,12 @@ public final class ChatListView: NSView {
 
     /// The rows of the last `setRows`: not in the table yet.
     private var pendingRows: [ChatRow] = []
+    private var pendingDecisions = ChatApprovalOutcome.Groups()
+    private var pendingArtifacts = ChatArtifactReference.Groups()
     /// The rows that the table shows.
     private var tableRows: [ChatRow] = []
+    private var tableDecisions = ChatApprovalOutcome.Groups()
+    private var tableArtifacts = ChatArtifactReference.Groups()
     private var pendingHasOlder = false
     private var loadOlderSent = false
     private var didReload = false
@@ -642,6 +663,11 @@ public final class ChatListView: NSView {
         emptyLabel.drawsBackground = false
         emptyLabel.cell?.usesSingleLineMode = true
         addSubview(emptyLabel)
+        emptyMachine.identifier = NSUserInterfaceItemIdentifier("chat.empty.machine")
+        emptyMachine.isHidden = true
+        emptyMachine.maximumNumberOfLines = 1
+        emptyMachine.lineBreakMode = .byTruncatingMiddle
+        addSubview(emptyMachine)
         emptyTitleLabel.identifier = NSUserInterfaceItemIdentifier(ChatListID.emptyTitle)
         emptyTitleLabel.alignment = .center
         emptyTitleLabel.maximumNumberOfLines = 1
@@ -667,6 +693,9 @@ public final class ChatListView: NSView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = appearanceSettings.layout == .notion ? .left : .center
         emptyLabel.alignment = paragraph.alignment
+        emptyMachine.alignment = paragraph.alignment
+        emptyMachine.font = Theme.Font.ui(Theme.Chat.emptySize)
+        emptyMachine.textColor = Theme.Color.mute
         emptyTitleLabel.alignment = paragraph.alignment
         emptyTitleLabel.attributedStringValue = NSAttributedString(string: Self.emptyTitle, attributes: [
             .font: Theme.Font.ui(size, Theme.Chat.emptyTitleWeight), .foregroundColor: Theme.Color.text, .kern: size * Theme.Chat.emptyTitleTracking,
@@ -714,12 +743,24 @@ public final class ChatListView: NSView {
     ///   list sends `.loadOlder`. It sends it one time, and again only after
     ///   an `applyPending` that inserted or removed a row.
     public func setRows(_ rows: [ChatRow], hasOlder: Bool) {
+        queueRows(rows, hasOlder: hasOlder, decisions: [:])
+    }
+
+    func setRows(_ rows: [ChatRow], hasOlder: Bool, state: ChatState, chat: ShownChat, artifacts: ChatArtifactReference.Groups = [:]) {
+        let matches = currentChatID == chat.chatID && (currentHost == nil || currentHost?.id == chat.hostID)
+        queueRows(rows, hasOlder: hasOlder, decisions: matches ? ChatApprovalOutcome.groups(rows, state: state, chat: chat) : [:],
+                  artifacts: matches ? artifacts : [:])
+    }
+
+    private func queueRows(_ rows: [ChatRow], hasOlder: Bool, decisions: ChatApprovalOutcome.Groups, artifacts: ChatArtifactReference.Groups = [:]) {
         pendingRows = rows
+        pendingDecisions = decisions
+        pendingArtifacts = artifacts
         pendingHasOlder = hasOlder
         // Card A945d: also a row that keeps its ID and changes (a streamed
         // answer, a tool that ends): on the screen, only a frame applies it.
         // A frame already asked for applies them all: no need to compare.
-        if displayLink == nil, shown(rows) != tableRows {
+        if displayLink == nil, pendingDecisions != tableDecisions || pendingArtifacts != tableArtifacts || shown(rows) != tableRows {
             scheduleFrame()
         }
     }
@@ -770,6 +811,10 @@ public final class ChatListView: NSView {
         let newRows = shown(pendingRows)
         let wasAtBottom = isAtBottom
         let anchor = currentAnchor()
+        let oldDecisions = tableDecisions
+        tableDecisions = pendingDecisions
+        let oldArtifacts = tableArtifacts
+        tableArtifacts = pendingArtifacts
 
         var change = ChatListChange()
         /// The rows of a part that the owner opened or closed in this pass.
@@ -797,6 +842,13 @@ public final class ChatListView: NSView {
             var inserted = IndexSet()
             for (i, row) in newRows.enumerated() where oldIndex[row.id] == nil { inserted.insert(i) }
 
+            // A pending request can replace a group, then return its ID with a different height.
+            for i in removed where oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil {
+                heightCache.removeValue(forKey: cacheKey(oldRows[i].id))
+            }
+            for i in inserted where tableDecisions[newRows[i].id] != nil || tableArtifacts[newRows[i].id] != nil {
+                heightCache.removeValue(forKey: cacheKey(newRows[i].id))
+            }
             tableRows = newRows
             if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
             if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
@@ -809,6 +861,7 @@ public final class ChatListView: NSView {
             for key in expandDirty { toggleIDs.formUnion(affectedIDs(for: key, in: newRows).filter { oldIndex[$0] != nil }) }
             reloadIDs.formUnion(toggleIDs)
             if hostDirty {
+                reloadIDs.formUnion(tableDecisions.keys)
                 for row in newRows {
                     switch row {
                     case .approval(let a): reloadIDs.insert(a.id)
@@ -842,7 +895,8 @@ public final class ChatListView: NSView {
             }
             var valueChanged = Set<String>()
             for row in newRows {
-                if let oldI = oldIndex[row.id], oldRows[oldI] != row {
+                if let oldI = oldIndex[row.id], oldRows[oldI] != row || oldDecisions[row.id] != tableDecisions[row.id]
+                    || oldArtifacts[row.id] != tableArtifacts[row.id] {
                     reloadIDs.insert(row.id)
                     valueChanged.insert(row.id)
                 }
@@ -861,9 +915,13 @@ public final class ChatListView: NSView {
                 for id in reloadIDs { heightCache.removeValue(forKey: cacheKey(id)) }
                 if !toggleIDs.isEmpty { reload = startToggle(reload, from: onScreen, changed: valueChanged, clicked: clicked) }
                 if !reload.isEmpty {
-                    table.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0))
-                    clipToggledRows()
-                    noteHeights(reload)
+                    func reloadRows() {
+                        table.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0))
+                        clipToggledRows()
+                        noteHeights(reload)
+                    }
+                    if oldArtifacts != tableArtifacts { preservingFileSelection(reloadRows) }
+                    else { reloadRows() }
                 }
             }
             drawIDs.subtract(reloadIDs)
@@ -1102,7 +1160,8 @@ public final class ChatListView: NSView {
 
     /// True when the next `applyPending` has something to do.
     private var hasPendingWork: Bool {
-        lookDirty || startDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty || shown(pendingRows) != tableRows
+        lookDirty || startDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty
+            || pendingDecisions != tableDecisions || pendingArtifacts != tableArtifacts || shown(pendingRows) != tableRows
     }
 
     @objc private func frameTick() {
@@ -1359,7 +1418,10 @@ public final class ChatListView: NSView {
         let hidden = !tableRows.isEmpty || isCatchingUp
         emptyLabel.isHidden = hidden
         emptyTitleLabel.isHidden = hidden
-        if hidden { emptyMark.isHidden = true }
+        if hidden {
+            emptyMark.isHidden = true
+            emptyMachine.isHidden = true
+        }
         else { needsLayout = true }
         if !starterButtons.isEmpty {
             if hidden { for button in starterButtons { button.isHidden = true } }
@@ -1371,7 +1433,7 @@ public final class ChatListView: NSView {
         // Card A912. The web centers the two lines in the list (610).
         let size = emptyLabel.fittingSize
         let titleHeight = ceil(emptyTitleLabel.fittingSize.height)
-        let heading = titleHeight + Theme.Chat.emptyTitleGap + size.height
+        var heading = titleHeight + Theme.Chat.emptyTitleGap + size.height
         let available = bounds.height - Theme.Chat.bottomPadding
         let notion = emptyLabel.alignment == .left
         let width = min(bounds.width, max(size.width, emptyTitleLabel.fittingSize.width, starterButtons.map(\.idealWidth).max() ?? 0))
@@ -1380,6 +1442,10 @@ public final class ChatListView: NSView {
         let side = DashboardAgentMark.large
         let markHeight = side + Theme.Chat.emptyTitleGap
         let controls = CGFloat(starterButtons.count) * ChatStarterButton.Metrics.height
+        let machineHeight = ceil(emptyMachine.fittingSize.height)
+        let contextHeight = machineHeight + Theme.Chat.emptyTitleGap
+        emptyMachine.isHidden = !emptyForStarters || emptyMachineName == nil || available < heading + controls + contextHeight
+        if !emptyMachine.isHidden { heading += contextHeight }
         if notion, emptyForStarters, let id = currentChatID, !id.isEmpty, column >= side,
            available >= heading + controls + markHeight {
             emptyMark.image = agentMark.image(for: id, side: side, scale: window?.backingScaleFactor ?? 1)
@@ -1393,6 +1459,9 @@ public final class ChatListView: NSView {
         if !emptyMark.isHidden { emptyMark.frame = NSRect(x: x, y: top, width: side, height: side) }
         emptyTitleLabel.frame = NSRect(x: x, y: top + above, width: column, height: titleHeight)
         emptyLabel.frame = NSRect(x: x, y: top + above + titleHeight + Theme.Chat.emptyTitleGap, width: column, height: size.height)
+        if !emptyMachine.isHidden {
+            emptyMachine.frame = NSRect(x: x, y: top + above + heading - machineHeight, width: column, height: machineHeight)
+        }
     }
 
     /// Compress the spacing first. When a full set cannot fit, keep the heading alone.
@@ -1459,9 +1528,11 @@ public final class ChatListView: NSView {
     private func contentHeight(of row: ChatRow, width: CGFloat) -> CGFloat {
         switch row {
         case .user(let user): return userContentHeight(user, width: width)
-        case .text(let text): return textBlockHeight(text.block, spec: agentSpec, width: width)
+        case .text(let text):
+            return textBlockHeight(text.block, spec: agentSpec, width: width) + artifactHeight(row.id)
         case .reasoning, .tools, .approval:
             return ChatBlockViews.height(for: row, width: width, expanded: shownExpanded(for: row), chatSize: look.chatSize)
+                + CGFloat(tableDecisions[row.id]?.count ?? 0) * Theme.Chat.toolLineHeight
         case .turnEnd: return scaled(Theme.Chat.turnEndLineHeight)
         case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
         case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
@@ -1521,13 +1592,14 @@ public final class ChatListView: NSView {
         case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
         case .tools(let tools):
             return ChatBlockViews.makeTools(
-                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, fileView: stepFileView
+                tools, width: width, expanded: shownExpanded(for: row), scale: look.chatSize / Theme.Chat.textSize, notion: look.notion,
+                fileView: stepFileView, decisions: tableDecisions[row.id], host: currentHost, showsTimes: look.showsTimes
             ) { [weak self] action in
                 self?.send(action)
             }
         case .reasoning, .approval:
             return ChatBlockViews.makeView(
-                for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize
+                for: row, width: width, expanded: shownExpanded(for: row), host: currentHost, off: currentOffReason, chatSize: look.chatSize, notion: look.notion
             ) { [weak self] action in
                 self?.send(action)
             }
@@ -1927,8 +1999,40 @@ public final class ChatListView: NSView {
 
     // MARK: - A text of the agent
 
+    private func artifactHeight(_ rowID: String) -> CGFloat {
+        guard let reference = tableArtifacts[rowID] else { return 0 }
+        return CGFloat(reference.paths.count) * (Theme.Chat.noticeButtonsTop + Theme.Chat.noticeButtonHeight)
+    }
+
     private func makeTextContent(_ text: TextRow, width: CGFloat, rowID: String) -> NSView {
         let blockView = makeTextBlock(text.block, spec: agentSpec, width: width, copyRowID: rowID)
+        guard let reference = tableArtifacts[rowID] else { return blockView }
+        var y = blockView.frame.height
+        blockView.frame.size.height += artifactHeight(rowID)
+        for (index, bytes) in reference.paths.enumerated() {
+            let path = String(decoding: bytes, as: UTF8.self)
+            let label = "Open artifact · " + (path as NSString).lastPathComponent
+            let button = ListButton(id: "chat.artifact.\(rowID).\(index)")
+            button.attributedTitle = NSAttributedString(string: label, attributes: [.font: noticeButtonFont, .foregroundColor: Theme.Color.text])
+            button.cell?.lineBreakMode = .byTruncatingMiddle
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+            button.focusRingType = .exterior
+            button.wantsLayer = true
+            button.layer?.cornerRadius = Theme.Chat.noticeButtonRadius
+            button.layer?.backgroundColor = Theme.Color.raised.cgColor
+            let fit = ceil(measuredLabelWidth(label, font: noticeButtonFont)) + 2 * Theme.Chat.noticeButtonPaddingX
+            button.frame = NSRect(x: 0, y: y + Theme.Chat.noticeButtonsTop, width: min(width, fit), height: Theme.Chat.noticeButtonHeight)
+            y = button.frame.maxY
+            button.onClick = { [weak self, weak button] in
+                guard let self, let button, button.window != nil, button.isDescendant(of: self.table),
+                      !button.isHiddenOrHasHiddenAncestor, !button.visibleRect.isEmpty, !PageCover.isCovered(button),
+                      !self.isCatchingUp, self.currentOffReason == nil,
+                      self.pendingArtifacts[rowID] == reference, self.tableArtifacts[rowID] == reference else { return }
+                self.onArtifact?(reference, path)
+            }
+            blockView.addSubview(button)
+        }
         return blockView
     }
 

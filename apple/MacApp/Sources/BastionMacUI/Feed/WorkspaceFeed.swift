@@ -6,6 +6,18 @@ struct WorkspaceFeed: Equatable {
     enum Layout: String, CaseIterable {
         case timeline = "Timeline", log = "Log", cards = "Cards", byChat = "By chat"
         case report = "Report", lanes = "Lanes"
+
+        /// The Feed's saved identifiers stay independent of the picker labels.
+        var preferenceID: String {
+            switch self {
+            case .timeline: "timeline"
+            case .log: "log"
+            case .cards: "cards"
+            case .byChat: "by-chat"
+            case .report: "report"
+            case .lanes: "lanes"
+            }
+        }
     }
 
     enum Filter: String, CaseIterable {
@@ -16,7 +28,7 @@ struct WorkspaceFeed: Equatable {
 
     struct Event: Identifiable, Equatable {
         let id: String
-        let ms: UInt64
+        var ms: UInt64
         let filter: Filter
         let symbol: String
         let title: String
@@ -24,9 +36,12 @@ struct WorkspaceFeed: Equatable {
         var agent: DashboardAgent?
         var chatID: String?
         var pending = false
+        var request: FeedWait?
+        var turn: WorkspaceTurnReport.Record?
+        var commit = false
 
         var date: Date? {
-            guard ms >= DashboardState.knownFrom else { return nil }
+            guard commit || ms >= DashboardState.knownFrom else { return nil }
             return Date(timeIntervalSince1970: Double(ms) / 1000)
         }
     }
@@ -87,6 +102,7 @@ struct WorkspaceFeed: Equatable {
     let context: String
     let progress: BNWorkspaceProgress?
     let createdMs: UInt64
+    let branch: BranchHistory.Request?
     var stage: String { progress.map(WorkspaceStages.line) ?? "" }
     var waiting: [Event] = []
     var history: [Event] = []
@@ -99,6 +115,7 @@ struct WorkspaceFeed: Equatable {
         key = ReviewController.Key(hostID: host.chip.id, workspaceID: workspaceID)
         name = WorkspaceHeader.title(space)
         let project = host.work.projects.first { $0.projectID == space.projectID }
+        branch = project.flatMap { BranchHistory.Request(workspace: space, project: $0) }
         context = [project?.name ?? "", host.chip.name, space.branch].filter { !$0.isEmpty }.joined(separator: " · ")
         progress = WorkspaceStages.progress(ofWorkspace: workspaceID, in: host.work)
         createdMs = space.createdMs
@@ -169,7 +186,7 @@ struct WorkspaceFeed: Equatable {
         if createdMs >= DashboardState.knownFrom, createdMs <= nowMs {
             words.append("Started \(NeedsYouWords.span(now.timeIntervalSince1970 - Double(createdMs) / 1000)) ago")
         }
-        if let latest = history.first, latest.ms > createdMs, latest.ms <= nowMs, let date = latest.date {
+        if let latest = history.first(where: { !$0.commit }), latest.ms > createdMs, latest.ms <= nowMs, let date = latest.date {
             words.append("Updated \(NeedsYouWords.span(now.timeIntervalSince(date))) ago")
         }
         return words.joined(separator: " · ")

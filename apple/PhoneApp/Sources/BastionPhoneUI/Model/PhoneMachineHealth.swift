@@ -23,7 +23,7 @@ final class PhoneMachineHealth {
         // A menu belongs to one answer from one connection. Two successive
         // answers can be identical even after the Mac has reconnected.
         var healthID: UUID?
-        var connectionID: ObjectIdentifier?
+        var link: PhoneMachineLink.ID?
         var error: String?
         var reading = false
         var settingAwake = false
@@ -45,7 +45,12 @@ final class PhoneMachineHealth {
     @ObservationIgnored var clock: @MainActor () -> Date = { Date() }
     /// Whether each record was connected at the last look.
     @ObservationIgnored private var connected: [String: Bool] = [:]
-    @ObservationIgnored private var currentConnection: (@MainActor (String) -> ObjectIdentifier?)?
+    @ObservationIgnored private var currentConnection: (@MainActor (String) -> PhoneMachineLink?)?
+    @ObservationIgnored private var hostClock: (@MainActor (String) -> PhoneModel.HostClock?)?
+    // Keep only the percentages belonging to the current health answer.
+    // The restart and Keep awake controls compare Entry, so leave it intact.
+    private var meters: [UUID: (request: UUID, sample: PhoneMachineReading?)] = [:]
+    @ObservationIgnored private(set) var latency: (@MainActor (PhoneMachineRow) -> PhoneMachineLatency?)?
     // Connection.run resends pending commands on reconnect. A stale
     // Keep awake choice must leave that queue when the Mac goes away.
     @ObservationIgnored private var healthRequests: [String: Task<Void, Never>] = [:]
@@ -60,11 +65,16 @@ final class PhoneMachineHealth {
             guard let connection = model?.connection(ofRecord: recordID) else { throw IdeasError.noHost }
             return try await connection.run(body)
         })
+        store.hostClock = { [weak model] in model?.hostClock(of: $0) }
         store.currentConnection = { [weak model] recordID in
-            guard let host = model?.hosts.first(where: { $0.id == recordID }), PhoneMachineRow.link(of: host) == .connected,
-                let connection = model?.connection(ofRecord: recordID)
-            else { return nil }
-            return ObjectIdentifier(connection)
+            guard let model, let connection = model.connection(ofRecord: recordID) else { return nil }
+            return PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
+                                    generation: model.modelListsConnection[recordID, default: 0])
+        }
+        store.latency = { [weak model] row in
+            guard let model, let connection = model.connection(ofRecord: row.recordID) else { return nil }
+            return PhoneMachineLatency(row, hosts: model.hosts, connection: connection,
+                                       generation: model.modelListsConnection[row.recordID, default: 0])
         }
         return store
     }
@@ -81,12 +91,92 @@ final class PhoneMachineHealth {
         entries[recordID] ?? Entry()
     }
 
+    struct LoadTarget: Equatable {
+        let link: PhoneMachineLink.ID
+        let healthID: UUID
+    }
+
+    /// The host stream can show active work even on a Mac without a health report.
+    func detailsLink(_ mac: PhoneMachineRow) -> PhoneMachineLink? {
+        guard let live = currentConnection?(mac.id), live.matches(mac), live.id.commandGeneration > 0,
+              !entry(mac.id).track.phase(name: mac.machine.name, at: clock()).isActive else { return nil }
+        return live
+    }
+
+    /// The restart tracker spans reconnects. A measurement belongs to exactly one connection.
+    func showsHealth(_ mac: PhoneMachineRow) -> Bool {
+        let shown = entry(mac.id)
+        guard currentConnection != nil, shown.health != nil,
+              !shown.track.phase(name: mac.machine.name, at: clock()).isActive else { return true }
+        guard let link = detailsLink(mac) else { return false }
+        return shown.link == link.id
+    }
+
+    func loadTarget(_ mac: PhoneMachineRow) -> LoadTarget? {
+        let shown = entry(mac.recordID)
+        guard connected[mac.recordID] == true, let healthID = shown.healthID, shown.health?.os == "macos",
+              !shown.reading, !shown.busy, shown.error == nil,
+              !shown.track.phase(name: mac.machine.name, at: clock()).isActive,
+              let live = currentConnection?(mac.recordID), live.matches(mac), live.id == shown.link else { return nil }
+        return LoadTarget(link: live.id, healthID: healthID)
+    }
+
+    enum Report {
+        case history(MachineLoadSeries)
+        case facts(MachineFacts)
+    }
+
+    func beginHistory(_ target: LoadTarget) -> UUID {
+        let request = UUID()
+        meters[target.healthID] = (request, nil)
+        return request
+    }
+
+    func remember(_ series: MachineLoadSeries, for target: LoadTarget, request: UUID) {
+        guard meters[target.healthID]?.request == request else { return }
+        meters[target.healthID] = (request, PhoneMachineReading(series))
+    }
+
+    func meter(_ mac: PhoneMachineRow, at now: Date) -> (reading: PhoneMachineReading, localDate: Date, dates: [Date])? {
+        guard let target = loadTarget(mac), let time = hostClock?(mac.id),
+              let health = entry(mac.id).health,
+              let reading = meters[target.healthID]?.sample ?? PhoneMachineReading(health) else { return nil }
+        let dates = reading.schedule(from: now, offset: time.offset)
+        guard !dates.isEmpty else { return nil }
+        return (reading, reading.at.addingTimeInterval(-time.offset), dates)
+    }
+
+    func report(_ mac: PhoneMachineRow, target: LoadTarget, details: Bool) async throws -> Report {
+        guard !Task.isCancelled, loadTarget(mac) == target,
+              let live = currentConnection?(mac.recordID), live.id == target.link else { throw ConnectionError.stopped }
+        let source = target.link.source
+        let report: Report
+        if details {
+            report = .facts(try await live.connection.machineFacts(
+                generation: target.link.commandGeneration, expectedHostID: source.hostID))
+        } else {
+            report = .history(try await live.connection.machineLoad(
+                generation: target.link.commandGeneration, expectedHostID: source.hostID))
+        }
+        guard !Task.isCancelled, loadTarget(mac) == target else { throw ConnectionError.stopped }
+        return report
+    }
+
+    func sleepStatus(_ mac: PhoneMachineRow, from shown: Entry) -> MachineSleepStatus? {
+        guard mac.link == .connected, entry(mac.recordID) == shown, let health = shown.health,
+              shown.keepAwake != nil, !shown.busy, !shown.track.phase(name: mac.machine.name, at: clock()).isActive else { return nil }
+        guard let currentConnection else { return MachineSleepStatus(health, running: nil) }
+        guard let live = currentConnection(mac.recordID), live.matches(mac), live.id == shown.link else { return nil }
+        return MachineSleepStatus(health, running: live.running)
+    }
+
     /// The records as they are now: one that goes away while it restarts; one that connects is read.
     func follow(_ machines: [PhoneMachineRow]) {
         let now = clock()
         let ids = Set(machines.map(\.recordID))
         for recordID in entries.keys where !ids.contains(recordID) {
             healthRequests.removeValue(forKey: recordID)?.cancel()
+            if let id = entries[recordID]?.healthID { meters[id] = nil }
             entries[recordID] = nil
         }
         connected = connected.filter { ids.contains($0.key) }
@@ -100,6 +190,7 @@ final class PhoneMachineHealth {
                 $0.track.connection(ready: isConnected, at: now)
                 if !isConnected {
                     $0.healthID = nil
+                    $0.link = nil
                     $0.health = nil
                     $0.reading = false
                     if $0.settingAwake {
@@ -121,6 +212,35 @@ final class PhoneMachineHealth {
 
     func read(_ recordID: String) {
         guard connected[recordID] != false, !entry(recordID).reading, !entry(recordID).settingAwake else { return }
+        // A ready connection can precede its host reset. Defer that same read until the original stream is current.
+        if let live = currentConnection?(recordID), live.host.catchingUp {
+            let attempt = UUID()
+            change(recordID) {
+                $0.healthID = attempt
+                $0.reading = true
+            }
+            waitForReset(live.id, attempt: attempt)
+            return
+        }
+        requestHealth(recordID, setting: nil)
+    }
+
+    private func waitForReset(_ id: PhoneMachineLink.ID, attempt: UUID) {
+        let recordID = id.source.recordID
+        guard entry(recordID).healthID == attempt, entry(recordID).reading else { return }
+        let next = withObservationTracking {
+            currentConnection?(recordID)
+        } onChange: {
+            Task { @MainActor [weak self] in self?.waitForReset(id, attempt: attempt) }
+        }
+        guard let next, next.id.source == id.source, next.id.device == id.device,
+              next.id.commandGeneration == id.commandGeneration else {
+            change(recordID) { $0.reading = false }
+            failed(recordID, read: true, "The connection changed. Check this Mac again.")
+            return
+        }
+        guard !next.host.catchingUp else { return }
+        change(recordID) { $0.reading = false }
         requestHealth(recordID, setting: nil)
     }
 
@@ -130,23 +250,19 @@ final class PhoneMachineHealth {
             !shown.track.phase(name: "", at: clock()).isActive,
             MachineHealthWords.keepAwakeChoices.contains(where: { $0.value == value })
         else { return }
+        if let currentConnection {
+            guard let live = currentConnection(recordID), live.id == shown.link, live.id.epoch != nil,
+                  let health = shown.health, MachineSleepStatus(health, running: live.running) != nil else { return }
+        }
         requestHealth(recordID, setting: value)
     }
 
     private func requestHealth(_ recordID: String, setting: BNKeepAwake?) {
         let id = UUID()
-        let source = setting == nil ? currentConnection?(recordID) : entry(recordID).connectionID
-        let command: BNCommand.OneOf_Body
-        if let setting {
-            var request = BNSetKeepAwake()
-            request.keepAwake = setting
-            command = .setKeepAwake(request)
-        } else {
-            command = .readMachineHealth(BNReadMachineHealth())
-        }
+        let link = setting == nil ? currentConnection?(recordID)?.id : entry(recordID).link
         change(recordID) {
             $0.healthID = id
-            $0.connectionID = source
+            $0.link = link
             if setting != nil {
                 $0.settingAwake = true
                 $0.busy = true
@@ -158,10 +274,26 @@ final class PhoneMachineHealth {
         healthRequests[recordID] = Task { @MainActor in
             guard !Task.isCancelled, entries[recordID]?.healthID == id else { return }
             do {
-                try checkConnection(recordID, source)
-                let result = try await run(recordID, command)
+                let result: BNCommandResult
+                if let currentConnection {
+                    guard let link, link.epoch != nil, let live = currentConnection(recordID), live.id == link else {
+                        throw IdeasError.refused("The connection changed. Check this Mac again.")
+                    }
+                    var reply = BNCommandResult()
+                    reply.machineHealth = try await live.connection.machineHealth(
+                        setting: setting, generation: link.commandGeneration)
+                    guard currentConnection(recordID)?.id == link else {
+                        throw IdeasError.refused("The connection changed. Check this Mac again.")
+                    }
+                    result = reply
+                } else if let setting {
+                    var request = BNSetKeepAwake()
+                    request.keepAwake = setting
+                    result = try await run(recordID, .setKeepAwake(request))
+                } else {
+                    result = try await run(recordID, .readMachineHealth(BNReadMachineHealth()))
+                }
                 guard entries[recordID]?.healthID == id else { return }
-                try checkConnection(recordID, source)
                 switch result.result {
                 case .machineHealth(let health)? where setting == nil || health.os == "macos":
                     took(health, recordID: recordID)
@@ -181,13 +313,6 @@ final class PhoneMachineHealth {
                 }
             }
             lookAgainWhileUnderway(recordID)
-        }
-    }
-
-    private func checkConnection(_ recordID: String, _ source: ObjectIdentifier?) throws {
-        guard let currentConnection else { return }
-        guard let source, currentConnection(recordID) == source else {
-            throw IdeasError.refused("The connection changed. Check this Mac again.")
         }
     }
 
@@ -267,7 +392,9 @@ final class PhoneMachineHealth {
 
     private func change(_ recordID: String, _ edit: (inout Entry) -> Void) {
         var entry = self.entry(recordID)
+        let previous = entry.healthID
         edit(&entry)
+        if let previous, entry.healthID != previous || entry.busy || entry.error != nil { meters[previous] = nil }
         if entries[recordID] != entry { entries[recordID] = entry }
     }
 }

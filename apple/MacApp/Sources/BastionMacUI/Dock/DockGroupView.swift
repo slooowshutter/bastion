@@ -230,9 +230,49 @@ final class DockGroupView: NSView {
         }
     }
 
+    struct TabHint: Equatable {
+        let rect: CGRect
+        let text: String
+    }
+
+    private(set) var tabHints: [TabHint] = []
+
+    /// Stop at the visible strip. The X sits over the end of a background tab on hover.
+    private func hints() -> [TabHint] {
+        guard let dock, dock.draggedPanel == nil, dock.renameField?.superview !== self else { return [] }
+        var result: [TabHint] = []
+        func add(_ rect: CGRect, _ text: String) {
+            let clipped = rect.intersection(bounds)
+            if !clipped.isEmpty { result.append(TabHint(rect: clipped, text: text)) }
+        }
+        let art = DockTabArt(tokens: tokens)
+        for (index, rect) in tabRects.enumerated() where !rect.isEmpty {
+            guard let panel = dock.panel(group.tabs[index]) else { continue }
+            if panel.isProjectTab {
+                add(rect, DockProjectTab.help)
+                continue
+            }
+            let close = art.closeRect(in: tabFrames[index])
+            add(rect.intersection(close), "Close")
+            if let label = panel.filePath ?? panel.mark?.label {
+                var title = rect
+                title.size.width = max(0, min(rect.maxX, close.minX) - rect.minX)
+                add(title, label)
+            }
+        }
+        add(plusRect, "New chat, or open a tool or a closed tab")
+        return result
+    }
+
     /// The arcs follow the pointer and a drag, which draw the bar again.
     override func viewWillDraw() {
         showSpinners()
+        let next = hints()
+        if next != tabHints {
+            removeAllToolTips()
+            tabHints = next
+            for hint in tabHints { addToolTip(hint.rect, owner: hint.text as NSString, userData: nil) }
+        }
         super.viewWillDraw()
     }
 
@@ -341,6 +381,7 @@ final class DockGroupView: NSView {
     private func spot(at point: CGPoint, hovering: Bool = false) -> Spot? {
         if plusRect.contains(point) { return .plus }
         guard point.x >= 0, point.x < tabsEnd, let index = tabFrames.firstIndex(where: { $0.contains(point) }) else { return nil }
+        if group.tabs[index] == DockProjectTab.id { return .tab(index) }
         let shows = hovering || group.tabs[index] == group.active || hover == .tab(index) || hover == .close(index)
         return shows && DockTabArt(tokens: tokens).closeRect(in: tabFrames[index]).contains(point) ? .close(index) : .tab(index)
     }
@@ -421,6 +462,10 @@ final class DockGroupView: NSView {
         case .close(let panel) where spot(at: point) == .close(group.tabs.firstIndex(of: panel) ?? -1):
             close(panel)
         case .tab(let panel, _, _):
+            if panel == DashboardController.panelID, let dashboard = homeOwner?.dashboard, dashboard.isDetached {
+                dashboard.returnToDock()
+                guard !dashboard.isDetached else { return }
+            }
             dock.change(using: panel) { $0.activate(panel) }
             // Card A979. A click on the tab already in front, cut by an end of the strip, brings it into view too.
             reveal(panel, animated: true)
@@ -517,6 +562,11 @@ final class DockGroupView: NSView {
             holder.dock === dock
         {
             dock.strips.front = holder.group.id
+            if holder === self, let panel = dock.panel(group.active), panel.filePath != nil,
+               responder.isDescendant(of: panel.view), let owner = window?.windowController as? DockWindowController,
+               owner.dock === dock {
+                owner.reviewHost?.editorFocused(panel)
+            }
         }
         if drawnInFront != isInFront { needsDisplay = true }
     }
@@ -524,7 +574,7 @@ final class DockGroupView: NSView {
     /// Home borrows the Dashboard's view. It must still belong to this window when the menu item runs.
     private var homeOwner: DockWindowController? {
         guard let window, let owner = window.windowController as? DockWindowController, owner.dock === dock,
-              let dashboard = owner.dashboard, dashboard.view.window == nil || dashboard.view.window === window
+              let dashboard = owner.dashboard, dashboard.view.window == nil || DashboardWindow.owner(of: dashboard.view.window) === owner
         else { return nil }
         return owner
     }
@@ -553,32 +603,57 @@ final class DockGroupView: NSView {
                 owner.showHome(nil)
             }
         }
+        let tools = homeOwner.flatMap { DockToolMenu(owner: $0, group: self, data: menuData) }
         var data: (@MainActor () -> Void)?
         if let controller = menuData, let window {
             data = { [weak self, weak window, weak controller, weak model = controller.model] in
                 guard let window, self?.window === window, window.attachedSheet == nil,
+                      tools?.current() != false,
                       let controller, self?.menuData === controller, controller.model === model
                 else { return }
                 controller.open()
             }
         }
+        var settings: (@MainActor () -> Void)?
+        if let tab = homeOwner?.projectTab, let target = tab.target {
+            settings = { [weak self, weak tab] in
+                guard let self, self.group.id == id else { return }
+                tab?.show(target, in: self)
+            }
+        }
+        let agents = source?.agents()
+        let machines = source?.machines()
+        let check = DockToolMenu.actionCheck(self, machines: machines)
         return DockPlusMenu.make(
-            tokens: tokens, closed: dock.closedPanels, agents: source?.agents(), machines: source?.machines(),
+            tokens: tokens, closed: dock.closedPanels.filter {
+                !$0.isProjectTab && $0.id != WorkspaceFeedPanel.id && tools?.lists($0.id) != true
+            },
+            agents: agents, machines: machines,
             newChat: { [weak dock] agent in
-                dock?.expectTab(in: id)
+                guard let dock, check?(nil) != false, check == nil || dock.plusSource?.agents() == agents else { return }
+                dock.expectTab(in: id, matching: DockChatHost.panelID(""))
                 source?.newChat(agent)
             },
             newTerminal: { [weak dock, weak self] machine in
-                dock?.expectTab(in: id)
+                guard let dock, check?(machine) != false, check == nil || dock.plusSource?.machines() == machines else { return }
+                dock.expectTab(in: id, matching: DockAppHost.terminalPanelID(""))
                 if let sized = source?.newTerminalSized, let room = self?.terminalRoom {
                     sized(machine, room)
                 } else {
                     source?.newTerminal(machine)
                 }
             },
-            reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
-            reset: { [weak dock] in dock?.reset() },
-            dashboard: dashboard, home: home, data: data)
+            reopen: { [weak dock] panel in
+                guard let dock, check?(nil) != false, dock.panel(panel.id)?.view === panel.view,
+                      dock.model.group(holding: panel.id) == nil, panel.view.superview == nil else { return }
+                dock.change(using: panel.id) { $0.add(panel.id, to: id) }
+            },
+            reset: { [weak dock] in
+                guard check?(nil) != false else { return }
+                dock?.reset()
+            },
+            dashboard: dashboard, home: home, data: data, projectSettings: settings,
+            feed: homeOwner?.root.feed?.menuAction(in: self), tools: tools)
     }
 
     private func showMenu() {
@@ -588,6 +663,18 @@ final class DockGroupView: NSView {
     /// Card A919. The menu of a tab: "Rename…" on a chat's, which shows
     /// the field over its title. `nil` for a tab that has none.
     func tabMenu(for panel: String) -> NSMenu? {
+        if let dock, let file = dock.panel(panel), let path = file.filePath, let editor = file.view as? EditorView,
+           let keep = editor.onKeepOpen, file.id.utf8.elementsEqual(panel.utf8) {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            menu.addItem(DockMenuAction.item("Keep Open") { [weak dock, weak editor] in
+                guard let dock, let editor, let current = dock.panel(panel), current.view === editor,
+                      current.filePath?.utf8.elementsEqual(path.utf8) == true,
+                      dock.model.group(holding: panel) != nil else { return }
+                keep()
+            })
+            return menu
+        }
         guard let dock, dock.canRename(panel) else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false

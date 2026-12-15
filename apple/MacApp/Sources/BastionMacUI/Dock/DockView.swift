@@ -59,7 +59,7 @@ public final class DockView: NSView {
     static let expectedTabWait: TimeInterval = 5
     /// The clock of that wait, for tests.
     var now: () -> Date = Date.init
-    private var expected: (group: String, at: Date)?
+    private var expected: (group: String, at: Date, prefix: String?)?
     private let style: StyleModel
     private var groupViews: [String: DockGroupView] = [:]
     /// Card A979b. The scroll of each group's strip, kept while this dock lives.
@@ -69,6 +69,9 @@ public final class DockView: NSView {
     private var emptyNote: NSTextField?
     private var drag: TabDrag?
     private var sashDrag: (sash: DockSash, start: DockLayout, from: CGPoint)?
+    private var pendingSash: DockSash?
+    private var shownSash: DockSash?
+    private var sashAreas: [NSTrackingArea] = []
     // Temporary visibility is per window and never alters the saved layout.
     private var hiddenGroups: Set<String> = []
     private var revealedBesideMax: Set<String> = []
@@ -198,6 +201,7 @@ public final class DockView: NSView {
             }
             if next.groups.count <= hiddenGroups.count { clearVisibility() }
         }
+        if let target = expected, next.group(target.group) == nil { expected = nil }
         model = next
         place()
         onChange?(model)
@@ -211,7 +215,23 @@ public final class DockView: NSView {
     /// elsewhere in those seconds lands in a group that the person just
     /// pointed at, which is no harm.
     func expectTab(in group: String) {
-        expected = (group, now())
+        expected = (group, now(), nil)
+    }
+
+    func expectTab(in group: String, matching prefix: String) {
+        expected = (group, now(), prefix)
+    }
+
+    /// The host can report other tabs in the same update. Only one tab
+    /// of the requested kind gets the destination of the last plus click.
+    func takeExpectedTab(in added: [DockPanel]) -> (panel: String, group: String)? {
+        guard let expected else { return nil }
+        let match = added.first { panel in
+            if let prefix = expected.prefix { return panel.id.hasPrefix(prefix) }
+            return panel.id.hasPrefix(DockChatHost.panelID("")) || panel.id.hasPrefix(DockAppHost.terminalPanelID(""))
+        }
+        guard let match, let group = takeExpectedGroup() else { return nil }
+        return (match.id, group)
     }
 
     /// Card A913. The group that `expectTab` kept, if it is still fresh and
@@ -306,6 +326,8 @@ public final class DockView: NSView {
     /// saved layout read at the start. Its tabs of unknown panels are closed,
     /// and a layout with no tab left changes nothing.
     public func use(_ layout: DockLayout) {
+        // Standard group IDs repeat across workspaces.
+        expected = nil
         let known = DockView.known(layout, in: byID)
         guard !known.groups.isEmpty else { return }
         clearVisibility()
@@ -315,6 +337,7 @@ public final class DockView: NSView {
 
     /// Goes back to the layout given at the start.
     public func reset() {
+        expected = nil
         cancelDrag()
         clearVisibility()
         if model == standard { return place() }
@@ -447,7 +470,10 @@ public final class DockView: NSView {
     }
 
     private func place() {
-        placement = visiblePlacement()
+        let next = visiblePlacement()
+        let changed = placement.sashes != next.sashes
+        placement = next
+        if changed && sashDrag == nil { trackSashes() }
         let shown = Set(placement.groups.map(\.id))
         for (id, view) in groupViews where !shown.contains(id) {
             // A field that leaves the window ends its editing: it keeps nothing then.
@@ -494,6 +520,7 @@ public final class DockView: NSView {
     // MARK: Drawing
 
     override public func draw(_ dirtyRect: NSRect) {
+        defer { drawSash() }
         if tokens.flush {
             // The 1-point spaces between flush groups show the line.
             tokens.frame.color().setFill()
@@ -535,10 +562,84 @@ public final class DockView: NSView {
         }
     }
 
+    private func trackSashes() {
+        clearSash()
+        sashAreas.forEach(removeTrackingArea)
+        sashAreas = placement.sashes.map { sash in
+            let area = NSTrackingArea(rect: grabRect(sash), options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+            addTrackingArea(area)
+            return area
+        }
+    }
+
+    private func drawSash() {
+        let handle: DockSash?
+        if let moving = sashDrag?.sash {
+            handle = placement.sashes.first { $0.path == moving.path && $0.index == moving.index && $0.axis == moving.axis }
+        } else {
+            handle = shownSash
+        }
+        guard let handle, drag == nil else { return }
+        var line = handle.rect
+        let thickness = DockMetrics.line
+        if handle.axis == .row {
+            line.origin.x = floor(line.midX - thickness / 2)
+            line.size.width = thickness
+        } else {
+            line.origin.y = floor(line.midY - thickness / 2)
+            line.size.height = thickness
+        }
+        tokens.faint.color().setFill()
+        line.fill()
+    }
+
+    private func clearSash() {
+        if pendingSash != nil {
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(revealSash), object: nil)
+            pendingSash = nil
+        }
+        if let shownSash {
+            setNeedsDisplay(shownSash.rect)
+            self.shownSash = nil
+        }
+    }
+
+    @objc private func revealSash() {
+        guard let sash = pendingSash else { return }
+        pendingSash = nil
+        guard window != nil, drag == nil, sashDrag == nil, !isHiddenOrHasHiddenAncestor,
+              placement.sashes.contains(sash), visibleRect.intersects(sash.rect) else { return }
+        shownSash = sash
+        setNeedsDisplay(sash.rect)
+    }
+
+    override public func mouseEntered(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard drag == nil, sashDrag == nil, let sash = sash(at: point) else { return }
+        clearSash()
+        pendingSash = sash
+        if Motion.moves {
+            perform(#selector(revealSash), with: nil, afterDelay: DockMetrics.revealDuration)
+        } else {
+            revealSash()
+        }
+    }
+
+    override public func mouseExited(with event: NSEvent) {
+        clearSash()
+    }
+
+    override public func viewWillMove(toWindow newWindow: NSWindow?) {
+        clearSash()
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override public func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let sash = sash(at: point) else { return }
+        clearSash()
         sashDrag = (sash, model, point)
+        setNeedsDisplay(sash.rect)
     }
 
     override public func mouseDragged(with event: NSEvent) {
@@ -552,12 +653,15 @@ public final class DockView: NSView {
     override public func mouseUp(with event: NSEvent) {
         guard sashDrag != nil else { return }
         sashDrag = nil
+        trackSashes()
+        needsDisplay = true
         onChange?(model)
     }
 
     // MARK: Dragging a tab
 
     func beginDrag(panel: String, from group: String, grab: CGPoint, size: CGSize, at point: CGPoint) {
+        clearSash()
         drag = TabDrag(panel: panel, source: group, grab: grab, size: size, target: nil)
         groupViews[group]?.needsDisplay = true
         moveDrag(to: point)

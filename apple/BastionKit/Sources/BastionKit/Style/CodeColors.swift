@@ -185,6 +185,12 @@ public struct CodeColors: Sendable, Hashable {
         custom[role] ?? preset.apply(role.vitesse)
     }
 
+    /// Only an explicit Functions color paints a call name. Ordinary syntax and the default
+    /// text color stay independent of this preference, including for incremental line edits.
+    public func highlights(in text: String, language: CodeLanguage?, rules: [ColoredSpan]) -> (kinds: [CodeSpan], functions: [Range<Int>]) {
+        CodeKind.scan(in: text, language: language, rules: rules, functions: custom[.functions] != nil)
+    }
+
     /// The color of a kind: the owner's color of its role, else the preset's color of the kind.
     public subscript(kind: CodeKind) -> RGB {
         custom[kind.role] ?? preset.apply(kind.vitesse)
@@ -229,10 +235,16 @@ extension CodeKind {
     /// only on the line and on the spans of `rules` that reach it: the editor colors again only the lines that a
     /// change reaches. With `nil` as the language, the kinds of `rules` alone.
     public static func spans(in text: String, language: CodeLanguage?, rules: [ColoredSpan]) -> [CodeSpan] {
-        guard !rules.isEmpty || language != nil else { return [] }
+        scan(in: text, language: language, rules: rules, functions: false).kinds
+    }
+
+    fileprivate static func scan(in text: String, language: CodeLanguage?, rules: [ColoredSpan], functions: Bool)
+        -> (kinds: [CodeSpan], functions: [Range<Int>])
+    {
+        guard !rules.isEmpty || language != nil else { return ([], []) }
         let units = Array(text.utf16)
         let words = language.map(CodeWords.of) ?? CodeWords()
-        var scan = KindScan(units: units, words: words)
+        var scan = KindScan(units: units, words: words, functions: functions, rust: language == .rust)
         var next = 0
         var i = 0
         while i < units.count {
@@ -252,7 +264,7 @@ extension CodeKind {
             }
             i = scan.gap(at: i, before: next < rules.count ? rules[next].start : units.count)
         }
-        return scan.spans
+        return (scan.spans, scan.calls)
     }
 }
 
@@ -338,7 +350,13 @@ private struct KindScan {
     /// The brackets opened on this line and not closed.
     private var open: [UInt16] = []
 
-    init(units: [UInt16], words: CodeWords) {
+    private let functions: Bool
+    private let rust: Bool
+    private(set) var calls: [Range<Int>] = []
+
+    init(units: [UInt16], words: CodeWords, functions: Bool, rust: Bool) {
+        self.functions = functions
+        self.rust = rust
         self.units = units
         self.words = words
     }
@@ -389,13 +407,16 @@ private struct KindScan {
     }
 
     /// The kind of the name from `start` to `end`, or nil for plain.
-    private func name(_ start: Int, _ end: Int) -> CodeKind? {
+    private mutating func name(_ start: Int, _ end: Int) -> CodeKind? {
         guard words.names else { return nil }
         if !words.types.isEmpty, end - start <= 10, words.types.contains(String(decoding: units[start..<end], as: UTF16.self)) {
             return .type
         }
-        if isFollowed(by: 0x28, at: end, skippingSpaces: false) { return nil }
-        if end + 1 < units.count, units[end] == 0x21, units[end + 1] == 0x28 { return nil }
+        let macro = end + 1 < units.count && units[end] == 0x21 && units[end + 1] == 0x28
+        if isFollowed(by: 0x28, at: end, skippingSpaces: false) || macro {
+            if functions && (!macro || rust) { calls.append(start..<end) }
+            return nil
+        }
         if words.objectKeys, isObjectKey(start, end) { return .property }
         if start > 0, units[start - 1] == 0x2E { return .property }
         if isCapitalized(start, end) { return .type }

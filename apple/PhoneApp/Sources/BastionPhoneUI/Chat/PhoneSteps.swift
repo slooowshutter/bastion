@@ -76,6 +76,16 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
     enum Kind: Sendable, Equatable {
         case thought, run, read, edit, search, tool
 
+        var action: String? {
+            switch self {
+            case .run: "run"
+            case .read: "read"
+            case .edit: "edit"
+            case .search: "search"
+            case .thought, .tool: nil
+            }
+        }
+
         var symbol: String {
             switch self {
             case .thought: "brain"
@@ -113,6 +123,11 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
     var output = ""
     var outputCut = false
     var status = ToolLineStatus.done
+    var editCount: EditCount?
+    var recordedResult: String?
+    private(set) var hubCall: HubCallName?
+    var duration: String?
+    var observed = false
     var redacted = false
 
     init(
@@ -142,6 +157,16 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
             id: line.id, kind: .of(verb: line.verb), label: line.verb, preview: line.name,
             input: line.command.isEmpty ? Self.printed(line.inputJSON) : line.command, output: line.output,
             outputCut: line.outputCut, status: line.status)
+        editCount = line.editCount
+        recordedResult = line.recordedResult
+        hubCall = line.hubCall
+    }
+
+    var spokenLabel: String {
+        let name = hubCall.map { "Server \($0.server), tool \($0.tool)" } ?? preview
+        return [label, redacted ? "" : name, status.label, editCount?.accessibilityLabel ?? "",
+                redacted ? "" : recordedResult ?? "", duration.map { "Duration \($0)" } ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// A JSON input printed again, a key a line, as the approval card prints one; the text as it is when it is no
@@ -186,12 +211,19 @@ struct PhoneStepGroup {
         steps.append(PhoneStep(row))
     }
 
-    mutating func add(_ row: ToolsRow) {
+    mutating func add(_ row: ToolsRow, observed: LoadedToolCall.Observations? = nil) {
         begin(row.id)
         single = row.lines.count <= 1 ? row.title : ""
         running = running || row.running
         failed = failed || row.failed > 0
-        steps += row.lines.map(PhoneStep.init)
+        for line in row.lines {
+            var step = PhoneStep(line)
+            if let call = observed?[line] {
+                step.observed = true
+                step.duration = call.duration
+            }
+            steps.append(step)
+        }
     }
 
     private mutating func begin(_ rowID: String) {
@@ -251,6 +283,7 @@ struct PhoneStepsView: View {
     @State private var open: Bool
     @State private var shown: Set<String>
     @Environment(\.phoneOpenStep) private var push
+    @Environment(\.phoneStepFiles) private var files
     @Environment(\.dynamicTypeSize) private var setting
 
     /// `open` and `shown`: how the pictures draw it.
@@ -273,64 +306,107 @@ struct PhoneStepsView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// One icon for each kind, in the order they first came.
-    private var kinds: [PhoneStep.Kind] {
-        steps.reduce(into: []) { if !$0.contains($1.kind) { $0.append($1.kind) } }
+    /// Count calls by kind, never the number of files or commands in their inputs.
+    private var summary: (kinds: [PhoneStep.Kind], failures: Int, actions: String) {
+        var kinds: [PhoneStep.Kind] = []
+        var counts: [PhoneStep.Kind: Int] = [:]
+        var failures = 0
+        for step in steps {
+            if !kinds.contains(step.kind) { kinds.append(step.kind) }
+            if step.status == .failed || step.status == .declined { failures += 1 }
+            if step.observed { counts[step.kind, default: 0] += 1 }
+        }
+        let actions = kinds.compactMap { kind -> String? in
+            guard steps.count > 1, let action = kind.action, let count = counts[kind] else { return nil }
+            return "\(count) \(action) \(count == 1 ? "call" : "calls")"
+        }
+        return (kinds, failures, actions.joined(separator: " · "))
     }
 
-    private var failures: Int { steps.filter { $0.status == .failed || $0.status == .declined }.count }
-
     private var pill: some View {
-        Button {
+        let (kinds, failures, actions) = summary
+        let label = [title, status == "done" ? "" : status, status == "running" && failures > 0 ? "\(failures) failed" : "", actions]
+        return Button {
             withAnimation(.snappy(duration: S.open)) { open.toggle() }
         } label: {
-            HStack(spacing: S.gap) {
-                Image(systemName: "chevron.right")
-                    .phoneFont(S.chevron, .bold)
-                    .foregroundStyle(C.mute)
-                    .rotationEffect(.degrees(open ? 90 : 0))
-                Text(title)
-                    .phoneFont(S.titleSize)
-                    .foregroundStyle(C.soft)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                if !kinds.isEmpty {
-                    HStack(spacing: S.kindGap) {
-                        ForEach(kinds, id: \.self) { kind in
-                            Image(systemName: kind.symbol).phoneFont(S.kindIcon, .medium).foregroundStyle(C.mute)
-                        }
-                    }
-                    .fixedSize()
-                    .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: S.listTop) {
+                ViewThatFits(in: .horizontal) {
+                    header(kinds: kinds, failures: failures).fixedSize(horizontal: true, vertical: false)
+                    header(kinds: [], failures: failures)
                 }
-                if status == "running" {
-                    ProgressView().controlSize(.mini).tint(C.mute)
-                } else if status == "failed" {
-                    Label(failures > 1 ? "\(failures) failed" : "failed", systemImage: "xmark.circle.fill")
-                        .labelStyle(PhoneStepMarkStyle())
-                        .phoneFont(S.markSize, .medium)
-                        .foregroundStyle(C.del)
-                        .fixedSize()
+                if !actions.isEmpty {
+                    Text(verbatim: actions)
+                        .phoneFont(S.markSize).foregroundStyle(C.soft)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, S.ruleInset)
                 }
             }
-            .padding(.horizontal, S.pillSide)
-            .frame(minHeight: S.pillHeight)
-            .background(Capsule().fill(C.surface))
-            .overlay(Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline))
-            .contentShape(Capsule())
-            .tapTarget(height: S.pillHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
         .disabled(steps.isEmpty)
-        .accessibilityLabel(Text(verbatim: [title, status == "done" ? "" : status].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: label.filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityValue(steps.isEmpty ? "" : open ? "Open" : "Closed")
         .accessibilityIdentifier("chat.steps")
+    }
+
+    private func header(kinds: [PhoneStep.Kind], failures: Int) -> some View {
+        HStack(spacing: S.gap) {
+            Image(systemName: "chevron.right")
+                .phoneFont(S.chevron, .bold)
+                .foregroundStyle(C.mute)
+                .rotationEffect(.degrees(open ? 90 : 0))
+            Text(title)
+                .phoneFont(S.titleSize)
+                .foregroundStyle(C.soft)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if !kinds.isEmpty {
+                HStack(spacing: S.kindGap) {
+                    ForEach(kinds, id: \.self) { kind in
+                        Image(systemName: kind.symbol).phoneFont(S.kindIcon, .medium).foregroundStyle(C.mute)
+                    }
+                }
+                .fixedSize()
+                .accessibilityHidden(true)
+            }
+            if status == "running" {
+                ProgressView().controlSize(.mini).tint(C.mute)
+            }
+            if failures > 0 || status == "failed" {
+                Label(failures > 1 ? "\(failures) failed" : "failed", systemImage: "xmark.circle.fill")
+                    .labelStyle(PhoneStepMarkStyle())
+                    .phoneFont(S.markSize, .medium)
+                    .foregroundStyle(C.del)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, S.pillSide)
+        .frame(minHeight: S.pillHeight)
+        .background(Capsule().fill(C.surface))
+        .overlay(Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline))
+        .contentShape(Capsule())
+        .tapTarget(height: S.pillHeight)
     }
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(steps) { step in
                 row(step)
+                if let files, let link = files.files[step.id], link.matches(step) {
+                    Button { files.open(link) } label: {
+                        Label("View changes", systemImage: "doc.text.magnifyingglass")
+                            .phoneFont(S.titleSize, .medium)
+                            .foregroundStyle(C.accent)
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePlainStyle())
+                    .padding(.leading, S.iconWidth + S.gap)
+                    .accessibilityLabel(Text(verbatim: "View changes to " + link.file.path))
+                    .accessibilityIdentifier("chat.step.changes." + step.id)
+                }
                 if shown.contains(step.id) {
                     detail(step).transition(.opacity)
                 }
@@ -348,36 +424,103 @@ struct PhoneStepsView: View {
                 if shown.contains(step.id) { shown.remove(step.id) } else { shown.insert(step.id) }
             }
         } label: {
-            HStack(spacing: S.gap) {
-                Image(systemName: step.kind.symbol)
-                    .phoneFont(S.icon)
-                    .foregroundStyle(C.soft)
-                    .frame(width: S.iconWidth)
-                Text(step.label)
-                    .phoneFont(S.labelSize)
-                    .foregroundStyle(C.text)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                if !step.preview.isEmpty, !step.redacted {
-                    Text(verbatim: step.preview)
-                        .phoneFont(S.previewSize, mono: step.kind != .thought)
-                        .foregroundStyle(C.soft)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, S.previewSide)
+            Group {
+                if let call = step.hubCall, !step.redacted {
+                    ViewThatFits(in: .horizontal) {
+                        rowLine(step)
+                        VStack(alignment: .leading, spacing: S.listTop) {
+                            rowLine(step, below: true)
+                            service(call).padding(.leading, S.iconWidth + S.gap)
+                        }
                         .padding(.vertical, S.previewVertical)
-                        .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
+                    }
+                } else if let result = step.recordedResult, !step.redacted {
+                    ViewThatFits(in: .horizontal) {
+                        rowLine(step)
+                        VStack(alignment: .leading, spacing: S.listTop) {
+                            rowLine(step, below: true)
+                            resultLabel(result)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, S.iconWidth + S.gap)
+                        }
+                        .padding(.vertical, S.previewVertical)
+                    }
+                } else {
+                    rowLine(step)
                 }
-                Spacer(minLength: 0)
-                mark(step.status)
             }
             .frame(maxWidth: .infinity, minHeight: S.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(Text(verbatim: [step.label, step.redacted ? "" : step.preview, step.status.label].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: step.spokenLabel))
         .accessibilityValue(shown.contains(step.id) ? "Shown" : "")
         .accessibilityIdentifier("chat.step.\(step.id)")
+    }
+
+    private func rowLine(_ step: PhoneStep, below: Bool = false) -> some View {
+        HStack(spacing: S.gap) {
+            Image(systemName: step.kind.symbol)
+                .phoneFont(S.icon)
+                .foregroundStyle(C.soft)
+                .frame(width: S.iconWidth)
+            Text(step.label)
+                .phoneFont(S.labelSize)
+                .foregroundStyle(C.text)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if let call = step.hubCall, !step.redacted {
+                if !below { service(call) }
+            } else if !step.preview.isEmpty, !step.redacted {
+                Text(verbatim: step.preview)
+                    .phoneFont(S.previewSize, mono: step.kind != .thought)
+                    .foregroundStyle(C.soft)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, S.previewSide)
+                    .padding(.vertical, S.previewVertical)
+                    .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: S.listTop) {
+                if let count = step.editCount {
+                    HStack(spacing: S.gap) {
+                        Text(verbatim: count.addedText).foregroundStyle(C.add)
+                        Text(verbatim: count.removedText).foregroundStyle(C.del)
+                    }
+                    .phoneFont(S.markSize, mono: true)
+                    .fixedSize()
+                }
+                if !below, !step.redacted, let result = step.recordedResult {
+                    resultLabel(result).fixedSize()
+                }
+                mark(step.status)
+                if let duration = step.duration {
+                    Text(verbatim: duration)
+                        .phoneFont(S.markSize, mono: true).foregroundStyle(C.soft)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+
+    private func resultLabel(_ result: String) -> some View {
+        Text(verbatim: result)
+            .phoneFont(S.markSize, mono: true).foregroundStyle(C.soft)
+    }
+
+    private func service(_ call: HubCallName) -> some View {
+        var name = AttributedString(call.server)
+        name.foregroundColor = C.accent
+        name.append(AttributedString(" · " + call.tool))
+        return Text(name)
+            .phoneFont(S.previewSize, mono: true)
+            .foregroundStyle(C.soft)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, S.previewSide)
+            .padding(.vertical, S.previewVertical)
+            .background(RoundedRectangle(cornerRadius: S.previewRadius, style: .continuous).fill(C.codeWash))
     }
 
     @ViewBuilder private func mark(_ status: ToolLineStatus) -> some View {

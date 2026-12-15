@@ -9,6 +9,7 @@ struct HomeProjectSummary: Identifiable {
     let ambiguous: Bool
     let kind: String
     let projectKind: BNProjectKind
+    let createdMs: UInt64
     let repository: String?
     let unavailable: Bool
     let rows: [HomeWorkspace]
@@ -49,7 +50,8 @@ struct HomeProjectSummary: Identifiable {
                 }
                 result.append(Self(project: project, organization: owner?.name ?? "", organizationID: record.organizationID,
                                    organizationKey: owner?.id, ambiguous: ambiguous, kind: kind, projectKind: record.kind,
-                                   repository: repository, unavailable: away || ambiguous, rows: ambiguous ? [] : workspaces))
+                                   createdMs: record.createdMs, repository: repository, unavailable: away || ambiguous,
+                                   rows: ambiguous ? [] : workspaces))
             }
         }
         return result
@@ -129,8 +131,10 @@ struct HomeProjects<Row: View>: View {
                 }
                 if let scope {
                     if let owner = organizations.first(where: { $0.id == scope }) {
-                        HomeRepositories(owner: owner, items: items, current: current, wide: wide, choose: { choose($0) }) {
-                            details($0)
+                        let hasGit = items.contains { $0.projectKind == .git }
+                        HomeRepositories(model: model, owner: owner, items: items, current: current, wide: wide, hasGit: hasGit,
+                                         selected: { focus == scope }, choose: { choose($0) }) {
+                            details($0, showAdd: hasGit)
                         }
                     } else {
                         Text("This organization is no longer available.").foregroundStyle(Color(tokens.soft))
@@ -208,25 +212,38 @@ struct HomeProjects<Row: View>: View {
         }
     }
 
-    private func details(_ item: HomeProjectSummary) -> some View {
+    private func details(_ item: HomeProjectSummary, showAdd: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: M.rowGap) {
             HStack(spacing: M.lineGap) {
                 item.project.mark
                 Text(verbatim: item.project.name).font(tokens.ui(NotionMetrics.lineFont, .semibold))
             }
             .accessibilityAddTraits(.isHeader)
-            let summary = [item.organization, item.kind, item.project.machine].filter { !$0.isEmpty }.joined(separator: " · ")
+            let summary = [item.organization, item.kind, item.project.machine, item.activeCount]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
             Text(verbatim: summary).foregroundStyle(Color(tokens.soft))
+                .fixedSize(horizontal: false, vertical: true)
+            if let account = item.firstClaude(in: model, work: work) {
+                Text(verbatim: "First choice for new Claude chats · \(account)")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(verbatim: "First choice for new Claude chats in \(item.organization) on \(item.project.machine) is \(account)"))
+                    .accessibilityIdentifier("home.project.firstClaude")
+            }
             if item.ambiguous {
                 Text("The Mac or project could not be identified.").foregroundStyle(Color(tokens.soft))
             } else if item.unavailable {
                 NotionStatus("Not connected · Last known workspaces", tone: .orange)
             }
             if let controller = model.owner?.work {
-                HomeProjectActions(controller: controller, model: model, item: item) {
+                HomeProjectActions(controller: controller, model: model, item: item, showAdd: showAdd) {
                     stillSelected(item)
                 }
                 .id(item.id)
+            }
+            if model.layout() == .notion, !model.isFixture, !item.unavailable, !item.ambiguous,
+               let source = DashboardToolsSource.of(model), source.hub != nil {
+                HomeProjectTools(model: model, source: source, item: item) { stillSelected(item) }
+                    .id(item.id)
             }
             Divider()
             if item.rows.isEmpty && !item.ambiguous {

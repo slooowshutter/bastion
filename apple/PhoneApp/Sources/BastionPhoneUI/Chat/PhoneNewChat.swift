@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 private typealias C = PhoneTheme.Color
@@ -42,7 +43,16 @@ enum PhoneChatStarter: String, CaseIterable {
 struct PhoneNewChat: View {
     let values: ChatValues
     let available: Bool
+    var draft: ((ChatDraftStarter) -> Void)?
     let send: (PhoneChatStarter) -> Void
+
+    var machineName: String? {
+        let name = values.workspace.machine.name
+        guard PhoneChatStarter.shows(values), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control })
+        else { return nil }
+        return name
+    }
 
     var body: some View {
         ScrollView {
@@ -55,6 +65,13 @@ struct PhoneNewChat: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(C.text)
                     .accessibilityAddTraits(.isHeader)
+                if let machineName {
+                    Text(verbatim: "On \(machineName)")
+                        .phoneFont(S.subSize)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(C.soft)
+                        .accessibilityIdentifier("chat.empty.machine")
+                }
                 if !values.workspace.branch.isEmpty {
                     Label {
                         Text(verbatim: values.workspace.branch)
@@ -83,6 +100,21 @@ struct PhoneNewChat: View {
                     .disabled(!available)
                     .accessibilityLabel(choice.rawValue)
                     .accessibilityHint("Sends this prompt to the selected chat")
+                }
+                if let draft, !values.draftStarters.isEmpty {
+                    Menu {
+                        ForEach(values.draftStarters, id: \.self) { choice in
+                            Button { draft(choice) } label: { Label(choice.label, systemImage: choice.symbol) }
+                                .accessibilityIdentifier("chat.draft.\(choice.rawValue)")
+                        }
+                    } label: {
+                        Label("Draft a prompt", systemImage: "square.and.pencil")
+                            .phoneFont(S.actionSize)
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                    }
+                    .disabled(!available)
+                    .accessibilityHint("Fills the composer for you to edit")
+                    .accessibilityIdentifier("chat.draft")
                 }
                 if values.recordID != nil, !values.thread {
                     Text("Type / for commands")

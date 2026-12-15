@@ -52,15 +52,21 @@ pub(crate) enum VoiceSetup {
 pub(crate) enum Piece {
     Sound(Bytes),
     End,
+    Failed,
 }
 
-/// Says `text`: its PCM goes to `pieces` as it comes, then `Piece::End`, also
-/// when the provider fails (named in the log).
+/// Says `text`. A failure ends this stream without replaying it.
 pub(crate) async fn speak_into(setup: VoiceSetup, keys: Keys, text: String, pieces: mpsc::Sender<Piece>) {
-    if let Err(cause) = speak(&setup, &keys, &text, &pieces).await {
-        tracing::warn!(cause, "a sentence of the voice agent was not said");
+    let end = match speak(&setup, &keys, &text, &pieces).await {
+        Ok(()) => Piece::End,
+        Err(cause) => {
+            tracing::warn!(cause, "a sentence of the voice agent was not said");
+            Piece::Failed
+        }
+    };
+    if pieces.send(end).await.is_err() {
+        tracing::debug!("voice playback was cancelled");
     }
-    let _ = pieces.send(Piece::End).await;
 }
 
 async fn speak(setup: &VoiceSetup, keys: &Keys, text: &str, pieces: &mpsc::Sender<Piece>) -> Result<(), String> {
@@ -175,7 +181,9 @@ impl Downsample {
 /// A few seconds of `setup` saying `text`, for the owner to hear a voice.
 pub(crate) async fn preview(setup: VoiceSetup, text: String, keys: Keys) -> Result<Vec<u8>, String> {
     let (pieces, mut taken) = mpsc::channel(256);
-    let speaking = tokio::spawn(async move { speak(&setup, &keys, &text, &pieces).await });
+    // Keep the stream in this future so hitting the cap or cancelling the
+    // preview drops it even if the provider never sends another frame.
+    let speaking = async move { speak(&setup, &keys, &text, &pieces).await };
     let mut pcm = Vec::new();
     let gathering = async {
         while let Some(Piece::Sound(bytes)) = taken.recv().await {
@@ -185,18 +193,160 @@ pub(crate) async fn preview(setup: VoiceSetup, text: String, keys: Keys) -> Resu
             }
         }
     };
-    if tokio::time::timeout(Duration::from_secs(30), gathering).await.is_err() {
-        speaking.abort();
-        return Err("the voice took more than 30 seconds".to_string());
-    }
-    drop(taken);
-    match speaking.await {
-        Ok(Ok(())) | Err(_) => {}
+    let previewing = async {
+        tokio::pin!(gathering);
+        tokio::select! {
+            result = speaking => {
+                // The sender has closed. Keep any audio still in the queue.
+                gathering.await;
+                result
+            }
+            () = &mut gathering => Ok(()),
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(30), previewing).await {
+        Err(_) => return Err("the voice took more than 30 seconds".to_string()),
+        Ok(Ok(())) => {}
         Ok(Err(cause)) if pcm.is_empty() => return Err(cause),
         Ok(Err(cause)) => tracing::warn!(cause, "a preview was cut"),
     }
     pcm.truncate(PREVIEW_MAX_BYTES & !1);
     Ok(pcm)
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::voice_providers::requests::e3508::pair;
+    use bastion_protocol::ids::new_id;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn request(listener: &TcpListener) -> Result<TcpStream, Box<dyn std::error::Error>> {
+        let (mut client, _) = listener.accept().await?;
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"</speak>") {
+            if client.read_buf(&mut bytes).await? == 0 {
+                return Err("incomplete preview request".into());
+            }
+        }
+        Ok(client)
+    }
+
+    fn setup(listener: &TcpListener) -> std::io::Result<(VoiceSetup, Keys)> {
+        let first = new_id();
+        let keys = pair(&first, &new_id());
+        let setup = VoiceSetup::Azure {
+            site: SpeechSite {
+                stt: String::new(),
+                tts: format!("http://{}", listener.local_addr()?),
+                loopback: true,
+            },
+            key: SpeechKey {
+                key: first,
+                region: String::new(),
+            },
+            voice: "en-US-Test".into(),
+        };
+        Ok((setup, keys))
+    }
+
+    #[tokio::test]
+    async fn e4044_live_output_distinguishes_exhaustion_and_a_working_backup() -> Result<(), Box<dyn std::error::Error>> {
+        for code in [403, 200] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let (setup, keys) = setup(&listener)?;
+            let (pieces, mut taken) = mpsc::channel(8);
+            let host = async {
+                let mut first = request(&listener).await?;
+                first.write_all(b"HTTP/1.1 429 X\r\nContent-Length: 1\r\n\r\n").await?;
+                let mut backup = request(&listener).await?;
+                let reply = format!("HTTP/1.1 {code} X\r\nContent-Length: 2\r\n\r\nab");
+                backup.write_all(reply.as_bytes()).await?;
+                Ok::<_, Box<dyn std::error::Error>>(())
+            };
+            let run = async { tokio::join!(host, speak_into(setup, keys, "test".into(), pieces)) };
+            let (served, ()) = tokio::time::timeout(VOICE_AZURE_WAIT, run).await?;
+            served?;
+            if code == 200 {
+                let mut bytes = vec![];
+                loop {
+                    match taken.recv().await {
+                        Some(Piece::Sound(sound)) => bytes.extend_from_slice(&sound),
+                        Some(Piece::End) => break,
+                        _ => return Err("missing backup audio".into()),
+                    }
+                }
+                assert_eq!(bytes, b"ab");
+            } else {
+                assert!(matches!(taken.recv().await, Some(Piece::Failed)));
+            }
+            assert!(taken.recv().await.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4044_interrupted_live_stream_fails_without_replaying() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (setup, keys) = setup(&listener)?;
+        let (pieces, mut taken) = mpsc::channel(8);
+        let host = async {
+            let mut first = request(&listener).await?;
+            first.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab").await?;
+            first.shutdown().await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let run = async {
+            let (served, ()) = tokio::join!(host, speak_into(setup, keys, "test".into(), pieces));
+            served?;
+            while let Some(piece) = taken.recv().await {
+                match piece {
+                    Piece::Sound(_) => continue,
+                    Piece::Failed => return Ok::<_, Box<dyn std::error::Error>>(()),
+                    Piece::End => break,
+                }
+            }
+            Err("interrupted stream ended normally".into())
+        };
+        tokio::time::timeout(VOICE_AZURE_WAIT, run).await?
+    }
+
+    #[tokio::test]
+    async fn e3899_capped_preview_closes_a_stalled_backup_stream() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (setup, keys) = setup(&listener)?;
+        let host = async {
+            let mut first = request(&listener).await?;
+            first.write_all(b"HTTP/1.1 429 X\r\nContent-Length: 1\r\n\r\n").await?;
+            let mut backup = request(&listener).await?;
+            let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", PREVIEW_MAX_BYTES + 1);
+            backup.write_all(header.as_bytes()).await?;
+            backup.write_all(&vec![1; PREVIEW_MAX_BYTES]).await?;
+            assert_eq!(backup.read(&mut [0]).await?, 0);
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let run = async { tokio::join!(host, preview(setup, "test".into(), keys)) };
+        let (served, result) = tokio::time::timeout(VOICE_AZURE_WAIT, run).await?;
+        served?;
+        assert_eq!(result?, vec![1; PREVIEW_MAX_BYTES]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e3899_cancelling_a_preview_closes_its_pending_request() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (setup, keys) = setup(&listener)?;
+        let run = async {
+            let mut pending = tokio::select! {
+                result = request(&listener) => result?,
+                _ = preview(setup, "test".into(), keys) => return Err("preview ended before cancellation".into()),
+            };
+            assert_eq!(pending.read(&mut [0]).await?, 0);
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        tokio::time::timeout(VOICE_AZURE_WAIT, run).await?
+    }
 }
 
 #[cfg(test)]

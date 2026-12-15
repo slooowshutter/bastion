@@ -14,13 +14,13 @@ fn remove(paths: &Paths, change: pb::ChangeVaultPool) -> Result<pb::Vault, Engin
         return Err(EngineError::invalid("Confirm removal from the Vault."));
     };
     let guard = lock();
-    let vault =
+    let mut vault =
         parsed(paths)?.ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, "Could not read the Vault. No keys were changed."))?;
     // Compare and remove under one lock, including the endpoint and any alternatives that will become inactive.
     if expected.provider_id != change.provider_id
         || expected.endpoint != change.endpoint
         || expected.keys.iter().filter(|key| key.builtin && key.key_id == "primary").count() != 1
-        || !answer(paths, &vault)?.pools.contains(&expected)
+        || !answer(paths, &mut vault)?.pools.contains(&expected)
     {
         return Err(EngineError::not_found("This provider changed. Refresh the Vault and try again."));
     }
@@ -29,7 +29,7 @@ fn remove(paths: &Paths, change: pb::ChangeVaultPool) -> Result<pb::Vault, Engin
         id @ (AZURE | OPENROUTER_ID) => voice_providers::remove_provider_locked(&guard, paths, id)?,
         _ => return Err(EngineError::invalid("Choose a voice provider.")),
     }
-    answer(paths, &vault)
+    answer(paths, &mut vault)
 }
 
 #[cfg(test)]

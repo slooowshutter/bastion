@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Combine
 import ImageIO
@@ -259,6 +260,10 @@ final class DashboardIdeas: ObservableObject {
     @Published private(set) var lists = DashboardHostLists<BNIdea>()
     /// A palette result belongs to the connection that supplied its list.
     private(set) var loadedConnections: [String: ObjectIdentifier] = [:]
+    private(set) var listedOn: [String: DashboardIdeaDelete.Mac] = [:]
+    private(set) var readOn: [DashboardRowKey: DashboardIdeaDelete.Mac] = [:]
+    private var photoOwners: [DashboardRowKey: Set<DashboardRowKey>] = [:]
+    private var photoReads: [DashboardRowKey: UUID] = [:]
     /// The idea the owner picked; nil: the newest.
     @Published private(set) var picked: DashboardRowKey?
     /// The whole ideas read so far, by key. An idea changes only by an edit on the phone (CONTRACTS-15.md 2.2): a
@@ -275,12 +280,22 @@ final class DashboardIdeas: ObservableObject {
     /// Card A1102. The idea a link opened: the list shows its row once it holds it.
     @Published var reveal: DashboardRowKey?
     /// Card A1802. The item the owner picked, an idea or a post; nil: the newest.
-    @Published private(set) var selection: DashboardIdeasItem.ID?
+    @Published private(set) var selection: DashboardIdeasItem.ID? {
+        didSet { buildVisit = UUID() }
+    }
+    private(set) var buildVisit = UUID()
+    var canOpenBuild: Bool { ideasVisible && newIdea == nil && deletePrompt == nil }
     /// Card A1802. The post a link opened: the list shows its row once it holds it.
     @Published var revealPost: DashboardRowKey?
     /// Card A1802. What the list shows, and the words searched.
     @Published private(set) var kind = DashboardIdeasKind.all {
-        didSet { readsAll() }
+        didSet {
+            readsAll()
+            // The page strip also follows X when selected inside the list.
+            if (kind == .x) != (oldValue == .x), dashboard?.page == .ideas {
+                dashboard?.objectWillChange.send()
+            }
+        }
     }
     @Published private(set) var query = ""
     /// The list oldest first; false: newest first. Oldest first reads every older post, so the oldest is on top.
@@ -288,12 +303,17 @@ final class DashboardIdeas: ObservableObject {
         didSet { readsAll() }
     }
 
-    private weak var dashboard: DashboardModel?
+    private(set) weak var dashboard: DashboardModel?
     private static let kept = NSMapTable<DashboardModel, DashboardIdeas>.weakToStrongObjects()
+
+    /// Drawing the navigation must not create a page or start watching its hosts.
+    static func existing(_ dashboard: DashboardModel) -> DashboardIdeas? {
+        kept.object(forKey: dashboard)
+    }
 
     /// The ideas of the page of `dashboard`, made once.
     static func of(_ dashboard: DashboardModel) -> DashboardIdeas {
-        if let ideas = kept.object(forKey: dashboard) { return ideas }
+        if let ideas = existing(dashboard) { return ideas }
         let ideas = DashboardIdeas(dashboard: dashboard)
         kept.setObject(ideas, forKey: dashboard)
         return ideas
@@ -305,6 +325,9 @@ final class DashboardIdeas: ObservableObject {
         watchHosts = dashboard.owner?.work?.objectWillChange.sink { [weak self] in
             guard let self else { return }
             let current = self.newIdeaHosts
+            if let prompt = self.deletePrompt, self.deleteMac(prompt.target.row.id.hostID) != prompt.target.mac {
+                self.retireDelete()
+            }
             if self.previousHosts != current {
                 self.previousHosts = current
                 if self.dashboard?.page == .ideas { self.objectWillChange.send() }
@@ -318,6 +341,114 @@ final class DashboardIdeas: ObservableObject {
     var commands: DashboardCommands? { dashboard.flatMap(DashboardCommands.of) }
 
     @Published private(set) var newIdea: DashboardNewIdea?
+    @Published private(set) var quickIdea = DashboardNewIdea("")
+    @Published private(set) var deletePrompt: DashboardIdeaDelete.Prompt?
+    @Published private(set) var deleteNotice: String?
+    @Published private(set) var sendingDelete: DashboardRowKey?
+    private var presentedDelete: UUID?
+    private var refusedDelete: (key: DashboardRowKey, list: Int)?
+
+    var deleting: DashboardRowKey? { sendingDelete ?? deletePrompt?.target.row.id }
+
+    func canAskToDelete(_ key: DashboardRowKey) -> Bool {
+        deleting == nil && !(refusedDelete?.key == key && refusedDelete?.list == lists.read)
+    }
+
+    func askToDelete(_ target: DashboardIdeaDelete, generation: Int) {
+        guard canAskToDelete(target.row.id), deleteTarget(target.row, hitTest: true) == target else { return }
+        deleteNotice = nil
+        deletePrompt = .init(target: target, generation: generation)
+    }
+
+    func presentedDelete(_ id: UUID) {
+        if deletePrompt?.id == id { presentedDelete = id }
+    }
+
+    func cancelDelete(_ id: UUID) {
+        guard sendingDelete == nil, deletePrompt?.id == id else { return }
+        retireDelete()
+    }
+
+    func retireDelete() {
+        guard deletePrompt != nil else { return }
+        presentedDelete = nil
+        deletePrompt = nil
+    }
+
+    func confirmDelete(_ id: UUID) {
+        guard let prompt = deletePrompt, prompt.id == id, presentedDelete == id, sendingDelete == nil else { return }
+        let target = prompt.target
+        guard deleteTarget(target.row, hitTest: true) == target else {
+            retireDelete()
+            return
+        }
+        sendingDelete = target.row.id
+        Task { [weak self] in
+            let connection = target.machine.connection
+            let ready = await connection.chatActionGeneration
+            guard let self else { return }
+            defer {
+                self.sendingDelete = nil
+                if self.deletePrompt?.id == id { self.retireDelete() }
+            }
+            guard self.presentedDelete == id, self.deleteTarget(target.row, hitTest: true) == target else { return }
+            guard ready == prompt.generation else {
+                self.deleteNotice = DashboardIdeaDelete.unavailable
+                return
+            }
+            let problem: String?
+            do {
+                try await connection.deleteIdea(target.request, generation: prompt.generation, expectedHostID: target.machine.welcome)
+                problem = nil
+            } catch {
+                problem = DashboardIdeaDelete.problem(error)
+            }
+            let current = await connection.chatActionGeneration
+            guard self.presentedDelete == id, self.deleteTarget(target.row, hitTest: true) == target else { return }
+            if let failure = current == prompt.generation ? problem : DashboardIdeaDelete.unavailable {
+                self.refusedDelete = (target.row.id, target.list)
+                self.deleteNotice = failure
+                return
+            }
+            self.removeSavedIdea(target.row)
+        }
+    }
+
+    private func removeSavedIdea(_ row: DashboardIdeaRow) {
+        let key = row.id
+        retireDelete()
+        lists.remove(onHost: key.hostID) { $0 == row.idea }
+        wholes[key] = nil
+        readOn[key] = nil
+        if reading == key { readNumber += 1; reading = nil }
+        if readError?.key == key { readError = nil }
+        if picked == key { picked = nil }
+        if selection == .idea(key) { selection = nil }
+        if reveal == key { reveal = nil }
+        for photo in photoOwners.keys where photoOwners[photo]?.contains(key) == true {
+            photoOwners[photo]?.remove(key)
+            if photoOwners[photo]?.isEmpty == true {
+                photoOwners[photo] = nil
+                photoReads[photo] = nil
+                photos[photo] = nil
+            }
+        }
+        if let dashboard { DashboardTalks.removeIdea(row, in: dashboard) }
+        refresh(again: true)
+        deleteNotice = "Idea deleted."
+    }
+
+    // Only on a user action or its reply. Hit-testing from a SwiftUI body re-enters layout.
+    private func quickIdeaVisible(in visit: Int) -> Bool {
+        guard let dashboard, dashboard.forward == visit, ideasVisible, kind != .x, newIdea == nil, deletePrompt == nil else { return false }
+        guard let owner = dashboard.owner else { return true }
+        guard let board = owner.dashboard, board.allowsPresentationAction,
+              let window = board.presentationWindow, !dashboard.needsYou.windowHidden,
+              !owner.root.hasSheet, !owner.palette.isOpen, window.attachedSheet == nil,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, NSApp.modalWindow == nil,
+              dashboard.registeredApp()?.anySheetOpen() != true else { return false }
+        return !PageCover.isCovered(board.view)
+    }
 
     var newIdeaHosts: [DashboardNewIdeaHost] {
         guard let commands else { return [] }
@@ -327,16 +458,18 @@ final class DashboardIdeas: ObservableObject {
         return chips.compactMap { chip in
             guard !chip.id.isEmpty, byID[chip.id]?.count == 1, commands.isReady(chip.id) else { return nil }
             let name = chip.name.isEmpty ? chip.id : byName[chip.name]?.count == 1 ? chip.name : "\(chip.name) (\(chip.id))"
-            return DashboardNewIdeaHost(id: chip.id, name: PairSheetModel.shown(name), connection: commands.connectionID(chip.id))
+            return DashboardNewIdeaHost(id: chip.id, name: PairSheetModel.shown(name), connection: commands.connectionID(chip.id),
+                                        generation: dashboard?.registeredApp()?.dashboardGeneration(chip.id))
         }
     }
 
-    var canBeginNewIdea: Bool { newIdea == nil && !newIdeaHosts.isEmpty }
+    var canBeginNewIdea: Bool { newIdea == nil && deletePrompt == nil && !newIdeaHosts.isEmpty }
 
     private var ideasVisible: Bool {
         guard let dashboard, dashboard.page == .ideas else { return false }
         guard let owner = dashboard.owner else { return true }
-        return !owner.chief.isOn && (owner.home.isOn || owner.dashboard?.isInFront == true)
+        return !owner.chief.isOn && owner.dashboard?.allowsPresentationAction == true
+            && (owner.home.isOn || owner.dashboard?.isInFront == true)
     }
 
     @discardableResult
@@ -352,16 +485,35 @@ final class DashboardIdeas: ObservableObject {
     }
 
     func saveNewIdea(_ draft: DashboardNewIdea, confirmed: Bool = false) {
-        guard let dashboard, ideasVisible, newIdea === draft, let commands,
-              let attempt = draft.start(hosts: newIdeaHosts, confirmed: confirmed) else { return }
+        guard ideasVisible, newIdea === draft, deletePrompt == nil else { return }
+        sendIdea(draft, confirmed: confirmed)
+    }
+
+    var placement: UUID? { dashboard?.owner?.dashboard?.placement }
+
+    func saveQuickIdea(_ draft: DashboardNewIdea, in visit: Int, confirmed: Bool = false) {
+        guard quickIdea === draft, draft.confirming == confirmed, quickIdeaVisible(in: visit) else { return }
+        sendIdea(draft, confirmed: confirmed)
+    }
+
+    private func sendIdea(_ draft: DashboardNewIdea, confirmed: Bool) {
+        guard let dashboard, let commands, let attempt = draft.start(hosts: newIdeaHosts, confirmed: confirmed) else { return }
+        let inline = quickIdea === draft
+        let source = placement
         let visit = dashboard.forward
         let before = (selection, query, kind, x?.filter, dashboard.owner?.home.isOn)
         let request = attempt.request
         commands.send(attempt.host.id, .saveIdea(request)) { [weak self, weak dashboard] result in
-            guard let self, self.newIdea === draft,
+            guard let self, (inline ? self.quickIdea : self.newIdea) === draft,
                   draft.finish(attempt, result: result, hosts: self.newIdeaHosts) else { return }
-            self.newIdea = nil
-            if let dashboard, self.ideasVisible, dashboard.forward == visit,
+            if inline {
+                let fresh = DashboardNewIdea("")
+                fresh.choose(attempt.host)
+                self.quickIdea = fresh
+            } else {
+                self.newIdea = nil
+            }
+            if let dashboard, self.placement == source, self.ideasVisible, dashboard.forward == visit, !inline || self.quickIdeaVisible(in: visit),
                (self.selection, self.query, self.kind, self.x?.filter, dashboard.owner?.home.isOn) == before {
                 let key = DashboardRowKey(hostID: attempt.host.id, id: request.ideaID)
                 self.show(key)
@@ -392,6 +544,8 @@ final class DashboardIdeas: ObservableObject {
     func refresh(again: Bool = false) {
         guard let commands else { return }
         if lists.isLoading && !again { return }
+        retireDelete()
+        if deleteNotice != nil { deleteNotice = nil }
         let hosts = commands.hosts().map(\.chip)
         let (number, ask) = lists.start(hosts: hosts, ready: Set(hosts.map(\.id).filter { commands.isReady($0) }))
         // A read of the idea in front that failed is tried again with the list, and so are its photos that failed.
@@ -405,19 +559,31 @@ final class DashboardIdeas: ObservableObject {
         }
         for hostID in ask {
             let connection = commands.connectionID(hostID)
+            let source = deleteMac(hostID)
             commands.send(hostID, .listIdeas(BNListIdeas())) { [weak self] answer in
                 guard let self else { return }
                 let ideas = answer.flatMap { result -> Result<[BNIdea], DashboardCommandFailure> in
                     if case .ideas(let list) = result { return .success(list.ideas) }
                     return .failure(.unexpected)
                 }
-                if self.lists.take(hostID, read: number, ideas) { self.loadedConnections[hostID] = connection }
+                if self.lists.take(hostID, read: number, ideas) {
+                    self.loadedConnections[hostID] = connection
+                    self.listedOn[hostID] = source == self.deleteMac(hostID) ? source : nil
+                    // Reconnecting can leave every displayed field unchanged. Recheck the cached
+                    // detail on the new connection even when SwiftUI keeps the same selection.
+                    if case .success = ideas, let current = self.listedOn[hostID], self.ideasVisible,
+                       case .idea(let front) = self.frontItem, front.id.hostID == hostID,
+                       self.wholes[front.id] != nil, self.readOn[front.id] != current {
+                        self.read(front.id, again: true)
+                    }
+                }
             }
         }
     }
 
     /// The owner picks an idea: it comes in front, and a read made for another selection no longer counts.
     func pick(_ key: DashboardRowKey) {
+        retireDelete()
         selection = .idea(key)
         guard key != front?.id else { return }
         picked = key
@@ -438,6 +604,7 @@ final class DashboardIdeas: ObservableObject {
 
     /// The owner picks a post: it comes in front.
     func pickPost(_ key: DashboardRowKey) {
+        retireDelete()
         selection = .post(key)
     }
 
@@ -457,6 +624,7 @@ final class DashboardIdeas: ObservableObject {
 
     /// Shows ideas, posts, or both. Ideas are in no folder of X and have no mark: they show again with every post.
     func show(kind: DashboardIdeasKind) {
+        retireDelete()
         if kind != .x { x?.choose(DashboardXFilter()) }
         self.kind = kind
     }
@@ -481,6 +649,7 @@ final class DashboardIdeas: ObservableObject {
 
     /// Searches the ideas and the posts. While words are searched, every older post is read, so none is left out.
     func search(_ words: String) {
+        retireDelete()
         query = words
         readsAll()
     }
@@ -548,6 +717,8 @@ final class DashboardIdeas: ObservableObject {
     func read(_ key: DashboardRowKey, again: Bool = false) {
         guard let commands else { return }
         if !again, wholes[key] != nil || reading == key { return }
+        retireDelete()
+        let source = deleteMac(key.hostID)
         readNumber += 1
         let number = readNumber
         reading = key
@@ -559,6 +730,7 @@ final class DashboardIdeas: ObservableObject {
             self.reading = nil
             switch answer {
             case .success(.idea(let idea)) where idea.ideaID == key.id:
+                self.readOn[key] = source == self.deleteMac(key.hostID) ? source : nil
                 self.wholes[key] = DashboardIdeaWhole(idea)
                 // Card A1503. Its photos as it holds them now: an idea opened before the list held it has its own.
                 self.readPhotos(of: key, in: idea)
@@ -574,7 +746,7 @@ final class DashboardIdeas: ObservableObject {
     /// edit of it; and its photos that were never asked for are read.
     func frontShown(_ key: DashboardRowKey) {
         let row = rows.first { $0.id == key }
-        let stale = row.map { wholes[key] != nil && current($0) == nil } ?? false
+        let stale = row.map { wholes[key] != nil && (current($0) == nil || listedOn[key.hostID] != readOn[key]) } ?? false
         if wholes[key] == nil || stale, reading != key, readError?.key != key { read(key, again: stale) }
         if let row { readPhotos(of: key, in: shown(row)) }
     }
@@ -603,12 +775,17 @@ final class DashboardIdeas: ObservableObject {
         guard let commands else { return }
         for photo in idea.photos {
             let photoKey = DashboardRowKey(hostID: key.hostID, id: photo.photoID)
+            photoOwners[photoKey, default: []].insert(key)
             guard photos[photoKey] == nil else { continue }
+            let token = UUID()
+            photoReads[photoKey] = token
             photos[photoKey] = .reading
             var request = BNReadIdeaPhoto()
             request.photoID = photo.photoID
             commands.send(key.hostID, .readIdeaPhoto(request)) { [weak self] answer in
-                self?.photos[photoKey] = Self.photo(answer, id: photo.photoID)
+                guard let self, self.photoReads[photoKey] == token else { return }
+                self.photoReads[photoKey] = nil
+                self.photos[photoKey] = Self.photo(answer, id: photo.photoID)
             }
         }
     }

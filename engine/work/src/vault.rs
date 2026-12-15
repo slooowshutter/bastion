@@ -13,9 +13,11 @@
 
 mod original;
 mod pools;
+pub(crate) use pools::provider::save_provider;
 
 pub(crate) use pools::{
     check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys,
+    ordered_keys_locked, retire_labels,
 };
 
 use std::path::{Path, PathBuf};
@@ -64,7 +66,7 @@ struct VaultFile {
 }
 
 /// One key of `vault.json`: X's Client ID, or a key of the owner's.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct StoredKey {
     key_id: String,
     name: String,
@@ -145,9 +147,7 @@ fn value_of(paths: &Paths, key_id: &str) -> Option<Secret> {
     vault.keys.into_iter().find(|key| key.key_id == key_id).map(|key| key.value)
 }
 
-/// `set_vault_key` (2.2): the Vault after the change, and true when X is to
-/// be signed out.
-fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), EngineError> {
+fn checked_value(set: &pb::SetVaultKey) -> Result<&str, EngineError> {
     let value = set.value.trim();
     if value.is_empty() {
         return Err(EngineError::invalid(EMPTY));
@@ -155,16 +155,19 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
     if value.len() > VAULT_VALUE_MAX_BYTES {
         return Err(EngineError::invalid(TOO_LONG));
     }
-    if value.chars().any(char::is_control) {
+    // ElevenLabs sends this value in a header (CONTRACTS-10.md section 4).
+    if value.chars().any(char::is_control) || (set.key_id == ELEVENLABS && !voice::is_token(value)) {
         return Err(EngineError::invalid(BAD_CHARACTER));
     }
+    Ok(value)
+}
+
+/// `set_vault_key` (2.2): the Vault after the change, and true when X is to
+/// be signed out.
+fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), EngineError> {
+    let value = checked_value(set)?;
     // The ElevenLabs row never waits on `vault.json`, which does not hold it.
     if set.key_id == ELEVENLABS {
-        // `start_voice` sends it in a header: printable ASCII with no
-        // space, as `set_voice_key` checks (CONTRACTS-10.md section 4).
-        if !voice::is_token(value) {
-            return Err(EngineError::invalid(BAD_CHARACTER));
-        }
         {
             let _guard = guard_primary(paths, ELEVENLABS, "", value)?;
             voice::set_key_from_vault(paths, Some(value))?;
@@ -173,6 +176,8 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
     }
     let _one = lock();
     let mut vault = read(paths)?;
+    let current = pools::Primaries::read(paths, &mut vault);
+    vault.check_input(&current, if set.key_id == X { "" } else { set.name.trim() }, value)?;
     let mut signs_out = false;
     match set.key_id.as_str() {
         X => {
@@ -195,14 +200,12 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
                 "" => vault.keys[index].name.clone(),
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
             };
-            pools::check_primary(&vault, key_id, "", value)?;
-            let mut next = stored(key_id, &name, value);
-            next.set_ms = next.set_ms.max(vault.keys[index].set_ms.saturating_add(1));
-            vault.keys[index] = next;
+            pools::check_owner_primary(&vault, key_id, &name, value)?;
+            replace_key(&mut vault.keys[index], &name, value)?;
         }
     }
     write(paths, &vault)?;
-    Ok((answer(paths, &vault)?, signs_out))
+    Ok((answer(paths, &mut vault)?, signs_out))
 }
 
 /// `remove_vault_key` (2.2): the Vault after the change, and true when X is
@@ -218,10 +221,11 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
     }
     let _one = lock();
     let mut vault = read(paths)?;
+    pools::Primaries::read(paths, &mut vault);
     let Some(index) = vault.keys.iter().position(|key| key.key_id == key_id) else {
         // A built-in row that is not set: nothing changes.
         if key_id == X {
-            return Ok((answer(paths, &vault)?, false));
+            return Ok((answer(paths, &mut vault)?, false));
         }
         return Err(EngineError::not_found(NOT_IN_VAULT));
     };
@@ -235,7 +239,7 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
     vault.keys.remove(index);
     vault.pools.retain(|pool| pool.provider_id != key_id);
     write(paths, &vault)?;
-    Ok((answer(paths, &vault)?, key_id == X))
+    Ok((answer(paths, &mut vault)?, key_id == X))
 }
 
 /// The name of a key of the owner's, trimmed: 1 to `VAULT_NAME_MAX_BYTES`
@@ -271,6 +275,23 @@ fn stored(key_id: &str, name: &str, value: &str) -> StoredKey {
     }
 }
 
+// Two distinct values can have the same mask. A replacement must invalidate
+// the old confirmation even if the clock stood still or moved backwards.
+pub(crate) fn key_set_ms(now: i64, previous: Option<i64>) -> Result<i64, EngineError> {
+    let Some(previous) = previous else { return Ok(now) };
+    let next = previous
+        .checked_add(1)
+        .ok_or_else(|| EngineError::invalid("Invalid key timestamp."))?;
+    Ok(now.max(next))
+}
+
+fn replace_key(key: &mut StoredKey, name: &str, value: &str) -> Result<(), EngineError> {
+    let mut next = stored(&key.key_id, name, value);
+    next.set_ms = key_set_ms(next.set_ms, Some(key.set_ms))?;
+    *key = next;
+    Ok(())
+}
+
 /// True for a key of the owner's, not a built-in row.
 fn is_owners(key: &StoredKey) -> bool {
     key.key_id != X && key.key_id != ELEVENLABS
@@ -279,15 +300,15 @@ fn is_owners(key: &StoredKey) -> bool {
 /// `list_vault`: the Vault as it is on the disk.
 fn listed(paths: &Paths) -> Result<pb::Vault, EngineError> {
     let _one = lock();
-    answer(paths, &read(paths)?)
+    answer(paths, &mut read(paths)?)
 }
 
 /// The Vault as every command answers it (2.2): the built-in rows first,
 /// set or not (X, then ElevenLabs), then the keys of the owner's in the
 /// order they were added.
-fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
-    let x = vault.keys.iter().find(|key| key.key_id == X).map(|key| (&key.value, key.set_ms));
+fn answer(paths: &Paths, vault: &mut VaultFile) -> Result<pb::Vault, EngineError> {
     let current = pools::Primaries::read(paths, vault);
+    let x = vault.keys.iter().find(|key| key.key_id == X).map(|key| (&key.value, key.set_ms));
     let voice = current.original(ELEVENLABS, "").map(|key| (&key.value, key.set_ms));
     let mut keys = vec![
         row(X, X_NAME, "Bookmarks from X", x, true),
@@ -305,6 +326,9 @@ fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
         keys,
         pools,
         inactive_pools,
+        checked_provider_edits: true,
+        checked_order: true,
+        checked_original_edits: true,
     })
 }
 

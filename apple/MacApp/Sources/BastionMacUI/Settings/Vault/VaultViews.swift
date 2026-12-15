@@ -52,7 +52,7 @@ private struct VaultSections: View {
             }
             // One identity for each machine: what was typed in a field never passes to another (A948b).
             VaultHostView(model: model, feed: feed, facts: facts, found: found)
-                .id(facts.hostID ?? "")
+                .id(facts.visit)
         }
     }
 }
@@ -71,7 +71,12 @@ private struct VaultHostView: View {
         case .noHost:
             VaultNote(text: "No machine yet.", tokens: tokens)
         case .notConnected:
-            VaultNote(text: "\(name) is not connected. Its Vault shows once it is.", tokens: tokens)
+            if facts.host?.needsReview == true {
+                VaultNote(text: "Reconnect and review \(name) before editing its Vault. Refresh to check any pending changes.", tokens: tokens)
+                AgentsButton(title: "Refresh", small: true, tokens: tokens) { feed.hostsChanged() }
+            } else {
+                VaultNote(text: "\(name) is not connected. Its Vault shows once it is.", tokens: tokens)
+            }
         case .reading:
             VaultBusy(text: "Reading the Vault of \(name)…", tokens: tokens)
                 .padding(.vertical, SettingsMetrics.rowPadding)
@@ -132,7 +137,7 @@ private struct VaultShown: View {
                     if facts.adding {
                         VaultAddRow(tokens: tokens, facts: facts, feed: feed)
                     } else {
-                        VaultAddButton(tokens: tokens) { feed.add() }
+                        VaultAddButton(tokens: tokens) { feed.during(facts.visit) { feed.add() } }
                     }
                 }
                 .settingsRow(VaultPageRows.add, model: model)
@@ -191,9 +196,9 @@ private struct VaultRowView<More: View>: View {
                 VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
                     if let question = row.question {
                         VaultQuestion(text: question, tokens: tokens) {
-                            feed.keep()
+                            feed.during(row.visit) { feed.keep() }
                         } remove: {
-                            feed.confirmRemove(row.id, hostID: row.hostID)
+                            feed.during(row.visit) { feed.confirmRemove(row.id, hostID: row.hostID) }
                         }
                         .disabled(feed.facts.poolBusy != nil)
                     }
@@ -251,18 +256,18 @@ private struct VaultControls: View {
             } else if row.editing {
                 let text = feed.draft(row.id)
                 VaultField(
-                    text: Binding(get: { text }, set: { feed.type($0, row: row.id, hostID: row.hostID) }), placeholder: row.placeholder,
+                    text: Binding(get: { text }, set: { value in feed.during(row.visit) { feed.type(value, row: row.id, hostID: row.hostID) } }), placeholder: row.placeholder,
                     label: row.fieldLabel, secure: true, focusesAtOnce: row.focusesField, tokens: tokens
                 ) {
-                    feed.save(row.id, hostID: row.hostID)
+                    feed.during(row.visit) { feed.save(row.id, hostID: row.hostID) }
                 } cancel: {
-                    feed.cancelEdit(row.id, hostID: row.hostID)
+                    feed.during(row.visit) { feed.cancelEdit(row.id, hostID: row.hostID) }
                 }
                 AgentsButton(title: "Save", kind: .main, isEnabled: !VaultFeed.trimmed(text).isEmpty, tokens: tokens) {
-                    feed.save(row.id, hostID: row.hostID)
+                    feed.during(row.visit) { feed.save(row.id, hostID: row.hostID) }
                 }
                 if row.isSet {
-                    AgentsButton(title: "Cancel", tokens: tokens) { feed.cancelEdit(row.id, hostID: row.hostID) }
+                    AgentsButton(title: "Cancel", tokens: tokens) { feed.during(row.visit) { feed.cancelEdit(row.id, hostID: row.hostID) } }
                 }
             } else {
                 Text(row.masked)
@@ -272,9 +277,9 @@ private struct VaultControls: View {
                     .truncationMode(.middle)
                     .frame(width: VaultMetrics.maskedWidth, alignment: .leading)
                     .accessibilityLabel(row.masked.count > 4 ? "Saved, ends in \(String(row.masked.suffix(4)))" : "Saved")
-                AgentsButton(title: "Replace", tokens: tokens) { feed.replace(row.id, hostID: row.hostID) }
+                AgentsButton(title: "Replace", tokens: tokens) { feed.during(row.visit) { feed.replace(row.id, hostID: row.hostID) } }
                 AgentsButton(title: "Remove", isEnabled: feed.canRemove(row.id, hostID: row.hostID), tokens: tokens) {
-                    feed.askRemove(row.id, hostID: row.hostID)
+                    feed.during(row.visit) { feed.askRemove(row.id, hostID: row.hostID) }
                 }
             }
         }
@@ -399,14 +404,14 @@ private struct VaultAccountView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .text(tokens, SettingsMetrics.descriptionFont)
                     Spacer(minLength: 0)
-                    AgentsButton(title: "Sign in with X", kind: .main, tokens: tokens) { feed.signIn(hostID: hostID) }
+                    AgentsButton(title: "Sign in with X", kind: .main, tokens: tokens) { feed.during(facts.visit) { feed.signIn(hostID: hostID) } }
                 }
             case .waiting?:
                 HStack(spacing: VaultMetrics.rowSpacing) {
                     VaultBusy(text: "Waiting for X…", tokens: tokens)
                         .help("Approve in the browser. Bastion waits up to \(Int(Limits.xLoginWait / 60)) minutes.")
                     Spacer(minLength: 0)
-                    AgentsButton(title: "Cancel", tokens: tokens) { feed.cancelSignIn() }
+                    AgentsButton(title: "Cancel", tokens: tokens) { feed.during(facts.visit) { feed.cancelSignIn() } }
                 }
             case .finishing?:
                 VaultBusy(text: "Signing in…", tokens: tokens)
@@ -426,7 +431,7 @@ private struct VaultAccountView: View {
                     if let busy = facts.accountBusy {
                         VaultBusy(text: busy, tokens: tokens)
                     } else {
-                        AgentsButton(title: "Sign out", tokens: tokens) { feed.signOut(hostID: hostID) }
+                        AgentsButton(title: "Sign out", tokens: tokens) { feed.during(facts.visit) { feed.signOut(hostID: hostID) } }
                     }
                 }
             }
@@ -622,34 +627,38 @@ private struct VaultAddRow: View {
                     .background(RoundedRectangle(cornerRadius: VaultMetrics.tileRadius).fill(tokens.pressShade))
                     .accessibilityHidden(true)
                 VaultField(
-                    text: Binding(get: { name }, set: { feed.type($0, row: VaultFeed.newName, hostID: hostID) }), placeholder: "Name, like Mapbox",
+                    text: Binding(get: { name }, set: { text in feed.during(facts.visit) { feed.type(text, row: VaultFeed.newName, hostID: hostID) } }), placeholder: "Name, like Mapbox",
                     label: "The name of the key", secure: false, width: nil, focusesAtOnce: true, tokens: tokens
                 ) {
-                    feed.saveNew(hostID: hostID)
+                    feed.during(facts.visit) { feed.saveNew(hostID: hostID) }
                 } cancel: {
-                    feed.cancelAdd()
+                    feed.during(facts.visit) { feed.cancelAdd() }
                 }
-                HStack(spacing: VaultMetrics.controlSpacing) {
-                    if let busy = facts.addBusy {
-                        VaultBusy(text: busy, tokens: tokens)
-                    } else {
-                        VaultField(
-                            text: Binding(get: { value }, set: { feed.type($0, row: VaultFeed.newValue, hostID: hostID) }), placeholder: "Paste the key",
-                            label: "The key", secure: true, focusesAtOnce: false, tokens: tokens
-                        ) {
-                            feed.saveNew(hostID: hostID)
-                        } cancel: {
-                            feed.cancelAdd()
-                        }
-                        AgentsButton(
-                            title: "Save", kind: .main, isEnabled: !VaultFeed.trimmed(name).isEmpty && !VaultFeed.trimmed(value).isEmpty, tokens: tokens
-                        ) { feed.saveNew(hostID: hostID) }
-                        AgentsButton(title: "Cancel", tokens: tokens) { feed.cancelAdd() }
-                    }
-                }
-                .fixedSize()
             }
             .frame(minHeight: VaultMetrics.rowHeight)
+            HStack(spacing: VaultMetrics.controlSpacing) {
+                if let busy = facts.addBusy {
+                    VaultBusy(text: busy, tokens: tokens)
+                } else {
+                    VaultField(
+                        text: Binding(get: { value }, set: { text in feed.during(facts.visit) { feed.type(text, row: VaultFeed.newValue, hostID: hostID) } }), placeholder: "Paste the key",
+                        label: "The key", secure: true, width: nil, focusesAtOnce: false, tokens: tokens
+                    ) {
+                        feed.during(facts.visit) { feed.saveNew(hostID: hostID) }
+                    } cancel: {
+                        feed.during(facts.visit) { feed.cancelAdd() }
+                    }
+                    AgentsButton(
+                        title: "Save", kind: .main, isEnabled: !VaultFeed.trimmed(name).isEmpty && !VaultFeed.trimmed(value).isEmpty, tokens: tokens
+                    ) { feed.during(facts.visit) { feed.saveNew(hostID: hostID) } }
+                    AgentsButton(title: "Cancel", tokens: tokens) { feed.during(facts.visit) { feed.cancelAdd() } }
+                }
+            }
+            .padding(.leading, VaultMetrics.textColumn)
+            .padding(.bottom, VaultMetrics.underBottom)
+            if facts.addBusy == nil {
+                VaultServiceShortcuts(tokens: tokens, facts: facts, feed: feed)
+            }
             if let error = facts.addError {
                 AgentsErrorLine(text: PairSheetModel.shown(error), tokens: tokens)
                     .padding(.leading, VaultMetrics.textColumn)

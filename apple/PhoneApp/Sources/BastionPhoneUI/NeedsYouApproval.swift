@@ -98,6 +98,9 @@ struct NeedsYouCommandCard: View {
     let target: NeedsYouCommandTarget
     let report: @MainActor (String) -> Void
     var review: NeedsYouSteps.Review?
+    var inspector: NeedsYouSteps.Inspector?
+    var recent: NeedsYouApproval.Recent?
+    var agentVisit: PhoneAgentApproval.Visit?
 
     @Environment(\.dynamicTypeSize) private var size
     @State private var displayed: NeedsYouApproval?
@@ -127,17 +130,27 @@ struct NeedsYouCommandCard: View {
                 }
                 .padding(.bottom, N.cardVertical)
                 if let review, let run = NeedsYouSteps.current(in: source.model, approval: (ask, card)) {
-                    NeedsYouStepsView(run: run) {
+                    NeedsYouStepsView(run: run, review: review, inspector: inspector) { route in
                         guard sending == nil, displayed == card else { return }
-                        run.open(in: source.model, approval: (ask, card), review: review)
+                        run.open(in: source.model, approval: (ask, card), review: route)
                     }
                     .disabled(sending != nil)
+                } else if let source = recent?(ask, card, { displayed == card && sending == nil }),
+                          let cursor = source.recentTarget() {
+                    PhoneAgentRecentCalls(source: source, target: cursor)
                 }
             }
         }
         .task(id: target) {
-            let card = await NeedsYouApproval.read(ask, target: target, from: source)
-            if !Task.isCancelled { displayed = card }
+            if let agentVisit {
+                let card = await agentVisit.read()
+                guard agentVisit.current else { return }
+                displayed = card
+                if card == nil { report("Open the chat to check the latest request.") }
+            } else {
+                let card = await NeedsYouApproval.read(ask, target: target, from: source)
+                if !Task.isCancelled { displayed = card }
+            }
         }
         .onDisappear {
             submission?.cancel()
@@ -166,17 +179,26 @@ struct NeedsYouCommandCard: View {
                 submission = nil
             }
         }
-        let fresh = await NeedsYouApproval.read(ask, target: target, from: source)
-        guard !Task.isCancelled else { return }
-        guard fresh == card, displayed == card, NeedsYouCommandTarget.current(ask, model: source.model) == target,
-            let answer = PhoneNotificationText.answer(for: action, of: card.request)
-        else {
-            displayed = nil
-            report("Open \(ask.workspace) to check the latest request.")
-            return
+        let result: PhoneNotifyAnswerEnd
+        if let agentVisit {
+            guard displayed == card, let end = await agentVisit.answer(action, card: card) else {
+                if agentVisit.current { report("Open the chat to check the latest request.") }
+                return
+            }
+            result = end
+        } else {
+            let fresh = await NeedsYouApproval.read(ask, target: target, from: source)
+            guard !Task.isCancelled else { return }
+            guard fresh == card, displayed == card, NeedsYouCommandTarget.current(ask, model: source.model) == target,
+                let answer = PhoneNotificationText.answer(for: action, of: card.request)
+            else {
+                displayed = nil
+                report("Open \(ask.workspace) to check the latest request.")
+                return
+            }
+            result = await source.model.answer(
+                answer, chatID: target.chat.chatID, requestID: card.request.requestID, onRecord: target.chat.recordID)
         }
-        let result = await source.model.answer(
-            answer, chatID: target.chat.chatID, requestID: card.request.requestID, onRecord: target.chat.recordID)
         // The host can remove the row before the reply arrives. The message belongs to the page.
         switch result {
         case .done:

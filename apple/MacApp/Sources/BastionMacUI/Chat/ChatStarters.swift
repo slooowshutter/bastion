@@ -1,33 +1,9 @@
 import AppKit
 import BastionKit
 
-enum ChatStarter: String, CaseIterable {
-    case review, tests, explain
+typealias ChatStarter = ChatDraftStarter
 
-    var label: String {
-        switch self {
-        case .review: "Review the changes"
-        case .tests: "Run the tests"
-        case .explain: "Explain this branch"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .review: "doc.text.magnifyingglass"
-        case .tests: "flask"
-        case .explain: "book"
-        }
-    }
-
-    var prompt: String {
-        switch self {
-        case .review: "Review the diff before I open the PR. Only real bugs."
-        case .tests: "Run the tests and tell me what fails."
-        case .explain: "Explain what this branch changes, in a few lines."
-        }
-    }
-
+extension ChatDraftStarter {
     /// The host record can know about the first turn before its stream reaches the pane.
     static func empty(_ record: BNChat, in chat: ShownChat) -> Bool {
         record.chatID == chat.chatID && record.workspaceID == chat.workspaceID

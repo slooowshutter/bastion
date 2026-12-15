@@ -138,14 +138,18 @@ struct SettingsScroll<Content: View>: View {
         ScrollViewReader { proxy in
             ScrollView { content() }
                 .onAppear { scroll(proxy) }
-                .onChange(of: model.flash) { scroll(proxy) }
+                .onChange(of: model.flashes) { scroll(proxy) }
         }
     }
 
     private func scroll(_ proxy: ScrollViewProxy) {
         guard let row = model.flash else { return }
         // The next turn: the page's rows are laid out by then.
-        DispatchQueue.main.async { proxy.scrollTo(row, anchor: .center) }
+        let visit = model.flashes
+        DispatchQueue.main.async {
+            guard visit == model.flashes, model.flash == row else { return }
+            proxy.scrollTo(row, anchor: .center)
+        }
     }
 }
 

@@ -5,27 +5,33 @@ import os
 
 struct PhoneChangesEntry: Identifiable {
     let id: PhoneGitKey
+    var step: PhoneStepFile.Visit?
     let source: @MainActor () -> PhoneChangesSource?
 
     static func available(_ key: PhoneGitKey, on hosts: [PhoneHost]) -> Bool {
-        guard let host = hosts.first(where: { $0.id == key.recordID }),
+        target(key, on: hosts) != nil
+    }
+
+    private static func target(_ key: PhoneGitKey, on hosts: [PhoneHost]) -> PhoneArchiveTarget? {
+        guard hosts.count(where: { $0.id == key.recordID }) == 1, let host = hosts.first(where: { $0.id == key.recordID }),
             PhoneMachineRow.link(of: host) == .connected, !host.catchingUp,
+            host.work.workspaces.count(where: { $0.workspaceID == key.workspaceID }) == 1,
             let workspace = host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
-            workspace.state == .ready, !host.work.isChiefWorkspace(key.workspaceID),
-            let project = host.work.projects.first(where: { $0.projectID == workspace.projectID })
-        else { return false }
-        return project.kind == .git && !project.chief
+            workspace.state == .ready, host.work.projects.count(where: { $0.projectID == workspace.projectID }) == 1
+        else { return nil }
+        return PhoneArchiveTarget(workspace, on: host)
     }
 
     @MainActor
     static func live(_ model: PhoneModel, _ key: PhoneGitKey) -> Self? {
-        guard available(key, on: model.hosts), model.connection(ofRecord: key.recordID) != nil else { return nil }
+        guard let shown = target(key, on: model.hosts), model.connection(ofRecord: key.recordID) != nil else { return nil }
         // Resolve the connection again while the sheet is up. A reconnect
         // or a workspace move must not leave the previous diff on screen.
         return Self(id: key) {
-            guard available(key, on: model.hosts), let connection = model.connection(ofRecord: key.recordID) else { return nil }
+            guard target(key, on: model.hosts) == shown, let connection = model.connection(ofRecord: key.recordID) else { return nil }
             return PhoneChangesSource(
                 key: key, connectionID: ObjectIdentifier(connection), machine: PhoneRoot.hostName(of: model, recordID: key.recordID),
+                history: { PhoneBranchCheck.live(model, key) },
                 list: { try await connection.diffWorkspace(workspaceID: key.workspaceID) },
                 file: { path, oldPath in
                     try await connection.diffFile(workspaceID: key.workspaceID, path: path, oldPath: oldPath)
@@ -38,14 +44,12 @@ struct PhoneChangesSource: Sendable {
     let key: PhoneGitKey
     var connectionID: ObjectIdentifier?
     let machine: String
+    var history: (@MainActor @Sendable () -> PhoneBranchCheck?)?
     let list: @Sendable () async throws -> BNWorkspaceDiff
     let file: @Sendable (String, String) async throws -> BNFileDiff
 
     static func valid(_ path: String) -> Bool {
-        !path.isEmpty && !path.unicodeScalars.contains { $0.properties.generalCategory == .control }
-            && path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
-                !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git"
-            }
+        BNWorkspaceDiff.validStepPath(path)
     }
 
     func diff(_ entry: BNDiffEntry) async throws -> PhoneFileChanges {
@@ -65,9 +69,15 @@ struct PhoneChangesSource: Sendable {
 }
 
 struct PhoneFileChanges: Sendable {
+    enum Row: Sendable {
+        case heading(Int)
+        case line(Int, Int)
+    }
+
     let hunks: [DiffHunk]
     let cut: Bool
     let columns: Int
+    let rows: [Row]
 
     init(hunks: [DiffHunk], cut: Bool) {
         self.hunks = hunks
@@ -78,6 +88,14 @@ struct PhoneFileChanges: Sendable {
             return max(largest, old, new)
         }
         columns = String(last).count
+        // A single hunk can contain the entire file. Give the lazy stack one
+        // position per line, indexed once on the same task as the parser.
+        var index: [Row] = []
+        for (h, hunk) in hunks.enumerated() {
+            index.append(.heading(h))
+            for line in hunk.lines.indices { index.append(.line(h, line)) }
+        }
+        rows = index
     }
 
     static func parse(_ text: String) throws -> [DiffHunk] {

@@ -42,6 +42,8 @@
 	<string>Bastion uses the camera to scan your Mac’s pairing code and take photos you choose to attach to chats or ideas.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bastion listens while you talk to your voice agent.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Bastion lets your Mac agents read and manage your Reminders when you turn Reminders on in Phone Bridge.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>

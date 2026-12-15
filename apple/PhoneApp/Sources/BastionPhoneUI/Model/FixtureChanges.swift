@@ -1,13 +1,43 @@
 import BastionKit
+import Foundation
 
 #if DEBUG || targetEnvironment(simulator)
 /// The two sample series behind the Admin charts. Both replies and the watched
 /// counts use the same rows as the existing PhoneSample workspace.
 enum FixtureChanges {
-    static let id = "ws-admin"
+    static let sampleID = "ws-admin"
+    static let historyEnabled = ProcessInfo.processInfo.arguments.contains("--fixture-branch-history")
+    static let id = historyEnabled ? "acc448d2-8d37-45ee-a147-a9b4e6493826" : sampleID
     private static let overview = "admin/charts/overview.csv"
     private static let traffic = "admin/charts/traffic.csv"
-    private static let sample = PhoneSample.workspaces.first { $0.id == id }
+    private static let sample = PhoneSample.workspaces.first { $0.id == sampleID }
+
+    static func history(_ request: BNReadBranchCommits, in snapshot: BNHostSnapshot) -> BNBranchCommits? {
+        guard let space = snapshot.workspaces.first(where: { $0.workspaceID == request.workspaceID }),
+              let project = snapshot.projects.first(where: { $0.projectID == space.projectID }),
+              let expected = BranchHistory.Request(workspace: space, project: project),
+              expected.target == request else { return nil }
+        var result = BNBranchCommits()
+        result.target = request
+        result.base = summary.mergeBase
+        result.remoteBase = true
+        var traffic = BNBranchCommit()
+        traffic.sha = String(repeating: "b", count: 40)
+        traffic.subject = "Add daily traffic totals"
+        traffic.committedMs = FixtureContent.secondTurnMs
+        traffic.files = 1
+        traffic.linesAdded = summary.added - summary.removed
+        var overview = BNBranchCommit()
+        overview.sha = String(repeating: "c", count: 40)
+        overview.subject = "Correct the overview series"
+        overview.committedMs = FixtureContent.firstTurnMs
+        overview.files = 1
+        overview.linesAdded = summary.removed
+        overview.linesRemoved = summary.removed
+        result.head = traffic.sha
+        result.commits = [traffic, overview]
+        return result
+    }
 
     static let summary: BNWorkspaceDiff = {
         var diff = BNWorkspaceDiff()

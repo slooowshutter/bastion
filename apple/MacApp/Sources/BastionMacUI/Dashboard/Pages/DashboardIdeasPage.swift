@@ -140,6 +140,7 @@ struct DashboardIdeasPage: View {
                 DashboardNotConnected(look: model.look)
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardIdeasID.page)
     }
 }
@@ -166,6 +167,7 @@ private struct DashboardIdeasBody: View {
             case .idea(let row)?:
                 IdeaFront(model: model, ideas: ideas, asks: asks, row: row, room: room)
                     .id(front?.id)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(DashboardIdeasID.front)
             case .post(let row)?:
                 DashboardXFront(model: model, ideas: ideas, x: x, media: media, asks: asks, row: row, room: room)
@@ -175,6 +177,14 @@ private struct DashboardIdeasBody: View {
             }
         } empty: {
             IdeasEmpty(model: model, ideas: ideas, x: x)
+        }
+        .disabled(ideas.deletePrompt != nil)
+        .allowsHitTesting(ideas.deletePrompt == nil)
+        .accessibilityHidden(ideas.deletePrompt != nil)
+        .overlay {
+            if let prompt = ideas.deletePrompt {
+                DashboardIdeaDeleteDialog(ideas: ideas, prompt: prompt, look: look).id(prompt.id)
+            }
         }
         .background(
             GeometryReader { proxy in
@@ -291,6 +301,14 @@ private struct IdeasTop: View {
                     }
                     DashboardIdeasSearch(ideas: ideas, look: look)
                 }
+            }
+            if ideas.kind != .x {
+                if let notice = ideas.deleteNotice {
+                    Text(notice)
+                        .font(look.ui(13)).foregroundStyle(look.strong)
+                        .accessibilityIdentifier("ideas.delete.notice")
+                }
+                DashboardQuickIdea(ideas: ideas, draft: ideas.quickIdea, visit: model.forward, placement: ideas.placement, look: look)
             }
             if ideas.kind == .x {
                 ForEach(x.order, id: \.self) { host in
@@ -577,6 +595,37 @@ private struct IdeaRowView: View {
 
 // MARK: - The idea in front
 
+extension DashboardIdeas {
+    /// Share only the revision on screen, even during a new selection or a refresh.
+    func shareText(of row: DashboardIdeaRow) -> String? {
+        let host = row.id.hostID
+        guard newIdea == nil, case .idea(let current) = frontItem, current == row,
+              !host.isEmpty, !row.id.id.isEmpty, !lists.waiting.contains(host),
+              let commands, commands.isReady(host), commands.connectionID(host) == loadedConnections[host],
+              commands.hosts().filter({ $0.chip.id == host }).count == 1,
+              lists.lists[host]?.filter({ $0.ideaID == row.id.id }).count == 1 else { return nil }
+        let idea = shown(row)
+        guard idea.ideaID == row.id.id, idea.createdMs == row.idea.createdMs else { return nil }
+        let text = IdeaShare.text(
+            title: PairSheetModel.shown(idea.title),
+            body: ChatRows.mark(idea.body.trimmingCharacters(in: .whitespacesAndNewlines)),
+            summary: ChatRows.mark(idea.summary.trimmingCharacters(in: .whitespacesAndNewlines)),
+            url: DashboardIdeaLink(idea.url)?.shareURL ?? "")
+        return text.isEmpty ? nil : text
+    }
+}
+
+private extension DashboardIdeaLink {
+    /// The idea's link row shows the site, path and query, never credentials or a fragment.
+    var shareURL: String? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.user == nil, parts.password == nil, parts.fragment == nil,
+              let decoded = url.absoluteString.removingPercentEncoding,
+              PairSheetModel.shown(decoded) == decoded else { return nil }
+        return url.absoluteString
+    }
+}
+
 private struct IdeaFront: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var ideas: DashboardIdeas
@@ -589,6 +638,7 @@ private struct IdeaFront: View {
     @State private var opened: DashboardIdeaPhotoPick?
     /// Card A1802. The sheet of Build it.
     @State private var building: DashboardBuildDraft?
+    @State private var ready: (target: DashboardIdeaDelete, generation: Int)?
 
     var body: some View {
         let look = model.look
@@ -596,6 +646,7 @@ private struct IdeaFront: View {
         // without the talk).
         let whole = ideas.current(row)
         let idea = ideas.shown(row)
+        let target = building == nil && opened == nil ? ideas.deleteTarget(row) : nil
         let source = DashboardIdeasWords.source(row)
         let body = whole?.body ?? ChatRows.mark(row.idea.body.trimmingCharacters(in: .whitespacesAndNewlines))
         let summary = whole?.summary ?? ChatRows.mark(row.idea.summary.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -617,10 +668,40 @@ private struct IdeaFront: View {
                             .accessibilityIdentifier(DashboardIdeasID.edited)
                     }
                 } actions: {
-                    DashboardBuildItButton(look: look) { building = asks.draft(for: .idea(row)) }
+                    if let text = ideas.shareText(of: row) {
+                        ShareLink(item: text) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                                .font(look.ui(12.5)).foregroundStyle(look.body)
+                        }
+                        .id(idea.editedMs)
+                        .buttonStyle(.plain)
+                        .help("Share the idea’s text and link")
+                        .accessibilityLabel("Share idea")
+                        .accessibilityIdentifier("ideas.share")
+                    }
+                    if let target, let ready, ready.target == target {
+                        Button(role: .destructive) {
+                            if building == nil && opened == nil { ideas.askToDelete(target, generation: ready.generation) }
+                        } label: {
+                            Text("Delete…").font(look.ui(12.5, .medium)).foregroundStyle(look.red)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!ideas.canAskToDelete(row.id))
+                        .accessibilityLabel("Delete idea…")
+                        .accessibilityIdentifier("ideas.delete")
+                    }
+                    DashboardBuildItButton(look: look) {
+                        if ideas.deleting != row.id { building = asks.draft(for: .idea(row)) }
+                    }
+                }
+                if let hint = ideas.deleteHint(row), ideas.deleteNotice == nil {
+                    Text(hint).font(look.ui(12.5)).foregroundStyle(look.soft).padding(.top, 8)
+                        .accessibilityIdentifier("ideas.delete.hint")
                 }
                 if let state = asks.builds[.idea(row.id)] {
-                    DashboardBuildLine(state: state, look: look) { asks.openAsks() }.padding(.top, 12)
+                    DashboardBuildLine(state: state, look: look, receipt: asks.receipt(for: .idea(row.id))) {
+                        asks.openAsks()
+                    }.padding(.top, 12)
                 }
                 Text(DashboardIdeaRow(id: row.id, idea: idea).title)
                     .font(look.ui(18, .medium)).foregroundStyle(look.strong)
@@ -630,7 +711,9 @@ private struct IdeaFront: View {
                     .padding(.top, 8)
                 // Card A1503. Its photos under its title, then its link.
                 if !photos.isEmpty {
-                    DashboardIdeaPhotoRow(look: look, keys: photos, states: ideas.photos) { opened = DashboardIdeaPhotoPick(index: $0) }
+                    DashboardIdeaPhotoRow(look: look, keys: photos, states: ideas.photos) { index in
+                        if ideas.deletePrompt == nil { opened = DashboardIdeaPhotoPick(index: index) }
+                    }
                         .padding(.top, 16)
                 }
                 if let link {
@@ -658,6 +741,13 @@ private struct IdeaFront: View {
                 }
                 .padding(.top, 24)
             }
+        }
+        // The header can switch between two layouts. Resolve the generation once on the displayed idea.
+        .task(id: target) {
+            ready = nil
+            guard let target, let generation = await target.machine.connection.chatActionGeneration,
+                  !Task.isCancelled, ideas.deleteTarget(row) == target else { return }
+            ready = (target, generation)
         }
         .onAppear { ideas.frontShown(row.id) }
         .onChange(of: row.id) { _, key in ideas.frontShown(key) }

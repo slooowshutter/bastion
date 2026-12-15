@@ -246,7 +246,10 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
 
     /// The web's `useLayoutEffect` on the selected key and the step: a row that becomes the selected one shows itself live.
     private func focusSelected() {
-        guard items.indices.contains(selected) else { return }
+        guard items.indices.contains(selected) else {
+            focused = nil
+            return
+        }
         let item = items[selected]
         guard focused?.key != item.key || focused?.step != stepNumber else { return }
         focused = (item.key, stepNumber)

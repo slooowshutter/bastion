@@ -69,15 +69,28 @@ struct PhoneCommandOverlay: View {
     let values: PhoneDrawerValues
     let actions: PhoneDrawerActions
     let cancel: @MainActor () -> Void
+    @State private var retired = false
+
+    private var currentActions: PhoneDrawerActions {
+        var current = actions
+        current.canOpenPlaces = { !retired && actions.canOpenPlaces() }
+        return current
+    }
+
+    private func close() {
+        guard !retired else { return }
+        retired = true
+        cancel()
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
             Rectangle().fill(.ultraThinMaterial)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
-                .onTapGesture(perform: cancel)
+                .onTapGesture(perform: close)
                 .accessibilityHidden(true)
-            PhoneDrawer(values: values, actions: actions, cancelCommand: cancel)
+            PhoneDrawer(values: values, actions: currentActions, cancelCommand: close)
                 .environment(\.phoneDrawerVisible, true)
                 .clipShape(RoundedRectangle(cornerRadius: PhoneTheme.Home.cardRadius))
                 .padding(.horizontal, D.side)
@@ -85,7 +98,8 @@ struct PhoneCommandOverlay: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape, cancel)
-        .onChange(of: values.place) { cancel() }
+        .accessibilityAction(.escape, close)
+        .onChange(of: values.place) { close() }
+        .onDisappear { retired = true }
     }
 }

@@ -36,13 +36,36 @@ struct AgentsProject: Equatable, Identifiable, Sendable {
         return count == 1 ? name : "\(name) (\(id))"
     }
 
-    /// The projects that have agents, once each, in rail order.
+    /// Only unique projects on unique machines are safe to select. Other
+    /// pages can still use byID to explain why an entry is unavailable.
+    @MainActor static func ordered(_ hosts: [WorkHost]) -> [AgentsProject] {
+        func valid(_ text: String, id: Bool = false) -> Bool {
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                !text.unicodeScalars.contains {
+                    $0.properties.generalCategory == .control || $0.properties.isBidiControl || (id && $0.properties.isWhitespace)
+                }
+        }
+        let machines = Dictionary(grouping: hosts, by: \.chip.id)
+        let labels = byID(hosts)
+        var result: [AgentsProject] = []
+        for host in hosts {
+            let chip = host.chip
+            guard machines[chip.id]?.count == 1, valid(chip.id, id: true), valid(chip.name) else { continue }
+            let records = Dictionary(grouping: host.work.projects, by: \.projectID)
+            for record in host.work.projects {
+                let id = ID(hostID: chip.id, projectID: record.projectID)
+                guard records[id.projectID]?.count == 1, valid(id.projectID, id: true), valid(record.name),
+                      let project = labels[id] else { continue }
+                result.append(project)
+            }
+        }
+        return result
+    }
+
+    /// Leads keep rail order. Remaining projects follow in host and project order.
     static func choices(in state: DashboardState) -> [AgentsProject] {
         var seen = Set<ID>()
-        return state.leads.compactMap { lead in
-            guard let project = lead.project, seen.insert(project.id).inserted else { return nil }
-            return project
-        }
+        return (state.leads.compactMap(\.project) + state.emptyProjects).filter { seen.insert($0.id).inserted }
     }
 
     @MainActor var mark: some View {

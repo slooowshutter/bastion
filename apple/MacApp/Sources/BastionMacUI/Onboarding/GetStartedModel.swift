@@ -126,6 +126,15 @@ public struct GetStartedFacts: Equatable, Sendable {
     public var tools: [GetStartedToolID: GetStartedToolState] = [:]
     /// The version that each tool printed, when it did.
     public var toolVersions: [GetStartedToolID: String] = [:]
+    // A Claude installation can be verified without knowing whether it is logged in.
+    var claudeLogin: ClaudeLogin?
+
+    struct ClaudeLogin: Equatable, Sendable {
+        let machine: Machine
+        let account: String
+        let generation: Int?
+        let connection: ObjectIdentifier?
+    }
     /// The projects of the chosen Mac, oldest first.
     public var projects: [Project] = []
     /// Every host sent its first state: the app can tell if it has a workspace.
@@ -226,9 +235,15 @@ public enum GetStartedText {
     /// The line under a tool that needs something.
     public static func detail(_ tool: GetStartedToolID, _ state: GetStartedToolState, mac: String) -> String? {
         switch state {
-        case .signedOut: "Log in opens a terminal on \(mac) with \(tool.login)."
+        case .signedOut:
+            tool == .codex
+                ? "Log in opens a terminal on \(mac) with \(tool.login) ready to run."
+                : "Log in opens a terminal on \(mac). Type \(tool.login) there."
         case .missing: tool.isAgent ? "Install it to use \(tool.name) in chats." : "Needed for branches, pull requests and checks."
-        case .inTerminal: "Finish there, on \(mac). This updates by itself."
+        case .inTerminal:
+            tool == .codex
+                ? "Press Return to run \(tool.login) on \(mac). Finish there, then close the terminal."
+                : "Type \(tool.login) in the terminal on \(mac). Finish there, then close the terminal."
         case .checking, .ready, .failed: nil
         }
     }

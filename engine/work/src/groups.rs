@@ -78,6 +78,27 @@ impl Engine {
         Ok(workspace)
     }
 
+    /// Keep a pin change in order with publications by long-running workspace steps.
+    /// The pin alone never changes a group or wakes Chief.
+    pub(crate) fn set_workspace_pin(&self, set: pb::SetWorkspacePin) -> Result<pb::Workspace, EngineError> {
+        let _line = self.inner.chief.act.publish_line();
+        let workspace = self.store(|s| s.set_workspace_pin(&set, now_ms()))?;
+        self.registry().publish(|snapshot| {
+            if let Some(shown) = snapshot
+                .workspaces
+                .iter_mut()
+                .find(|old| old.workspace_id == workspace.workspace_id)
+            {
+                shown.pin = workspace.pin;
+                Some(Event::WorkspaceUpserted(shown.clone()))
+            } else {
+                snapshot.workspaces.push(workspace.clone());
+                Some(Event::WorkspaceUpserted(workspace.clone()))
+            }
+        });
+        Ok(workspace)
+    }
+
     fn publish_group(&self, group: &pb::WorkspaceGroup) {
         self.registry().publish(|snapshot| {
             upsert(&mut snapshot.workspace_groups, group, |old| old.group_id == group.group_id);

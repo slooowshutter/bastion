@@ -30,7 +30,7 @@ import BastionKit
 // scrolled content, so the owner's own scroll moves nothing and a sideways move
 // counts. The delays and holds read a monotonic clock (`uptime`).
 
-/// What "Done today" lists: a request answered from this page, by the owner, since the app started.
+/// A local confirmation, or a test answer reported by current workspace progress.
 struct NeedsYouDone: Equatable, Identifiable, Sendable {
     /// Host, chat and request.
     let id: String
@@ -39,6 +39,9 @@ struct NeedsYouDone: Equatable, Identifiable, Sendable {
     /// "Allowed once", "Denied", the title of a choice.
     let how: String
     let at: Date
+    var localTest: NeedsYouTestReceipt?
+    var fromProgress = false
+    var expires: Date?
 }
 
 /// Card A959g. The parts of a card that must be wholly in view: the request box ("What will happen", or a notice)
@@ -83,14 +86,65 @@ final class NeedsYouModel {
         var card: NeedsYouCard
         var token: UUID
         var since: TimeInterval
+        var workPage: DashboardPageID?
     }
 
     /// The monotonic clock of the delays and holds: a change of the Mac's time moves nothing. A test gives its own.
     var uptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
+    /// A queued acknowledgement belongs to one visit to this item.
+    private(set) var failureVisit = UUID()
     /// The item in front: the one the owner picked, or the one drawn in front first.
-    var picked: String?
-    var projectID: AgentsProject.ID?
+    var picked: String? {
+        didSet {
+            if oldValue != picked {
+                if oldValue != nil { failureVisit = UUID() }
+                pendingWork = nil
+            }
+        }
+    }
+    var projectID: AgentsProject.ID? {
+        didSet { if oldValue != projectID { cancelAdvance() } }
+    }
+
+    /// Only the page knows the order after grouping and both filters.
+    struct Position: Equatable {
+        let id: String
+        let request: String
+        let next: String
+    }
+
+    struct PendingQuestion {
+        var position: Position
+        let tag: Int
+        let target: DashboardAgentTarget
+        let generation: Int?
+        let card: NeedsYouCard
+        let follow: NeedsYouFollow?
+        var removed = false
+    }
+
+    var position: Position?
+    var pendingQuestion: PendingQuestion?
+    var advancedTag: Int?
+    /// The page alone knows the neighbor after grouping and both filters.
+    struct WorkPosition: Equatable {
+        let id: String
+        let next: NeedsYouEntry
+        let kind: HomeNeedKind?
+        let project: AgentsProject.ID?
+    }
+
+    var workPosition: WorkPosition?
+    var pendingWork: (position: WorkPosition, tag: Int, placement: UUID, host: String, generation: Int?)?
+    var advancedWork: String?
+
+    func cancelAdvance() {
+        failureVisit = UUID()
+        pendingQuestion = nil
+        pendingWork = nil
+    }
+
     var sidebarProjectID: AgentsProject.ID?
     var sidebar: @MainActor () -> SidebarView? = { nil }
     /// The items set aside for now, the last one last: each goes to the end of the list.
@@ -203,8 +257,10 @@ extension DashboardModel {
     /// its answer is not on its way.
     func needsYouArmed(_ key: String, card: NeedsYouCard? = nil) -> Bool {
         // Card A959g: and only while its request box and its buttons are wholly in view.
-        guard !needsYou.windowHidden, !needsYou.cover.covered, needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
+        guard !showingProjects, allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
+              needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
+        if let origin = shown.workPage, !showsWorkCards(on: origin) { return false }
         if needsYouAnswer(key).sending || !needsYouProjectAllows(key) { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
         return needsYou.uptime() - shown.since + 1e-6 >= NeedsYouModel.armDelay
@@ -212,6 +268,7 @@ extension DashboardModel {
 
     func pickNeedsYou(_ id: String) {
         objectWillChange.send()
+        needsYou.cancelAdvance()
         needsYou.picked = id
         needsYou.refusal = nil
     }
@@ -221,10 +278,30 @@ extension DashboardModel {
         if needsYou.picked != id { needsYou.picked = id }
     }
 
+    private func showsWorkCards(on origin: DashboardPageID) -> Bool {
+        guard page == origin, artifacts == nil else { return false }
+        return page == .needsYou || (page == .overview && !showingProjects && layout() == .notion)
+    }
+
+    func currentWorkCard(_ key: String, token: UUID) -> Bool {
+        guard let shown = needsYou.shown[key], shown.token == token, let origin = shown.workPage else { return false }
+        return showsWorkCards(on: origin)
+    }
+
     /// The card `key`, drawn in front with `token`, shows `card`: its buttons take a click after the delay, when the
     /// page draws again. A card drawn anew (another token: the tab crossed 820 wide, a group was maximized) or other
     /// words under the same key start the delay again.
-    func noteNeedsYouShown(_ key: String, card: NeedsYouCard, token: UUID) {
+    func noteNeedsYouShown(_ key: String, card: NeedsYouCard, token: UUID, on origin: DashboardPageID? = nil) {
+        guard !showingProjects else { return }
+        // The retiring page can finish drawing the same item after its replacement.
+        let workPage: DashboardPageID?
+        switch card {
+        case .test, .todo, .chief:
+            guard let origin, showsWorkCards(on: origin) else { return }
+            workPage = origin
+        case .approval, .notice:
+            workPage = nil
+        }
         if let shown = needsYou.shown[key], shown.card == card, shown.token == token { return }
         if needsYou.shown[key]?.token != token {
             needsYou.places[key] = nil
@@ -233,7 +310,7 @@ extension DashboardModel {
             needsYou.watched[key] = nil
             needsYou.inView.remove(key)
         }
-        restartNeedsYouDelay(key, card: card, token: token)
+        restartNeedsYouDelay(key, card: card, token: token, workPage: workPage)
     }
 
     /// The buttons of the card `key` (drawn with `token`) are at `place` in the scrolled content: a card that moved
@@ -246,9 +323,10 @@ extension DashboardModel {
         restartNeedsYouDelay(key, card: shown.card, token: token)
     }
 
-    private func restartNeedsYouDelay(_ key: String, card: NeedsYouCard, token: UUID) {
-        let now = needsYou.uptime()
-        needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: now)
+    private func restartNeedsYouDelay(_ key: String, card: NeedsYouCard, token: UUID, workPage: DashboardPageID? = nil) {
+        let previous = needsYou.shown[key]
+        let origin = previous?.token == token ? previous?.workPage : workPage
+        needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: needsYou.uptime(), workPage: origin)
         scheduleNeedsYouRedraw(after: NeedsYouModel.armDelay)
         // The buttons look off at once: the page draws again on the next turn (this comes from a view's update).
         Task { [weak self] in self?.objectWillChange.send() }
@@ -328,6 +406,8 @@ extension DashboardModel {
         let hidden = !visible
         if needsYou.windowHidden != hidden {
             needsYou.windowHidden = hidden
+            if hidden { needsYou.cancelAdvance() }
+            announcements.restart(self)
             objectWillChange.send()
         }
         if visible { restartNeedsYouDelays() }
@@ -347,9 +427,11 @@ extension DashboardModel {
 
     /// "Later": the item goes to the end of the list, and the next one comes in front.
     func setAside(_ item: NeedsYouItem) {
+        guard !showingProjects else { return }
         let next = nextNeedsYou(after: item.id)
         guard needsYou.projectID == nil || next != nil else { return }
         objectWillChange.send()
+        needsYou.cancelAdvance()
         needsYou.later.removeAll { $0 == item.id }
         needsYou.later.append(item.id)
         needsYou.picked = next
@@ -377,6 +459,7 @@ extension DashboardModel {
     /// app again. True: it was sent.
     @discardableResult
     func perform(_ action: NeedsYouAction, for drawn: NeedsYouItem) -> Bool {
+        guard !showingProjects else { return false }
         let key = drawn.key(of: action)
         if needsYouAnswer(key).sending { return false }
         guard let card = drawn.frontCard, drawn.key(ofCard: card) == key, needsYouArmed(key, card: card) else {
@@ -395,6 +478,7 @@ extension DashboardModel {
         let mono = needsYou.uptime()
         needsYou.nextTag += 1
         let tag = needsYou.nextTag
+        needsYou.pendingQuestion = nil
         guard case .approval(let requestID, let answer) = action else {
             // A notice's button: no other click for a second, then its card is as the chat has it.
             needsYou.answers[key] = NeedsYouModel.Answered(done: nil, state: .sending(mono), hold: NeedsYouModel.noticeHold, tag: tag)
@@ -404,20 +488,30 @@ extension DashboardModel {
         }
         let row = drawn.approval.flatMap { $0.requestID == requestID ? $0 : nil }
         let title = row.map { NeedsYouItem.buttons(of: $0, offReason: nil) }?.first { $0.action == action }?.title ?? ""
+        if page == .needsYou, needsYou.picked == drawn.id, let position = needsYou.position,
+           position.id == drawn.id, position.request == key, let target = destination(for: drawn.agent) {
+            needsYou.pendingQuestion = .init(
+                position: position, tag: tag, target: target,
+                generation: registeredApp()?.dashboardGeneration(drawn.agent.hostID), card: card, follow: drawn.follow)
+        }
         pruneNeedsYou(now: time)
         needsYou.answers[key] = NeedsYouModel.Answered(
             done: NeedsYouDone(id: key, title: row.map(NeedsYouItem.words(of:)) ?? live.title, how: Self.how(answer, title: title), at: time),
             state: .sending(mono), hold: NeedsYouModel.sendingHold, tag: tag)
         scheduleNeedsYouRedraw(after: NeedsYouModel.sendingHold)
-        needsYou.send(live, action) { [weak self] error in self?.needsYouAnswered(key, tag: tag, error: error) }
+        let ticket = announcements.begin(live.agent, in: self)
+        needsYou.send(live, action) { [weak self] error in
+            self?.needsYouAnswered(key, tag: tag, error: error, ticket: ticket)
+        }
         return true
     }
 
     /// The host took the send `tag` of `key`, or did not (`error`): a failed one shows its card again, with the
     /// error; a card on the screen waits its delay again (one that is not waits it when it is drawn). The reply of
     /// an older send is dropped.
-    private func needsYouAnswered(_ key: String, tag: Int, error: String?) {
+    private func needsYouAnswered(_ key: String, tag: Int, error: String?, ticket: DashboardAnnouncements.Ticket? = nil) {
         guard let answered = needsYou.answers[key], answered.tag == tag, case .sending(let at) = answered.state else { return }
+        if needsYou.uptime() - at < answered.hold { announcements.finish(ticket, accepted: error == nil, in: self) }
         objectWillChange.send()
         if let error {
             needsYou.answers[key]?.state = .failed(error)
@@ -425,6 +519,39 @@ extension DashboardModel {
         } else {
             needsYou.answers[key]?.state = .sent(at)
         }
+        advanceAnsweredQuestion()
+    }
+
+    /// The request stream and the command reply can arrive in either order. The
+    /// ordinary page fallback can pin the first row in between. An explicit
+    /// selection always cancels this handoff, even if it picks that first row.
+    func advanceAnsweredQuestion() {
+        guard let pending = needsYou.pendingQuestion else { return }
+        let item = pending.position
+        let shown = pending.target.shown
+        guard page == .needsYou, allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
+              let answer = needsYou.answers[item.request], answer.tag == pending.tag,
+              needsYouAnswer(item.request).sending,
+              registeredApp()?.dashboardGeneration(shown.hostID) == pending.generation,
+              let agent = AgentsData.agent(shown.chatID, in: state), destination(for: agent) == pending.target else {
+            needsYou.pendingQuestion = nil
+            return
+        }
+        if let current = state.asks.first(where: { $0.id == item.id }) {
+            if pending.removed || current.frontCard != pending.card || current.follow != pending.follow {
+                needsYou.pendingQuestion = nil
+            }
+            return
+        }
+        guard !agent.status.needsOwner else {
+            needsYou.pendingQuestion = nil
+            return
+        }
+        needsYou.pendingQuestion?.removed = true
+        guard case .sent = answer.state else { return }
+        needsYou.pendingQuestion = nil
+        needsYou.picked = item.next
+        needsYou.advancedTag = pending.tag
     }
 
     private func refuseNeedsYou(_ key: String, _ text: String) {
@@ -443,12 +570,14 @@ extension DashboardModel {
             return isToday(done.at, now: now)
         }
         needsYou.later = needsYou.later.filter(items.contains)
-        needsYou.shown = needsYou.shown.filter { keys.contains($0.key) }
-        needsYou.places = needsYou.places.filter { keys.contains($0.key) }
-        needsYou.seen = needsYou.seen.filter { keys.contains($0.key) }
-        needsYou.watched = needsYou.watched.filter { keys.contains($0.key) }
-        needsYou.inView = needsYou.inView.filter(keys.contains)
-        needsYou.tooTall = needsYou.tooTall.filter(keys.contains)
+        // The agent queue knows nothing about mounted work cards. Their own tokens retire them.
+        let drawn = keys.union(needsYou.shown.compactMap { $0.value.workPage == nil ? nil : $0.key })
+        needsYou.shown = needsYou.shown.filter { drawn.contains($0.key) }
+        needsYou.places = needsYou.places.filter { drawn.contains($0.key) }
+        needsYou.seen = needsYou.seen.filter { drawn.contains($0.key) }
+        needsYou.watched = needsYou.watched.filter { drawn.contains($0.key) }
+        needsYou.inView = needsYou.inView.filter(drawn.contains)
+        needsYou.tooTall = needsYou.tooTall.filter(drawn.contains)
     }
 
     /// One redraw `after` seconds (the end of a delay or of a hold), each once, in their order, 50 ms past it so the
@@ -494,6 +623,7 @@ extension DashboardModel {
 
     /// "Allowed once, by you at 2:25 PM".
     func doneWords(_ done: NeedsYouDone) -> String {
-        "\(done.how), by you at \(clock(of: done.at))"
+        let who = done.fromProgress ? "" : ", by you"
+        return "\(done.how)\(who) at \(clock(of: done.at))"
     }
 }

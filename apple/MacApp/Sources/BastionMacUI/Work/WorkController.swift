@@ -40,6 +40,21 @@ public struct WorkHost: Equatable, Sendable {
     }
 }
 
+/// The repository and the place from which the owner opened the menu.
+struct SidebarWorkspaceTarget: Equatable {
+    let host: String
+    let link: ObjectIdentifier
+    let repository: BNProject
+    let filter: String?
+    let selectedHost: String?
+    let selectedWorkspace: String?
+    let sidebarVisit: Int
+    let home: Bool
+    let chief: Bool
+    let page: DashboardPageID?
+    let visit: Int?
+}
+
 /// The selected workspace, with its project and its host.
 public struct WorkSelection: Equatable, Sendable {
     public var hostID: String
@@ -87,6 +102,7 @@ public final class WorkController: ObservableObject {
     var showTerminal: @MainActor (String) -> Void = { _ in }
     /// Gives the keyboard back to the terminal after a sheet.
     var focusTerminal: @MainActor () -> Void = {}
+    let machineTerminal = DashboardMachineTerminal()
     /// True while the chat has its own sheet over the window (card A23):
     /// this controller then leaves the sheet of the shell alone.
     var chatSheetIsOpen: @MainActor () -> Bool = { false }
@@ -142,6 +158,8 @@ public final class WorkController: ObservableObject {
     /// Counts the sheets, so that an answer for a sheet that is closed
     /// changes nothing.
     private var sheetNumber = 0
+    /// An empty organization has no project record to pin the clone sheet to.
+    private var firstRepositoryScope: (@MainActor () -> Bool)?
     /// Card A1703. "Log in" of "Add a project": the login whose terminal the owner uses, and the sheet to show again,
     /// on its list, once the login works (CONTRACTS-17.md 4.2 rule 3).
     private var waitingLogin: WaitingLogin?
@@ -369,10 +387,40 @@ public final class WorkController: ObservableObject {
                 if case .select = action { view?.leaveHome() }
                 self?.send(action)
             }
-            view.sidebar.onAction = { [weak self] action in self?.send(action) }
+            view.sidebar.workspaceTarget = { [weak self, weak view] id in
+                guard let view else { return nil }
+                return self?.sidebarTarget(id, in: view.sidebar)
+            }
+            view.sidebar.onAction = { [weak self, weak view] action in
+                guard let self, let view, self.panel === view else { return }
+                if case .newWorkspace(let id) = action {
+                    self.createSidebarWorkspace(.with { $0.projectID = id }, in: view.sidebar)
+                } else {
+                    self.send(action)
+                }
+            }
+            view.sidebar.onManageProjects = { [weak self, weak view] in
+                guard let self, let view, self.panel === view, self.isListOpen,
+                      view.sidebar.hostID == self.currentHostID, view.window != nil else { return }
+                let matches = self.hosts().filter { $0.chip.id == view.sidebar.hostID }
+                guard matches.count <= 1 else { return }
+                if let id = view.sidebar.projectID {
+                    guard let host = matches.first else { return }
+                    let projects = host.work.projects.filter { $0.projectID == id }
+                    guard projects.count == 1, projects.first?.chief == false else { return }
+                    self.send(.projectSettings(projectID: id))
+                } else {
+                    self.openSettings(.projects)
+                }
+            }
             view.sidebar.onGrouping = { [weak self] value in self?.groupByOwner = value }
-            view.sidebar.onOwnerChange = { [weak self] source, command in
-                self?.changeGroup(source, command)
+            view.sidebar.onOwnerChange = { [weak self, weak view] source, command in
+                guard let self, let view, self.panel === view else { return }
+                if case .createWorkspace(let create) = command {
+                    self.createSidebarWorkspace(create, in: view.sidebar, group: source)
+                } else {
+                    self.changeGroup(source, command)
+                }
             }
             view.hostMenu = { [weak self] id in self?.hostMenu(id) }
             let rowMenu: (String) -> NSMenu? = { [weak self] id in
@@ -390,12 +438,22 @@ public final class WorkController: ObservableObject {
             view.sidebar.renamer.onRename = renamed
             panel = view
         }
-        view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
+        let chips = hosts().map(\.chip)
+        view.show(hosts: chips, currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
         // Card A926. The rows of part 8 in the web's list: a workspace that
         // moves or moved is read-only, one that moves has the turning arc.
         let state = work(of: currentHostID) ?? WorkState()
+        // The switcher belongs to this Mac. A project ID can also be present on another Mac.
+        let uniqueHost = chips.count(where: { $0.id == view.sidebar.hostID }) == 1
+        view.showPins(uniqueHost && state.supportsWorkspacePins ? state : nil)
+        let records = uniqueHost ? state.projects : []
+        view.sidebar.projectFaces = Dictionary(grouping: records, by: \.projectID).compactMapValues {
+            $0.count == 1 ? ProjectFace.of($0.first) : nil
+        }
+        view.sidebar.workspaceConnection = currentHostID.flatMap { isConnected($0) ? connection($0).map(ObjectIdentifier.init) : nil }
         view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
         view.sidebar.byOwner = groupByOwner
+        view.sidebar.groupUndo.refresh(host: currentHostID, connection: currentHostID.flatMap(connection), work: state)
         view.sidebar.ownerBusy = currentHostID.map(savingGroups.contains) ?? false
         let workspaces = state.workspaces
         let moveStates = Dictionary(
@@ -495,6 +553,18 @@ public final class WorkController: ObservableObject {
         // Card A3001: Chief's place is of one host; the list of another one leaves it.
         if chiefWorkspace?.hostID != hostID { replaceChief() }
         changed()
+    }
+
+    /// A machine shell, like a login terminal, lives outside every workspace.
+    func showMachineTerminal(_ terminalID: String, onHost hostID: String) {
+        replaceChief()
+        pickedHostID = hostID
+        selectedHostID = nil
+        selectedWorkspaceID = nil
+        isListOpen = false
+        showTerminal(terminalID)
+        changed()
+        focusTerminal()
     }
 
     // MARK: - Chief's place (part 30, card A3001)
@@ -618,22 +688,11 @@ public final class WorkController: ObservableObject {
 
     /// Makes a workspace in a project and selects it, as the "+" of the project does. The failure says why, with the
     /// name of the host: "Home Mac did not make a workspace: …".
-    private func makeWorkspace(projectID: String, onHost hostID: String, groupID: String = "") async -> Result<String, CommandFailure> {
+    private func makeWorkspace(projectID: String, onHost hostID: String) async -> Result<String, CommandFailure> {
         var create = BNCreateWorkspace()
         create.projectID = projectID
-        create.groupID = groupID
-        let selection = selectedWorkspaceID
-        let filter = panel?.sidebar.projectID
         switch await run(.createWorkspace(create), onHost: hostID) {
         case .success(.workspace(let workspace)):
-            if !groupID.isEmpty {
-                guard !workspace.workspaceID.isEmpty, workspace.groupID == groupID, workspace.projectID == projectID else {
-                    return .failure(CommandFailure(message: "\(name(of: hostID)) did not confirm the requested workspace and group. Check the list before trying again."))
-                }
-                guard currentHostID == hostID, selectedWorkspaceID == selection, groupByOwner,
-                      panel?.sidebar.projectID == filter else { return .success(workspace.workspaceID) }
-                panel?.sidebar.createdWorkspaceID = workspace.workspaceID
-            }
             selectCreatedWorkspace(workspace.workspaceID, onHost: hostID)
             return .success(workspace.workspaceID)
         case .success:
@@ -651,17 +710,121 @@ public final class WorkController: ObservableObject {
         changed()
     }
 
-    private func homeConnection(_ hostID: String, in model: DashboardModel) -> Connection? {
+    private func sidebarTarget(_ id: String, in sidebar: SidebarView) -> SidebarWorkspaceTarget? {
+        let owner = shell.window?.windowController as? DockWindowController
+        guard panel?.sidebar === sidebar, isListOpen, let host = currentHostID, host == sidebar.hostID,
+              !id.isEmpty, sidebar.newWorkspaceProjects.count(where: { $0.id == id }) == 1,
+              sheet == nil, !chatSheetIsOpen(), sidebar.ownerForm == nil, sidebar.renamer.field == nil,
+              owner?.root.hasSheet != true, shell.window?.attachedSheet == nil, owner?.palette.isOpen != true,
+              creatingFromHome == nil, creatingHomeOrganization == nil, isConnected(host),
+              let link = connection(host), hosts().count(where: { $0.chip.id == host }) == 1,
+              let state = work(of: host) else { return nil }
+        let records = Self.withoutChief(state).projects.filter { $0.projectID == id }
+        guard records.count == 1, let project = records.first, project.kind == .git,
+              let section = sidebar.organization, section.id == project.organizationID ||
+              (section.id.isEmpty && !state.organizations.contains { $0.organizationID == project.organizationID }) else { return nil }
+        let home = owner?.home.isOn ?? sidebar.isHomeOn
+        let dashboard = home ? owner?.dashboard?.model : nil
+        return SidebarWorkspaceTarget(host: host, link: ObjectIdentifier(link), repository: project,
+                                      filter: sidebar.projectID, selectedHost: selectedHostID, selectedWorkspace: selectedWorkspaceID,
+                                      sidebarVisit: sidebar.workspaceVisit, home: home, chief: owner?.chief.isOn ?? sidebar.isChiefOn,
+                                      page: dashboard?.page, visit: dashboard?.forward)
+    }
+
+    private func createSidebarWorkspace(_ command: BNCreateWorkspace, in sidebar: SidebarView, group: SidebarOwnerGroups? = nil) {
+        guard !sidebar.ownerBusy else { return }
+        let changed = "The Mac, project or selection changed. Open New workspace again."
+        guard let target = sidebarTarget(command.projectID, in: sidebar),
+              let link = connection(target.host), ObjectIdentifier(link) == target.link else {
+            sidebar.ownerError = changed
+            notice(changed)
+            return
+        }
+        let host = target.host
+        guard savingGroups.insert(host).inserted else { return }
+        if group != nil { sidebar.groupUndo.clear() }
+        sidebar.ownerBusy = true
+        sidebar.ownerError = nil
+        Task {
+            defer {
+                savingGroups.remove(host)
+                if currentHostID == host { panel?.sidebar.ownerBusy = false }
+            }
+            @MainActor func current() -> Bool {
+                guard sidebarTarget(command.projectID, in: sidebar) == target, connection(host) === link else { return false }
+                guard let group else { return command.groupID.isEmpty }
+                guard sidebar.byOwner, let state = work(of: host),
+                      group.groups.count(where: { $0.groupID == command.groupID }) == 1 else { return false }
+                return group.permits(.createWorkspace(command), now: SidebarOwnerGroups(hostID: host, work: state))
+            }
+            @MainActor func failed(_ message: String) {
+                if currentHostID == host, panel?.sidebar === sidebar { sidebar.ownerError = message }
+                notice(message)
+            }
+            guard let generation = await link.chatActionGeneration, let version = await link.connectionVersion else {
+                failed("No connection to this Mac.")
+                return
+            }
+            guard group == nil || version == Limits.protocolVersion else {
+                failed("Update this Mac to use workspace groups.")
+                return
+            }
+            guard current() else { failed(changed); return }
+            let result = await requestWorkspace(command, on: link, generation: generation,
+                                                machine: name(of: host), project: target.repository.name)
+            switch result {
+            case .failure(let error):
+                failed(error.message)
+            case .success(let made):
+                guard await link.chatActionGeneration == generation, current() else {
+                    notice("Workspace created in \(target.repository.name). Open it from the workspace list.")
+                    return
+                }
+                if sidebar.window == nil { shell.window?.contentView?.tryToPerform(#selector(HomeActions.leaveHome(_:)), with: sidebar) }
+                else { sidebar.leaveHome() }
+                sidebar.showCreated(made.workspaceID, groupID: made.groupID)
+                selectCreatedWorkspace(made.workspaceID, onHost: host)
+            }
+        }
+    }
+
+    /// The host can publish a new row before its reply. Only IDs known before the request are ineligible.
+    private func requestWorkspace(_ command: BNCreateWorkspace, on link: Connection, generation: Int,
+                                  machine: String, project: String) async -> Result<BNWorkspace, CommandFailure> {
+        let known = Set(hosts().flatMap { $0.work.workspaces.map(\.workspaceID) })
+        let unknown = "Creation in \(project) was not confirmed. Check the workspace list before trying again."
+        let result: BNCommandResult
+        do {
+            result = try await link.runWorkspaceStart(.createWorkspace(command), generation: generation)
+        } catch {
+            return .failure(CommandFailure(message: "\(unknown) \(error)"))
+        }
+        if case .error(let error) = result.result {
+            return .failure(CommandFailure(message: "\(machine) did not make a workspace: \(error.message)"))
+        }
+        guard case .workspace(let made) = result.result,
+              !made.workspaceID.isEmpty, !known.contains(made.workspaceID), made.projectID == command.projectID,
+              made.groupID == command.groupID, made.state == .creating || made.state == .ready else {
+            return .failure(CommandFailure(message: unknown))
+        }
+        return .success(made)
+    }
+
+    private func homeConnection(_ hostID: String, in model: DashboardModel, checkingSheet: Bool = false) -> Connection? {
         guard let owner = model.owner, owner.work === self, model.page == .overview,
               owner.home.isOn || owner.dashboard?.isInFront == true, !owner.chief.isOn,
-              !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
-              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, sheet == nil, !chatSheetIsOpen(),
+              owner.window?.attachedSheet == nil, !owner.palette.isOpen,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil, !chatSheetIsOpen(),
               !savingGroups.contains(hostID), panel?.sidebar.ownerBusy != true,
               panel?.sidebar.ownerForm == nil, panel?.sidebar.workspacePress == nil,
               panel?.sidebar.renamer.field == nil, panel?.list.renamer.field == nil,
               isConnected(hostID), let link = connection(hostID),
               let source = NeedsYouWork.of(model)?.source,
               !HomeProjectSummary.unavailable(host: hostID, machines: source.machines()) else { return nil }
+        if checkingSheet {
+            guard case .addProject = sheet, sheetHostID == hostID, let overlay,
+                  overlay.superview === owner.root, !overlay.isHidden, overlay.content is AddProjectSheet else { return nil }
+        } else if owner.root.hasSheet || sheet != nil { return nil }
         return link
     }
 
@@ -675,18 +838,23 @@ public final class WorkController: ObservableObject {
         guard matching.count == 1, let host = matching.first, AgentsProject.byID(all)[id] == project else { return nil }
         let records = Self.withoutChief(host.work).projects.filter { $0.projectID == id.projectID }
         guard records.count == 1, let record = records.first else { return nil }
-        return HomeProjectChoice(project: project, repository: record, connection: ObjectIdentifier(link),
+        let addition = HomeRepositoryTarget(record, on: host, in: model.registeredApp())
+        return HomeProjectChoice(project: project, repository: record, addition: addition, connection: ObjectIdentifier(link),
                                  host: currentHostID, filter: panel?.sidebar.projectID, selectedHost: selectedHostID,
                                  selectedWorkspace: selectedWorkspaceID, inHome: owner.home.isOn, visit: model.forward)
     }
 
     func homeOrganizationTargets(in model: DashboardModel) -> [HomeOrganizationTarget] {
+        homeOrganizationTargets(in: model, checkingSheet: false)
+    }
+
+    private func homeOrganizationTargets(in model: DashboardModel, checkingSheet: Bool) -> [HomeOrganizationTarget] {
         guard model.layout() == .notion, creatingFromHome == nil else { return [] }
         let all = hosts()
         return all.compactMap { host in
             let chip = host.chip
             guard !chip.id.isEmpty, all.count(where: { $0.chip.id == chip.id }) == 1,
-                  let link = homeConnection(chip.id, in: model) else { return nil }
+                  let link = homeConnection(chip.id, in: model, checkingSheet: checkingSheet) else { return nil }
             let label = HomeOrganization.label(chip.name, id: chip.id, duplicate: all.count(where: { $0.chip.name == chip.name }) > 1)
             return HomeOrganizationTarget(id: chip.id, machine: label, connection: ObjectIdentifier(link),
                                           host: currentHostID, selectedHost: selectedHostID, workspace: selectedWorkspaceID,
@@ -749,9 +917,44 @@ public final class WorkController: ObservableObject {
         return nil
     }
 
+    func firstRepository(_ owner: HomeOrganization, in model: DashboardModel, checkingSheet: Bool = false) -> HomeFirstRepositoryChoice? {
+        let id = owner.id
+        guard !owner.unavailable, creatingHomeOrganization == nil, waitingLogin == nil,
+              let place = homeOrganizationTargets(in: model, checkingSheet: checkingSheet).first(where: { $0.id == id.hostID }),
+              place.machine.utf8.elementsEqual(owner.machine.utf8),
+              let host = hosts().first(where: { $0.chip.id == id.hostID }),
+              !Self.withoutChief(host.work).projects.contains(where: { $0.organizationID == id.organizationID && $0.kind == .git }),
+              let addition = HomeRepositoryTarget(organizationID: id.organizationID, on: host, in: model.registeredApp()),
+              ObjectIdentifier(addition.machine.connection) == place.connection,
+              addition.machine.record.name.utf8.elementsEqual(owner.machine.utf8),
+              let record = addition.organization, record.createdMs > 0, !record.name.isEmpty,
+              record.name.utf8.elementsEqual(owner.name.utf8) else { return nil }
+        return HomeFirstRepositoryChoice(place: place, addition: addition, appGeneration: model.appGeneration)
+    }
+
+    func addFirstRepository(_ choice: HomeFirstRepositoryChoice, for owner: HomeOrganization, in model: DashboardModel,
+                            visible: @escaping @MainActor () -> Bool) {
+        guard visible(), firstRepository(owner, in: model) == choice else { return }
+        let current: @MainActor () -> Bool = { [weak self, weak model] in
+            guard let self, let model, visible() else { return false }
+            return self.firstRepository(owner, in: model, checkingSheet: self.sheet != nil) == choice
+        }
+        openAddProject(onHost: choice.place.id, fromHome: choice.addition, current: current)
+        if case .addProject = sheet { firstRepositoryScope = current }
+    }
+
     func addHomeRepository(_ choice: HomeProjectChoice, in model: DashboardModel) {
-        guard creatingFromHome == nil, homeProject(choice.project, in: model) == choice else { return }
-        openAddProject(onHost: choice.project.id.hostID)
+        let id = choice.project.id
+        guard creatingFromHome == nil, let addition = choice.addition,
+              addition.machine.connection === connection(id.hostID),
+              homeProject(choice.project, in: model) == choice else { return }
+        openAddProject(onHost: id.hostID, fromHome: addition) { [weak self, weak model] in
+            guard let self, self.isConnected(id.hostID), self.connection(id.hostID) === addition.machine.connection else { return false }
+            let matches = self.hosts().filter { $0.chip.id == id.hostID }
+            guard matches.count == 1, let host = matches.first,
+                  host.work.projects.filter({ $0.projectID == id.projectID }) == [choice.repository] else { return false }
+            return HomeRepositoryTarget(choice.repository, on: host, in: model?.registeredApp()) == addition
+        }
     }
 
     /// The confirmation belongs to one connection. A lost reply must never submit a new creation.
@@ -761,7 +964,6 @@ public final class WorkController: ObservableObject {
         let id = choice.project.id
         guard creatingFromHome == nil, choice.canCreate, stillSelected(), homeProject(choice.project, in: model) == choice,
               let link = connection(id.hostID), ObjectIdentifier(link) == choice.connection else { return false }
-        let known = Set(hosts().flatMap { $0.work.workspaces.map(\.workspaceID) })
         creatingFromHome = id
         Task { [weak self, weak model] in
             guard let self else { return }
@@ -774,23 +976,13 @@ public final class WorkController: ObservableObject {
                 self.notice("The Mac or project changed. No workspace was requested.")
                 return
             }
-            let result: BNCommandResult
-            let unknown = "Creation in \(choice.project.title) was not confirmed. Check the workspace list before trying again."
-            do {
-                let command = BNCreateWorkspace.with { $0.projectID = id.projectID }
-                result = try await link.runWorkspaceStart(.createWorkspace(command), generation: generation)
-            } catch {
-                self.notice("\(unknown) \(error)")
-                return
-            }
-            if case .error(let error) = result.result {
-                self.notice("\(choice.project.machine) did not make a workspace: \(error.message)")
-                return
-            }
-            guard case .workspace(let made) = result.result,
-                  !made.workspaceID.isEmpty, !known.contains(made.workspaceID), made.projectID == id.projectID,
-                  made.groupID.isEmpty, made.state == .creating || made.state == .ready else {
-                self.notice(unknown)
+            let command = BNCreateWorkspace.with { $0.projectID = id.projectID }
+            let made: BNWorkspace
+            switch await self.requestWorkspace(command, on: link, generation: generation,
+                                               machine: choice.project.machine, project: choice.project.title) {
+            case .success(let workspace): made = workspace
+            case .failure(let error):
+                self.notice(error.message)
                 return
             }
             guard await link.chatActionGeneration == generation, current() else {
@@ -814,6 +1006,7 @@ public final class WorkController: ObservableObject {
             workspace.state != .moved, workspace.state != .moving
         {
             WorkspaceRenamePick.add(to: menu) { [weak self] in self?.panel?.beginRename(workspaceID, title: workspace.label) }
+            panel?.addPin(to: menu, for: workspace, onHost: hostID, in: self)
         }
         return menu.items.isEmpty ? nil : menu
     }
@@ -861,27 +1054,44 @@ public final class WorkController: ObservableObject {
 
     // MARK: - Add a project
 
-    private func openAddProject(onHost hostID: String) {
+    private func openAddProject(onHost hostID: String, fromHome target: HomeRepositoryTarget? = nil,
+                                current: (@MainActor () -> Bool)? = nil) {
         let state = work(of: hostID) ?? WorkState()
         var model = AddProjectModel()
         model.organizations = state.organizations
         model.logins = state.gitLogins
         model.machines = machineChoices(keeping: hostID)
         model.machineID = hostID
-        if let first = state.organizations.first {
+        if let target {
+            guard current?() == true else { return }
+            model.organizationID = target.organization?.organizationID ?? ""
+            model.mode = .clone
+        } else if let first = state.organizations.first {
             model.organizationID = first.organizationID
         }
         // Card A1703. The organization's login when it works, else the first one of the machine that works.
         model.loginID = AddProjectModel.chosenLogin(organizationID: model.organizationID, organizations: model.organizations, logins: model.logins)
         open(.addProject(model), onHost: hostID)
         // An empty token is the home folder of the host user.
-        listFolder("")
+        listFolder("", initial: current)
         // The repositories load at once, so "Clone from GitHub" shows them with no wait.
-        loadRepos()
+        loadRepos(initial: current)
     }
 
     public func send(_ action: AddProjectAction) {
-        guard case .addProject = sheet else { return }
+        guard case .addProject(let adding) = sheet else { return }
+        if let scope = firstRepositoryScope {
+            if case .cancel = action {
+                closeSheet()
+                return
+            }
+            guard initialRead(scope, sheet: sheetNumber) else { return }
+            if case .confirm(let request) = action, adding.request != request { return }
+            if case .setOrganization(let id) = action, id != adding.organizationID {
+                guard adding.organizations.count(where: { $0.organizationID == id }) == 1 else { return }
+                firstRepositoryScope = nil
+            }
+        }
         switch action {
         case .setMode(let mode):
             changeAdd {
@@ -969,6 +1179,7 @@ public final class WorkController: ObservableObject {
         guard case .addProject(var model) = sheet, hostID != sheetHostID, !model.busy, model.clone?.isRunning != true, model.added == nil,
             model.machines.contains(where: { $0.id == hostID }), let state = work(of: hostID)
         else { return }
+        firstRepositoryScope = nil
         sheetHostID = hostID
         sheetNumber += 1
         model.machineID = hostID
@@ -994,20 +1205,39 @@ public final class WorkController: ObservableObject {
         loadRepos()
     }
 
-    private func listFolder(_ token: String) {
+    /// Picking a different machine starts a new sheet.
+    private func initialRead(_ current: (@MainActor () -> Bool)?, sheet number: Int) -> Bool {
+        guard let current else { return true }
+        guard number == sheetNumber, case .addProject = sheet else { return false }
+        guard current() else {
+            closeSheet()
+            notice("The Mac, project or organization changed. Open Add repository again.")
+            return false
+        }
+        return true
+    }
+
+    private func listFolder(_ token: String, initial: (@MainActor () -> Bool)? = nil) {
         let number = sheetNumber
         let hostID = sheetHostID
+        let initial = initial ?? firstRepositoryScope
         changeAdd {
             $0.picker.loading = true
             $0.picker.error = nil
         }
         Task {
+            guard self.initialRead(initial, sheet: number) else { return }
             var list = BNListFolder()
             list.folderToken = token
             let result = await self.run(.listFolder(list), onHost: hostID)
             self.changeAdd(sheet: number) { model in
                 switch result {
                 case .success(.folder(var folder)):
+                    guard initial?() != false else {
+                        model.picker.loading = false
+                        model.picker.error = "The Mac or project changed. Open Add repository again."
+                        return
+                    }
                     // Card A3001 (CONTRACTS-30.md 10.2 rule 3): Chief's folder is not offered as a project.
                     let chief = Set((self.work(of: hostID)?.projects ?? []).filter(\.chief).map(\.folderName))
                     folder.entries.removeAll { $0.isProject && chief.contains($0.name) }
@@ -1025,9 +1255,9 @@ public final class WorkController: ObservableObject {
 
     /// Lists the repositories of the chosen login, for the way "Clone from
     /// GitHub". Without a login that is logged in there is nothing to ask.
-    private func loadRepos() {
+    private func loadRepos(initial: (@MainActor () -> Bool)? = nil) {
         guard case .addProject(var model) = sheet, model.loginWorks else { return }
-        beginRepos(&model)
+        beginRepos(&model, initial: initial)
         sheet = .addProject(model)
         changed()
     }
@@ -1035,23 +1265,34 @@ public final class WorkController: ObservableObject {
     /// Card A1703. Asks for the repositories of `model`'s login and marks them on their way; the answer comes into
     /// the sheet that is open then, when it is still this one and still wants them. It draws nothing itself, so the
     /// drawing of the sheet can call it.
-    private func beginRepos(_ model: inout AddProjectModel) {
+    private func beginRepos(_ model: inout AddProjectModel, initial: (@MainActor () -> Bool)? = nil) {
         guard model.loginWorks else { return }
         let number = sheetNumber
         let hostID = sheetHostID
+        let scope = initial ?? firstRepositoryScope
         var list = BNListRepos()
         list.gitLoginID = model.loginID
         list.owner = model.repoOwner
         model.reposLoading = true
         model.reposError = nil
         Task {
+            guard self.initialRead(scope, sheet: number) else { return }
+            if initial != nil {
+                guard case .addProject(let adding) = self.sheet, adding.loginID == list.gitLoginID,
+                      adding.repoOwner == list.owner, !adding.loginPicked else { return }
+            }
             let result = await self.run(.listRepos(list), onHost: hostID)
             self.changeAdd(sheet: number) { model in
                 // The owner picked another login or owner in between.
-                guard model.loginID == list.gitLoginID, model.repoOwner == list.owner else { return }
+                guard model.loginID == list.gitLoginID, model.repoOwner == list.owner,
+                      initial == nil || !model.loginPicked else { return }
                 model.reposLoading = false
                 switch result {
                 case .success(.repos(let repos)):
+                    guard scope?() != false else {
+                        model.reposError = "The Mac or project changed. Open Add repository again."
+                        return
+                    }
                     model.repos = repos.repos
                     model.reposError = nil
                 case .success:
@@ -1093,16 +1334,19 @@ public final class WorkController: ObservableObject {
             body = .createProject(create)
         }
         let number = sheetNumber
+        let scope = firstRepositoryScope
         changeAdd {
             $0.busy = true
             $0.error = nil
             $0.clone = clone
         }
         Task {
+            guard self.initialRead(scope, sheet: number) else { return }
             let (_, result) = await self.runWithID(body, onHost: hostID, id: commandID)
             switch result {
             case .success(.project(let project)):
                 guard number == self.sheetNumber else { return }
+                self.firstRepositoryScope = nil
                 // "Open a folder" keeps its single answer: the sheet closes, the project is in the list.
                 guard case .open = request else {
                     self.changeAdd(sheet: number) { model in
@@ -1181,6 +1425,7 @@ public final class WorkController: ObservableObject {
             waitForLogin(open, model: model, onHost: hostID)
             return
         }
+        let scope = firstRepositoryScope
         var create = BNCreateGitLogin()
         create.name = Self.newLoginName(taken: logins.map(\.name))
         changeAdd {
@@ -1188,6 +1433,7 @@ public final class WorkController: ObservableObject {
             $0.error = nil
         }
         Task {
+            guard self.initialRead(scope, sheet: number) else { return }
             let failure: String
             switch await self.run(.createGitLogin(create), onHost: hostID) {
             case .success(.gitLogin(let login)):
@@ -1219,6 +1465,7 @@ public final class WorkController: ObservableObject {
     /// The sheet steps aside and the login's terminal comes in front, as "New login" of the Account page shows it
     /// (card A949): among the terminals of no workspace.
     private func waitForLogin(_ login: BNGitLogin, model: AddProjectModel, onHost hostID: String) {
+        firstRepositoryScope = nil
         waitingLogin = WaitingLogin(hostID: hostID, loginID: login.gitLoginID, organizationID: model.organizationID, model: model)
         sheet = nil
         sheetNumber += 1
@@ -1695,6 +1942,7 @@ public final class WorkController: ObservableObject {
     /// Only the host stream changes membership and order. The owner can switch hosts during a save.
     private func changeGroup(_ source: SidebarOwnerGroups, _ command: BNCommand.OneOf_Body) {
         guard let id = source.hostID, id == currentHostID, savingGroups.insert(id).inserted else { return }
+        panel?.sidebar.groupUndo.clear()
         panel?.sidebar.ownerBusy = true
         let target = connection(id)
         if source.creation != nil, case .upsertWorkspaceGroup(let request) = command {
@@ -1714,7 +1962,8 @@ public final class WorkController: ObservableObject {
                 if self.currentHostID == id { self.panel?.sidebar.ownerError = detail }
                 self.notice(created ? "\(self.name(of: id)): \(detail)" : "\(self.name(of: id)) did not save the group change: \(detail)")
             }
-            guard let connection = target, let version = await connection.connectionVersion else {
+            guard let connection = target, let version = await connection.connectionVersion,
+                  let generation = await connection.chatActionGeneration else {
                 failed("No connection to this host.")
                 return
             }
@@ -1734,22 +1983,22 @@ public final class WorkController: ObservableObject {
                     return
                 }
             }
-            if case .createWorkspace(let create) = command {
-                guard self.groupByOwner, self.panel?.sidebar.newWorkspaceProjects.contains(where: { $0.id == create.projectID }) == true,
-                      Self.withoutChief(work).projects.contains(where: { $0.projectID == create.projectID && $0.kind == .git }) else {
-                    failed("The project changed. Open the menu again.")
-                    return
-                }
-                if case .failure(let failure) = await self.makeWorkspace(
-                    projectID: create.projectID, onHost: id, groupID: create.groupID
-                ) {
-                    failed(failure.message)
-                }
-                return
+            let undo: SidebarGroupUndo?
+            if case .removeWorkspaceGroup(let request) = command {
+                let latest = SidebarOwnerGroups(hostID: id, work: work)
+                guard latest.members == source.members else { failed("Workspaces changed. Review My groups."); return }
+                undo = SidebarGroupUndo(removing: request.groupID, on: id, work: work, connection: connection, generation: generation)
+            } else {
+                undo = nil
             }
-            switch await self.run(command, onHost: id) {
-            case .success(let result):
+            do {
+                let result = try await connection.runWorkspaceGroup(command, generation: generation)
                 guard SidebarOwnerGroups.matches(command, result) else { failed("Unexpected answer from the host."); return }
+                if let undo, self.currentHostID == id, self.connection(id) === connection, self.groupByOwner,
+                   let latest = self.work(of: id), let sidebar = self.panel?.sidebar {
+                    sidebar.groupUndo.begin(undo) { [weak self] in self?.restoreGroup($0) }
+                    sidebar.groupUndo.refresh(host: id, connection: connection, work: latest)
+                }
                 guard let creation = source.creation, case .upsertWorkspaceGroup(let request) = command,
                       case .workspaceGroup(let group) = result else { return }
                 guard group.name == request.group.name, group.glyph == request.group.glyph, group.color == request.group.color else {
@@ -1769,25 +2018,56 @@ public final class WorkController: ObservableObject {
                     return
                 }
                 let move = BNCommand.OneOf_Body.setWorkspaceGroup(.with { $0.workspaceID = workspaceID; $0.groupID = group.groupID })
-                switch await self.run(move, onHost: id) {
-                case .success(let answer):
+                do {
+                    let answer = try await connection.runWorkspaceGroup(move, generation: generation)
                     guard SidebarOwnerGroups.matches(move, answer), case .workspace(let workspace) = answer,
                           workspace.projectID == source.members[workspaceID]?.projectID,
                           workspace.createdMs == source.members[workspaceID]?.createdMs else {
                         failed("Unexpected workspace from the host.", created: true)
                         return
                     }
-                case .failure(let failure):
-                    failed(failure.message, created: true)
+                } catch {
+                    failed((error as? CommandError)?.message ?? AppModel.text(of: error), created: true)
                 }
-            case .failure(let failure):
-                failed(failure.message)
+            } catch {
+                failed((error as? CommandError)?.message ?? AppModel.text(of: error))
+            }
+        }
+    }
+
+    private func restoreGroup(_ undo: SidebarGroupUndo) {
+        let id = undo.host
+        guard currentHostID == id, connection(id) === undo.connection, groupByOwner,
+              let sidebar = panel?.sidebar, sidebar.ownerForm == nil, !sidebar.ownerBusy,
+              sidebar.workspacePress == nil, savingGroups.insert(id).inserted else {
+            panel?.sidebar.ownerError = "The Sidebar changed. Review My groups."
+            return
+        }
+        sidebar.ownerBusy = true
+        sidebar.ownerError = nil
+        Task {
+            defer {
+                savingGroups.remove(id)
+                if self.currentHostID == id { sidebar.ownerBusy = false }
+            }
+            do {
+                try await undo.restore {
+                    guard self.currentHostID == id, self.connection(id) === undo.connection,
+                          self.hosts().count(where: { $0.chip.id == id }) == 1 else { return nil }
+                    return self.work(of: id)
+                }
+            } catch {
+                let reason = (error as? CommandError)?.message ?? AppModel.text(of: error)
+                let detail = "Couldn’t confirm the whole restore. \(reason)"
+                if self.currentHostID == id { sidebar.ownerError = detail }
+                self.notice("\(self.name(of: id)): \(detail)")
             }
         }
     }
 
     /// Opens a sheet. For the fixture mode too, which shows a sheet with no host.
     func open(_ sheet: Sheet, onHost hostID: String) {
+        firstRepositoryScope = nil
         self.sheet = sheet
         sheetHostID = hostID
         sheetNumber += 1
@@ -1796,6 +2076,7 @@ public final class WorkController: ObservableObject {
 
     private func closeSheet() {
         guard sheet != nil else { return }
+        firstRepositoryScope = nil
         sheet = nil
         sheetNumber += 1
         changed()
@@ -1856,6 +2137,7 @@ public final class WorkController: ObservableObject {
 final class WorkPanelView: FlippedView {
     let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
     let sidebar = SidebarView()
+    var pinSource: WorkState?
     /// The layout the panel draws now.
     private(set) var layoutShown = AppearanceSettings.current.layout
     var onSelectHost: (@MainActor (String) -> Void)?

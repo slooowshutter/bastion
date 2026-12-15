@@ -44,6 +44,15 @@ final class DataGridKeys: NSView, ObservableObject {
                width: DataLook.column, height: DataLook.row)
     }
 
+    func revealColumn(_ column: Int, revision: UUID) {
+        guard let model = current, model.gridID == revision, model.columnReveal?.indices.first == column,
+              model.rowColumns?.indices.contains(column) == true, !visibleRect.isEmpty else { return }
+        // Move only horizontally. Vertical scrolling could request another page.
+        let frame = Self.cellRect(row: 0, column: column)
+        scrollToVisible(CGRect(x: frame.minX, y: visibleRect.minY, width: min(visibleRect.width, frame.width),
+                               height: min(visibleRect.height, Self.header)))
+    }
+
     private func move(_ model: DataModel, byRows dy: Int, columns dx: Int, tab: Bool = false) {
         guard let result = model.rows, !result.rows.isEmpty, !result.columns.isEmpty else { return }
         let row = min(result.rows.count - 1, max(0, (model.rowIndex ?? 0) + dy))
@@ -56,8 +65,14 @@ final class DataGridKeys: NSView, ObservableObject {
             return
         }
         model.selectCell(row: row, column: col)
+        revealCell(row: row, column: col, revision: model.gridID)
+    }
+
+    func revealCell(row: Int, column: Int, revision: UUID) {
+        guard let model = current, model.gridID == revision, model.rowIndex == row,
+              model.columnIndex == column, model.cell != nil else { return }
         // The pinned column titles cover the top of the viewport.
-        var target = Self.cellRect(row: row, column: col)
+        var target = Self.cellRect(row: row, column: column)
         target.origin.y -= Self.header
         target.size.height += Self.header
         if scrollToVisible(target) { revealedY = visibleRect.minY }

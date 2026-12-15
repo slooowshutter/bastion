@@ -1,4 +1,5 @@
 import BastionKit
+import Observation
 import SwiftUI
 
 // Card A1001. What the root builds for the Ideas tab: its parts at the
@@ -25,26 +26,67 @@ extension PhoneRoot {
         model: PhoneModel, folder: PhoneFolder, shared: SharedFolder? = SharedFolder.standard(),
         xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
     ) -> (IdeasStore, VoiceTalk) {
+        #if targetEnvironment(simulator)
+        var host = IdeasHost.firstRecord(of: model)
+        if FixtureTalkControls.enabled { host.talk = { _ in FixtureTalkControls.link() } }
+        #else
         let host = IdeasHost.firstRecord(of: model)
+        #endif
         let x = XStore(host: host, fetch: xFetch)
         x.selectHost(model.hosts.first?.id)
         let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: x)
         ideas.takeShared()
-        model.recordsChanged = { [weak x, hosts = shared?.hosts] records in
+        #if targetEnvironment(simulator)
+        let talk = FixtureTalkControls.enabled
+            ? VoiceTalk(store: ideas, permission: { true }, makeSound: { FixtureTalkControls() })
+            : VoiceTalk(store: ideas)
+        #else
+        let talk = VoiceTalk(store: ideas)
+        #endif
+        model.recordsChanged = { [weak x, weak talk, hosts = shared?.hosts] records in
             x?.selectHost(records.first?.id)
+            talk?.ownerChanged()
+            talk?.settings.ownerChanged(records.first)
             do {
                 try hosts?.write(records)
             } catch {
                 ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
             }
         }
-        let talk = VoiceTalk(store: ideas)
         model.ideasReady = { [weak model, weak ideas, weak talk] recordID in
-            guard recordID == model?.hosts.first?.id else { return }
+            guard let model, recordID == model.hosts.first?.id else { return }
+            if let talk, talk.hasVoiceActivity { talk.connectShortcut(on: recordID) }
             ideas?.connected()
-            if let settings = talk?.settings { Task { await settings.connected() } }
+            if let settings = talk?.settings { readVoiceSettings(settings, model: model) }
         }
         return (ideas, talk)
+    }
+
+    // The connection's ready event precedes the host snapshot that establishes its epoch.
+    @MainActor private static func readVoiceSettings(
+        _ settings: VoiceSettingsStore, model: PhoneModel, waitingFor initial: PhoneMachineLink.ID? = nil
+    ) {
+        guard let link = IdeasHost.firstLink(model) else { return }
+        let target = link.id
+        if let initial {
+            guard target.source == initial.source, target.device == initial.device,
+                  target.commandGeneration == initial.commandGeneration else { return }
+        }
+        if link.host.catchingUp {
+            _ = withObservationTracking {
+                model.hosts.first?.catchingUp
+            } onChange: {
+                Task { @MainActor [weak settings, weak model] in
+                    guard let model, let settings else { return }
+                    readVoiceSettings(settings, model: model, waitingFor: target)
+                }
+            }
+        } else {
+            Task {
+                guard settings.host.retryMachine?() == target else { return }
+                await settings.connected()
+            }
+        }
     }
 
     /// The values of the Ideas tab: every idea, newest first, in its
@@ -58,6 +100,7 @@ extension PhoneRoot {
     ) -> IdeasValues {
         let first = hosts.first
         let ready = ideas.hostReady
+        let ownsTalk = talk.talkID == nil || talk.lastPart != nil
         let settings = talk.settings.settings
         let all = ideas.all
         let tiles = thumbs(of: all, pictures: pictures)
@@ -69,8 +112,9 @@ extension PhoneRoot {
                 tile: { tiles[$0.photoID] ?? IdeaPhotoTile(id: $0.photoID, width: $0.width, height: $0.height) }),
             note: IdeasScreen.note(list: ideas.list, hostReady: ready, hostName: ideas.hostName),
             talk: IdeasTalkValues(
-                phase: talk.phase, lines: talk.transcript, end: talk.end, title: talk.phase == .idle ? nil : talk.title,
-                resumable: talk.resumable && talk.talkID != nil, host: ideas.hostName,
+                phase: talk.phase, lines: ownsTalk ? talk.transcript : [], end: ownsTalk ? talk.end : nil,
+                title: !ownsTalk || talk.phase == .idle ? nil : talk.title,
+                resumable: ownsTalk && talk.resumable && talk.talkID != nil, host: ideas.hostName,
                 unavailable: talkUnavailable(first) ?? (dictating ? talkWaitsForDictation : nil)),
             voice: IdeasVoiceValues(voiceName: settings.voiceName, music: settings.music),
             talks: TalksPage.sections(ideas.talks, now: now),
@@ -125,12 +169,14 @@ extension PhoneRoot {
         loadPhoto: @escaping @MainActor @Sendable (String) async -> Void = { _ in },
         openPost: @escaping @MainActor @Sendable (String) -> Void = { _ in }, openAsk: @escaping @MainActor @Sendable (String) -> Void = { _ in }
     ) -> IdeasActions {
+        let controls = TalkControls(talk, open: open)
         var actions = IdeasActions(
+            controls: controls,
             talk: { talk.start() },
-            stop: { talk.stop() },
+            stop: { controls?.end() },
             save: { text in
                 guard let idea = PhoneIdea.typed(text, id: BastionID.make(), now: Date()) else { return false }
-                ideas.save(idea)
+                ideas.saveFromScreen(idea)
                 return true
             },
             open: open,
@@ -174,15 +220,22 @@ extension PhoneRoot {
         let store = talk.settings
         return VoiceSheetValues(
             music: store.settings.music, voiceID: store.settings.voiceID, voiceName: store.settings.voiceName, voices: store.voices,
-            list: store.voicesList, ready: ideas.hostReady, host: ideas.hostName, failure: store.failure, dictation: store.dictation,
+            list: store.voicesList, ready: ideas.hostReady && store.canEdit, host: ideas.hostName, failure: store.failure, dictation: store.dictation,
             dictationList: store.dictationList)
     }
 
     static func voiceSheetActions(talk: VoiceTalk) -> VoiceSheetActions {
         let store = talk.settings
+        let target = store.host.retryMachine?()
+        let current: @MainActor @Sendable () -> Bool = {
+            store.canEdit && store.host.retryMachine?() == target
+        }
         return VoiceSheetActions(
-            music: { store.setMusic($0) }, choose: { store.choose($0) }, load: { await store.loadVoices() }, closed: { store.stopPreview() },
-            loadDictation: { await store.loadDictation() }, chooseDictation: { store.chooseDictation($0) })
+            music: { if current() { store.setMusic($0) } },
+            choose: { if current() { store.choose($0) } },
+            load: { if current() { await store.loadVoices() } }, closed: { store.stopPreview() },
+            loadDictation: { if current() { await store.loadDictation() } },
+            chooseDictation: { if current() { store.chooseDictation($0) } })
     }
 }
 

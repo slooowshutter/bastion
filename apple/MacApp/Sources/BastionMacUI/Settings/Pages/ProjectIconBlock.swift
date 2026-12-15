@@ -42,6 +42,54 @@ final class ProjectIconBlockModel: ObservableObject {
 
     fileprivate nonisolated static let cannotDraw = "macOS cannot draw this file"
 
+    weak var ground: NSView?
+    @Published private(set) var saving = false
+    // Drop and file picks can still be preparing an image before the write.
+    @Published private var preparations = 0
+    var pickerAvailable: Bool { !loading && !saving && preparations == 0 }
+    @Published private(set) var receipt: ProjectSymbol.Receipt?
+    @Published private(set) var symbolVisit = UUID()
+
+    func endSymbolVisit() {
+        receipt = nil
+        symbolVisit = UUID()
+    }
+
+    func reconcileSymbol(_ icon: BNProjectIcon) {
+        if let receipt, !receipt.matches(icon) { self.receipt = nil }
+    }
+
+    private func live(_ target: ProjectSymbolTarget, visit: UUID) -> BNProject? {
+        guard symbolVisit == visit, let ground, !ground.isHiddenOrHasHiddenAncestor,
+              let window = ground.window, window.attachedSheet == nil,
+              let settings = (window.windowController as? SettingsWindowController)?.model,
+              ProjectSymbolTarget(ref, in: settings) == target,
+              let work = settings.app?.work, !work.isSaving(ref) else { return nil }
+        return work.settingsHost(of: ref)?.project
+    }
+
+    func pickSymbol(_ symbol: ProjectSymbol, in project: BNProject, target: ProjectSymbolTarget, generation: Int, visit: UUID) {
+        guard pickerAvailable, live(target, visit: visit) == project,
+              receipt?.matches(project.icon) != false else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            guard let image = symbol.image() else { problem = Self.cannotDraw; return }
+            guard await target.mac.connection.chatActionGeneration == generation, live(target, visit: visit) == project else { return }
+            let pick = ProjectSymbol.Receipt(target: target, symbol: symbol, image: image)
+            let answer = await set(pick: "upload", source: "upload", image: image, looked: false)
+            guard await target.mac.connection.chatActionGeneration == generation,
+                  let current = live(target, visit: visit), current == project || pick.matches(current.icon) else { return }
+            guard case .success(.project(let saved)) = answer, saved.projectID == ref.projectID,
+                  saved.createdMs == target.created, pick.matches(saved.icon)
+            else { return fail(answer, command: "set_project_icon", expecting: "matching project icon") }
+            // The stream and reply can arrive in either order. The picker only
+            // marks this choice while the live project shows these exact bytes.
+            receipt = pick
+            problem = nil
+        }
+    }
+
     private let run: ProjectIconMaker.Run
     /// The found icons in the engine's order: the candidates of "Look again".
     private var found: [BNFoundIcon] = []
@@ -62,6 +110,8 @@ final class ProjectIconBlockModel: ObservableObject {
     /// "Look again": `load`, then, when `icon` (the project's now) has no pick, sends what the first candidate that
     /// draws gives, as the Mac's look by itself does (section 5.1), so a logo added since can win.
     func lookAgain(_ icon: BNProjectIcon) async {
+        preparations += 1
+        defer { preparations -= 1 }
         guard await refresh(), icon.pick.isEmpty else { return }
         let candidates = (icon.filePick.isEmpty ? [] : [icon.filePick]) + found.filter(\.byItself).map(\.path)
         for path in candidates {
@@ -75,6 +125,8 @@ final class ProjectIconBlockModel: ObservableObject {
     /// A click on a cell: draws its file and sends `set_project_icon` with its path. A file that does not draw sends
     /// nothing and says "macOS cannot draw this file".
     func pick(_ icon: BNFoundIcon) async {
+        preparations += 1
+        defer { preparations -= 1 }
         problem = nil
         guard let image = await image(of: icon.path) else {
             if undrawable.contains(icon.path) { problem = Self.cannotDraw }
@@ -85,6 +137,8 @@ final class ProjectIconBlockModel: ObservableObject {
 
     /// "Choose a file…", a drop or a paste: draws the bytes and sends them as the upload.
     func upload(_ data: Data) async {
+        preparations += 1
+        defer { preparations -= 1 }
         problem = nil
         guard let image = await Self.draw(data) else {
             problem = Self.cannotDraw
@@ -136,6 +190,8 @@ final class ProjectIconBlockModel: ObservableObject {
     /// An image dropped, pasted or chosen: the bytes of a file, read away from the main thread, else the bytes
     /// themselves.
     fileprivate func take(_ drop: ProjectIconDrop) async {
+        preparations += 1
+        defer { preparations -= 1 }
         switch drop {
         case .bytes(let data):
             await upload(data)
@@ -239,15 +295,23 @@ final class ProjectIconBlockModel: ObservableObject {
     }
 
     private func send(pick: String, source: String, image: Data, looked: Bool = false) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        let answer = await set(pick: pick, source: source, image: image, looked: looked)
+        guard case .success(.project) = answer else { return fail(answer, command: "set_project_icon", expecting: "project") }
+        receipt = nil
+        problem = nil
+    }
+
+    private func set(pick: String, source: String, image: Data, looked: Bool) async -> Result<BNCommandResult.OneOf_Result, CommandFailure> {
         var set = BNSetProjectIcon()
         set.projectID = ref.projectID
         set.pick = pick
         set.source = source
         set.image = image
         set.looked = looked
-        let answer = await run(.setProjectIcon(set), ref.hostID)
-        guard case .success(.project) = answer else { return fail(answer, command: "set_project_icon", expecting: "project") }
-        problem = nil
+        return await run(.setProjectIcon(set), ref.hostID)
     }
 
     /// The host's message under the block, or what came in its place, and in the log.
@@ -271,18 +335,21 @@ struct ProjectIconSlot: View {
     let project: BNProject
     let connected: Bool
     let tokens: StyleTokens
+    let target: ProjectSymbolTarget?
     @StateObject private var model: ProjectIconBlockModel
 
-    init(ref: ProjectSettingsRef, project: BNProject, connected: Bool, tokens: StyleTokens, run: @escaping ProjectIconMaker.Run) {
+    init(ref: ProjectSettingsRef, project: BNProject, connected: Bool, tokens: StyleTokens, run: @escaping ProjectIconMaker.Run,
+         target: ProjectSymbolTarget? = nil) {
         self.project = project
         self.connected = connected
         self.tokens = tokens
+        self.target = target
         _model = StateObject(wrappedValue: ProjectIconBlockModel(ref: ref, run: run))
     }
 
     var body: some View {
-        ProjectIconBlock(model: model, project: project, tokens: tokens)
-            .disabled(!connected)
+        ProjectIconBlock(model: model, project: project, tokens: tokens, target: target)
+            .disabled(!connected || model.saving)
             .task(id: connected) {
                 if connected { await model.load() }
             }
@@ -296,6 +363,7 @@ struct ProjectIconBlock: View {
     /// The project now, as the host sent it last.
     let project: BNProject
     let tokens: StyleTokens
+    var target: ProjectSymbolTarget?
 
     /// False while the project's machine is not connected.
     @Environment(\.isEnabled) private var isEnabled
@@ -312,6 +380,9 @@ struct ProjectIconBlock: View {
             now(icon)
                 .padding(.horizontal, M.cardPadX)
                 .padding(.vertical, M.cardPadY)
+            ProjectSymbolPicker(model: model, project: project, target: target, tokens: tokens)
+                .padding(.horizontal, M.cardPadX)
+                .padding(.bottom, M.cardPadY)
             Rectangle()
                 .fill(tokens.lineShade)
                 .frame(height: SettingsMetrics.line)
@@ -327,7 +398,7 @@ struct ProjectIconBlock: View {
             radius: M.cardRadius
         )
         .background {
-            ProjectIconGround(focused: $focused, targeted: $targeted, isEnabled: isEnabled) { drop in
+            ProjectIconGround(model: model, focused: $focused, targeted: $targeted, isEnabled: isEnabled) { drop in
                 Task { await model.take(drop) }
             }
         }
@@ -340,50 +411,58 @@ struct ProjectIconBlock: View {
 
     private func now(_ icon: BNProjectIcon) -> some View {
         let face = ProjectFace.of(project) ?? ProjectFace.letter(of: project.name)
-        return HStack(alignment: .center, spacing: M.headerSpacing) {
-            HStack(alignment: .center, spacing: M.faceGap) {
-                Image(nsImage: ProjectIconRender.image(of: face, side: M.face))
-                    .frame(width: M.face, height: M.face)
-                    .accessibilityLabel("The icon now")
-                VStack(alignment: .leading, spacing: M.statusGap) {
-                    HStack(spacing: M.titleRowGap) {
-                        Text("Icon")
-                            .font(tokens.ui(M.titleFont, .medium))
-                            .foregroundStyle(Color(tokens.text))
-                        HStack(spacing: M.swatchGap) {
-                            ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
-                                swatch(face, ground: window.ground)
-                                    .accessibilityLabel(window.label)
-                            }
+        let identity = HStack(alignment: .center, spacing: M.faceGap) {
+            Image(nsImage: ProjectIconRender.image(of: face, side: M.face))
+                .frame(width: M.face, height: M.face)
+                .accessibilityLabel("The icon now")
+            VStack(alignment: .leading, spacing: M.statusGap) {
+                HStack(spacing: M.titleRowGap) {
+                    Text("Icon")
+                        .font(tokens.ui(M.titleFont, .medium))
+                        .foregroundStyle(Color(tokens.text))
+                    HStack(spacing: M.swatchGap) {
+                        ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+                            swatch(face, ground: window.ground)
+                                .accessibilityLabel(window.label)
                         }
-                        if model.loading { AgentLoadsSpinner(tokens: tokens, size: M.spinner) }
                     }
-                    line(icon)
-                        .foregroundStyle(Color(tokens.soft))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .font(tokens.ui(M.statusFont))
+                    if model.loading { AgentLoadsSpinner(tokens: tokens, size: M.spinner) }
+                }
+                line(icon)
+                    .foregroundStyle(Color(tokens.soft))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .font(tokens.ui(M.statusFont))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        let actions = HStack(spacing: M.buttonGap) {
+            ProjectIconActionButton(title: "Upload…", symbol: "arrow.up.circle", isEnabled: isEnabled, tokens: tokens, action: choose)
+            ProjectIconActionButton(
+                title: "Letter", symbol: "textformat", isEnabled: isEnabled && icon.pick != "letter", tokens: tokens
+            ) {
+                Task { await model.useLetter() }
+            }
+            ProjectIconActionButton(
+                title: "Rescan", symbol: "arrow.clockwise", isEnabled: isEnabled && !model.loading, tokens: tokens
+            ) {
+                Task { await model.lookAgain(icon) }
+            }
+            if !icon.pick.isEmpty {
+                ProjectIconActionButton(title: "Reset", symbol: nil, quiet: true, isEnabled: isEnabled, tokens: tokens) {
+                    Task { await model.reset() }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: M.buttonGap) {
-                ProjectIconActionButton(title: "Upload…", symbol: "arrow.up.circle", isEnabled: isEnabled, tokens: tokens, action: choose)
-                ProjectIconActionButton(
-                    title: "Letter", symbol: "textformat", isEnabled: isEnabled && icon.pick != "letter", tokens: tokens
-                ) {
-                    Task { await model.useLetter() }
-                }
-                ProjectIconActionButton(
-                    title: "Rescan", symbol: "arrow.clockwise", isEnabled: isEnabled && !model.loading, tokens: tokens
-                ) {
-                    Task { await model.lookAgain(icon) }
-                }
-                if !icon.pick.isEmpty {
-                    ProjectIconActionButton(title: "Reset", symbol: nil, quiet: true, isEnabled: isEnabled, tokens: tokens) {
-                        Task { await model.reset() }
-                    }
-                }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: M.headerSpacing) {
+                identity
+                actions.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: M.groupRowGap) {
+                identity
+                actions
             }
         }
     }
@@ -618,7 +697,7 @@ private struct ProjectIconPill: View {
 }
 
 /// Simple wrapping row layout for the dense icon pills of each type group.
-private struct ProjectIconFlow: Layout {
+struct ProjectIconFlow: Layout {
     let spacingX: CGFloat
     let spacingY: CGFloat
 
@@ -682,6 +761,7 @@ enum ProjectIconDrop: Sendable, Equatable {
 /// The ground of the block, under its controls: it takes an image dragged onto the block, and ⌘V while it has the
 /// keyboard, which a click on the block gives it.
 private struct ProjectIconGround: NSViewRepresentable {
+    let model: ProjectIconBlockModel
     @Binding var focused: Bool
     @Binding var targeted: Bool
     let isEnabled: Bool
@@ -694,6 +774,7 @@ private struct ProjectIconGround: NSViewRepresentable {
     }
 
     func updateNSView(_ view: ProjectIconGroundView, context: Context) {
+        model.ground = view
         view.isEnabled = isEnabled
         view.onFocus = { focused = $0 }
         view.onTarget = { targeted = $0 }
@@ -758,7 +839,7 @@ private final class ProjectIconGroundView: NSView {
 }
 
 /// The numbers of the unified compact Icon card.
-private enum ProjectIconMetrics {
+enum ProjectIconMetrics {
     static let outerPadY: CGFloat = 8
     static let cardRadius: CGFloat = 10
     static let cardPadX: CGFloat = 12

@@ -118,6 +118,9 @@ public final class ChatController {
     public var model: ChatModel? { frontSlot?.model }
     /// The selected chat of each workspace.
     private var selected: [String: String] = [:]
+    /// An explicit choice, even of the same chat, takes precedence over a
+    /// file that was in front when the owner left this workspace.
+    private(set) var chatChoices: [String: UUID] = [:]
     /// A chat that this app just made, until its host lists it.
     private var made: [BNChat] = []
     private var expanded: [String: Set<String>] = [:]
@@ -569,13 +572,15 @@ public final class ChatController {
         let host = chip(ofHost: shown.hostID)
 
         let list = pane.list
+        if list.host?.id != host?.id { slot.rowsAreStale = true }
         if list.host != host { list.host = host }
         if list.chatID != shown.chatID { list.chatID = shown.chatID }
         let fileKey = ReviewController.Key(hostID: shown.hostID, workspaceID: shown.workspaceID)
         list.fileListing = fileReview?.chatFiles(for: fileKey)
+        let origin = list.fileListing == nil ? nil : fileReview.flatMap { ReviewChatReturn(shown, in: $0) }
         list.onFileReference = { [weak self, weak slot] file in
             guard let self, let slot, self.slots[shown.chatID] === slot, file.workspace == fileKey else { return }
-            self.fileReview?.openChatFile(file)
+            self.fileReview?.openChatFile(file, from: slot, origin: origin)
         }
         // Card A3002 (10.3 rule 4): in a thread of Chief, a wake is drawn folded to its first event.
         let thread = workHost(shown.hostID)?.work.isChiefThread(shown.chatID) == true
@@ -584,7 +589,17 @@ public final class ChatController {
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
         if list.offReason != moved { list.offReason = moved }
-        let name = selection().map { WorkspaceHeader.title($0.workspace) } ?? ""
+        let place = selection().flatMap { item in
+            item.hostID == shown.hostID && item.workspace.workspaceID == shown.workspaceID ? item : nil
+        }
+        let name = place.map { WorkspaceHeader.title($0.workspace) } ?? ""
+        if !thread, !name.isEmpty, let host, host.id == shown.hostID, ChatStarter.empty(record, in: shown),
+           !host.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !host.name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control }) {
+            list.emptyMachineName = host.name
+        } else {
+            list.emptyMachineName = nil
+        }
         let empty = name.isEmpty ? "Ask for a change." : "New chat in \(name). Ask for a change."
         if list.emptyText != empty { list.emptyText = empty }
         let open = expanded[shown.chatID] ?? []
@@ -604,10 +619,14 @@ public final class ChatController {
         if !replaying, slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
-            list.setRows(
-                ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID),
-                              fileReferences: true),
-                hasOlder: state.hasOlder && slot.model != nil)
+            let rows = ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID),
+                                     fileReferences: true)
+            let artifacts = ChatArtifactReference.groups(rows, state: state, slot: slot, in: self)
+            list.onArtifact = { [weak self, weak slot] reference, path in
+                guard let self, let slot, !slot.rowsAreStale else { return }
+                reference.open(path, from: slot, in: self)
+            }
+            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts)
         }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
@@ -669,6 +688,12 @@ public final class ChatController {
         pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
         // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
         renderChief(slot, work: work)
+        if slot === frontSlot {
+            pane.refreshPage = { [weak self] in self?.refreshChatPage() }
+            refreshChatPage()
+        } else {
+            pane.setPage(nil)
+        }
         updateStarters(slot, record: record, state: state)
     }
 
@@ -934,6 +959,7 @@ public final class ChatController {
         }
         let dotChanged = inOnePass { () -> Bool in
             let before = shellKey(slot)
+            if case .reset = event { slot.approvalVisit = UUID() }
             model.receive(event)
             if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
             noteEdits(event, of: slot)
@@ -1030,6 +1056,7 @@ public final class ChatController {
 
     private func forgetSelected(ofWorkspace workspaceID: String) {
         selected[workspaceID] = nil
+        chatChoices[workspaceID] = nil
         defaults?.removeObject(forKey: Self.selectedKey(workspaceID))
     }
 
@@ -1087,6 +1114,7 @@ public final class ChatController {
 
     func select(_ chatID: String, inWorkspace workspaceID: String) {
         selected[workspaceID] = chatID
+        chatChoices[workspaceID] = UUID()
         defaults?.set(chatID, forKey: Self.selectedKey(workspaceID))
     }
 
@@ -1823,7 +1851,7 @@ public final class ChatController {
         let id = BastionID.make()
         dataTargets[id] = (target, generation)
         attachments[target.chat.chatID, default: []].append(
-            ComposerAttachment(id: id, name: file.label, bytes: UInt64(file.text.utf8.count), isImage: false, state: .uploading(0)))
+            ComposerAttachment(id: id, database: file))
         renderPane(of: target.chat)
         uploads[id] = Task {
             await self.upload(Data(file.text.utf8), id: id, name: file.name, mediaType: file.mediaType, to: target.chat,

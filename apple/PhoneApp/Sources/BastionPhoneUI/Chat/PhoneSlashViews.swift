@@ -120,7 +120,8 @@ struct PhoneSlashModels: View {
             }
             .padding(.horizontal, PhoneTheme.Metric.side)
             List {
-                section("Model", rows: choices.models, selected: values.modelID, model: true)
+                section(choices.currentAgentName.isEmpty ? "Model" : choices.currentAgentName,
+                        rows: choices.models, selected: values.modelID, model: true)
                 section("Effort", rows: choices.efforts, selected: values.effortID, model: false)
             }
             .scrollContentBackground(.hidden)
@@ -137,12 +138,22 @@ struct PhoneSlashModels: View {
                 ForEach(rows) { row in
                     Button { choose(row, model) } label: {
                         HStack {
-                            Text(verbatim: row.name)
+                            VStack(alignment: .leading) {
+                                Text(verbatim: row.name)
+                                if !row.note.isEmpty {
+                                    Text(verbatim: row.note)
+                                        .font(.subheadline)
+                                        .foregroundStyle(C.soft)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             Spacer()
                             if row.id == selected { Image(systemName: "checkmark").foregroundStyle(C.accent) }
                         }
                     }
                     .listRowBackground(C.surface)
+                    .accessibilityLabel(Text(verbatim: row.name))
+                    .accessibilityValue(Text(verbatim: row.note))
                     .accessibilityAddTraits(row.id == selected ? .isSelected : [])
                 }
             }

@@ -237,22 +237,24 @@ final class SidebarNavRow: SidebarButton {
 /// the group; under the pointer it is on `tint`, and the list's background leaves.
 @MainActor
 final class SidebarHeading: SidebarButton {
-    let group: SidebarGroup
     let open: Bool
     private let titleField: NSTextField
     private let countField: NSTextField
     private let chevron = NSImageView()
 
-    init(group: SidebarGroup, count: Int, open: Bool) {
-        self.group = group
+    convenience init(group: SidebarGroup, count: Int, open: Bool) {
+        self.init(key: group.rawValue, title: group.title, count: count, open: open)
+    }
+
+    init(key: String, title: String, count: Int, open: Bool) {
         self.open = open
-        titleField = shellLabel(group.title, font: SidebarColors.font(M.headingSize, .medium), color: SidebarColors.mute)
+        titleField = shellLabel(title, font: SidebarColors.font(M.headingSize, .medium), color: SidebarColors.mute)
         countField = shellLabel("\(count)", font: SidebarColors.digits(M.headingSize, .medium), color: SidebarColors.faint)
         super.init()
-        identifier = NSUserInterfaceItemIdentifier(SidebarID.group(group.rawValue))
-        countField.identifier = NSUserInterfaceItemIdentifier(SidebarID.groupCount(group.rawValue))
-        toolTip = open ? "Fold \(group.title)" : "Open \(group.title)"
-        setAccessibilityLabel("\(group.title), \(count)")
+        identifier = NSUserInterfaceItemIdentifier(SidebarID.group(key))
+        countField.identifier = NSUserInterfaceItemIdentifier(SidebarID.groupCount(key))
+        toolTip = open ? "Fold \(title)" : "Open \(title)"
+        setAccessibilityLabel("\(title), \(count)")
         setAccessibilityExpanded(open)
         chevron.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: M.chevron * 0.62, weight: .bold))
@@ -657,6 +659,15 @@ struct SidebarUsage: Equatable {
 /// The project switcher keeps the organization's initial, name and 5-hour usage in the footer.
 @MainActor
 final class SidebarFooter: SidebarButton {
+    var face: ProjectFace? {
+        didSet {
+            guard face != oldValue else { return }
+            mark.image = face.map { ProjectIconRender.image(of: $0, side: M.initialSide) }
+            mark.isHidden = face == nil
+            square.isHidden = face != nil
+        }
+    }
+
     var project = "" {
         didSet {
             guard project != oldValue else { return }
@@ -684,6 +695,7 @@ final class SidebarFooter: SidebarButton {
     }
 
     private let square = FlippedView()
+    let mark = NSImageView()
     private let initialField = shellLabel("", font: SidebarColors.font(M.initialSize, .semibold), color: SidebarColors.text)
     private let projectField = shellLabel("", font: SidebarColors.font(M.nameSize, .medium), color: SidebarColors.soft)
     private let chevron = NSImageView()
@@ -702,7 +714,9 @@ final class SidebarFooter: SidebarButton {
         usageField.isHidden = true
         square.wantsLayer = true
         square.addSubview(initialField)
-        [square, projectField, nameField, usageField, chevron].forEach(addSubview)
+        mark.isHidden = true
+        mark.setAccessibilityElement(false)
+        [square, mark, projectField, nameField, usageField, chevron].forEach(addSubview)
         setAccessibilityHelp("Choose which project's workspaces to show")
         changed(animated: false)
     }
@@ -736,6 +750,7 @@ final class SidebarFooter: SidebarButton {
         let middle = bounds.height / 2
         let side = M.initialSide
         square.frame = NSRect(x: M.rowPaddingX, y: (middle - side / 2).rounded(), width: side, height: side)
+        mark.frame = square.frame
         let initial = fittedSize(initialField)
         initialField.frame = NSRect(
             x: ((side - initial.width) / 2).rounded(), y: ((side - initial.height) / 2).rounded(), width: initial.width, height: initial.height)

@@ -116,6 +116,8 @@ struct LoginState {
 
 pub(crate) struct Inner {
     pub(crate) options: EngineOptions,
+    pub(crate) owner_memories: Mutex<()>,
+    pub(crate) next_habit: std::sync::atomic::AtomicU64,
     tokens: Mutex<FolderTokens>,
     /// The commands that run now, by their ID: a second command with the
     /// same ID waits for the result of the first.
@@ -513,12 +515,15 @@ impl Engine {
     /// with short waits and the role it checks. Card E419 adds the start of
     /// part 4 (21.4).
     pub async fn start_with(options: EngineOptions, waits: Waits, role: EngineRole) -> Result<Engine, EngineError> {
+        let push = crate::push_rows::PushState::for_host(options.paths.state());
         let engine = Engine {
             inner: Arc::new(Inner {
                 options,
                 role,
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
+                owner_memories: Mutex::new(()),
+                next_habit: std::sync::atomic::AtomicU64::new(0),
                 lines: Mutex::new(HashMap::new()),
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
@@ -537,7 +542,7 @@ impl Engine {
                 devices: DeviceTools::new(),
                 phones: PhoneTools::new(),
                 run_locks: Mutex::new(HashSet::new()),
-                push: crate::push_rows::PushState::default(),
+                push,
                 apns: std::sync::OnceLock::new(),
                 push_watches_host: std::sync::atomic::AtomicBool::new(false),
                 talks: Default::default(),
@@ -641,6 +646,7 @@ impl Engine {
         crate::progress::start(&engine);
         // Part 19 (CONTRACTS-8.md 19.4), card E1903: "Keep this Mac awake" and the samples of the hot rule.
         crate::machine::start(&engine);
+        crate::habits::start(&engine);
         // Part 30 (CONTRACTS-30.md 5.2 step 7, sections 6 and 8.5), card S3001: the held actions, the wakes and the plans go on.
         crate::chief::start(&engine);
         // The terminal of a login that lived through the restart, or got a
@@ -971,6 +977,8 @@ impl Engine {
             snapshot.projects = projects;
             snapshot.workspaces = workspaces;
             snapshot.workspace_groups = workspace_groups;
+            snapshot.supports_workspace_pins = true;
+            snapshot.supports_idea_deletion = true;
             None
         });
         Ok(())
@@ -1055,16 +1063,16 @@ impl Engine {
     }
 
     /// Part 30 (CONTRACTS-30.md section 3): a workspace as it is published,
-    /// with the level and the thread of Chief that the store holds now.
-    /// Only `set_workspace_level` and `set_chief_thread` change them, so a
-    /// step that read the workspace before the owner changed its level
-    /// never publishes the old one. A workspace with no row is as given.
+    /// with the level, thread of Chief and pin that the store holds now.
+    /// A step that read the workspace before an owner decision must not
+    /// publish the previous value. A workspace with no row is as given.
     fn with_stored_level(&self, workspace: &pb::Workspace) -> pb::Workspace {
         let mut published = workspace.clone();
         match self.store(|s| s.workspace(&workspace.workspace_id)) {
             Ok(Some(stored)) => {
                 published.level = stored.level;
                 published.chief_thread_id = stored.chief_thread_id;
+                published.pin = stored.pin;
             }
             Ok(None) => {}
             Err(error) => tracing::error!(%error, workspace = %workspace.workspace_id, "the level of a workspace could not be read"),
@@ -1105,6 +1113,7 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::McpHeaderKeys(_) if !caller.local || !approver => refused("Manage header keys on the Mac that runs this server."),
             Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
             // Part 30 (CONTRACTS-30.md section 3 rule 5 and 4.3): the command
@@ -1240,6 +1249,7 @@ impl Engine {
             Body::RemoveWorkspaceGroup(remove) => self.remove_workspace_group(remove).map(done),
             Body::ReorderWorkspaceGroups(reorder) => self.reorder_workspace_groups(reorder).map(done),
             Body::SetWorkspaceGroup(set) => self.set_workspace_group(set).map(Outcome::Workspace),
+            Body::SetWorkspacePin(set) => self.set_workspace_pin(set).map(Outcome::Workspace),
             Body::DiscardWorkspace(discard) => self
                 .discard_workspace(&discard.workspace_id)
                 .await
@@ -1248,6 +1258,18 @@ impl Engine {
             Body::CreateOrganization(create) => self.create_organization(create).map(Outcome::Organization),
             Body::UpdateOrganization(update) => self
                 .update_organization(update.organization.unwrap_or_default())
+                .map(Outcome::Organization),
+            Body::PreferClaudeAccount(request) => self
+                .store_blocking(move |engine| engine.prefer_claude_account(request))
+                .await
+                .map(Outcome::Organization),
+            Body::SetResetDefault(request) => self
+                .store_blocking(move |engine| engine.set_reset_default(request))
+                .await
+                .map(Outcome::Organization),
+            Body::SetAccountChange(request) => self
+                .store_blocking(move |engine| engine.set_account_change(request))
+                .await
                 .map(Outcome::Organization),
             Body::CreateGitLogin(create) => self.create_git_login(&create.name).await.map(Outcome::GitLogin),
             Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
@@ -1272,6 +1294,18 @@ impl Engine {
             Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
             Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
+            Body::ReadRecentTools(target) => self
+                .store_blocking(move |engine| engine.read_recent_tools(target))
+                .await
+                .map(Outcome::RecentTools),
+            Body::ReadChatPreview(target) => self
+                .store_blocking(move |engine| engine.read_chat_preview(target))
+                .await
+                .map(Outcome::ChatPreview),
+            Body::ReadTurnPreview(target) => self
+                .store_blocking(move |engine| engine.read_turn_preview(target))
+                .await
+                .map(Outcome::TurnPreview),
             Body::ListCheckpoints(list) => self.list_checkpoints(&list.workspace_id).map(Outcome::Checkpoints),
             Body::RestoreCheckpoint(restore) => self.restore_checkpoint_checked(restore).await,
             // The third version of CONTRACTS-3.md (sections 15 and 16).
@@ -1287,13 +1321,48 @@ impl Engine {
             // of the cards E42, E43 and E44; card E47 is in the store.
             Body::ListFiles(list) => self.list_files(list).await.map(Outcome::Files),
             Body::ReadFile(read) => self.read_file(read).await.map(Outcome::File),
+            Body::ReadWorkspaceArtifact(read) => self
+                .store_blocking(move |engine| engine.workspace_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::ListSavedArtifacts(_) => self.store_blocking(Engine::saved_artifacts).await.map(Outcome::SavedArtifacts),
+            Body::ReadSavedArtifact(read) => self
+                .store_blocking(move |engine| engine.saved_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::ListArchivedArtifacts(archive) => self
+                .store_blocking(move |engine| engine.archived_artifacts(archive))
+                .await
+                .map(Outcome::ArchivedArtifacts),
+            Body::ReadArchivedArtifact(read) => self
+                .store_blocking(move |engine| engine.archived_artifact(read))
+                .await
+                .map(Outcome::File),
+            Body::ListRedisSources(list) => self.list_redis_sources(list).await.map(Outcome::RedisSources),
+            Body::ScanRedis(scan) => self.scan_redis(scan).await.map(Outcome::RedisBatch),
+            Body::ReadRedisKey(read) => self.read_redis_key(read).await.map(Outcome::RedisKey),
+            Body::ReadRedisEntries(read) => self.read_redis_entries(read).await.map(Outcome::RedisEntries),
+            Body::ReadRedisServer(read) => self.read_redis_server(read).await.map(Outcome::RedisServerFacts),
+            Body::ReadRedisMetadata(read) => self.read_redis_metadata(read).await.map(Outcome::RedisMetadata),
+            Body::ReadRedisStream(read) => self.read_redis_stream(read).await.map(Outcome::RedisStreamPage),
+            Body::SaveArchivedArtifact(save) => self
+                .store_blocking(move |engine| engine.save_archived_artifact(save))
+                .await
+                .map(Outcome::SavedArtifacts),
+            Body::ChangeSavedArtifact(change) => self
+                .store_blocking(move |engine| engine.change_saved_artifact(change))
+                .await
+                .map(Outcome::SavedArtifacts),
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
+            Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
             // CONTRACTS-6.md 5.7, card E44d: `review.rs`.
             Body::MergePullRequest(merge) => self.merge_pull_request(merge).await.map(Outcome::PullRequest),
+            Body::PreparePullMerge(ask) => self.prepare_pull_merge(ask).await.map(Outcome::PullMergeTarget),
+            Body::ConfirmPullMerge(ask) => self.confirm_pull_merge(ask).await.map(Outcome::PullRequest),
             Body::ReadPullRequest(read) => self.read_pull_request(read).await.map(Outcome::PullRequestDetails),
             Body::RefreshPullRequest(refresh) => self.refresh_pull_request(refresh).await,
             Body::UsageQuery(query) => self
@@ -1323,6 +1392,7 @@ impl Engine {
             Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
             Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
             Body::SetMcpSecret(set) => self.set_mcp_secret(set).await.map(done),
+            Body::McpHeaderKeys(request) => self.mcp_header_keys(request).await.map(Outcome::McpHeaderList),
             Body::BeginMcpLogin(begin) => self.begin_mcp_login(begin).await.map(Outcome::McpLogin),
             Body::FinishMcpLogin(finish) => self.finish_mcp_login(finish).await.map(Outcome::McpServer),
             Body::ReconnectMcpServer(re) => self.reconnect_mcp_server(&re.server_id).await.map(Outcome::McpServer),
@@ -1360,7 +1430,46 @@ impl Engine {
             Body::SearchFiles(search) => self.search_files(search).await.map(Outcome::SearchResults),
             // Part 10 (CONTRACTS-10.md 2.2), card E1001: `ideas.rs` and `voice.rs`.
             Body::SaveIdea(save) => self.save_idea(save, caller).map(Outcome::Idea),
+            Body::DeleteIdea(target) => self
+                .store_blocking(move |engine| engine.store(|s| s.delete_idea(&target)))
+                .await
+                .map(done),
             Body::ListIdeas(_) => self.store_blocking(Engine::list_ideas).await.map(Outcome::Ideas),
+            Body::ReadPhoneAlerts(_) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.read_phone_alerts(&phone))
+                    .await
+                    .map(Outcome::PhoneAlerts)
+            }
+            Body::ChangePhoneAlerts(change) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.change_phone_alerts(&phone, change))
+                    .await
+                    .map(done)
+            }
+            Body::ReadReviewAlerts(_) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.review_alerts(&phone, None))
+                    .await
+                    .map(Outcome::ReviewAlerts)
+            }
+            Body::ChangeReviewAlerts(change) => {
+                let phone = caller.clone();
+                self.store_blocking(move |engine| engine.review_alerts(&phone, Some(change)))
+                    .await
+                    .map(|_| done(()))
+            }
+            Body::ListHabits(_) => self.store_blocking(Engine::list_habits).await.map(Outcome::HabitBook),
+            Body::ReadHabitActivity(read) => self
+                .store_blocking(move |engine| engine.read_habit_activity(&read.expected_revision))
+                .await
+                .map(Outcome::HabitActivity),
+            Body::ChangeHabit(change) => self.store_blocking(move |engine| engine.change_habit(change)).await.map(done),
+            Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
+            Body::ChangeOwnerMemory(change) => self
+                .store_blocking(move |engine| engine.change_owner_memory(change))
+                .await
+                .map(done),
             Body::ReadIdea(read) => self.read_idea(&read.idea_id).map(Outcome::Idea),
             Body::PutIdeaPhoto(put) => self.put_idea_photo(put, caller).map(Outcome::IdeaPhoto),
             Body::ReadIdeaPhoto(read) => self.read_idea_photo(&read.photo_id).map(Outcome::IdeaPhotoData),
@@ -1404,6 +1513,7 @@ impl Engine {
             Body::ReadLogFile(read) => self.read_log_file(read).await.map(Outcome::LogChunk),
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
+            Body::AnswerCurrentTest(answer) => self.answer_current_test(answer).await.map(done),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
             Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::ConfigureElevenlabs(_))) => {
                 self.configure_elevenlabs(change, caller).await.map(Outcome::Vault)
@@ -1429,6 +1539,8 @@ impl Engine {
             Body::ListAsks(_) => self.list_asks().await.map(Outcome::Asks),
             // Part 19 (CONTRACTS-8.md section 19), card E1903: `machine.rs`.
             Body::ReadMachineHealth(_) => self.read_machine_health().await.map(Outcome::MachineHealth),
+            Body::ReadMachineLoad(_) => self.read_machine_load().await.map(Outcome::MachineLoad),
+            Body::ReadMachineFacts(_) => self.read_machine_facts().await.map(Outcome::MachineFacts),
             Body::SetKeepAwake(set) => self.set_keep_awake(set).await.map(Outcome::MachineHealth),
             Body::RestartMachine(ask) => self.restart_machine(ask).await.map(Outcome::MachineRestart),
             Body::CancelRestart(_) => Ok(Outcome::MachineRestart(self.cancel_restart())),
@@ -1694,6 +1806,124 @@ impl Engine {
         Ok(organization)
     }
 
+    fn set_reset_default(&self, request: pb::SetResetDefault) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id)
+            || request.organization_name.trim().is_empty()
+            || !matches!(request.expected_continue_at_reset.as_str(), "" | "on" | "off")
+            || !matches!(request.continue_at_reset.as_str(), "on" | "off")
+        {
+            return Err(EngineError::invalid("choose an organization and turn automatic restart on or off"));
+        }
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.created_ms != request.created_ms
+                || org.name != request.organization_name
+                || org.continue_at_reset != request.expected_continue_at_reset
+            {
+                return Err(StoreError::Refused(
+                    "the organization or restart default changed, review it again".into(),
+                ));
+            }
+            if org.continue_at_reset != request.continue_at_reset {
+                store.set_reset_default(&org.organization_id, &org.continue_at_reset, &request.continue_at_reset)?;
+                org.continue_at_reset = request.continue_at_reset;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
+    }
+
+    fn set_account_change(&self, request: pb::SetAccountChange) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id)
+            || request.organization_name.trim().is_empty()
+            || !matches!(request.expected_account_change.as_str(), "" | "automatic" | "manual")
+            || !matches!(request.account_change.as_str(), "automatic" | "manual")
+        {
+            return Err(EngineError::invalid("choose an organization and automatic or manual switching"));
+        }
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.created_ms != request.created_ms
+                || org.name != request.organization_name
+                || org.accounts != request.expected_accounts
+                || org.account_change != request.expected_account_change
+            {
+                return Err(StoreError::Refused(
+                    "the organization or switching order changed, review it again".into(),
+                ));
+            }
+            let mut ids = HashSet::new();
+            let mut names = HashSet::new();
+            for account in &org.accounts {
+                let name = account.name.trim().to_lowercase();
+                if !is_valid_id(&account.account_id)
+                    || !ids.insert(&account.account_id)
+                    || bastion_agent::decode::AgentKind::from_name(&account.agent).is_none()
+                    || name.is_empty()
+                    || !names.insert((&account.agent, name))
+                {
+                    return Err(StoreError::Refused("the organization needs distinct, valid accounts".into()));
+                }
+            }
+            if org.account_change != request.account_change {
+                store.set_account_change(&org.organization_id, &org.account_change, &request.account_change)?;
+                org.account_change = request.account_change;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
+    }
+
+    fn prefer_claude_account(&self, request: pb::PreferClaudeAccount) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&request.organization_id) || !is_valid_id(&request.account_id) {
+            return Err(EngineError::invalid("the organization and account must have valid IDs"));
+        }
+        // Compare and move under the same store lock. Never write back the
+        // phone's copy of the organization's settings or Git identity.
+        let updated = self.store(|store| {
+            let mut org = store
+                .organization(&request.organization_id)?
+                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
+            if org.name != request.organization_name || org.accounts != request.expected_accounts {
+                return Err(StoreError::Refused("the account list changed, review it again".into()));
+            }
+            let mut ids = HashSet::new();
+            let mut names = HashSet::new();
+            let mut slots = Vec::new();
+            for (index, account) in org.accounts.iter().enumerate() {
+                if !is_valid_id(&account.account_id) || !ids.insert(&account.account_id) {
+                    return Err(StoreError::Refused("the organization has invalid account IDs".into()));
+                }
+                if account.agent == "claude" {
+                    let name = account.name.trim().to_lowercase();
+                    if name.is_empty() || !names.insert(name) {
+                        return Err(StoreError::Refused("Claude accounts need distinct names".into()));
+                    }
+                    slots.push(index);
+                }
+            }
+            let place = slots
+                .iter()
+                .position(|&i| org.accounts[i].account_id == request.account_id)
+                .ok_or_else(|| StoreError::Invalid("choose a Claude account in this organization".into()))?;
+            for pair in slots[..=place].windows(2).rev() {
+                org.accounts.swap(pair[0], pair[1]);
+            }
+            if place != 0 {
+                store.update_organization(&org)?;
+            }
+            Ok(org)
+        })?;
+        self.publish_organization(&updated);
+        Ok(updated)
+    }
+
     fn update_organization(&self, mut organization: pb::Organization) -> Result<pb::Organization, EngineError> {
         organization.name = check_name("an organization", &organization.name)?;
         for account in &organization.accounts {
@@ -1952,6 +2182,41 @@ impl Engine {
         // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
+        }
+        // A private read or credential change belongs to this request alone. Never share it
+        // with a concurrent caller that happens to supply the same command ID.
+        if matches!(
+            body,
+            Body::McpHeaderKeys(_)
+                | Body::SetMcpSecret(_)
+                | Body::ListVault(_)
+                | Body::SetVaultKey(_)
+                | Body::RemoveVaultKey(_)
+                | Body::ChangeVaultPool(_)
+                | Body::ListVoiceProviders(_)
+                | Body::SetVoiceProvider(_)
+                | Body::RemoveVoiceProvider(_)
+                | Body::ReadHabitActivity(_)
+                | Body::ReadTurnPreview(_)
+                | Body::ReadRecentTools(_)
+                | Body::ReadChatPreview(_)
+                | Body::ReadWorkspaceArtifact(_)
+                | Body::PreparePullMerge(_)
+                | Body::ListSavedArtifacts(_)
+                | Body::ReadSavedArtifact(_)
+                | Body::ChangeSavedArtifact(_)
+                | Body::ListArchivedArtifacts(_)
+                | Body::ReadArchivedArtifact(_)
+                | Body::SaveArchivedArtifact(_)
+                | Body::ListRedisSources(_)
+                | Body::ScanRedis(_)
+                | Body::ReadRedisKey(_)
+                | Body::ReadRedisEntries(_)
+                | Body::ReadRedisServer(_)
+                | Body::ReadRedisMetadata(_)
+                | Body::ReadRedisStream(_)
+        ) {
+            return answer(self.run(body, caller, &command_id).await);
         }
         let stored = Engine::is_stored(&body);
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
@@ -3246,6 +3511,47 @@ mod part8_tests {
         .await
         .expect("the engine");
         (engine, paths)
+    }
+
+    #[tokio::test]
+    async fn e4114_owner_commands_never_follow_an_unrelated_id() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let (engine, paths) = s8_engine(temp.path()).await;
+        let device = new_id();
+        let file = paths.devices_file();
+        let local = device.clone();
+        tokio::task::spawn_blocking(move || DeviceStore::open(&file)?.issue(&local, "Mac")).await??;
+        let command_id = new_id();
+        let other = pb::CommandResult {
+            command_id: command_id.clone(),
+            result: Some(Outcome::Done(pb::Done {})),
+        };
+        let (_hold, waiting) = watch::channel(Some(other));
+        engine
+            .inner
+            .running
+            .lock()
+            .map_err(|_| "command state")?
+            .insert(command_id.clone(), waiting);
+        let run = |body, local| {
+            let cmd = pb::Command {
+                command_id: command_id.clone(),
+                body: Some(body),
+            };
+            Upper::execute_from(&engine, cmd, &caller(&device, local))
+        };
+        let request = Body::McpHeaderKeys(pb::McpHeaderKeys::default());
+        let Some(Outcome::Error(error)) = run(request.clone(), false).await.result else {
+            return Err("accepted remote edit".into());
+        };
+        assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
+        let local = run(request, true).await;
+        assert!(matches!(local.result, Some(Outcome::Error(error)) if error.code == ErrorCode::InvalidArgument as i32));
+        assert!(matches!(
+            run(Body::ListVault(pb::ListVault::default()), true).await.result,
+            Some(Outcome::Vault(_))
+        ));
+        Ok(())
     }
 
     /// The seven commands that only an approver that is not `cli` sends.

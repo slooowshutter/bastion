@@ -113,6 +113,12 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
+    func openLinkedRow(page: SettingsPageID, row: String) {
+        model.show(page: page, row: row, ring: ShowLinkRing(moves: Motion.moves))
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
     /// "Settings…" (⌘,), for the Bastion menu. The item keeps the object that it calls.
     public static func menuItem(style: StyleModel) -> NSMenuItem {
         let opener = Opener(style: style)
@@ -141,6 +147,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     }
 
     public func windowWillClose(_ notification: Notification) {
+        model.endLink()
         model.stopPicking()
         model.confirmingRestore = false
     }

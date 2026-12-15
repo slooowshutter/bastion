@@ -22,6 +22,7 @@ use bastion_core::text::head;
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
 use bastion_protocol::pb::prompt_block::Block;
+use bastion_store::Store;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex as AsyncMutex;
@@ -307,12 +308,9 @@ impl Engine {
                 Ok(workspaces) => workspaces,
                 Err(error) => return tracing::error!(%error, "the workspaces with no title could not be read"),
             };
-            let untitled = workspaces.into_iter().filter(|workspace| {
-                workspace.title.is_empty()
-                    && !workspace.branch.is_empty()
-                    && workspace.archived_ms == 0
-                    && workspace.moved_to_host_id.is_empty()
-            });
+            let untitled = workspaces
+                .into_iter()
+                .filter(|workspace| engine.active_for_title(workspace) && workspace.title.is_empty() && !workspace.branch.is_empty());
             for workspace in untitled {
                 let id = workspace.workspace_id;
                 match engine.first_message(&id).await {
@@ -348,6 +346,26 @@ impl Engine {
         Ok(Some((agent_id, account, text_of(&blocks))))
     }
 
+    fn active_for_title(&self, workspace: &pb::Workspace) -> bool {
+        !self.chats_stopping()
+            && workspace.state() == pb::WorkspaceState::Ready
+            && workspace.archived_ms == 0
+            && workspace.moved_ms == 0
+            && workspace.move_id.is_empty()
+            && workspace.moved_to_host_id.is_empty()
+    }
+
+    // A move can bring a different copy back under the same ID. Check the
+    // source under the same store lock as each write, never across a provider call.
+    fn title_source(&self, store: &Store, source: &pb::Workspace) -> bastion_store::Result<Option<pb::Workspace>> {
+        Ok(store.workspace(&source.workspace_id)?.filter(|current| {
+            self.active_for_title(current)
+                && current.created_ms == source.created_ms
+                && current.project_id == source.project_id
+                && current.came_from_host_id == source.came_from_host_id
+        }))
+    }
+
     /// Makes and stores, with one small call, the title of a workspace of a
     /// git project that has none when `workspace` (rules 1 to 4), and of the
     /// chat `chat` (its ID, and its title of now: rule 8). A workspace title
@@ -369,26 +387,30 @@ impl Engine {
         if input.is_empty() || self.chats_stopping() {
             return;
         }
+        let source = match self.workspace(workspace_id) {
+            Ok(row) if self.active_for_title(&row) => row,
+            Ok(_) => return,
+            Err(error) => return tracing::warn!(%error, workspace = %workspace_id, "a workspace to name is gone"),
+        };
         let _line = titles.line.lock().await;
-        let workspace = workspace
-            && match self.workspace(workspace_id) {
-                // A workspace of a project of kind FOLDER has no branch: its
-                // name is its folder's, which the owner chose, not a city.
-                Ok(workspace) => workspace.title.is_empty() && !workspace.branch.is_empty(),
-                Err(error) => {
-                    tracing::warn!(%error, workspace = %workspace_id, "a workspace to name is gone");
-                    false
-                }
-            };
+        let current = match self.store(|s| self.title_source(s, &source)) {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(error) => return tracing::warn!(%error, workspace = %workspace_id, "the workspace to name could not be checked"),
+        };
+        // A folder has no branch. Its chat can be named, but the folder keeps its name.
+        let workspace = workspace && current.title.is_empty() && !current.branch.is_empty();
         if !workspace && chat.is_none() {
             return;
         }
-        let made = self.small_title(agent_id, account, input).await;
+        let Some(made) = self.small_title(&source, agent_id, account, input).await.transpose() else {
+            return;
+        };
         if let Err(cause) = &made {
             tracing::warn!(workspace = %workspace_id, agent = %agent_id, %cause, "a title is the first words of the message: the small call failed");
         }
         if let (Some((chat_id, first_line)), Ok(title)) = (chat, &made) {
-            self.name_chat(chat_id, first_line, title).await;
+            self.name_chat(&source, chat_id, first_line, title).await;
         }
         if !workspace {
             return;
@@ -397,32 +419,49 @@ impl Engine {
         if title.is_empty() {
             return;
         }
-        match self.store(|s| s.set_workspace_title(workspace_id, &title)) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => return tracing::error!(%error, workspace = %workspace_id, "the title of a workspace could not be stored"),
-        }
-        match self.workspace(workspace_id) {
-            Ok(workspace) => self.publish_workspace(&workspace),
-            Err(error) => tracing::error!(%error, workspace = %workspace_id, "a named workspace could not be read"),
+        match self.store(|s| {
+            if self.title_source(s, &source)?.is_none() || !s.set_workspace_title(workspace_id, &title)? {
+                return Ok(None);
+            }
+            s.workspace(workspace_id)
+        }) {
+            Ok(Some(row)) => self.publish_workspace(&row),
+            Ok(None) => {}
+            Err(error) => tracing::error!(%error, workspace = %workspace_id, "the title of a workspace could not be stored"),
         }
     }
 
     /// Rule 8: the title that a small call made goes on a chat whose title
     /// is still `first_line`, the one of its first prompt. A title that the
     /// owner put meanwhile (`update_chat`) stays.
-    async fn name_chat(&self, chat_id: &str, first_line: &str, title: &str) {
+    async fn name_chat(&self, source: &pb::Workspace, chat_id: &str, first_line: &str, title: &str) {
         let chat = match self.chat(chat_id) {
             Ok(chat) => chat,
             Err(error) => return tracing::warn!(%error, chat = %chat_id, "a chat to name is gone"),
         };
         let mut st = chat.state.lock().await;
-        if st.row.title != first_line {
+        if st.row.workspace_id != source.workspace_id || st.row.title != first_line {
             return;
         }
-        st.row.title = title.to_string();
-        self.save_row(&st);
-        self.publish_chat(&mut st);
+        let mut row = st.row.clone();
+        row.title = title.to_string();
+        match self.store(|s| {
+            if self.title_source(s, source)?.is_none()
+                || s.chat(chat_id)?
+                    .is_none_or(|saved| saved.workspace_id != row.workspace_id || saved.created_ms != row.created_ms)
+            {
+                return Ok(false);
+            }
+            s.update_chat(&row)?;
+            Ok(true)
+        }) {
+            Ok(true) => {
+                st.row.title = row.title;
+                self.publish_chat(&mut st);
+            }
+            Ok(false) => {}
+            Err(error) => tracing::error!(%error, chat = %chat_id, "the title of a chat could not be stored"),
+        }
     }
 
     /// The MCP servers in the config of Codex for `agent` and `account`, each
@@ -441,8 +480,13 @@ impl Engine {
     /// One small call: a title of `input` by the lightest model of the
     /// agent entry `agent_id` with `account`, in a new empty folder of
     /// `state/tmp`, at most `AgentWaits::workspace_title`. `Err` says why
-    /// there is none, for the log.
-    async fn small_title(&self, agent_id: &str, account: &str, input: &str) -> Result<String, String> {
+    /// there is none, for the log. A retired request needs no fallback.
+    async fn small_title(&self, source: &pb::Workspace, agent_id: &str, account: &str, input: &str) -> Result<Option<String>, String> {
+        let active = || {
+            self.store(|s| self.title_source(s, source))
+                .map(|row| row.is_some())
+                .map_err(|error| error.message)
+        };
         let agent = self
             .store(|s| s.agent(agent_id))
             .map_err(|error| error.message)?
@@ -482,7 +526,8 @@ impl Engine {
                 let provider = provider.map_or("", |provider| provider.provider.as_str());
                 let servers = match provider.is_empty() {
                     true => Vec::new(),
-                    false => self.servers_to_turn_off(&agent, account).await?,
+                    false if active()? => self.servers_to_turn_off(&agent, account).await?,
+                    false => return Ok(None),
                 };
                 (
                     codex_args(rest, provider, &servers, &model, &folder.0),
@@ -491,6 +536,9 @@ impl Engine {
             }
             AgentKind::Acp => return Err(format!("{} has no small call", agent.name)),
         };
+        if !active()? {
+            return Ok(None);
+        }
         let wait = self.agent_waits().workspace_title;
         let output = run(&program, &args, &folder.0, &env, &prompt, wait).await?;
         if !output.status.success() {
@@ -520,7 +568,9 @@ impl Engine {
             }
         };
         let title = answer["title"].as_str().ok_or_else(|| "the answer has no title".to_string())?;
-        clean_title(title).ok_or_else(|| format!("the answer {title:?} is no title"))
+        clean_title(title)
+            .map(Some)
+            .ok_or_else(|| format!("the answer {title:?} is no title"))
     }
 }
 
@@ -621,5 +671,137 @@ mod tests {
             block: Some(Block::Text("é".repeat(WORKSPACE_TITLE_INPUT_MAX + 5))),
         }];
         assert_eq!(text_of(&huge).chars().count(), WORKSPACE_TITLE_INPUT_MAX);
+    }
+}
+
+#[cfg(test)]
+mod e4193_tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::chats::world::engine_world::{EngineWorld, PATIENCE};
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    async fn fixture(folder: bool) -> TestResult<(EngineWorld, pb::Chat)> {
+        let w = EngineWorld::new("exit 1").await;
+        let program = w.top.join("title-provider");
+        let script = r#"#!/bin/sh
+case " $* " in *" --json-schema "*) ;; *) exit 1 ;; esac
+/bin/cat >/dev/null
+printf . >> "$0.calls"
+printf '%s\n' '{"structured_output":{"title":"Generated Chat Name"}}'
+"#;
+        tokio::fs::write(&program, script).await?;
+        tokio::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).await?;
+        tokio::fs::write(w.top.join("root/state/settings.json"), json!({"claude_path": program}).to_string()).await?;
+        let workspace = if folder {
+            let notes = w.main("notes");
+            tokio::fs::create_dir(&notes).await?;
+            let project = w.open(&notes).await;
+            w.only_workspace(&project.project_id)
+        } else {
+            let project = w.project("demo", "").await;
+            w.workspace(&project.project_id).await
+        };
+        let create = pb::CreateChat {
+            agent: "claude".into(),
+            workspace_id: workspace.workspace_id,
+            ..Default::default()
+        };
+        let chat = w.engine.create_chat_in(create, "", "First line".into()).await?;
+        Ok((w, chat))
+    }
+
+    async fn title(engine: &Engine, chat: &pb::Chat, workspace: bool) {
+        engine
+            .make_title(
+                &chat.workspace_id,
+                workspace,
+                Some((&chat.chat_id, &chat.title)),
+                &chat.agent,
+                &chat.account,
+                &chat.title,
+            )
+            .await;
+    }
+
+    // Poll up to the actual queue lock, then retire the source before releasing it.
+    async fn queued(w: &EngineWorld, chat: &pb::Chat, retire: impl Future<Output = TestResult>) -> TestResult {
+        let line = w.engine.chats().titles.line.lock().await;
+        let mut job = pin!(title(&w.engine, chat, false));
+        assert!(std::future::poll_fn(|cx| Poll::Ready(job.as_mut().poll(cx).is_pending())).await);
+        retire.await?;
+        drop(line);
+        job.await;
+        assert!(!tokio::fs::try_exists(w.top.join("title-provider.calls")).await?);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4193_queued_chat_only_jobs_skip_archived_moved_and_removed_workspaces() -> TestResult {
+        let (w, chat) = fixture(true).await?;
+        let id = &chat.workspace_id;
+        for state in [pb::WorkspaceState::Archived, pb::WorkspaceState::Moving, pb::WorkspaceState::Moved] {
+            queued(&w, &chat, async {
+                w.set_state(id, state);
+                Ok(())
+            })
+            .await?;
+            w.set_state(id, pb::WorkspaceState::Ready);
+        }
+        queued(&w, &chat, async {
+            w.engine
+                .store(|s| s.delete_workspace_rows(id, &new_id(), crate::engine::now_ms()))?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4193_shutdown_retires_a_queued_chat_title() -> TestResult {
+        let (w, chat) = fixture(true).await?;
+        queued(&w, &chat, async {
+            w.engine.stop_agents().await;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4193_an_active_folder_names_only_its_chat() -> TestResult {
+        let (w, chat) = fixture(true).await?;
+        title(&w.engine, &chat, true).await;
+        assert_eq!(tokio::fs::read_to_string(w.top.join("title-provider.calls")).await?, ".");
+        assert_eq!(w.engine.chat(&chat.chat_id)?.state.lock().await.row.title, "Generated Chat Name");
+        assert!(w.stored_workspace(&chat.workspace_id).title.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4193_a_late_answer_cannot_name_the_chat_or_its_moved_workspace() -> TestResult {
+        let (w, chat) = fixture(false).await?;
+        let held = w.engine.chat(&chat.chat_id)?;
+        let state = held.state.lock().await;
+        let mut job = pin!(title(&w.engine, &chat, true));
+        let marker = w.top.join("title-provider.calls");
+        let started = async {
+            while !tokio::fs::try_exists(&marker).await? {
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::select! {
+            () = &mut job => panic!("the title task finished before the provider started"),
+            result = tokio::time::timeout(PATIENCE, started) => result??,
+        }
+        w.set_state(&chat.workspace_id, pb::WorkspaceState::Moved);
+        drop(state);
+        job.await;
+        assert_eq!(held.state.lock().await.row.title, chat.title);
+        assert!(w.stored_workspace(&chat.workspace_id).title.is_empty());
+        Ok(())
     }
 }

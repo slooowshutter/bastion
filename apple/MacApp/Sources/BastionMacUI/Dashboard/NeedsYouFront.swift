@@ -8,9 +8,8 @@ import SwiftUI
 // not hold, a card with what the app knows and the way to its chat. The
 // buttons are those of the chat's own card, with its words and in its order
 // (a "deny" first, as the web places them), each bound to its item. Left out,
-// as the chat's card has none: the web's "1 hour" scope and its keys, its
-// "Try again" and "Set it aside" of a failure, and its "say it in your own
-// words".
+// as the chat's card has none: the web's "1 hour" scope and its keys and
+// "say it in your own words". A checked failure acknowledgement is separate.
 
 struct NeedsYouFront: View {
     @ObservedObject var model: DashboardModel
@@ -34,7 +33,7 @@ struct NeedsYouFront: View {
                 NeedsYouDrawn(model: model, key: key, card: .approval(approval)) { token in
                     PermissionCard(model: model, item: item, approval: approval, key: key, token: token)
                 }
-                .id(key)
+                .id(item.drawingID(key))
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large).padding(.top, 2)
@@ -173,20 +172,24 @@ private struct NeedsYouSeen: View {
 /// anew, so the second click of a double click that ran a row of the bar and closed it never lands on a button.
 struct NeedsYouCoverWatch: NSViewRepresentable {
     let model: DashboardModel
+    var onRestart: (@MainActor () -> Void)? = nil
 
     func makeNSView(context: Context) -> NeedsYouCoverView {
         let view = NeedsYouCoverView()
         view.model = model
+        view.onRestart = onRestart
         return view
     }
 
     func updateNSView(_ view: NeedsYouCoverView, context: Context) {
         view.model = model
+        view.onRestart = onRestart
     }
 }
 
 final class NeedsYouCoverView: NSView {
     weak var model: DashboardModel?
+    var onRestart: (@MainActor () -> Void)? = nil
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -196,7 +199,10 @@ final class NeedsYouCoverView: NSView {
             cover.stop()
             return
         }
-        cover.restart = { [weak model] in model?.restartNeedsYouDelays() }
+        cover.restart = { [weak model, weak self] in
+            model?.restartNeedsYouDelays()
+            self?.onRestart?()
+        }
         cover.watch(self)
     }
 
@@ -326,6 +332,13 @@ private struct PermissionCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: item.agent.id, look: look, size: DashboardAgentMark.large)
+                    .overlay {
+                        if model.page == .needsYou, item.commandKeys != nil,
+                           model.needsYou.answers[key] == nil, !model.needsYou.tooTall.contains(key) {
+                            NeedsYouApprovalKeys(model: model, item: item, token: token)
+                                .frame(width: DashboardAgentMark.large, height: DashboardAgentMark.large)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 0) {
                     (Text(item.agent.name).fontWeight(.medium).foregroundColor(look.strong)
                         + Text(" wants to ").foregroundColor(look.muted)
@@ -429,9 +442,7 @@ private struct PermissionCard: View {
             .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(look.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-        .shadow(color: look.shade(0.4), radius: 1, y: 1)
+        .needsYouOwnCard(look)
     }
 
     /// "run a command", "write a file", "use search": the chat card's title, as the web's verb.
@@ -504,6 +515,10 @@ private struct StoppedCard: View {
                     }
                 }
             }
+            if item.buttons.isEmpty, item.agent.lastTurn?.eligibleFailure != nil {
+                AgentsSetAside(model: model, agent: item.agent)
+                    .padding(.top, 12)
+            }
             HStack {
                 NeedsYouButtonView(
                     title: "Open the chat", look: look, style: item.buttons.isEmpty ? .solid : .soft, isOn: true, help: nil,
@@ -515,9 +530,7 @@ private struct StoppedCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(look.card))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-        .shadow(color: look.shade(0.4), radius: 1, y: 1)
+        .needsYouOwnCard(look)
     }
 
     /// The words beside its badge.
@@ -575,6 +588,7 @@ private struct NeedsYouButtons: View {
 
 /// One button: the light pill, a soft one, or a plain word on the card, 30 high (the web's `ui-prqc__btn`).
 private struct NeedsYouButtonView: View {
+    @Environment(\.needsYouTone) private var tone
     let title: String
     let look: DashboardLook
     let style: NeedsYouButton.Look
@@ -585,16 +599,11 @@ private struct NeedsYouButtonView: View {
     @State private var hovering = false
 
     var body: some View {
-        let fill: Color =
-            switch style {
-            case .solid: hovering && isOn ? look.strong : look.ink
-            case .soft: hovering && isOn ? Color(look.tokens.text, alpha: 0.12) : look.wash
-            case .plain: look.card
-            }
+        let (fill, ink) = style.colors(look, tone: tone, hover: hovering && isOn)
         Button(action: action) {
             Text(title)
                 .font(look.ui(14, .medium))
-                .foregroundStyle(style == .solid ? DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet) : look.strong)
+                .foregroundStyle(ink)
                 .lineLimit(1)
                 .padding(.horizontal, 12)
                 .frame(height: 30)

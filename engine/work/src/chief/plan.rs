@@ -4082,7 +4082,8 @@ Lane: Share from Instagram into an idea
         assert!(engine.chief_wake_take(&thread).is_empty(), "a stop wakes nobody");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    // Observe the owner's immediate changes before the plan runner handles PlanChanged.
+    #[tokio::test(flavor = "current_thread")]
     async fn e3005_the_owners_click_approves_a_change_of_chief_and_saves_its_idea() {
         let w = EngineWorld::new("exit 1").await;
         let engine = &w.engine;

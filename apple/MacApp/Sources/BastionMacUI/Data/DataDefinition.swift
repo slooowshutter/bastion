@@ -31,6 +31,23 @@ struct DataDefinition: View {
         return result
     }
 
+    static func highlightedDefault(_ column: BNDataColumn, kind: BNDataKind?) -> AttributedString {
+        let sql = DataEnumCatalog.displayedDefault(column)
+        var result = highlighted(sql)
+        guard kind == .postgres else { return result }
+        do {
+            if let cast = try DataSQLFormatter.defaultCast(in: sql), let range = Range(cast, in: result) {
+                result[range].foregroundColor = DataLook.mute
+            }
+        } catch is DataSQLFormatter.Failure {
+            // Keep normal SQL colors when the scanner cannot verify a literal and its cast.
+            return result
+        } catch {
+            NSLog("Bastion: checking a column default failed (%@)", String(describing: type(of: error)))
+        }
+        return result
+    }
+
     static func copy(_ sql: String, to board: NSPasteboard) -> Bool {
         board.prepareForNewContents(with: .currentHostOnly)
         return board.setString(sql, forType: .string)
@@ -60,6 +77,13 @@ struct DataDefinition: View {
                 .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityLabel(model.page == .sql ? "SQL definition" : "View definition")
                 .accessibilityValue(Text(verbatim: table.definition))
+            if let sources = DataViewSources(model, table: table, source: source, grid: revision) {
+                if model.page == .sql, let storage = Self.storage(for: table.object.kind) {
+                    Text(storage).foregroundStyle(DataLook.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                DataViewSourceLinks(model: model, sources: sources)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Button(action: copyDefinition) {
                     Label("Copy definition", systemImage: "doc.on.doc")

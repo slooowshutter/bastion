@@ -49,7 +49,7 @@ enum DashboardToolsWords {
     static func status(_ status: BNAgentStatus?) -> (word: String, tone: DashboardToolsTone) {
         guard let status else { return ("Not checked yet", .quiet) }
         guard status.found else { return ("Not installed", .warn) }
-        let version = status.version.isEmpty ? "Installed" : "Installed, \(PairSheetModel.shown(status.version))"
+        let version = DashboardAgentCheck.safeVersion(status.version).map { "Installed, \($0)" } ?? "Installed"
         switch status.login {
         case .loggedOut: return ("\(version), not logged in", .warn)
         default: return (version, .ok)
@@ -190,18 +190,27 @@ private struct DashboardToolsBody: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                     DashboardToolsTop(
-                        part: $source.part, agents: agents.count, servers: servers.count, hosts: hosts, host: host?.chip.id, look: look
+                        part: $source.part, agents: agents.count, servers: servers.count, hosts: hosts, host: host?.chip.id,
+                        look: look, stacked: inner < DashboardToolsMetrics.cardsTwoFrom
                     ) { chosen in
                         source.chosenHost = chosen
                         source.read(host: chosen)
                     }
                     if let host {
+                        if source.part == .agents, source.currentApp(model) {
+                            DashboardToolsComparison(source: source, look: look, width: inner)
+                        }
                         let main = Group {
                             switch source.part {
                             case .agents:
                                 DashboardToolsAgents(agents: agents, host: host, width: wide ? inner - DashboardToolsMetrics.side - DashboardMetrics.gap : inner, look: look, source: source)
                             case .servers:
                                 DashboardToolsServers(servers: servers, host: host, lists: lists, look: look, source: source, width: inner)
+                                    .onAppear { source.hub?.show(host.chip.id) }
+                                    .onChange(of: host.chip.id) { _, id in source.hub?.show(id) }
+                                    .onChange(of: model.forward) { _, _ in source.hub?.refresh() }
+                                    .onChange(of: model.appGeneration) { _, _ in source.hub?.refresh() }
+                                    .onDisappear { source.hub?.show(nil) }
                             }
                         }
                         let used = DashboardToolsUsed(uses: DashboardToolsUse.make(calls.filter { call in host.work.chats.contains { $0.chatID == call.chatID } }), look: look)
@@ -264,13 +273,15 @@ private struct DashboardToolsTop: View {
     let hosts: [WorkHost]
     let host: String?
     let look: DashboardLook
+    let stacked: Bool
     let choose: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        let controls = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        controls {
             segment(.agents, "Agents and their tools", agents)
             segment(.servers, "MCP servers", servers)
-            Spacer(minLength: 12)
+            if !stacked { Spacer(minLength: 12) }
             if hosts.count > 1 {
                 Menu {
                     ForEach(hosts, id: \.chip.id) { item in
@@ -293,7 +304,7 @@ private struct DashboardToolsTop: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
-                .fixedSize()
+                .fixedSize(horizontal: !stacked, vertical: true)
                 .accessibilityLabel("Mac")
             } else if let name = hosts.first?.chip.name {
                 Text(name).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft)
@@ -457,7 +468,7 @@ struct DashboardToolsServers: View {
     let host: WorkHost
     let lists: [DashboardToolsList]
     let look: DashboardLook
-    let source: DashboardToolsSource
+    @ObservedObject var source: DashboardToolsSource
 
     let width: CGFloat
 
@@ -496,10 +507,16 @@ struct DashboardToolsServers: View {
                     .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             }
             let hostID = host.chip.id
-            ForEach(servers) { server in
-                DashboardToolsServerRow(server: server, organizations: organizations, lists: lists, acts: acts, compact: compact, look: look) {
+            let highlighted = source.hub?.highlighted(on: hostID)
+            let ordered = servers.filter { $0.name == highlighted } + servers.filter { $0.name != highlighted }
+            ForEach(ordered) { server in
+                DashboardToolsServerRow(
+                    server: server, organizations: organizations, lists: lists, acts: acts, compact: compact, look: look,
+                    recovery: source.hub?.row(server, on: hostID)
+                ) {
                     source.openServers(hostID)
                 }
+                .background(server.name == highlighted ? look.accentWash : Color.clear)
                 .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             }
             ViewThatFits(in: .horizontal) {
@@ -574,6 +591,7 @@ struct DashboardToolsServerRow: View {
     let acts: Bool
     let compact: Bool
     let look: DashboardLook
+    var recovery: DashboardHub.Row? = nil
     let openServers: () -> Void
 
     var body: some View {
@@ -631,12 +649,17 @@ struct DashboardToolsServerRow: View {
         let state = DashboardToolsWords.state(server.state)
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                Circle().fill(state.tone.color(look)).frame(width: 6, height: 6)
-                Text(state.word).font(look.ui(DashboardMetrics.bodyFont))
+                if recovery?.progress != nil || server.state == .connecting {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                } else {
+                    Circle().fill(state.tone.color(look)).frame(width: 6, height: 6)
+                }
+                Text(recovery?.progress ?? state.word).font(look.ui(DashboardMetrics.bodyFont))
                     .foregroundStyle([.ok, .busy, .quiet].contains(state.tone) ? look.ink : state.tone.color(look))
             }
-            if !server.error.isEmpty {
-                Text(verbatim: server.error).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
+            let error = recovery?.problem ?? server.error
+            if !error.isEmpty && recovery?.progress == nil {
+                Text(verbatim: error).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -644,10 +667,18 @@ struct DashboardToolsServerRow: View {
     }
 
     @ViewBuilder private var action: some View {
-        switch server.state {
-        case .needsLogin?: DashboardSmallButton(title: "Log in…", look: look, action: openServers).fixedSize()
-        case .failed?: DashboardSmallButton(title: "Reconnect…", look: look, action: openServers).fixedSize()
-        default: EmptyView()
+        if let recovery {
+            if let title = recovery.title {
+                DashboardToolsLink(title: title, id: "dashboard.tools.recover.\(server.name)", look: look,
+                                   label: "\(title) for \(server.name)", action: recovery.run)
+                    .fixedSize()
+            }
+        } else {
+            switch server.state {
+            case .needsLogin?: DashboardSmallButton(title: "Log in…", look: look, action: openServers).fixedSize()
+            case .failed?: DashboardSmallButton(title: "Reconnect…", look: look, action: openServers).fixedSize()
+            default: EmptyView()
+            }
         }
     }
 
@@ -831,12 +862,12 @@ private struct DashboardToolsEmpty: View {
     }
 }
 
-/// A link to the place that changes what this page shows: a Settings page, a host's servers sheet. An AppKit
-/// button, so that a test presses it by its id.
+/// A Settings link or an action on a specific server.
 private struct DashboardToolsLink: NSViewRepresentable {
     let title: String
     let id: String
     let look: DashboardLook
+    var label: String? = nil
     let action: @MainActor () -> Void
 
     func makeNSView(context: Context) -> DashboardToolsLinkButton { DashboardToolsLinkButton() }
@@ -846,7 +877,7 @@ private struct DashboardToolsLink: NSViewRepresentable {
         button.run = action
         button.attributedTitle = NSAttributedString(
             string: title, attributes: [.font: look.tokens.font(DashboardMetrics.smallFont), .foregroundColor: look.tokens.accent.color()])
-        button.setAccessibilityLabel(title)
+        button.setAccessibilityLabel(label ?? title)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: DashboardToolsLinkButton, context: Context) -> CGSize? {
@@ -875,6 +906,12 @@ final class DashboardToolsLinkButton: NSButton {
     required init?(coder: NSCoder) { nil }
 
     @objc private func fire() { run() }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, !isHiddenOrHasHiddenAncestor else { return false }
+        fire()
+        return true
+    }
 
     override var attributedTitle: NSAttributedString {
         didSet {

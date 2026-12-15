@@ -34,6 +34,7 @@ extension TerminalSettings: SettingsStore {
     var isChanged: Bool { Self.rows.contains { value($0) != $0.initial } }
 
     func restore() {
+        palettePreview.end()
         for row in Self.rows { set(row, to: row.initial) }
     }
 }
@@ -43,6 +44,8 @@ extension TerminalSettings: SettingsStore {
 /// A change posts `didChange` at once, for the terminals that follow them.
 @MainActor
 final class TerminalSettings: ObservableObject {
+    let palettePreview = LocalSettingPreview()
+
     /// The settings of the app: in the app's defaults in the real app, in memory anywhere else (`SettingsDefaults`).
     static let shared = TerminalSettings(defaults: SettingsDefaults.app())
     /// Posted, with the settings as object, after each change.
@@ -119,6 +122,7 @@ final class TerminalSettings: ObservableObject {
         case .menu, .segmented:
             guard row.choices.contains(where: { $0.value == value }) else { return false }
         }
+        palettePreview.end()
         guard value != self.value(row) else { return true }
         objectWillChange.send()
         if row.control == .toggle {
@@ -141,7 +145,7 @@ final class TerminalSettings: ObservableObject {
         (fontSize * Theme.Code.terminalLineHeight / Theme.Code.terminalSize).rounded()
     }
 
-    var cursor: TerminalCursorShape { TerminalCursorShape(rawValue: value(Self.cursor)) ?? .block }
+    var cursor: TerminalCursorShape { TerminalCursorShape(rawValue: palettePreview.value ?? value(Self.cursor)) ?? .block }
     var blinks: Bool { value(Self.blink) == "true" }
     var copiesOnSelect: Bool { value(Self.copyOnSelect) == "true" }
 }

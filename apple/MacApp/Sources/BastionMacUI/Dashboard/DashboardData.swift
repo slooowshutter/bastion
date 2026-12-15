@@ -42,6 +42,8 @@ struct DashboardAgent: Equatable, Identifiable, Sendable {
     let id: String
     let hostID: String
     let workspaceID: String
+    /// Chief chats stay in the dashboard totals. Only Agents draws them under a separate root.
+    var isChief = false
     /// The project of this workspace on this machine, when known.
     var project: AgentsProject?
     /// A lead carries its workspace's name, as the web's agent of a workspace does; a sub-agent its chat's title.
@@ -54,6 +56,7 @@ struct DashboardAgent: Equatable, Identifiable, Sendable {
     /// `task` is a branch: the code face.
     var taskIsCode = false
     var status: Status
+    var lastTurn: DashboardLastTurn?
     /// Why it waits, or what failed. Empty for the other states.
     var ask = ""
     /// When the chat last changed (`active_ms`). `nil` when the app does not know it.
@@ -74,6 +77,8 @@ struct DashboardState: Equatable, Sendable {
     /// Card A959. The agents stopped on the owner as "Needs you" lists them, with what the app holds of each chat's
     /// card (`NeedsYouItem.items`). Empty where nothing gave them (`make` alone).
     var asks: [NeedsYouItem] = []
+    /// Present on the same hosts but without a lead in this snapshot.
+    var emptyProjects: [AgentsProject] = []
 
     /// Every agent, each lead followed by its sub-agents.
     var all: [DashboardAgent] { leads.flatMap { [$0] + $0.children } }
@@ -86,7 +91,7 @@ struct DashboardState: Equatable, Sendable {
 
     /// The earliest time the app can mean: a smaller `active_ms` (0, or a sample's 1) says nothing of when the
     /// chat changed. 1 January 2020.
-    static let knownFrom: UInt64 = 1_577_836_800_000
+    static let knownFrom = workspaceDateStartMs
 
     /// The state of the chats of `hosts`, each with its rail dot from `dots` (the rail's order, the chats of the
     /// archived workspaces left out). A workspace that moved lives on another host: its chats are left out, and a
@@ -98,7 +103,8 @@ struct DashboardState: Equatable, Sendable {
     @MainActor
     /// `lists`: the last model lists of each host, which name a chat's model.
     static func make(hosts: [WorkHost], dots: [ChatDotInfo], lists: ModelLists = ModelLists()) -> DashboardState {
-        let projects = AgentsProject.byID(hosts)
+        let ordered = AgentsProject.ordered(hosts)
+        let projects = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var listing: [String: [Int]] = [:]
         for (index, host) in hosts.enumerated() {
             let rows = Set(WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows).map(\.id))
@@ -131,6 +137,7 @@ struct DashboardState: Equatable, Sendable {
             var agent = DashboardAgent(
                 id: chat.chatID, hostID: host.chip.id, workspaceID: chat.workspaceID, name: name, model: model(of: chat, agents: host.work.agents, lists: lists, hostID: host.chip.id),
                 task: title, status: DashboardAgent.Status(dot.dot), changedMs: chat.activeMs >= knownFrom ? chat.activeMs : nil)
+            agent.isChief = host.work.isChiefWorkspace(chat.workspaceID)
             if let workspace {
                 agent.project = projects[.init(hostID: host.chip.id, projectID: workspace.projectID)]
             }
@@ -173,6 +180,8 @@ struct DashboardState: Equatable, Sendable {
             lead.children = children[agent.id] ?? []
             state.leads.append(lead)
         }
+        let listed = Set(state.leads.compactMap { $0.project?.id })
+        state.emptyProjects = ordered.filter { !listed.contains($0.id) }
         // Card A955c. Leads that would share a name (two chats of one workspace) are named by their chat's title;
         // what they work on is then their workspace: its branch, else its name.
         let names = Dictionary(grouping: state.leads, by: \.name).filter { $0.value.count > 1 }.keys

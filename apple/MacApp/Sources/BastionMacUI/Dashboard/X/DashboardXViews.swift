@@ -440,7 +440,9 @@ struct DashboardXFront: View {
                     DashboardXMarkError(why: error, look: look).padding(.top, 12)
                 }
                 if let state = asks.builds[.post(row.id)] {
-                    DashboardBuildLine(state: state, look: look) { asks.openAsks() }.padding(.top, 12)
+                    DashboardBuildLine(state: state, look: look, receipt: asks.receipt(for: .post(row.id))) {
+                        asks.openAsks()
+                    }.padding(.top, 12)
                 }
                 HStack(spacing: 10) {
                     DashboardXAvatar(media: media, url: values.avatarURL, name: values.name, username: row.content.username, size: 44, look: look)
@@ -646,9 +648,35 @@ struct DashboardBuildItButton: View {
 struct DashboardBuildLine: View {
     let state: DashboardBuildState
     let look: DashboardLook
+    var receipt: DashboardBuildReceipt.Action? = nil
     let openAsks: () -> Void
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            status
+            if let receipt {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Button(receipt.checking ? "Checking…" : "Open chat", action: receipt.open)
+                        .buttonStyle(.link)
+                        .disabled(receipt.checking)
+                        .fixedSize()
+                        .accessibilityIdentifier("build.open.chat")
+                    if let message = receipt.message {
+                        Text(verbatim: message).foregroundStyle(look.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .onDisappear(perform: receipt.leave)
+            }
+        }
+        .font(look.ui(12.5))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous).fill(look.wash))
+        .accessibilityIdentifier(DashboardXID.buildLine)
+    }
+
+    private var status: some View {
         HStack(spacing: 8) {
             switch state {
             case .starting(let project):
@@ -675,11 +703,6 @@ struct DashboardBuildLine: View {
                 .accessibilityIdentifier(DashboardXID.openAsks)
             }
         }
-        .font(look.ui(12.5))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous).fill(look.wash))
-        .accessibilityIdentifier(DashboardXID.buildLine)
     }
 }
 

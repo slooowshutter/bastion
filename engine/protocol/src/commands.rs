@@ -122,6 +122,18 @@ impl Body {
             Body::CopyAgain(_) => v1("copy_again").stored().beside(),
             Body::CreateOrganization(_) => v1("create_organization").stored(),
             Body::UpdateOrganization(_) => v1("update_organization"),
+            Body::PreferClaudeAccount(_) => v2("prefer_claude_account").stored().app_only(),
+            Body::SetAccountChange(_) => v2("set_account_change").stored().app_only(),
+            Body::SetResetDefault(_) => v2("set_reset_default").stored().app_only(),
+            Body::ListHabits(_) => v2("list_habits").app_only(),
+            Body::ReadHabitActivity(_) => v2("read_habit_activity").app_only(),
+            Body::ChangeHabit(_) => v2("change_habit").stored().app_only(),
+            Body::ListOwnerMemories(_) => v2("list_owner_memories").app_only(),
+            Body::ChangeOwnerMemory(_) => v2("change_owner_memory").stored().app_only(),
+            Body::ReadPhoneAlerts(_) => v2("read_phone_alerts").app_only(),
+            Body::ChangePhoneAlerts(_) => v2("change_phone_alerts").stored().app_only(),
+            Body::ReadReviewAlerts(_) => v2("read_review_alerts").app_only(),
+            Body::ChangeReviewAlerts(_) => v2("change_review_alerts").stored().app_only(),
             Body::CreateGitLogin(_) => v1("create_git_login").stored(),
             Body::CheckGitLogin(_) => v1("check_git_login").beside(),
             // Part 3 (CONTRACTS-3.md section 11.1). A process that does not
@@ -163,6 +175,8 @@ impl Body {
             // host speaks as `cli` and merges with `gh` itself (5.6). The
             // two reads are anyone's.
             Body::MergePullRequest(_) => v2("merge_pull_request").stored().beside().app_only(),
+            Body::PreparePullMerge(_) => v2("prepare_pull_merge").beside().app_only(),
+            Body::ConfirmPullMerge(_) => v2("confirm_pull_merge").stored().beside().app_only(),
             Body::ReadPullRequest(_) => v2("read_pull_request").beside(),
             Body::RefreshPullRequest(_) => v2("refresh_pull_request").beside(),
             // Part 5 (the table of CONTRACTS-5.md section 2): a program of an
@@ -185,6 +199,7 @@ impl Body {
             Body::UpsertMcpServer(_) => v1("upsert_mcp_server").app_only(),
             Body::RemoveMcpServer(_) => v1("remove_mcp_server").beside().app_only(),
             Body::SetMcpSecret(_) => v1("set_mcp_secret").app_only(),
+            Body::McpHeaderKeys(_) => v2("mcp_header_keys").beside().approver(),
             Body::BeginMcpLogin(_) => v1("begin_mcp_login").beside().app_only(),
             Body::FinishMcpLogin(_) => v1("finish_mcp_login").stored().beside().app_only(),
             Body::ReconnectMcpServer(_) => v1("reconnect_mcp_server").beside().app_only(),
@@ -225,6 +240,7 @@ impl Body {
             // `set_voice_key` from `cli` needs the voice file: `voice.rs`.
             // The start is a call to ElevenLabs, up to `VOICE_START_TIMEOUT`.
             Body::SaveIdea(_) => v2("save_idea").app_only(),
+            Body::DeleteIdea(_) => v2("delete_idea").app_only(),
             Body::ListIdeas(_) => v2("list_ideas").app_only(),
             Body::ListFeedback(_) => v2("list_feedback").app_only(),
             Body::UpdateFeedback(_) => v2("update_feedback").app_only(),
@@ -277,6 +293,7 @@ impl Body {
             Body::ReadLogFile(_) => v2("read_log_file").app_only(),
             // Part 17 (CONTRACTS-17.md 7.4): the owner's tests are his own.
             Body::AnswerTestItem(_) => v2("answer_test_item").app_only(),
+            Body::AnswerCurrentTest(_) => v2("answer_current_test").app_only(),
             // Part 18 (CONTRACTS-18.md, "Protocol rules" and "The approver
             // rule"): the keys of the Vault and the sign-in to X are the Mac
             // app's; the rest is the owner's, by the rule of part 10. A sync
@@ -309,6 +326,26 @@ impl Body {
             // An agent on the host speaks as `cli`: it may read the health,
             // and never restart the Mac or change how it sleeps.
             Body::ReadMachineHealth(_) => v2("read_machine_health").beside(),
+            Body::ReadMachineLoad(_) => v2("read_machine_load").beside().app_only(),
+            Body::ReadMachineFacts(_) => v2("read_machine_facts").beside().app_only(),
+            Body::ReadBranchCommits(_) => v2("read_branch_commits").beside().app_only(),
+            Body::ReadTurnPreview(_) => v2("read_turn_preview").beside().app_only(),
+            Body::ReadRecentTools(_) => v2("read_recent_tools").beside().app_only(),
+            Body::ReadChatPreview(_) => v2("read_chat_preview").beside().app_only(),
+            Body::ReadWorkspaceArtifact(_) => v2("read_workspace_artifact").beside().app_only(),
+            Body::ListSavedArtifacts(_) => v2("list_saved_artifacts").beside().app_only(),
+            Body::ReadSavedArtifact(_) => v2("read_saved_artifact").beside().app_only(),
+            Body::ChangeSavedArtifact(_) => v2("change_saved_artifact").app_only(),
+            Body::ListArchivedArtifacts(_) => v2("list_archived_artifacts").beside().app_only(),
+            Body::ReadArchivedArtifact(_) => v2("read_archived_artifact").beside().app_only(),
+            Body::SaveArchivedArtifact(_) => v2("save_archived_artifact").app_only(),
+            Body::ListRedisSources(_) => v2("list_redis_sources").beside().app_only(),
+            Body::ScanRedis(_) => v2("scan_redis").beside().app_only(),
+            Body::ReadRedisKey(_) => v2("read_redis_key").beside().app_only(),
+            Body::ReadRedisEntries(_) => v2("read_redis_entries").beside().app_only(),
+            Body::ReadRedisServer(_) => v2("read_redis_server").beside().app_only(),
+            Body::ReadRedisMetadata(_) => v2("read_redis_metadata").beside().app_only(),
+            Body::ReadRedisStream(_) => v2("read_redis_stream").beside().app_only(),
             Body::SetKeepAwake(_) => v2("set_keep_awake").beside().app_only(),
             Body::RestartMachine(_) => v2("restart_machine").beside().app_only(),
             Body::CancelRestart(_) => v2("cancel_restart").beside().app_only(),
@@ -321,6 +358,7 @@ impl Body {
             Body::RemoveWorkspaceGroup(_) => v2("remove_workspace_group"),
             Body::ReorderWorkspaceGroups(_) => v2("reorder_workspace_groups"),
             Body::SetWorkspaceGroup(_) => v2("set_workspace_group"),
+            Body::SetWorkspacePin(_) => v2("set_workspace_pin").stored().app_only(),
             // Part 20 (CONTRACTS-8.md 20.1): the connection layer answers
             // them, beside the later commands: it alone knows which device
             // is connected from where. It refuses a test from the device

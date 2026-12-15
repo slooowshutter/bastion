@@ -29,6 +29,7 @@
 
 pub mod accounts;
 mod acp;
+mod chat_preview;
 mod checkpoints;
 mod codex;
 pub(crate) mod hub_approval;
@@ -39,6 +40,7 @@ mod nested;
 mod probe;
 mod project_config;
 mod read;
+mod recent_tools;
 mod run_agent;
 mod start;
 // Part 12 (CONTRACTS-12.md sections 2, 3 and 5): the steps of a start of a
@@ -48,6 +50,7 @@ mod steps;
 // CONTRACTS-2.md 6.7: the title of a workspace from the first message of its
 // first chat, and the owner's title.
 mod titles;
+mod turn_preview;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -337,6 +340,8 @@ pub(crate) struct State {
     /// How many processes this chat started.
     started: u64,
     turn: Option<Turn>,
+    last_turn: Option<pb::ChatTurnOutcome>,
+    failure_set_aside: bool,
     /// The stored events of the open turn, for the usage rows.
     // ponytail: in memory until the turn ends. A turn with hundreds of
     // large tool results holds them all here. The fold needs them as a list.
@@ -614,6 +619,7 @@ struct Turn {
     turn_id: String,
     /// The stored TurnStarted event identifies this turn on the session stream.
     first_seq: u64,
+    started_ms: u64,
     /// The version of the agent before the turn.
     version: String,
     interrupted: bool,
@@ -1092,6 +1098,23 @@ fn provider_model(agent: &pb::Agent, model: &str) -> Option<String> {
     }
 }
 
+/// Project only numbered journal events. The live and recovery decoders
+/// both pass through here, including a crash recorded during recovery.
+fn observe_outcome(outcome: &mut Option<pb::ChatTurnOutcome>, event: &pb::AgentEvent, seq: u64) {
+    match &event.body {
+        Some(EventBody::TurnStarted(_)) => *outcome = None,
+        Some(EventBody::TurnCompleted(turn)) => {
+            *outcome = Some(pb::ChatTurnOutcome {
+                status: turn.status,
+                seq,
+                completed_ms: event.ts_ms,
+                duration_ms: turn.duration_ms,
+            });
+        }
+        _ => {}
+    }
+}
+
 /// `Chat.retry` of a stored `api_retry`: `error` and `message` cut at
 /// `CHAT_RETRY_TEXT_MAX_BYTES`, at a character, because every
 /// `chat_upserted` and every list carries it. The stored event keeps its
@@ -1135,6 +1158,16 @@ enum AtReset {
 }
 
 impl State {
+    fn running_turn(&self) -> Option<&Turn> {
+        self.turn.as_ref().filter(|turn| {
+            self.session == pb::SessionState::Running
+                && self.process.is_some()
+                && self.run.as_ref().is_some_and(|run| run.ready && run.reason.is_none())
+                && self.pending.is_empty()
+                && !turn.interrupted
+        })
+    }
+
     fn chat(&self) -> pb::Chat {
         pb::Chat {
             chat_id: self.row.chat_id.clone(),
@@ -1163,7 +1196,38 @@ impl State {
             },
             continue_at_reset: self.continue_choice.clone(),
             retry: self.retry.clone(),
+            turn_started_ms: self.running_turn().map(|turn| turn.started_ms).filter(|ms| *ms > 0),
+            last_turn: self.last_turn,
+            failure_set_aside: self.settable_failure().map(|_| self.failure_set_aside),
         }
+    }
+
+    fn settable_failure(&self) -> Option<pb::ChatTurnOutcome> {
+        self.last_turn.filter(|last| {
+            last.status() == pb::TurnStatus::Failed
+                && last.seq > 0
+                && last.seq <= self.row.last_seq
+                && last.completed_ms >= self.row.created_ms
+                && last.completed_ms <= self.row.active_ms
+                && matches!(self.session, pb::SessionState::Idle | pb::SessionState::Exited)
+                && self.parent_chat_id.is_empty()
+                && self.pending.is_empty()
+                && self.queue.is_empty()
+                && self.retry.is_none()
+                && self.limit_wait().is_none()
+        })
+    }
+
+    fn chat_for_check(&self, expected: &pb::Chat) -> pb::Chat {
+        let mut current = self.chat();
+        // Clients built before Chat.last_turn may omit the display field.
+        if expected.last_turn.is_none() {
+            current.last_turn = None;
+        }
+        if expected.failure_set_aside.is_none() {
+            current.failure_set_aside = None;
+        }
+        current
     }
 
     /// CONTRACTS-3.md 5.11: a stored `api_retry` is the retry of now, until
@@ -1439,8 +1503,21 @@ impl Engine {
             active_ms: 0,
             ..chat.clone()
         };
-        if st.published.as_ref().is_some_and(|old| listed(old) == listed(&now)) {
-            return;
+        if let Some(old) = &st.published {
+            if now.failure_set_aside.is_some() && now.last_turn == old.last_turn && now.last_seq > old.last_seq {
+                // A late limit frame or a cancelled prompt can advance the
+                // journal after end_turn saved the row used by Set aside.
+                let saved = tokio::task::block_in_place(|| {
+                    st.journal.sync().map_err(journal_error)?;
+                    self.store(|s| s.update_chat(&st.row))
+                });
+                if let Err(error) = saved {
+                    tracing::error!(%error, chat = %st.row.chat_id, "could not save the new boundary of a failed chat");
+                    return;
+                }
+            } else if listed(old) == listed(&now) {
+                return;
+            }
         }
         self.registry().publish(|snapshot| {
             crate::engine::upsert(&mut snapshot.chats, &now, |old| old.chat_id == now.chat_id);
@@ -1541,6 +1618,10 @@ impl Engine {
             }
             st.row.last_seq += 1;
             event.seq = st.row.last_seq;
+            observe_outcome(&mut st.last_turn, &event, event.seq);
+            if matches!(event.body, Some(EventBody::TurnStarted(_) | EventBody::TurnCompleted(_))) {
+                st.failure_set_aside = false;
+            }
             match &event.body {
                 Some(EventBody::SessionState(state)) => st.session = state.state(),
                 Some(EventBody::SessionStarted(started)) => {
@@ -1587,6 +1668,7 @@ impl Engine {
                     st.turn = Some(Turn {
                         turn_id: event.turn_id.clone(),
                         first_seq: event.seq,
+                        started_ms: event.ts_ms,
                         version: st.agent_version.clone(),
                         interrupted: false,
                     });
@@ -2894,6 +2976,10 @@ impl Engine {
                 run.reason = Some(reason);
             }
             self.stop_taken(chat, st, process);
+            // Stopping the process can take seconds before its exit reaches the stream.
+            if st.published.as_ref().is_some_and(|chat| chat.turn_started_ms.is_some()) {
+                self.publish_chat(st);
+            }
         }
         self.free_slot(&chat.chat_id);
         Some(generation)
@@ -3601,25 +3687,30 @@ impl Engine {
                 self.begin_stop(&chat, &mut st, "stopped");
             }
         }
-        // To-do 23 (CONTRACTS-6.md 9.4): the switch of the limit line, for
-        // this chat. On: a wait arms again, also one that stopped by itself.
         if let Some(on) = update.continue_at_reset {
-            let value = if on { "on" } else { "off" };
-            self.store(|s| s.set_chat_continue_at_reset(&chat.chat_id, value))?;
-            st.continue_choice = value.to_string();
-            st.wait_no += 1;
-            st.continues_at = 0;
-            if on {
-                st.at_reset = AtReset::No;
-                let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
-                if st.limit_wait().is_some() && !busy {
-                    self.arm_reset(&chat, &mut st);
-                }
-            }
+            self.set_reset_choice(&chat, &mut st, on)?;
         }
         self.store(|s| s.update_chat(&st.row))?;
         self.publish_chat(&mut st);
         Ok(st.chat())
+    }
+
+    /// CONTRACTS-6.md 9.4. Turning the switch on also arms a wait that
+    /// stopped by itself after a failed start.
+    fn set_reset_choice(&self, chat: &Chat, st: &mut State, on: bool) -> Result<(), EngineError> {
+        let value = if on { "on" } else { "off" };
+        self.store(|s| s.set_chat_continue_at_reset(&chat.chat_id, value))?;
+        st.continue_choice = value.to_string();
+        st.wait_no += 1;
+        st.continues_at = 0;
+        if on {
+            st.at_reset = AtReset::No;
+            let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
+            if st.limit_wait().is_some() && !busy {
+                self.arm_reset(chat, st);
+            }
+        }
+        Ok(())
     }
 
     /// Section 7.2: the blocks of a prompt.
@@ -3794,6 +3885,9 @@ impl Engine {
         self.record(chat, st, Source::Engine, &notes::cancel(prompt_id))?;
         self.store(|s| s.set_chat_prompt_state(&chat.chat_id, prompt_id, pb::PromptState::Cancelled))?;
         st.queue.retain(|queued| queued.row.prompt_id != prompt_id);
+        if st.start_prompt.as_ref().is_some_and(|start| start.prompt_id == prompt_id) {
+            st.start_prompt = None;
+        }
         self.start_without_prompt(chat, st);
         Ok(())
     }
@@ -3823,7 +3917,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Dashboard actions follow one observed turn or failed start. Keep the
+    /// Dashboard actions follow one observed turn, failed start or limit wait. Keep the
     /// chat locked from the comparison through the ordinary command.
     pub(crate) async fn checked_chat_action(&self, request: pb::CheckedChatAction) -> Result<(), EngineError> {
         use pb::checked_chat_action::Action;
@@ -3837,6 +3931,7 @@ impl Engine {
             }
             Action::Interrupt(stop) => &stop.chat_id,
             Action::Retry(retry) => &retry.chat_id,
+            Action::ContinueAtReset(_) | Action::SetFailureAside(_) => &expected.chat_id,
         };
         if !is_valid_id(chat_id) || chat_id != &expected.chat_id || expected.workspace_id.is_empty() || expected.last_seq == 0 {
             return Err(EngineError::invalid(
@@ -3845,51 +3940,77 @@ impl Engine {
         }
 
         let chat = self.chat(chat_id)?;
-        let mut st = chat.state.lock().await;
-        let workspace = self.workspace(&chat.workspace_id)?;
-        crate::chief::home::refuse_own(&self.project(&workspace.project_id)?)?;
-        self.not_archived(&workspace)?;
-        if workspace.state() != pb::WorkspaceState::Ready || !st.parent_chat_id.is_empty() || !st.pending.is_empty() {
-            return Err(failed(
-                ErrorCode::FailedPrecondition,
-                "open a primary chat in a ready workspace and resolve any pending approval",
-            ));
-        }
-        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != st.stops_seen || st.next_account.is_some() {
-            return Err(failed(ErrorCode::FailedPrecondition, "the chat is stopping or changing account"));
-        }
-
-        // The host stream omits sequence and timestamp changes alone. The
-        // session stream may already have advanced within the running turn.
-        let mut actual = st.chat();
-        if st.published.as_ref().is_some_and(|last| last.active_ms == expected.active_ms) {
-            actual.active_ms = expected.active_ms;
-        }
-        if let Action::Interrupt(_) = action {
-            let live = st.session == pb::SessionState::Running
-                && st.process.is_some()
-                && st.run.as_ref().is_some_and(|run| run.ready && run.reason.is_none())
-                && st
-                    .turn
-                    .as_ref()
-                    .is_some_and(|turn| !turn.interrupted && (turn.first_seq..=actual.last_seq).contains(&expected.last_seq));
-            if !live {
-                return Err(failed(
-                    ErrorCode::FailedPrecondition,
-                    "the observed turn is no longer running or was already interrupted",
-                ));
-            }
-            actual.last_seq = expected.last_seq;
-        }
-        if actual != expected {
-            return Err(failed(
-                ErrorCode::FailedPrecondition,
-                "the chat changed since it was shown. Refresh and try again",
-            ));
-        }
         match action {
-            Action::Interrupt(_) => self.interrupt_chat_locked(&chat, &mut st).await,
+            Action::SetFailureAside(set) => {
+                self.store_blocking(move |engine| {
+                    let mut st = chat.state.blocking_lock();
+                    engine.check_dashboard_chat(&chat, &st)?;
+                    let failure = st
+                        .settable_failure()
+                        .filter(|_| {
+                            set && !st.failure_set_aside
+                                && st.chat() == expected
+                                && st.turn.is_none()
+                                && st.starting.is_none()
+                                && st.start_prompt.is_none()
+                                && !st.loading
+                                && !st.want_start
+                                && !st.codex.restart
+                                && !st.steer_holds()
+                                && st.again.is_none()
+                                && !st.again_accepted()
+                                && st.run.as_ref().is_none_or(|run| run.ready && run.reason.is_none())
+                        })
+                        .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "the failed turn is no longer current"))?;
+                    engine.store(|store| store.set_failure_aside(&st.row, st.turn_no, &failure))?;
+                    st.failure_set_aside = true;
+                    engine.publish_chat(&mut st);
+                    Ok(())
+                })
+                .await
+            }
+            Action::ContinueAtReset(on) => {
+                // Keep the lock, SQLite write and in-memory timer update in one
+                // blocking task, even if the caller disconnects during the write.
+                self.store_blocking(move |engine| {
+                    let mut st = chat.state.blocking_lock();
+                    engine.check_dashboard_chat(&chat, &st)?;
+                    if st.session != pb::SessionState::LimitWait
+                        || st.limit_wait() != Some(expected.resets_at_ms)
+                        || st.chat_for_check(&expected) != expected
+                        || st.turn.is_some()
+                        || st.starting.is_some()
+                        || st.start_prompt.as_ref().is_some_and(|start| start.retryable)
+                        || st.want_start
+                        || st.codex.restart
+                        || st.loading
+                        || st.steer_holds()
+                        || st.again.is_some()
+                        || st.again_accepted()
+                        || st
+                            .run
+                            .as_ref()
+                            .is_some_and(|run| !run.ready || run.reason.is_some() || st.process.is_none())
+                    {
+                        return Err(failed(
+                            ErrorCode::FailedPrecondition,
+                            "the chat is no longer waiting at the observed limit",
+                        ));
+                    }
+                    engine.set_reset_choice(&chat, &mut st, on)?;
+                    engine.publish_chat(&mut st);
+                    Ok(())
+                })
+                .await
+            }
+            Action::Interrupt(_) => {
+                let mut st = chat.state.lock().await;
+                self.check_dashboard_turn(&chat, &st, &expected, &action)?;
+                self.interrupt_chat_locked(&chat, &mut st).await
+            }
             Action::Retry(_) => {
+                let mut st = chat.state.lock().await;
+                self.check_dashboard_turn(&chat, &st, &expected, &action)?;
                 let waiting = st.start_prompt.as_ref().zip(st.queue.first()).is_some_and(|(prompt, head)| {
                     prompt.retryable && prompt.prompt_id == head.row.prompt_id && head.row.state == pb::PromptState::Accepted
                 });
@@ -3913,6 +4034,62 @@ impl Engine {
                 Ok(())
             }
         }
+    }
+
+    fn check_dashboard_chat(&self, chat: &Chat, st: &State) -> Result<(), EngineError> {
+        let workspace = self.workspace(&chat.workspace_id)?;
+        crate::chief::home::refuse_own(&self.project(&workspace.project_id)?)?;
+        self.not_archived(&workspace)?;
+        if workspace.state() != pb::WorkspaceState::Ready || !st.parent_chat_id.is_empty() || !st.pending.is_empty() {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "open a primary chat in a ready workspace and resolve any pending approval",
+            ));
+        }
+        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != st.stops_seen || st.next_account.is_some() {
+            return Err(failed(ErrorCode::FailedPrecondition, "the chat is stopping or changing account"));
+        }
+        Ok(())
+    }
+
+    fn check_dashboard_turn(
+        &self,
+        chat: &Chat,
+        st: &State,
+        expected: &pb::Chat,
+        action: &pb::checked_chat_action::Action,
+    ) -> Result<(), EngineError> {
+        self.check_dashboard_chat(chat, st)?;
+
+        // The host stream omits sequence and timestamp changes alone. The
+        // session stream may already have advanced within the running turn.
+        let mut actual = st.chat_for_check(expected);
+        if st.published.as_ref().is_some_and(|last| last.active_ms == expected.active_ms) {
+            actual.active_ms = expected.active_ms;
+        }
+        if let pb::checked_chat_action::Action::Interrupt(_) = action {
+            let live = st
+                .running_turn()
+                .is_some_and(|turn| (turn.first_seq..=actual.last_seq).contains(&expected.last_seq));
+            if !live {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "the observed turn is no longer running or was already interrupted",
+                ));
+            }
+            actual.last_seq = expected.last_seq;
+            // Older clients cannot echo the display timestamp. The cursor still identifies the turn.
+            if expected.turn_started_ms.is_none() {
+                actual.turn_started_ms = None;
+            }
+        }
+        if &actual != expected {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "the chat changed since it was shown. Refresh and try again",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) async fn interrupt_chat(&self, interrupt: pb::InterruptChat) -> Result<(), EngineError> {
@@ -4747,6 +4924,8 @@ impl State {
             run: None,
             started: 0,
             turn: None,
+            last_turn: None,
+            failure_set_aside: false,
             turn_events: Vec::new(),
             agent_version: String::new(),
             open: Vec::new(),
@@ -5926,5 +6105,736 @@ mod e417_tests {
         assert_eq!(turn_starts.len(), 1);
         assert!(turn_starts[0] > processes[1], "the first process got no prompt");
         c.w.engine.stop_agents().await;
+    }
+}
+
+#[cfg(test)]
+mod e3596_tests {
+    use super::world::codex_world::CodexWorld;
+    use super::*;
+    use bastion_net::{devices::CLI_DEVICE_ID, version::check_command};
+    use bastion_term::registry::Caller;
+    use pb::{checked_chat_action::Action, command::Body, command_result::Result as Outcome};
+
+    fn choice(observed: &pb::Chat, on: bool) -> pb::CheckedChatAction {
+        pb::CheckedChatAction {
+            expected: Some(observed.clone()),
+            action: Some(Action::ContinueAtReset(on)),
+        }
+    }
+
+    async fn waiting() -> (CodexWorld, pb::Chat) {
+        let c = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        c.set("mode", "limit-reset");
+        c.set("limit", "");
+        let reset = now_ms() / 1_000 + LIMIT_RESET_GRACE.as_secs();
+        c.set("resets-at", &reset.to_string());
+        let id = c.chat().await.chat_id;
+        c.send(&id, "one").await;
+        c.wait_listed(&id, "an armed limit wait", |chat| {
+            chat.state() == pb::SessionState::LimitWait && chat.resets_at_ms == reset * 1_000 && chat.continues_at_ms > 0
+        })
+        .await;
+        let observed = c.listed(&id);
+        (c, observed)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3596_updates_the_observed_wait_once_and_preserves_its_queue_and_account() -> Result<(), EngineError> {
+        let (c, initial) = waiting().await;
+        let engine = &c.w.engine;
+        let other = c.chat().await;
+        let chat = engine.chat(&initial.chat_id)?;
+        let prompt_id = new_id();
+        let original_timer = {
+            let mut st = chat.state.lock().await;
+            let block = pb::PromptBlock {
+                block: Some(Block::Text("next".into())),
+            };
+            engine.accept(&chat, &mut st, &prompt_id, &[block], false, "")?;
+            engine.publish_chat(&mut st);
+            st.wait_no
+        };
+        let observed = c.listed(&chat.chat_id);
+        assert_eq!(observed.queued, 1);
+        assert!(engine.checked_chat_action(choice(&initial, false)).await.is_err());
+        let off = Body::CheckedChatAction(choice(&observed, false));
+        let (a, b) = tokio::join!(c.w.run(off.clone()), c.w.run(off));
+        let refused = match (a, b) {
+            (Ok(Outcome::Done(_)), Err(error)) | (Err(error), Ok(Outcome::Done(_))) => error,
+            other => panic!("expected exactly one accepted change, got {other:?}"),
+        };
+        assert_eq!(refused.code(), ErrorCode::FailedPrecondition);
+        let disarmed = pb::Chat {
+            continue_at_reset: "off".into(),
+            continues_at_ms: 0,
+            ..observed.clone()
+        };
+        assert_eq!(c.listed(&chat.chat_id), disarmed);
+        assert_eq!(engine.store(|s| s.chat_continue_at_reset(&chat.chat_id))?, "off");
+        assert_ne!(chat.state.lock().await.wait_no, original_timer);
+        engine.clone().continue_at_reset(chat.chat_id.clone(), original_timer).await;
+        assert_eq!(c.listed(&chat.chat_id), disarmed);
+
+        // A start failed after a reset. An explicit on is allowed to arm
+        // this wait again, without directly retrying that start.
+        chat.state.lock().await.at_reset = AtReset::Stopped;
+        engine.checked_chat_action(choice(&disarmed, true)).await?;
+        let armed = c.listed(&chat.chat_id);
+        assert_eq!(armed.continue_at_reset, "on");
+        assert_eq!(armed.continues_at_ms, initial.continues_at_ms);
+        assert_eq!(
+            armed,
+            pb::Chat {
+                continue_at_reset: "on".into(),
+                ..observed
+            }
+        );
+        assert_eq!(engine.store(|s| s.chat_continue_at_reset(&chat.chat_id))?, "on");
+        assert_eq!(c.listed(&other.chat_id), other);
+        {
+            let st = chat.state.lock().await;
+            assert_eq!(st.at_reset, AtReset::No);
+            assert_eq!(st.queue.first().map(|head| &head.row.prompt_id), Some(&prompt_id));
+            assert!(st.again.is_none() && st.next_account.is_none());
+        }
+        assert_eq!(c.sent_requests(&chat.chat_id, "turn/start").len(), 1);
+        let legacy = engine
+            .update_chat(pb::UpdateChat {
+                chat_id: chat.chat_id.clone(),
+                continue_at_reset: Some(false),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(legacy, disarmed);
+        engine.stop_agents().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3596_cannot_change_a_stale_wait_or_a_chat_that_is_restarting_or_stopping() -> Result<(), EngineError> {
+        let (c, observed) = waiting().await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&observed.chat_id)?;
+        for stale in [
+            pb::Chat {
+                resets_at_ms: 0,
+                ..observed.clone()
+            },
+            pb::Chat {
+                continues_at_ms: 0,
+                ..observed.clone()
+            },
+            pb::Chat {
+                last_seq: observed.last_seq + 1,
+                ..observed.clone()
+            },
+            pb::Chat {
+                active_ms: observed.active_ms + 1,
+                ..observed.clone()
+            },
+            pb::Chat {
+                workspace_id: new_id(),
+                ..observed.clone()
+            },
+            pb::Chat {
+                account: "changed".into(),
+                ..observed.clone()
+            },
+        ] {
+            assert!(engine.checked_chat_action(choice(&stale, false)).await.is_err());
+        }
+        let refuse = || engine.checked_chat_action(choice(&observed, false));
+        chat.state.lock().await.want_start = true;
+        assert!(refuse().await.is_err());
+        {
+            let mut st = chat.state.lock().await;
+            st.want_start = false;
+            st.start_prompt = Some(StartPrompt {
+                prompt_id: new_id(),
+                retryable: true,
+            });
+        }
+        assert!(refuse().await.is_err());
+        let pending = {
+            let mut st = chat.state.lock().await;
+            st.start_prompt = None;
+            st.pending.push(Pending {
+                request_id: new_id(),
+                input: Value::Null,
+                request: Value::Null,
+                event: pb::AgentEvent::default(),
+            });
+            st.chat()
+        };
+        assert!(engine.checked_chat_action(choice(&pending, false)).await.is_err());
+        chat.state.lock().await.pending.clear();
+        let archived = pb::Workspace {
+            state: pb::WorkspaceState::Archived as i32,
+            ..c.workspace.clone()
+        };
+        engine.store(|s| s.update_workspace(&archived))?;
+        assert!(refuse().await.is_err());
+        engine.store(|s| s.update_workspace(&c.workspace))?;
+        chat.stops.fetch_add(1, Ordering::SeqCst);
+        assert!(refuse().await.is_err());
+        assert_eq!(engine.store(|s| s.chat_continue_at_reset(&chat.chat_id))?, "");
+        assert_eq!(c.listed(&chat.chat_id), observed);
+        engine.stop_agents().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3596_requires_a_real_wait_in_a_primary_chat_from_a_protocol_two_app() -> Result<(), EngineError> {
+        let c = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&c.chat().await.chat_id)?;
+        let missing = {
+            let mut st = chat.state.lock().await;
+            engine.notice(&chat, &mut st, pb::NoticeLevel::Info, "ready");
+            st.session = pb::SessionState::LimitWait;
+            st.chat()
+        };
+        assert!(engine.checked_chat_action(choice(&missing, true)).await.is_err());
+        let absent = pb::CheckedChatAction {
+            expected: None,
+            ..choice(&missing, false)
+        };
+        assert!(
+            engine
+                .checked_chat_action(absent)
+                .await
+                .is_err_and(|e| e.code == ErrorCode::InvalidArgument)
+        );
+        let command = |request| pb::Command {
+            command_id: new_id(),
+            body: Some(Body::CheckedChatAction(request)),
+        };
+        let change = command(choice(&missing, false));
+        assert!(check_command(1, &change).is_err());
+        assert!(check_command(2, &change).is_ok());
+        let upper =
+            c.w.registry
+                .upper()
+                .ok_or_else(|| EngineError::internal("registry", "missing engine"))?;
+        let cli = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            ..Default::default()
+        };
+        let refused = upper.execute_from(change, &cli).await;
+        assert!(matches!(refused.result, Some(Outcome::Error(e)) if e.message == "Use the app."));
+        let chief = engine.open_chief().await?;
+        for (workspace_id, parent, reason) in [
+            (chief.workspace_id, "", "Chief"),
+            (c.workspace.workspace_id.clone(), chat.chat_id.as_str(), "primary chat"),
+        ] {
+            let create = pb::CreateChat {
+                workspace_id,
+                agent: "codex".into(),
+                ..Default::default()
+            };
+            let mut protected = engine.create_chat_in(create, parent, String::new()).await?;
+            protected.last_seq = missing.last_seq;
+            let change = command(choice(&protected, false));
+            assert!(
+                engine
+                    .checked_chat_action(choice(&protected, false))
+                    .await
+                    .is_err_and(|e| e.message.contains(reason))
+            );
+            if parent.is_empty() {
+                let app = Caller {
+                    device_id: new_id(),
+                    ..Default::default()
+                };
+                let result = upper.execute_from(change, &app).await;
+                assert!(matches!(result.result, Some(Outcome::Error(e)) if e.message.contains("Chief")));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod e3976_tests {
+    use super::world::codex_world::CodexWorld;
+    use super::*;
+
+    fn interrupt(observed: pb::Chat) -> pb::CheckedChatAction {
+        let action = pb::InterruptChat {
+            chat_id: observed.chat_id.clone(),
+            cancel_queued: false,
+        };
+        pb::CheckedChatAction {
+            action: Some(pb::checked_chat_action::Action::Interrupt(action)),
+            expected: Some(observed),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3976_live_start_survives_queue_changes_but_never_identifies_the_next_turn() -> Result<(), EngineError> {
+        let world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        // The agent holds the turn until release, even after the host sends an interrupt.
+        world.set("mode", "held-turn");
+        let engine = &world.w.engine;
+        let initial = world.chat().await;
+        assert_eq!(initial.turn_started_ms, None);
+        let id = initial.chat_id;
+        let first = world.send(&id, "first").await;
+        world
+            .wait_listed(&id, "running", |chat| chat.state() == pb::SessionState::Running)
+            .await;
+        let listed = world.listed(&id);
+        let events = world.events(&id).await;
+        let event = events
+            .iter()
+            .find(|event| matches!(&event.body, Some(EventBody::TurnStarted(turn)) if turn.prompt_id == first))
+            .ok_or_else(|| EngineError::internal("test", "first turn did not start"))?;
+        assert!(event.ts_ms > 0);
+        assert_eq!(listed.turn_started_ms, Some(event.ts_ms));
+        let second = world.send(&id, "second").await;
+        let mut observed = world.listed(&id);
+        assert_eq!(observed.queued, 1);
+        assert!(observed.last_seq > listed.last_seq);
+        assert_eq!(observed.turn_started_ms, listed.turn_started_ms);
+        let mut conflict = observed.clone();
+        conflict.turn_started_ms = Some(event.ts_ms + 1);
+        assert!(engine.checked_chat_action(interrupt(conflict)).await.is_err());
+        observed.turn_started_ms = None;
+        for stale in [event.seq - 1, u64::MAX] {
+            let mut older = observed.clone();
+            older.last_seq = stale;
+            assert!(engine.checked_chat_action(interrupt(older)).await.is_err());
+        }
+        engine.checked_chat_action(interrupt(observed.clone())).await?;
+        assert_eq!(world.listed(&id).turn_started_ms, None);
+        world.set("release", "");
+        let next = world
+            .wait(&id, "second turn", |events| {
+                events
+                    .iter()
+                    .any(|e| matches!(&e.body, Some(EventBody::TurnStarted(turn)) if turn.prompt_id == second))
+            })
+            .await;
+        let start = next.iter().rev().find(|e| matches!(&e.body, Some(EventBody::TurnStarted(_))));
+        let current = engine.chat(&id)?.state.lock().await.chat();
+        assert!(current.turn_started_ms.is_some());
+        assert_eq!(current.turn_started_ms, start.map(|event| event.ts_ms));
+        let mut wrong_turn = current.clone();
+        wrong_turn.last_seq = observed.last_seq;
+        wrong_turn.turn_started_ms = None;
+        assert!(engine.checked_chat_action(interrupt(wrong_turn)).await.is_err());
+        engine.checked_chat_action(interrupt(current)).await?;
+        world.turns(&id, 2).await;
+        assert_eq!(world.listed(&id).turn_started_ms, None);
+        assert_eq!(world.sent_requests(&id, "turn/interrupt").len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3976_approval_and_stop_hide_the_open_turn() -> Result<(), EngineError> {
+        let world = CodexWorld::new("command-approval", &["--hub-ready", "--only-hub"]).await;
+        let id = world.chat().await.chat_id;
+        world.send(&id, "Run it").await;
+        world.wait_listed(&id, "pending approval", |chat| chat.pending_approvals > 0).await;
+        let waiting = world.listed(&id);
+        assert_eq!(waiting.state(), pb::SessionState::RequiresAction);
+        assert_eq!(waiting.turn_started_ms, None);
+        let chat = world.w.engine.chat(&id)?;
+        assert!(chat.state.lock().await.turn.is_some());
+        world.stop_chat(&id).await;
+        assert_eq!(world.listed(&id).turn_started_ms, None);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e3976_losing_the_process_clears_the_start_before_the_exit_record() -> Result<(), EngineError> {
+        let world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "no-turn-end");
+        let engine = &world.w.engine;
+        let id = world.chat().await.chat_id;
+        world.send(&id, "start").await;
+        world
+            .wait_listed(&id, "running", |chat| chat.state() == pb::SessionState::Running)
+            .await;
+        let chat = engine.chat(&id)?;
+        {
+            let mut state = chat.state.lock().await;
+            assert!(world.listed(&id).turn_started_ms.is_some());
+            assert!(engine.begin_stop(&chat, &mut state, "stopped").is_some());
+            assert_eq!(state.session, pb::SessionState::Running);
+            assert_eq!(world.listed(&id).turn_started_ms, None);
+        }
+        world
+            .wait_listed(&id, "stopped", |chat| chat.state() == pb::SessionState::Exited)
+            .await;
+        assert_eq!(world.listed(&id).turn_started_ms, None);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod e4132_tests {
+    use super::world::codex_world::CodexWorld;
+    use super::*;
+    use pb::checked_chat_action::Action;
+
+    async fn assert_outcome(world: &CodexWorld, id: &str, status: pb::TurnStatus) -> Result<pb::ChatTurnOutcome, EngineError> {
+        world
+            .wait_listed(id, "recorded turn outcome", |chat| {
+                chat.last_turn.is_some_and(|last| last.status() == status)
+            })
+            .await;
+        let listed = world.listed(id);
+        let last = listed.last_turn.ok_or_else(|| EngineError::internal("test", "no last turn"))?;
+        assert!(last.seq > 0 && last.seq <= listed.last_seq);
+        assert!(last.completed_ms > 0 && last.completed_ms <= listed.active_ms);
+        let events = world.events(id).await;
+        let stored = events.iter().rev().find_map(|event| match &event.body {
+            Some(EventBody::TurnCompleted(turn)) => Some((event.seq, event.ts_ms, turn.status(), turn.duration_ms)),
+            _ => None,
+        });
+        assert_eq!(stored, Some((last.seq, last.completed_ms, status, last.duration_ms)));
+        Ok(last)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4132_failed_then_interrupted_then_completed_matches_the_journal_even_after_restart() -> Result<(), EngineError> {
+        let mut world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "fail-turn");
+        let initial = world.chat().await;
+        assert!(initial.last_turn.is_none());
+        let id = initial.chat_id;
+        world.send(&id, "first").await;
+        let failed = assert_outcome(&world, &id, pb::TurnStatus::Failed).await?;
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(failed));
+
+        world.set("mode", "held-turn");
+        world.send(&id, "second").await;
+        world.wait_listed(&id, "running", |chat| chat.turn_started_ms.is_some()).await;
+        let current = world.listed(&id);
+        assert!(current.last_turn.is_none());
+        let interrupt = |last_turn| pb::CheckedChatAction {
+            action: Some(Action::Interrupt(pb::InterruptChat {
+                chat_id: id.clone(),
+                cancel_queued: false,
+            })),
+            expected: Some(pb::Chat {
+                last_turn,
+                ..current.clone()
+            }),
+        };
+        assert!(world.w.engine.checked_chat_action(interrupt(Some(failed))).await.is_err());
+        world.w.engine.checked_chat_action(interrupt(None)).await?;
+        world.set("release", "");
+        let interrupted = assert_outcome(&world, &id, pb::TurnStatus::Interrupted).await?;
+        assert!(interrupted.seq > failed.seq);
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(interrupted));
+
+        world.set("mode", "normal");
+        world.send(&id, "third").await;
+        let completed = assert_outcome(&world, &id, pb::TurnStatus::Completed).await?;
+        assert!(completed.seq > interrupted.seq);
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(completed));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4132_recovery_reports_a_recorded_crash_of_an_open_turn() -> Result<(), EngineError> {
+        let mut world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "no-turn-end");
+        let id = world.chat().await.chat_id;
+        world.send(&id, "held").await;
+        world.wait_listed(&id, "running", |chat| chat.turn_started_ms.is_some()).await;
+        world.w.restart(false).await;
+        let recorded = assert_outcome(&world, &id, pb::TurnStatus::Failed).await?;
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).last_turn, Some(recorded));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4132_omitting_an_outcome_does_not_weaken_cursor_or_conflict_checks() -> Result<(), EngineError> {
+        let world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "limit-reset");
+        world.set("limit", "");
+        let reset = now_ms() / 1_000 + LIMIT_RESET_GRACE.as_secs();
+        world.set("resets-at", &reset.to_string());
+        let id = world.chat().await.chat_id;
+        world.send(&id, "one").await;
+        world
+            .wait_listed(&id, "limit", |chat| {
+                chat.state() == pb::SessionState::LimitWait && chat.continues_at_ms > 0
+            })
+            .await;
+        let observed = world.listed(&id);
+        let request = |last_turn, last_seq| pb::CheckedChatAction {
+            expected: Some(pb::Chat {
+                last_turn,
+                last_seq,
+                ..observed.clone()
+            }),
+            action: Some(Action::ContinueAtReset(false)),
+        };
+        let mut conflict = observed
+            .last_turn
+            .ok_or_else(|| EngineError::internal("test", "no limit outcome"))?;
+        conflict.status = pb::TurnStatus::Completed as i32;
+        let engine = &world.w.engine;
+        assert!(
+            engine
+                .checked_chat_action(request(Some(conflict), observed.last_seq))
+                .await
+                .is_err()
+        );
+        assert!(engine.checked_chat_action(request(None, observed.last_seq - 1)).await.is_err());
+        engine.checked_chat_action(request(None, observed.last_seq)).await?;
+        assert_eq!(world.listed(&id).continues_at_ms, 0);
+        engine.stop_agents().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod e4142_tests {
+    use super::world::codex_world::CodexWorld;
+    use super::*;
+    use pb::checked_chat_action::Action;
+
+    fn set_aside(expected: &pb::Chat, set: bool) -> pb::CheckedChatAction {
+        pb::CheckedChatAction {
+            expected: Some(expected.clone()),
+            action: Some(Action::SetFailureAside(set)),
+        }
+    }
+
+    async fn failed_turn(world: &CodexWorld, id: &str, after: u64) -> pb::Chat {
+        world.send(id, "try it").await;
+        world
+            .wait_listed(id, "a new failed turn", |chat| {
+                chat.failure_set_aside == Some(false) && chat.last_turn.is_some_and(|last| last.seq > after)
+            })
+            .await;
+        world.listed(id)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4142_only_the_observed_failure_is_acknowledged_and_never_resubmitted() -> Result<(), EngineError> {
+        let mut world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "fail-turn");
+        let blank = world.chat().await;
+        let id = blank.chat_id.clone();
+        let engine = &world.w.engine;
+        assert!(blank.failure_set_aside.is_none());
+        assert!(engine.checked_chat_action(set_aside(&blank, true)).await.is_err());
+        let shown = failed_turn(&world, &id, 0).await;
+        let events = world.events(&id).await;
+        assert!(engine.checked_chat_action(set_aside(&shown, false)).await.is_err());
+        for mutation in [
+            pb::Chat {
+                failure_set_aside: None,
+                ..shown.clone()
+            },
+            pb::Chat {
+                last_turn: None,
+                ..shown.clone()
+            },
+            pb::Chat {
+                workspace_id: new_id(),
+                ..shown.clone()
+            },
+            pb::Chat {
+                last_seq: shown.last_seq - 1,
+                ..shown.clone()
+            },
+            pb::Chat {
+                created_ms: shown.created_ms + 1,
+                ..shown.clone()
+            },
+        ] {
+            assert!(engine.checked_chat_action(set_aside(&mutation, true)).await.is_err());
+        }
+        let (one, two) = tokio::join!(
+            engine.checked_chat_action(set_aside(&shown, true)),
+            engine.checked_chat_action(set_aside(&shown, true))
+        );
+        assert_ne!(one.is_ok(), two.is_ok(), "exactly one acknowledgement must commit: {one:?} {two:?}");
+        let marked = world.listed(&id);
+        assert_eq!(
+            marked,
+            pb::Chat {
+                failure_set_aside: Some(true),
+                ..shown.clone()
+            }
+        );
+        assert!(engine.checked_chat_action(set_aside(&marked, true)).await.is_err());
+        assert_eq!(world.events(&id).await, events);
+
+        world.w.restart(true).await;
+        let restarted = world.listed(&id);
+        assert_eq!(restarted.failure_set_aside, Some(true));
+        assert_eq!(restarted.last_turn, shown.last_turn);
+        let later = failed_turn(&world, &id, restarted.last_seq).await;
+        assert!(world.w.engine.checked_chat_action(set_aside(&shown, true)).await.is_err());
+        assert_eq!(world.listed(&id), later);
+        world.w.restart(true).await;
+        assert_eq!(world.listed(&id).failure_set_aside, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4142_a_live_or_interrupted_turn_cannot_be_set_aside() -> Result<(), EngineError> {
+        let world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "held-turn");
+        let id = world.chat().await.chat_id;
+        world.send(&id, "hold").await;
+        world.wait_listed(&id, "running", |chat| chat.turn_started_ms.is_some()).await;
+        let active = world.listed(&id);
+        let engine = &world.w.engine;
+        assert!(active.failure_set_aside.is_none());
+        assert!(engine.checked_chat_action(set_aside(&active, true)).await.is_err());
+        engine
+            .checked_chat_action(pb::CheckedChatAction {
+                action: Some(Action::Interrupt(pb::InterruptChat {
+                    chat_id: id.clone(),
+                    cancel_queued: false,
+                })),
+                expected: Some(active),
+            })
+            .await?;
+        world.set("release", "");
+        world
+            .wait_listed(&id, "interrupted", |chat| {
+                chat.last_turn.is_some_and(|last| last.status() == pb::TurnStatus::Interrupted)
+            })
+            .await;
+        let stopped = world.listed(&id);
+        assert!(stopped.failure_set_aside.is_none());
+        assert!(engine.checked_chat_action(set_aside(&stopped, true)).await.is_err());
+        engine.stop_agents().await;
+        Ok(())
+    }
+
+    async fn late_limit(world: &CodexWorld, id: &str) -> Result<pb::AgentEvent, EngineError> {
+        let engine = &world.w.engine;
+        let chat = engine.chat(id)?;
+        let generation = chat
+            .state
+            .lock()
+            .await
+            .run
+            .as_ref()
+            .ok_or_else(|| EngineError::internal("test", "no live process"))?
+            .generation;
+        let frame = br#"{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":38}}}}"#;
+        engine.on_frame(&chat, generation, frame).await;
+        let event = world
+            .events(id)
+            .await
+            .pop()
+            .ok_or_else(|| EngineError::internal("test", "no rate change in the journal"))?;
+        assert!(matches!(event.body, Some(EventBody::RatelimitUpdated(_))));
+        Ok(event)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4156_late_limit_refreshes_the_checked_failure_and_keeps_its_acknowledgement() -> Result<(), EngineError> {
+        let mut world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "fail-turn");
+        let id = world.chat().await.chat_id;
+        let shown = failed_turn(&world, &id, 0).await;
+        let engine = &world.w.engine;
+        for marked in [false, true] {
+            let before = world.listed(&id);
+            let event = late_limit(&world, &id).await?;
+            assert!(event.seq > before.last_seq);
+            let refreshed = world.listed(&id);
+            assert_eq!(
+                refreshed,
+                pb::Chat {
+                    last_seq: event.seq,
+                    active_ms: event.ts_ms,
+                    failure_set_aside: Some(marked),
+                    ..shown.clone()
+                }
+            );
+            let stored = engine.store(|s| s.chat(&id))?;
+            assert_eq!(stored, Some(engine.chat(&id)?.state.lock().await.row.clone()));
+            assert!(engine.checked_chat_action(set_aside(&before, true)).await.is_err());
+            if !marked {
+                engine.checked_chat_action(set_aside(&refreshed, true)).await?;
+            }
+        }
+        world.w.restart(true).await;
+        let restarted = world.listed(&id);
+        assert_eq!(restarted.last_turn, shown.last_turn);
+        assert_eq!(restarted.failure_set_aside, Some(true));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4156_late_limit_after_success_stays_off_the_host_stream() -> Result<(), EngineError> {
+        let world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "normal");
+        let id = world.chat().await.chat_id;
+        world.send(&id, "one").await;
+        world
+            .wait_listed(&id, "completed turn", |chat| {
+                chat.last_turn.is_some_and(|last| last.status() == pb::TurnStatus::Completed)
+            })
+            .await;
+        let before = world.listed(&id);
+        assert!(late_limit(&world, &id).await?.seq > before.last_seq);
+        assert_eq!(world.listed(&id), before);
+        world.w.engine.stop_agents().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4156_cancelling_a_failed_start_releases_only_its_own_prompt() -> Result<(), EngineError> {
+        let world = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        world.set("mode", "fail-turn");
+        let id = world.chat().await.chat_id;
+        let before = failed_turn(&world, &id, 0).await;
+        world.stop_chat(&id).await;
+        world.set("mode", "ends-early");
+        let first = world.send(&id, "head").await;
+        world.notice(&id, "ended before it answered the start request").await;
+        let second = world.send(&id, "tail").await;
+        world
+            .wait(&id, "second failed start", |events| {
+                super::world::codex_world::notices(events)
+                    .iter()
+                    .filter(|n| n.action == "retry")
+                    .count()
+                    == 2
+            })
+            .await;
+        let engine = &world.w.engine;
+        let chat = engine.chat(&id)?;
+        let cancel = |prompt_id| pb::CancelPrompt {
+            chat_id: id.clone(),
+            prompt_id,
+        };
+        engine.cancel_prompt(cancel(second)).await?;
+        assert_eq!(world.listed(&id).queued, 1);
+        assert_eq!(world.listed(&id).failure_set_aside, None);
+        {
+            let state = chat.state.lock().await;
+            assert_eq!(state.start_prompt.as_ref().map(|start| &start.prompt_id), Some(&first));
+        }
+        engine.cancel_prompt(cancel(first)).await?;
+        let current = world.listed(&id);
+        assert_eq!(current.queued, 0);
+        assert_eq!(current.last_turn, before.last_turn);
+        assert_eq!(current.failure_set_aside, Some(false));
+        assert!(engine.checked_chat_action(set_aside(&before, true)).await.is_err());
+        engine.checked_chat_action(set_aside(&current, true)).await?;
+        assert_eq!(world.listed(&id).failure_set_aside, Some(true));
+        Ok(())
     }
 }

@@ -42,6 +42,10 @@ const LISTED: &str = "idea_id, title, body, summary, '', CASE shared WHEN 1 THEN
 /// partial index `idea_photo_unplaced` finds them with no read of a photo.
 const CLEANUP: &str = "DELETE FROM idea_photo WHERE place IS NULL AND saved_ms < ?1";
 
+fn deletion_key(id: &str) -> String {
+    format!("idea.deleted:{id}")
+}
+
 /// The columns of a photo with no bytes, in the order of `read_photo`.
 const PHOTO_COLUMNS: &str = "photo_id, media_type, width, height, length(data)";
 
@@ -61,6 +65,47 @@ pub struct FoundIdea {
 }
 
 impl Store {
+    /// Old devices can retry both the idea and its photos after a long time offline.
+    pub(crate) fn check_idea_not_deleted(&self, id: &str) -> Result<()> {
+        if self.engine_value(&deletion_key(id))?.is_some() {
+            return Err(StoreError::Refused("This idea was deleted.".into()));
+        }
+        Ok(())
+    }
+
+    /// Remove one saved revision. Build it needs its photos until its ask leaves 'starting'.
+    pub fn delete_idea(&self, target: &pb::DeleteIdea) -> Result<()> {
+        let id = &target.idea_id;
+        if !bastion_protocol::ids::is_lower_uuid(id) || target.created_ms <= 0 || target.edited_ms < 0 {
+            return Err(StoreError::Invalid("A saved idea ID and its revision are required.".into()));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(self.conn(), rusqlite::TransactionBehavior::Immediate)?;
+        let revision: Option<(i64, i64)> = tx
+            .query_row("SELECT created_ms, edited_ms FROM idea WHERE idea_id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let revision = revision.ok_or_else(|| StoreError::NotFound("This idea is no longer available.".into()))?;
+        if revision != (target.created_ms, target.edited_ms) {
+            return Err(StoreError::Refused("This idea changed. Review it again before deleting it.".into()));
+        }
+        let starting: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ask WHERE door = 'idea' AND source_id = ?1 AND state = 'starting')",
+            [id],
+            |row| row.get(0),
+        )?;
+        if starting {
+            return Err(StoreError::Refused(
+                "A build is starting from this idea. Wait until it starts.".into(),
+            ));
+        }
+        self.set_engine_value(&deletion_key(id), "1")?;
+        tx.execute("DELETE FROM idea_photo WHERE idea_id = ?1", [id])?;
+        tx.execute("DELETE FROM idea WHERE idea_id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Saves `idea` and answers the idea as stored, with its photos
     /// (CONTRACTS-15.md section 3, the rules in their order).
     ///
@@ -81,6 +126,7 @@ impl Store {
     pub fn save_idea(&self, idea: &pb::Idea, saved_ms: u64) -> Result<pb::Idea> {
         let saved_ms = i64::try_from(saved_ms).map_err(|_| StoreError::Invalid(format!("idea.saved_ms does not fit: {saved_ms}")))?;
         let tx = self.conn.unchecked_transaction()?;
+        self.check_idea_not_deleted(&idea.idea_id)?;
         let stored: Option<i64> = tx
             .query_row("SELECT edited_ms FROM idea WHERE idea_id = ?1", [&idea.idea_id], |row| row.get(0))
             .optional()?;
@@ -271,6 +317,7 @@ impl Store {
         let bytes = u32::try_from(put.data.len()).map_err(|_| StoreError::Invalid("data is too large".to_string()))?;
         self.conn.execute(CLEANUP, [now_ms.saturating_sub(IDEA_PHOTO_UNPLACED_MS as i64)])?;
         let tx = self.conn.unchecked_transaction()?;
+        self.check_idea_not_deleted(&put.idea_id)?;
         let stored = tx
             .query_row(
                 &format!("SELECT {PHOTO_COLUMNS}, idea_id FROM idea_photo WHERE photo_id = ?1"),

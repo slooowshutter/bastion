@@ -39,6 +39,10 @@ final class HomePlace {
     func show(page: DashboardPageID?) {
         guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet else { return }
         if owner.palette.isOpen { owner.palette.close() }
+        if dashboard.isDetached {
+            dashboard.returnToDock()
+            guard !dashboard.isDetached else { return }
+        }
         if let page { dashboard.model.page = page }
         guard !isOn else {
             dashboard.homeCameForward()

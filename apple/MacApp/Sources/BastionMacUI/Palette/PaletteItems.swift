@@ -153,6 +153,7 @@ extension PaletteController {
         case .root:
             break
         }
+        if let location = showLink() { return location }
         if text.hasPrefix(">") { return (commandItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)), nil) }
         if text.hasPrefix(":") { return lineItems() }
         if text.hasPrefix("@") { return symbolItems(String(text.dropFirst()).trimmingCharacters(in: .whitespaces)) }
@@ -263,13 +264,20 @@ extension PaletteController {
         // Card A956. Every other built page's rows, as the web lists its settings; a row that is also a command
         // shows once, as the command.
         let titles = Set(commands.map { Self.sameTitle($0.title) })
-        for (page, row) in pageRows where page.id != .theme {
+        let rows = pageRows
+        for (page, row) in rows where page.id != .theme {
             let title = "\(page.category): \(row.label)"
             guard !titles.contains(Self.sameTitle(title)) else { continue }
             let more = "\(row.keywords) \(row.description ?? "") \(page.label)"
             guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let open: @MainActor () -> Void = { [weak self] in self?.openInSettings(page.id, row: row.id) }
-            all.append((PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, gear: open, run: open), match.score, all.count))
+            var item = PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, gear: open, run: open)
+            if page.id == .statusBar { configureStatusBar(&item, page: page, row: row) }
+            else { configureLocalSetting(&item, page: page, row: row) }
+            all.append((item, match.score, all.count))
+        }
+        for (item, score) in chatSendCommands(in: rows, matching: query) {
+            all.append((item, score, all.count))
         }
         if !query.isEmpty {
             return all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
@@ -310,6 +318,7 @@ extension PaletteController {
         let actions = owner.paletteActions
         let plus = owner.dock.plusSource
         var list: [PaletteCommand] = []
+        if let forgetAllowedCommand { list.append(forgetAllowedCommand) }
         if owner.review?.key != nil {
             list.append(PaletteCommand(id: "go.file", title: "Go to file", keys: ["⌘", "P"], keepOpen: true) { [weak self] in self?.setText("") })
         }
@@ -325,6 +334,22 @@ extension PaletteController {
         if let selection = owner.work?.selected, selection.workspace.state == .ready,
            selection.project?.chief != true {
             list.append(PaletteCommand(id: "feed.open", title: "Workspace: Show activity feed") { [weak owner] in owner?.feed.open() })
+        }
+        if let app = owner.review?.feedApp, let target = WorkspaceArtifactsSheet.Target(app), let card {
+            let generation = rowGeneration
+            list.append(PaletteCommand(id: "workspace.artifacts", title: "Workspace: Artifacts", keepOpen: true) {
+                [weak self, weak app, weak card] in
+                guard let self, let app, let card, self.card === card, self.rowGeneration == generation,
+                      let owner = self.owner, owner.palette === self, owner.review === app.review,
+                      let window = owner.window, window === card.window, !owner.root.hasSheet,
+                      // The card frame includes its click-through shadow. Check the visible commands.
+                      !card.scroll.visibleRect.isEmpty, !PageCover.isCovered(card.scroll), let responder = window.firstResponder,
+                      (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true,
+                      WorkspaceArtifactsSheet.Target(app) == target else { return }
+                // Closing the palette restores the responder that should receive focus after the sheet.
+                self.close()
+                WorkspaceArtifactsSheet.present(target, in: app)
+            })
         }
         if let data = owner.data, let key = owner.search?.key {
             let current = { [weak owner, weak data, weak model = data.model] () -> DataController? in
@@ -380,8 +405,9 @@ extension PaletteController {
                 owner.dock.toggleGroup(holding: panel)
             })
         }
+        lazy var menuShortcuts = Shortcut.all(in: NSApp?.mainMenu)
         if owner.terminalPanel != nil {
-            let keys = Shortcut.all(in: NSApp?.mainMenu).first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
+            let keys = menuShortcuts.first { $0.menuTitle == "Toggle Terminal" }?.keys ?? []
             list.append(PaletteCommand(id: "view.terminal", title: "View: Show or hide the terminal", keys: keys) { [weak owner] in
                 guard let owner, let panel = owner.terminalPanel else { return }
                 owner.dock.toggleGroup(holding: panel)
@@ -401,22 +427,40 @@ extension PaletteController {
         // Card A955. The Dashboard's tab, on the page it keeps, or on each page.
         if owner.dashboard != nil {
             list.append(PaletteCommand(id: "dashboard.open", title: "Dashboard: Open") { [weak owner] in owner?.openDashboard() })
+            list.append(PaletteCommand(id: "window.dashboard", title: "Open Dashboard in Separate Window") { [weak owner, weak board = owner.dashboard] in
+                guard let owner, let board, owner.dashboard === board, board.canOpenWindow else { return }
+                board.openWindow()
+            })
             if let action = newIdeaAction() {
                 list.append(PaletteCommand(id: "idea.new", title: "New idea", keepOpen: true, run: action))
             }
-            list.append(PaletteCommand(id: "bookmarks.open", title: "Bookmarks: Open saved posts from X") { [weak owner] in
-                guard let owner, let dashboard = owner.dashboard else { return }
-                owner.chief.leave()
-                let ideas = DashboardIdeas.of(dashboard.model)
-                ideas.search("")
-                ideas.show(kind: .x)
-                ideas.x?.clearFiltersForBookmarks()
-                if owner.home.isOn { owner.home.show(page: .ideas) } else { owner.openDashboard(page: .ideas) }
-            })
+            let destinations: [(String, String, DashboardPageFocus)] = [
+                ("artifacts.open", "Artifacts: Browse saved and archived pages", .artifacts),
+                ("bookmarks.open", "Bookmarks: Open saved posts from X", .bookmarks),
+                ("projects.open", "Projects: Open in Dashboard", .projects),
+            ]
+            for (id, title, focus) in destinations {
+                list.append(PaletteCommand(id: id, title: title) { [weak owner] in
+                    guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
+                          let window = owner.window, window.attachedSheet == nil else { return }
+                    // Projects lives on Overview. A hidden tab can already be on that page.
+                    if focus == .projects, dashboard.model.page == .overview {
+                        guard DashboardIdeas.existing(dashboard.model)?.newIdea == nil else { return }
+                        owner.chief.leave()
+                        if !owner.home.isOn { owner.openDashboard() }
+                    }
+                    focus.open(in: dashboard.model) { page in
+                        owner.chief.leave()
+                        if owner.home.isOn { owner.home.show(page: page) } else { owner.openDashboard(page: page) }
+                    }
+                })
+            }
             for page in DashboardPage.shown {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in
-                        owner?.openDashboard(page: page.id)
+                        guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
+                              let window = owner.window, window.attachedSheet == nil else { return }
+                        DashboardPageFocus.page(page.id).open(in: dashboard.model) { owner.openDashboard(page: $0) }
                     })
             }
         }
@@ -435,7 +479,9 @@ extension PaletteController {
             list.append(PaletteCommand(id: "agents.open", title: "Agents: Show the agents…", run: agents.run))
         }
         if let next = actions.nextUnread, next.isOn() {
-            list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: ["⌘", "J"], run: next.run))
+            let keys = menuShortcuts.first { $0.menuTitle == "Next Unread" }?.keys
+                ?? Shortcut.caps(of: NextUnreadMenu.makeItem(target: nil, action: nil))
+            list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: keys, run: next.run))
         }
         // Card A926. Part 8's sheets: "Add a machine…" always, and the move
         // while one can start; with more than one place, they are a second step.
@@ -612,10 +658,12 @@ extension PaletteController {
 
     /// Card A956. Opens the Settings window at the row's page, and closes the bar. Card A960: the page brings the
     /// row into view and washes it, as the web's palette does.
-    func openInSettings(_ page: SettingsPageID, row: String? = nil) {
+    func openInSettings(_ page: SettingsPageID, row: String? = nil, linked: Bool = false) {
         close()
         if let openSettingsPage {
             openSettingsPage(page, row ?? "")
+        } else if linked, let row {
+            SettingsWindowController.shared(style: style).openLinkedRow(page: page, row: row)
         } else {
             SettingsWindowController.open(page: page, row: row, style: style)
         }

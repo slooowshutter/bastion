@@ -11,6 +11,7 @@ extension FilesDrawerModel {
 
     /// Keep a folder's original path for toggling, even when its label spans several levels.
     mutating func organizeWorkspaceTree(filter: String) {
+        isWorkspaceTree = true
         guard filter.allSatisfy(\.isWhitespace), !rows.isEmpty else { return }
         folderLabels = [:]
         let source = rows

@@ -273,13 +273,16 @@ struct NotionSegmented<ID: Hashable>: View {
     let label: String
     let options: [Option]
     let value: ID
+    let keyboard: DashboardChoiceKeys<ID>?
     let onChange: (ID) -> Void
     @Environment(\.notionTokens) private var tokens
+    @FocusState private var focused: ID?
 
-    init(_ label: String, options: [Option], value: ID, onChange: @escaping (ID) -> Void) {
+    init(_ label: String, options: [Option], value: ID, keyboard: DashboardChoiceKeys<ID>? = nil, onChange: @escaping (ID) -> Void) {
         self.label = label
         self.options = options
         self.value = value
+        self.keyboard = keyboard
         self.onChange = onChange
     }
 
@@ -288,6 +291,9 @@ struct NotionSegmented<ID: Hashable>: View {
             ForEach(options.indices, id: \.self) { index in
                 let option = options[index]
                 NotionSegment(label: option.label, on: option.id == value) { onChange(option.id) }
+                    .modifier(DashboardChoiceButton(id: option.id, keys: keyboard, focus: $focused,
+                                                    tint: Color(tokens.accent),
+                                                    radius: tokens.corner(tokens.spec.buttonRadius, height: NotionMetrics.segmentHeight)))
             }
         }
         .padding(NotionMetrics.segmentedInset)

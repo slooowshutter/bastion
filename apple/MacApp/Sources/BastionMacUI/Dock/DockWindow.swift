@@ -85,6 +85,7 @@ final class DockRootView: NSView {
 
     /// Home or Chief's place came or went: the title bar's parts of the workspace hide or come back.
     private func placeChanged() {
+        commandCenter.endLink()
         window?.title = windowTitle
         if isPlace, !headerRightHidByHome {
             headerRightHidByHome = headerRight.map { !$0.isHidden } ?? false
@@ -140,9 +141,17 @@ final class DockRootView: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview is PaletteCardView || hasSheet || (commandCenter.linkHighlight != nil && PageCover.isCovered(commandCenter)) {
+            commandCenter.endLink()
+        }
+    }
+
     @objc private func styleChanged(_ note: Notification) {
         projectButton.needsDisplay = true
         commandCenter.needsDisplay = true
+        commandCenter.linkHighlight?.update(accent: style.tokens.accent)
         settingsButton.needsDisplay = true
         resetButton.needsDisplay = true
         needsLayout = true
@@ -159,6 +168,7 @@ final class DockRootView: NSView {
         // A different host or workspace may have exactly the same title, branch and project name.
         defer { projectButton.follow(self) }
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
+        commandCenter.endLink()
         self.title = title
         self.branch = branch
         self.isBranch = isBranch
@@ -185,6 +195,7 @@ final class DockRootView: NSView {
     /// `nil` removes it.
     func setHost(_ host: HostChip?) {
         guard host != hostChip.host else { return }
+        commandCenter.endLink()
         hostChip.host = host
         hostChip.isHidden = host == nil || isPlace
         needsLayout = true
@@ -323,7 +334,7 @@ final class DockRootView: NSView {
         let afterSearch = commandCenter.isHidden ? bounds.midX : commandCenter.frame.maxX
         settingsButton.place(after: afterSearch, before: controlsStart)
         resetButton.place(after: afterSearch, before: settingsButton.frame.minX, allowed: !isPlace && !settingsButton.isHidden)
-        projectButton.place(detail: detailRect, end: titleTextEnd)
+        projectButton.place(detail: trailingDetailRect, end: titleTextEnd)
         if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
     }
@@ -367,9 +378,10 @@ final class DockRootView: NSView {
         let name = nameText(tokens)
         let nameSize = name.size()
         let end = titleTextEnd
-        drawTitlePart(name, x: DockMetrics.titleLead, end: end)
+        let start = DockMetrics.titleLead + projectButton.leadingWidth
+        drawTitlePart(name, x: start, end: end)
         if !branch.isEmpty {
-            var x = DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing
+            var x = start + ceil(nameSize.width) + DockMetrics.titleSpacing
             if isBranch {
                 guard x + DockMetrics.branchGlyph + DockMetrics.branchSpacing + DockMetrics.branchFont <= end else { return }
                 let glyph = CGRect(
@@ -380,7 +392,7 @@ final class DockRootView: NSView {
             drawTitlePart(branchText(tokens), x: x, end: end)
         }
         if !projectButton.isHidden {
-            projectButton.drawPort()
+            projectButton.drawSeparators()
         } else if let rect = detailRect {
             // A long one is cut with "…" before the chips at the right.
             let paragraph = NSMutableParagraphStyle()
@@ -457,11 +469,16 @@ final class DockRootView: NSView {
         }
     }
 
+    var detailRect: CGRect? {
+        guard !isPlace, !detail.isEmpty else { return nil }
+        return projectButton.leadingWidth > 0 ? projectButton.frame : trailingDetailRect
+    }
+
     /// Card A919. Where the project and the port go: `titleSpacing` after
     /// the branch (after the title with no branch), as the web's header
     /// spaces its parts, and no further than `titleSpacing` before the
     /// chips at the right. `nil` with no detail, or no room for it.
-    var detailRect: CGRect? {
+    private var trailingDetailRect: CGRect? {
         guard !detail.isEmpty, !isPlace else { return nil }
         let tokens = style.tokens
         var x = DockMetrics.titleLead + ceil(nameText(tokens).size().width) + DockMetrics.titleSpacing
@@ -581,6 +598,7 @@ public final class DockWindowController: NSWindowController {
     /// The chat whose panes sit in the chat tabs (cards A907, A924). The
     /// window keeps it, and gives its panes the colors of each new theme.
     public internal(set) var chat: ChatController?
+    var projectTab: DockProjectTab?
     /// The review whose views sit in the tabs Changes, Files and Checks
     /// (card A908). The window keeps it; its host gets the colors of each
     /// new theme.
@@ -698,6 +716,7 @@ public final class DockWindowController: NSWindowController {
         workShell?.applyColors()
         search?.view.applyColors()
         data?.applyColors()
+        projectTab?.refresh()
         root.applyColors()
     }
 

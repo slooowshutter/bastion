@@ -7,8 +7,7 @@ import SwiftUI
 // with the counts and the agents that wait or failed; on the right, the agent in front: the request it waits on with
 // the buttons of its chat's card, its last tool calls (Agent Monitor), and the tools those calls used (Tool Access
 // Map). A click on a card puts its agent in front; a double click, or "Log", opens its chat. In a narrow tab the two
-// stack. Only what the app knows: no cost and no time of a turn (the app keeps none), and no tool an agent has not
-// used (the app does not keep an agent's list of tools).
+// stack. The owner can ask the selected agent's Mac for its recorded turns today and its current tool access.
 
 extension DashboardPage {
     static let agents = DashboardPage(id: .agents, title: "Agents") { model in AnyView(DashboardAgentsPage(model: model)) }
@@ -44,7 +43,8 @@ enum DashboardAgentsMetrics {
     static let toolWidth: CGFloat = 150
     static let toolGap: CGFloat = 12
     static let toolCenter: CGFloat = 184
-    /// The least width of the agent's card in the tool graph: a narrower graph takes from the tools' tiles.
+    static let toolBridge: CGFloat = 24
+    /// Below this card width the tools stack so a status and count still fit.
     static let centerLeast: CGFloat = 120
 }
 
@@ -56,6 +56,7 @@ struct DashboardAgentsPage: View {
     /// Each click that puts an agent in front: a narrow tab scrolls to it.
     @State private var clicks = 0
     @State private var folded: Set<String>?
+    @State private var leadOrder: [DashboardRowKey] = []
 
     init(model: DashboardModel) {
         _model = ObservedObject(wrappedValue: model)
@@ -65,16 +66,15 @@ struct DashboardAgentsPage: View {
     var body: some View {
         let state = link.visible(in: model.state)
         let front = link.front(in: state)
+        let visit = link.projectVisit
         GeometryReader { proxy in
             let stacked = proxy.size.width < DashboardAgentsMetrics.sideFrom
             let visible = CGRect(origin: .zero, size: proxy.size)
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                        AgentsHead(model: model, link: link, state: state) { choose($0) }
-                        if state.all.isEmpty {
-                            AgentsEmpty(look: model.look)
-                        } else if !stacked {
+                        AgentsHead(model: model, link: link, state: state) { choose($0, visit: visit) }
+                        if !stacked, front != nil || link.showsChief {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                                 tree(front, in: state)
                                 side(front, in: state, visible: visible).frame(width: DashboardAgentsMetrics.side)
@@ -100,6 +100,7 @@ struct DashboardAgentsPage: View {
         }
         .background(
             AgentsWindowReader(
+                link: link,
                 found: { [link] chat in
                     if link.chat !== chat { link.chat = chat }
                     // In a window again (a tab put back): on the screen.
@@ -109,34 +110,70 @@ struct DashboardAgentsPage: View {
                 moved: { [link] in link.pageMoved() },
                 shows: { [link] shows in if shows { link.cameBack() } else { link.disappeared() } })
         )
-        .onAppear {
-            link.appeared()
-            guard let run = link.runToReveal else { return }
+        .onAppear { link.appeared() }
+        .onChange(of: model.state.leads.map(AgentsData.leadKey), initial: true) {
+            // Remember every project, including leads temporarily hidden by the sidebar filter.
+            leadOrder = AgentsData.forTree(model.state, keeping: leadOrder).leads.map(AgentsData.leadKey)
+        }
+        .onChange(of: link.runToReveal, initial: true) { _, run in
+            guard let run else { return }
             link.runToReveal = nil
             if let front, AgentsLink.shown(front) == run { reveal(front) }
         }
-        .onDisappear { link.disappeared() }
+        .onDisappear {
+            leadOrder = []
+            link.disappeared()
+        }
         .accessibilityIdentifier(AgentsID.page)
     }
 
     /// Puts an agent in front.
-    private func choose(_ agent: DashboardAgent) {
-        guard link.pin(agent, in: model.state) else { return }
-        reveal(agent)
+    private func choose(_ agent: DashboardAgent, visit: UUID, scroll: Bool = true) {
+        if agent.isChief {
+            guard let live = AgentsData.agent(agent.id, in: model.state), live.isChief,
+                  AgentsLink.shown(live) == AgentsLink.shown(agent) else { return }
+            return chooseChief(visit: visit)
+        }
+        guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction,
+              link.pin(agent, in: model.state) else { return }
+        reveal(agent, scroll: scroll)
     }
 
-    private func reveal(_ agent: DashboardAgent) {
-        let current = folded ?? AgentsData.foldedAtFirst(model.state)
-        let revealed = AgentsData.revealing(agent.id, in: model.state, folded: current)
-        if revealed != current { folded = revealed }
+    private func chooseChief(visit: UUID) {
+        guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction else { return }
+        link.selectChief()
         clicks += 1
     }
 
+    private func reveal(_ agent: DashboardAgent, scroll: Bool = true) {
+        let current = folded ?? AgentsData.foldedAtFirst(model.state)
+        let revealed = AgentsData.revealing(agent.id, in: model.state, folded: current)
+        if revealed != current { folded = revealed }
+        if scroll { clicks += 1 }
+    }
+
     private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
+        let visit = link.projectVisit
+        return VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
+            AgentsChiefCard(look: model.look, chief: model.chief, selected: link.showsChief) {
+                chooseChief(visit: visit)
+            }
+            if state.leads.isEmpty {
+                AgentsEmpty(look: model.look, link: link,
+                            project: state.emptyProjects.first(where: { $0.id == link.projectID }))
+            } else {
+                leads(front, in: AgentsChief.ordinary(state), visit: visit)
+            }
+        }
+    }
+
+    private func leads(_ front: DashboardAgent?, in state: DashboardState, visit: UUID) -> some View {
         AgentsTree(
-            model: model, state: state, front: front?.id, folded: folded ?? AgentsData.foldedAtFirst(model.state),
-            select: { choose($0) },
+            model: model, link: link, state: AgentsData.forTree(state, keeping: leadOrder), front: front?.id,
+            folded: folded ?? AgentsData.foldedAtFirst(model.state),
+            select: { choose($0, visit: visit) },
             fold: { id in
+                guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction else { return }
                 var next = folded ?? AgentsData.foldedAtFirst(model.state)
                 if next.contains(id) { next.remove(id) } else { next.insert(id) }
                 folded = next
@@ -146,11 +183,18 @@ struct DashboardAgentsPage: View {
 
     @ViewBuilder
     private func side(_ front: DashboardAgent?, in state: DashboardState, visible: CGRect) -> some View {
-        if let front {
+        if link.showsChief {
+            AgentsChiefDetail(model: model, link: link)
+        } else if let front {
             let detail = link.detail(of: front, timeZone: model.timeZone, locale: model.locale)
+            let visit = link.projectVisit
             VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                 AgentsMonitor(model: model, link: link, detail: detail, visible: visible)
-                AgentsTools(model: model, link: link, state: state, front: front, detail: detail) { choose($0) }
+                if !model.isFixture, let work = model.registeredApp()?.work, model.owner?.work === work {
+                    AgentsRecordedTurns(model: model, link: link, agent: front, updates: work.objectWillChange)
+                }
+                // Keyboard navigation stays in the tool group, even in a stacked page.
+                AgentsTools(model: model, link: link, state: AgentsChief.ordinary(state), front: front, detail: detail) { choose($0, visit: visit, scroll: false) }
             }
         }
     }
@@ -161,6 +205,7 @@ struct DashboardAgentsPage: View {
 /// group maximized, a panel added beside it), or its window stops or starts showing (hidden behind others, in the
 /// Dock, the app hidden).
 private struct AgentsWindowReader: NSViewRepresentable {
+    let link: AgentsLink
     let found: @MainActor (ChatController?) -> Void
     /// The page left its window: it is off the screen.
     let left: @MainActor () -> Void
@@ -170,6 +215,17 @@ private struct AgentsWindowReader: NSViewRepresentable {
     func makeNSView(context: Context) -> AgentsWindowView {
         let view = AgentsWindowView()
         update(view)
+        // A retained reader from an earlier visit must not publish over its replacement.
+        link.accessCover = view.cover
+        var covered: Bool?
+        view.cover.restart = { [weak link, weak view] in
+            guard let link, let view, view.window != nil, link.accessCover === view.cover else { return }
+            view.moved()
+            if covered != view.cover.covered {
+                covered = view.cover.covered
+                link.objectWillChange.send()
+            }
+        }
         return view
     }
 
@@ -238,11 +294,14 @@ final class AgentsWindowView: NSView {
     }
 
     func tell() {
-        guard let controller = window?.windowController as? DockWindowController else { return }
+        guard let window, let controller = DashboardWindow.owner(of: window) else { return }
         let chat = controller.chat
+        let placement = controller.dashboard?.placement
         // After this pass of the view, while still in its window: the page draws again with it.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.window != nil else { return }
+        DispatchQueue.main.async { [weak self, weak window, weak controller] in
+            guard let self, let window, self.window === window, let controller,
+                  DashboardWindow.owner(of: window) === controller, controller.dashboard?.placement == placement,
+                  controller.chat === chat else { return }
             self.found(chat)
         }
     }
@@ -293,12 +352,28 @@ final class AgentsWindowView: NSView {
 /// With no chat at all.
 private struct AgentsEmpty: View {
     let look: DashboardLook
+    let link: AgentsLink
+    let project: AgentsProject?
 
     var body: some View {
-        Text("No agent yet: each chat is one, with the agents it starts under it.")
-            .font(look.ui(DashboardMetrics.bodyFont))
-            .foregroundStyle(look.muted)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 24)
+        VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
+            if let project {
+                Text(verbatim: "No agents are currently listed for \(project.name) on \(project.machine).")
+                    .accessibilityIdentifier("dashboard.agents.empty.project")
+                Button("All projects") {
+                    if link.projectID == project.id { link.focus(nil) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(look.accent)
+                .accessibilityIdentifier("dashboard.agents.empty.all")
+            } else {
+                Text("No agents are currently listed. Each chat appears with the agents it starts.")
+            }
+        }
+        .font(look.ui(DashboardMetrics.bodyFont))
+        .foregroundStyle(look.muted)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 24)
     }
 }

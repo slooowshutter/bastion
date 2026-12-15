@@ -166,6 +166,8 @@ final class VoiceSettingsStore {
     @ObservationIgnored private var readingAgent = false
     @ObservationIgnored private var dictationWrites = 0
     @ObservationIgnored private let preview = VoicePreview()
+    private var owner: PhoneMachineLink.ID?
+    @ObservationIgnored private var migrationOwner: PhoneMachineLink.ID?
 
     /// `defaults` holds the step of version 1, if any.
     init(host: IdeasHost, defaults: UserDefaults = .standard) {
@@ -175,26 +177,78 @@ final class VoiceSettingsStore {
 
     var music: MusicDuck { settings.music }
 
+    // The full settings command must never carry defaults from a different Mac.
+    var canEdit: Bool { host.retryMachine == nil || (read && current(owner)) }
+
+    func ownerChanged(_ first: HostRecord?) {
+        guard let owner, owner.source.recordID != first?.id || owner.source.hostID != first?.firstHostID
+                || owner.device != first?.deviceID else { return }
+        clearOwner()
+    }
+
+    private func clearOwner() {
+        owner = nil
+        preview.stop()
+        read = false
+        apply(.defaults)
+        voices = []
+        voicesList = .notLoaded
+        dictation = PhoneDictationSetting()
+        dictationList = .notLoaded
+        failure = nil
+    }
+
+    private func sameMac(_ a: PhoneMachineLink.ID, _ b: PhoneMachineLink.ID) -> Bool {
+        a.source.recordID == b.source.recordID && a.source.hostID == b.source.hostID && a.device == b.device
+    }
+
+    private func current(_ target: PhoneMachineLink.ID?) -> Bool {
+        guard let lookup = host.retryMachine else { return true }
+        return target != nil && target == owner && host.isReady() && target == lookup()
+    }
+
+    private func run(_ command: BNCommand.OneOf_Body, on target: PhoneMachineLink.ID?) async throws -> BNCommandResult {
+        guard host.retryMachine != nil else { return try await host.run(command) }
+        guard let target, current(target), let send = host.runVoiceSettings else { throw ConnectionError.stopped }
+        return try await send(target, command)
+    }
+
     /// The ideas host became ready: its settings are read again. Once, when
     /// it has none stored and the phone still has the step of version 1,
     /// that step goes to the host with the defaults for the rest, and the
     /// phone forgets it.
     func connected() async {
-        guard !reading, host.isReady() else { return }
+        guard host.isReady() else { return }
+        if let lookup = host.retryMachine {
+            guard let next = lookup() else { return }
+            if owner != next {
+                if let owner, !sameMac(owner, next) { clearOwner() }
+                if migrationOwner == nil { migrationOwner = next }
+                owner = next
+                read = false
+                reading = false
+                listing = false
+                readingAgent = false
+            }
+        }
+        guard !reading else { return }
+        let target = owner
         reading = true
-        defer { reading = false }
+        defer { if owner == target { reading = false } }
         // A change that the owner makes while the read is on its way is newer than its answer.
         let before = writes
         let answer: PhoneVoiceSettings
         do {
-            answer = try Self.settings(of: try await host.run(.readVoiceSettings(BNReadVoiceSettings())))
+            answer = try Self.settings(of: try await run(.readVoiceSettings(BNReadVoiceSettings()), on: target))
         } catch {
             voiceLog.error("read_voice_settings failed: \(VoiceLog.cause(error), privacy: .public)")
             return
         }
+        guard current(target) else { return }
         read = true
         guard writes == before else { return }
         apply(answer)
+        if let migrationOwner, let target, !sameMac(migrationOwner, target) { return }
         guard !answer.stored, let old = defaults.string(forKey: MusicDuck.key).flatMap(MusicDuck.init(rawValue:)) else { return }
         var moved = answer
         moved.music = old
@@ -203,14 +257,15 @@ final class VoiceSettingsStore {
         writes += 1
         let mine = writes
         do {
-            let stored = try await write(moved)
+            let stored = try await write(moved, on: target)
+            guard current(target) else { return }
             // Only once the host holds it: a failure tries again at the next connection.
             defaults.removeObject(forKey: MusicDuck.key)
             guard mine == writes else { return }
             apply(stored)
         } catch {
             voiceLog.error("the music step of version 1 did not move to the host: \(VoiceLog.cause(error), privacy: .public)")
-            guard mine == writes else { return }
+            guard current(target), mine == writes else { return }
             apply(answer)
         }
     }
@@ -224,6 +279,7 @@ final class VoiceSettingsStore {
 
     /// The owner picked a voice: stored for the next talk, and its preview plays.
     func choose(_ voice: PhoneVoice) {
+        guard host.retryMachine == nil || (canEdit && voices.contains(voice)) else { return }
         play(voice)
         change {
             $0.voiceID = voice.voiceID
@@ -233,12 +289,14 @@ final class VoiceSettingsStore {
 
     /// The voices of the host, when it is ready; the last ones stay while it is not.
     func loadVoices() async {
-        guard !listing, host.isReady() else { return }
+        guard !listing, host.isReady(), canEdit else { return }
+        let target = owner
         listing = true
-        defer { listing = false }
+        defer { if owner == target { listing = false } }
         if voicesList != .loaded { voicesList = .loading }
         do {
-            let result = try await host.run(.listVoices(BNListVoices()))
+            let result = try await run(.listVoices(BNListVoices()), on: target)
+            guard current(target) else { return }
             switch result.result {
             case .voices(let list)?:
                 voices = list.voices.map(PhoneVoice.init)
@@ -249,6 +307,7 @@ final class VoiceSettingsStore {
                 voicesList = .failed(IdeasError.unexpected.description)
             }
         } catch {
+            guard current(target) else { return }
             // The sheet went: the command was dropped, as when the host is not ready.
             if Task.isCancelled {
                 if voicesList == .loading { voicesList = .notLoaded }
@@ -262,18 +321,20 @@ final class VoiceSettingsStore {
     /// Card A2803: the dictation slot of the voice agent of the host, when it
     /// is ready (`read_voice_agent`); the last one read stays while it is not.
     func loadDictation() async {
-        guard !readingAgent, host.isReady() else { return }
+        guard !readingAgent, host.isReady(), canEdit else { return }
+        let target = owner
         readingAgent = true
-        defer { readingAgent = false }
+        defer { if owner == target { readingAgent = false } }
         if dictationList != .loaded { dictationList = .loading }
         let before = dictationWrites
         do {
-            let agent = try Self.agent(of: try await host.run(.readVoiceAgent(BNReadVoiceAgent())))
+            let agent = try Self.agent(of: try await run(.readVoiceAgent(BNReadVoiceAgent()), on: target))
             // A choice made while the read was on its way is newer than its answer.
-            guard dictationWrites == before else { return }
+            guard current(target), dictationWrites == before else { return }
             dictation = PhoneDictationSetting(agent)
             dictationList = .loaded
         } catch {
+            guard current(target), dictationWrites == before else { return }
             // The sheet went: the command was dropped, as when the host is not ready.
             if Task.isCancelled {
                 if dictationList == .loading { dictationList = .notLoaded }
@@ -288,7 +349,8 @@ final class VoiceSettingsStore {
     /// stored on the host with `set_voice_agent { dictation }`. A refusal
     /// shows why, and the menu goes back to what it was.
     func chooseDictation(_ id: String) {
-        guard host.isReady(), dictation.choices.contains(where: { $0.id == id }), id != dictation.inUse?.id else { return }
+        guard host.isReady(), canEdit, dictation.choices.contains(where: { $0.id == id }), id != dictation.inUse?.id else { return }
+        let target = owner
         let previous = dictation
         dictation.chosen = id
         dictationWrites += 1
@@ -297,15 +359,15 @@ final class VoiceSettingsStore {
             do {
                 var set = BNSetVoiceAgent()
                 set.dictation = id
-                let agent = try Self.agent(of: try await host.run(.setVoiceAgent(set)))
+                let agent = try Self.agent(of: try await run(.setVoiceAgent(set), on: target))
                 // The last choice wins: an older answer changes nothing.
-                guard mine == dictationWrites else { return }
+                guard current(target), mine == dictationWrites else { return }
                 dictation = PhoneDictationSetting(agent)
                 dictationList = .loaded
                 failure = nil
             } catch {
                 voiceLog.error("set_voice_agent failed: \(VoiceLog.cause(error), privacy: .public)")
-                guard mine == dictationWrites else { return }
+                guard current(target), mine == dictationWrites else { return }
                 failure = IdeasStore.reason(error, host: host.name())
                 dictation = previous
             }
@@ -314,6 +376,7 @@ final class VoiceSettingsStore {
 
     /// Plays the preview of `voice`; nothing is shown when it does not play.
     func play(_ voice: PhoneVoice) {
+        guard host.retryMachine == nil || (canEdit && voices.contains(voice)) else { return }
         preview.play(voice.preview, sessionFree: !talking())
     }
 
@@ -326,7 +389,8 @@ final class VoiceSettingsStore {
     /// the host is not ready: the sheet is dimmed then (7.3).
     @discardableResult
     private func change(_ edit: (inout PhoneVoiceSettings) -> Void) -> Bool {
-        guard host.isReady() else { return false }
+        guard host.isReady(), canEdit else { return false }
+        let target = owner
         let previous = settings
         var new = settings
         edit(&new)
@@ -336,16 +400,16 @@ final class VoiceSettingsStore {
         let mine = writes
         Task {
             do {
-                let stored = try await write(new)
+                let stored = try await write(new, on: target)
                 // The last write wins: an older answer changes nothing.
-                guard mine == writes else { return }
+                guard current(target), mine == writes else { return }
                 apply(stored)
                 failure = nil
             } catch {
                 voiceLog.error("set_voice_settings failed: \(VoiceLog.cause(error), privacy: .public)")
-                guard mine == writes else { return }
+                guard current(target), mine == writes else { return }
                 failure = IdeasStore.reason(error, host: host.name())
-                await restore(previous)
+                await restore(previous, on: target)
             }
         }
         return true
@@ -353,25 +417,26 @@ final class VoiceSettingsStore {
 
     /// After the last write failed, the sheet shows what the host holds:
     /// read again, else the settings of before the change.
-    private func restore(_ previous: PhoneVoiceSettings) async {
+    private func restore(_ previous: PhoneVoiceSettings, on target: PhoneMachineLink.ID?) async {
         let mine = writes
+        guard current(target) else { return }
         guard host.isReady() else {
             apply(previous)
             return
         }
         do {
-            let held = try Self.settings(of: try await host.run(.readVoiceSettings(BNReadVoiceSettings())))
-            guard mine == writes else { return }
+            let held = try Self.settings(of: try await run(.readVoiceSettings(BNReadVoiceSettings()), on: target))
+            guard current(target), mine == writes else { return }
             apply(held)
         } catch {
             voiceLog.error("read_voice_settings failed after a refused change: \(VoiceLog.cause(error), privacy: .public)")
-            guard mine == writes else { return }
+            guard current(target), mine == writes else { return }
             apply(previous)
         }
     }
 
-    private func write(_ settings: PhoneVoiceSettings) async throws -> PhoneVoiceSettings {
-        try Self.settings(of: try await host.run(.setVoiceSettings(settings.command)))
+    private func write(_ settings: PhoneVoiceSettings, on target: PhoneMachineLink.ID?) async throws -> PhoneVoiceSettings {
+        try Self.settings(of: try await run(.setVoiceSettings(settings.command), on: target))
     }
 
     private func apply(_ answer: PhoneVoiceSettings) {

@@ -13,9 +13,8 @@ import SwiftUI
 // sheet wrote, checked the same way (`OrganizationForm`), through
 // `WorkController`, when its edit ends. The web's "Your name" is left out: the
 // app knows no name of the owner's own; the git name of each organization is
-// the name that its commits carry. The web's "Account for new chats" is left
-// out too: the app has no such choice (a chat takes the next account with
-// room, in the order of the list).
+// the name that its commits carry. A4117: picking the first Claude account
+// uses the checked account order instead of replacing the organization.
 
 extension SettingsPage {
     static let account = accountPage(source: nil)
@@ -202,7 +201,7 @@ enum AccountRow: String, CaseIterable, Identifiable, Sendable {
         case .name: "rename organization"
         case .gitName: "your name commit author identity user"
         case .gitEmail: "commit author identity user mail"
-        case .accounts: "claude codex subscription order claude-lb"
+        case .accounts: "claude codex subscription order claude-lb account for new chats"
         case .addAccount: "new account claude codex subscription"
         case .accountChange: "switch accounts limit rate automatic manual"
         case .continueAtReset: "auto continue resume limit reset wait weekly five hour usage"
@@ -272,7 +271,7 @@ struct AccountPageContent {
     /// The organization as the page's changes start from it (`WorkController.organizationForm`).
     let form: OrganizationForm?
     let machine: String
-    let connected: Bool
+    private(set) var connected: Bool
     let logins: [BNGitLogin]
     let accounts: [Account]
     /// A refused value or an error of the host, by row.
@@ -345,6 +344,14 @@ struct AccountPageContent {
     }
 
     func note(_ row: String) -> String? { notes[row] }
+
+    // The other controls send a complete organization, including its order.
+    // Keep an older form from undoing a choice while it awaits confirmation.
+    func controls(locked: Bool) -> Self {
+        var copy = self
+        if locked { copy.connected = false }
+        return copy
+    }
 
     /// The name of the agent kind of an account, as every page names it: "Claude Code", "Codex", "ACP agent".
     static func agentName(_ agent: String) -> String {
@@ -487,8 +494,10 @@ private struct AccountSections: View {
     let source: AccountSource
     let ref: OrganizationRef
     let tokens: StyleTokens
+    @State private var preference = AccountClaudeEditor()
 
     var body: some View {
+        let content = self.content.controls(locked: preference.locked)
         VStack(alignment: .leading, spacing: 0) {
             if let person = content.person {
                 AccountPerson(name: person.name, initial: person.initial, line: "\(content.name) on \(content.machine)", tokens: tokens)
@@ -497,9 +506,9 @@ private struct AccountSections: View {
                 AccountPicker(content: content, source: source, tokens: tokens)
             }
             ForEach([AccountRow.name, .gitName, .gitEmail]) { row in
-                AccountTextRow(content: content, source: source, ref: ref, row: row, tokens: tokens)
+                AccountTextRow(content: content, source: source, ref: ref, row: row, tokens: tokens, preference: preference)
             }
-            AccountAccounts(content: content, source: source, ref: ref, tokens: tokens, heading: true)
+            AccountAccounts(content: content, source: source, ref: ref, tokens: tokens, heading: true, model: model, preference: preference)
             AccountChangeRow(content: content, source: source, ref: ref, tokens: tokens)
             ContinueAtResetRow(content: content, source: source, ref: ref, tokens: tokens)
             AccountGitHub(content: content, source: source, ref: ref, tokens: tokens, heading: true)
@@ -517,9 +526,10 @@ private struct AccountResults: View {
     let source: AccountSource
     @ObservedObject var work: WorkController
     let rows: [AccountRow]
+    @State private var preference = AccountClaudeEditor()
 
     var body: some View {
-        let content = AccountPageContent(source)
+        let content = AccountPageContent(source).controls(locked: preference.locked)
         let tokens = model.tokens
         if let ref = content.ref {
             VStack(alignment: .leading, spacing: 0) {
@@ -531,9 +541,10 @@ private struct AccountResults: View {
                     case .picker:
                         if content.choices.count > 1 { AccountPicker(content: content, source: source, tokens: tokens) }
                     case .name, .gitName, .gitEmail:
-                        AccountTextRow(content: content, source: source, ref: ref, row: row, tokens: tokens)
+                        AccountTextRow(content: content, source: source, ref: ref, row: row, tokens: tokens, preference: preference)
                     case .accounts, .addAccount:
-                        AccountAccounts(content: content, source: source, ref: ref, tokens: tokens, heading: false, only: row)
+                        AccountAccounts(content: content, source: source, ref: ref, tokens: tokens, heading: false, only: row,
+                                        model: model, preference: preference)
                     case .accountChange:
                         AccountChangeRow(content: content, source: source, ref: ref, tokens: tokens)
                     case .continueAtReset:
@@ -581,7 +592,7 @@ private struct AccountPerson: View {
 }
 
 /// A row (`SettingRow`): its name, what it does and its note on the left; its control on the right.
-private struct AccountRowFrame<Control: View>: View {
+struct AccountRowFrame<Control: View>: View {
     let label: String
     let description: String
     let note: String?
@@ -643,6 +654,7 @@ private struct AccountTextRow: View {
     let ref: OrganizationRef
     let row: AccountRow
     let tokens: StyleTokens
+    let preference: AccountClaudeEditor
 
     var body: some View {
         let note = content.note(row.id)
@@ -652,11 +664,12 @@ private struct AccountTextRow: View {
             ProjectsTextField(
                 id: row.id, project: ProjectSettingsRef(hostID: ref.hostID, projectID: ref.organizationID), value: content.form.map(row.value) ?? "",
                 label: row.label, mono: false, multiline: false, placeholder: row == .name ? nil : "None", enabled: content.connected, note: note,
-                tokens: tokens, onDirty: { _ in },
+                tokens: tokens, onDirty: { preference.editing(row.id, dirty: $0) },
                 onCommit: { text, owner, leaving in
                     let to = owner.map { OrganizationRef(hostID: $0.hostID, organizationID: $0.projectID) } ?? ref
                     return source.set(row, to: text, for: to, leaving: leaving)
                 })
+            .onDisappear { preference.editing(row.id, dirty: false) }
             .opacity(content.connected ? 1 : SettingsMetrics.offAlpha)
         }
     }
@@ -670,6 +683,8 @@ private struct AccountAccounts: View {
     let tokens: StyleTokens
     let heading: Bool
     var only: AccountRow?
+    let model: SettingsModel
+    let preference: AccountClaudeEditor
 
     @State private var agent = "claude"
     @State private var name = ""
@@ -715,9 +730,14 @@ private struct AccountAccounts: View {
                 if let note = content.note(AccountRow.accounts.id) {
                     AccountProblem(text: note, tokens: tokens).padding(.bottom, AccountMetrics.rowPadding)
                 }
+                AccountClaudePreference(model: model, work: source.work, source: source, ref: ref, editor: preference) {
+                    name.isEmpty && removing == nil
+                }
             }
             if only != .accounts {
                 addRow
+                    .onChange(of: name) { _, text in preference.editing(AccountRow.addAccount.id, dirty: !text.isEmpty) }
+                    .onDisappear { preference.editing(AccountRow.addAccount.id, dirty: false) }
             }
         }
     }

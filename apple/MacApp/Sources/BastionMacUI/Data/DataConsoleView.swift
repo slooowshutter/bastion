@@ -1,5 +1,6 @@
 import AppKit
 import BastionKit
+import Combine
 import SwiftUI
 
 /// AppKit selections count UTF-16 units. Postgres counts characters in
@@ -10,6 +11,11 @@ struct DataStatement {
     private let selection: NSRange
     let sql: String
     var range: NSRange { NSRange(location: start, length: sql.utf16.count) }
+
+    // CodeView numbers each LF, including the LF of a CRLF.
+    var startLine: Int {
+        document.utf16.prefix(start).reduce(1) { $1 == 0x0a ? $0 + 1 : $0 }
+    }
 
     init?(_ document: String, selection: NSRange) {
         let text = document as NSString
@@ -67,7 +73,7 @@ struct DataStatement {
 /// Keep selection, find and undo in the app's editor. Both Run and ⌘↩
 /// read the selection at the time of the action, never on a text change.
 @MainActor
-final class DataSQLEditor: NSView, ObservableObject {
+final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewToolTipOwner {
     let code = CodeView()
     var onRun: ((DataStatement) -> Void)?
     weak var model: DataModel?
@@ -75,6 +81,25 @@ final class DataSQLEditor: NSView, ObservableObject {
     @Published fileprivate var formatMessage: String?
     fileprivate var formatSource: UUID?
     fileprivate var formatPage: UUID?
+    @Published private(set) var explanation: DataExplainRequest?
+    @Published private(set) var checking: UUID?
+    @Published private(set) var focused = false
+    @Published private(set) var history: History?
+    @Published private(set) var preview: DataDialectVisit?
+    private(set) var controls = UUID()
+    private var draftSource: DataDialectSource?
+    private var drafts: [DataDialect: String] = [:]
+    private var returning: DataDialectVisit?
+    @Published private(set) var suggestion: DataSQLSuggestion? {
+        didSet { drawUnderlines() }
+    }
+    @Published private(set) var completion: DataSQLCompletion?
+    private var lookup: UUID?
+    private var requested: DataSQLSuggestion.Source?
+    private var catalog: DataSQLSuggestion.Catalog?
+    @Published private(set) var workbench: UUID?
+    private var visibleSchema: DataWorkbenchSchema?
+    private var keyboardWatch: NSKeyValueObservation?
 
     var textView: NSTextView? {
         code.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first
@@ -85,18 +110,308 @@ final class DataSQLEditor: NSView, ObservableObject {
         code.language = .sql
         code.autoresizingMask = [.width, .height]
         addSubview(code)
+        if textView?.delegate == nil { textView?.delegate = self }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        keyboardWatch = window?.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let active = window != nil && window?.firstResponder === textView
+                if focused != active { focused = active }
+            }
+        }
+    }
+
+    private func live(_ source: DataSQLSuggestion.Source) -> Connection? {
+        guard available, explanation == nil, checking == nil, let model,
+              model.gridID == formatPage, model.structureID == formatSource,
+              let textView, window?.firstResponder === textView, textView.isEditable,
+              textView.selectedRanges.count == 1, model.sql.utf8.elementsEqual(textView.string.utf8),
+              DataSQLSuggestion.Source(model, selection: textView.selectedRange()) == source
+        else { return nil }
+        return model.explainConnection()
+    }
+
+    private func loadedCatalog(_ model: DataModel) -> DataSQLSuggestion.Catalog? {
+        if catalog?.id != model.structureID, let schema = model.schema, let kind = model.selected?.kind {
+            catalog = DataSQLSuggestion.Catalog(schema, id: model.structureID, kind: kind)
+        }
+        return catalog?.id == model.structureID ? catalog : nil
+    }
+
+    fileprivate func workbenchSchema(_ model: DataModel) -> DataWorkbenchSchema? {
+        guard workbench != nil, DataWorkbenchSchema.current(model), let catalog = loadedCatalog(model) else { return nil }
+        if visibleSchema?.revision != catalog.id { visibleSchema = DataWorkbenchSchema(model, catalog: catalog) }
+        return visibleSchema
+    }
+
+    fileprivate func setWorkbench(_ enabled: Bool) {
+        guard enabled != (workbench != nil) else { return }
+        workbench = enabled ? UUID() : nil
+        if enabled, let model { restrictAdvice(model) }
+    }
+
+    // Keep the keyboard and the displayed choices on exactly the same slice.
+    private func restrictAdvice(_ model: DataModel) {
+        guard workbench != nil else { return }
+        guard let schema = workbenchSchema(model) else { dismissAdvice(); return }
+        if let suggestion, !schema.allows(suggestion.edit) { self.suggestion = nil }
+        guard let menu = completion else { return }
+        let items = menu.choices.items
+        let filtered = items.filter { schema.allows($0.scope, $0.name) }
+        guard filtered.count != items.count else { return }
+        guard !filtered.isEmpty else { completion = nil; return }
+        let selected = filtered.firstIndex { $0.name == items[menu.index].name && $0.scope == items[menu.index].scope }
+        completion = DataSQLCompletion(source: menu.source, link: menu.link, generation: menu.generation,
+                                       choices: .init(range: menu.choices.range, items: filtered[...]),
+                                       index: selected ?? filtered.startIndex)
+    }
+
+    private func advice(_ source: DataSQLSuggestion.Source, model: DataModel, explicit: Bool = false) -> DataSQLFormatter.Advice? {
+        guard let catalog = loadedCatalog(model), catalog.id == source.schema else { return nil }
+        do {
+            return try DataSQLFormatter.advice(
+                model.sql, selection: source.selection, kind: source.database.kind, catalog: catalog,
+                complete: source.error == nil, explicit: explicit)
+        } catch is DataSQLFormatter.Failure {
+            // Partial and unsupported statements are expected while typing.
+            return nil
+        } catch {
+            NSLog("Bastion: checking a table name failed (%@)", String(describing: type(of: error)))
+            return nil
+        }
+    }
+
+    func lookUpTable(_ source: DataSQLSuggestion.Source?, explicit: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        if explicit, requested != source { return }
+        let manually = requested != nil && requested == source
+        dismissAdvice()
+        if manually { requested = source }
+        let ticket = UUID()
+        lookup = ticket
+        defer { if lookup == ticket { lookup = nil } }
+        guard let source, let link = live(source), let generation = await link.chatActionGeneration,
+              !Task.isCancelled, lookup == ticket, let model, live(source) === link,
+              let advice = advice(source, model: model, explicit: manually) else { return }
+        if let choices = advice.choices {
+            completion = DataSQLCompletion(source: source, link: link, generation: generation,
+                                           choices: choices, index: choices.items.startIndex)
+        } else if let edit = advice.correction, edit.matches(error: source.error) {
+            suggestion = DataSQLSuggestion(source: source, edit: edit, link: link, generation: generation)
+        }
+        restrictAdvice(model)
+    }
+
+    private func dismissAdvice() {
+        lookup = nil
+        requested = nil
+        if suggestion != nil { suggestion = nil }
+        if completion != nil { completion = nil }
+    }
+
+    func complete(_ menu: DataSQLCompletion, at index: Int) {
+        guard completion?.id == menu.id, menu.choices.items.indices.contains(index),
+              live(menu.source) === menu.link else { return }
+        Task { [weak self] in
+            let generation = await menu.link.chatActionGeneration
+            guard let self, completion?.id == menu.id else { return }
+            completion = nil
+            let name = menu.choices.items[index].name
+            let range = menu.choices.range
+            guard generation == menu.generation, live(menu.source) === menu.link, let textView,
+                  textView.string.utf8.count - range.length + name.utf8.count <= Limits.dataSqlMaxBytes else { return }
+            insert(name, replacing: range, selection: menu.source.selection, in: textView, action: "Complete SQL Name")
+        }
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard textView === self.textView, let menu = completion, live(menu.source) === menu.link else { return false }
+        let items = menu.choices.items
+        switch commandSelector {
+        case #selector(NSResponder.moveDown(_:)):
+            completion?.index = menu.index + 1 == items.endIndex ? items.startIndex : menu.index + 1
+        case #selector(NSResponder.moveUp(_:)):
+            completion?.index = menu.index == items.startIndex ? items.endIndex - 1 : menu.index - 1
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+            complete(menu, at: menu.index)
+        case #selector(NSResponder.cancelOperation(_:)):
+            dismissAdvice()
+        default: return false
+        }
+        return true
+    }
+
+    func use(_ proposed: DataSQLSuggestion) {
+        guard suggestion?.id == proposed.id, live(proposed.source) === proposed.link else { return }
+        Task { [weak self] in
+            let generation = await proposed.link.chatActionGeneration
+            guard let self, suggestion?.id == proposed.id else { return }
+            suggestion = nil
+            let source = proposed.source
+            guard generation == proposed.generation, live(source) === proposed.link, let model,
+                  let change = advice(source, model: model)?.correction, change == proposed.edit, let textView,
+                  textView.string.utf8.count - change.range.length + change.name.utf8.count <= Limits.dataSqlMaxBytes else { return }
+            insert(change.name, replacing: change.range, selection: source.selection, in: textView,
+                   action: "Correct \(change.kind.rawValue) Name")
+        }
+    }
+
+    private func insert(_ name: String, replacing range: NSRange, selection old: NSRange, in textView: NSTextView, action: String) {
+        let length = name.utf16.count
+        let delta = length - range.length
+        let next: NSRange
+        if old.length > 0 {
+            next = NSRange(location: old.location, length: old.length + delta)
+        } else if old.location > NSMaxRange(range) {
+            next = NSRange(location: old.location + delta, length: 0)
+        } else if old.location >= range.location {
+            next = NSRange(location: range.location + length, length: 0)
+        } else {
+            next = old
+        }
+        textView.breakUndoCoalescing()
+        textView.insertText(name, replacementRange: range)
+        textView.breakUndoCoalescing()
+        textView.undoManager?.setActionName(action)
+        textView.setSelectedRange(next)
+        textView.scrollRangeToVisible(next)
+    }
+
+    func choose(_ dialect: DataDialect, on source: DataDialectSource, controls: UUID) {
+        guard self.controls == controls, let model, !model.busy, DataDialectSource(model) == source,
+              checking == nil, explanation == nil else { return }
+        let selection: NSRange
+        if let preview {
+            guard preview.source == source, preview.document == model.exportID,
+                  preview.dialect != dialect else { return }
+            if dialect == source.active {
+                returning = preview
+                self.controls = UUID()
+                self.preview = nil
+                return
+            }
+            selection = preview.selection
+        } else {
+            guard dialect != source.active, available, let textView, textView.selectedRanges.count == 1,
+                  textView.string.utf8.elementsEqual(model.sql.utf8),
+                  formatPage == source.grid, formatSource == source.revision else { return }
+            selection = textView.selectedRange()
+            dismissAdvice()
+            closeHistory()
+        }
+        if draftSource != source { drafts.removeAll() }
+        draftSource = source
+        self.controls = UUID()
+        preview = DataDialectVisit(source: source, dialect: dialect, selection: selection, document: model.exportID)
+    }
+
+    func current(_ visit: DataDialectVisit) -> Bool {
+        guard preview?.id == visit.id, let model, !model.busy, model.exportID == visit.document,
+              DataDialectSource(model) == visit.source else { return false }
+        return true
+    }
+
+    func draft(_ visit: DataDialectVisit) -> String {
+        guard current(visit) else { return "" }
+        return drafts[visit.dialect] ?? visit.dialect.info.sample
+    }
+
+    func edit(_ text: String, during visit: DataDialectVisit) {
+        guard current(visit) else { return }
+        drafts[visit.dialect] = text
+    }
+
+    func clearDialects() {
+        returning = nil
+        drafts.removeAll()
+        draftSource = nil
+        if preview != nil {
+            controls = UUID()
+            preview = nil
+        }
+    }
+
+    func restoreSelection() {
+        guard let visit = returning else { return }
+        returning = nil
+        guard available, let model, let textView, DataDialectSource(model) == visit.source,
+              visit.document == model.exportID, textView.string.utf8.elementsEqual(model.sql.utf8),
+              NSMaxRange(visit.selection) <= textView.string.utf16.count else { return }
+        textView.setSelectedRange(visit.selection)
+        _ = code.takeKeyboard()
+    }
+
     func submit() {
-        guard let selection = textView?.selectedRange(),
+        guard preview == nil, explanation == nil, checking == nil, let selection = textView?.selectedRange(),
               let statement = DataStatement(code.text, selection: selection) else { return }
         onRun?(statement)
     }
 
+    func cancelExplanation() {
+        checking = nil
+        explanation = nil
+    }
+
+    private func current(_ request: DataExplainRequest, in model: DataModel) -> Bool {
+        guard available, !model.busy, self.model === model, let textView,
+              request.revision == model.exportID, request.matches(model),
+              textView.selectedRanges.count == 1, textView.isEditable else { return false }
+        return request.statement.matches(textView.string, selection: textView.selectedRange())
+    }
+
+    func explain() {
+        guard checking == nil, explanation == nil, available, let model, !model.busy, let textView,
+              model.gridID == formatPage, model.structureID == formatSource, textView.selectedRanges.count == 1,
+              textView.isEditable, model.sql.utf8.elementsEqual(textView.string.utf8),
+              DataExplainRequest.target(model) != nil else { return }
+        let statement: DataStatement
+        do {
+            statement = try DataSQLFormatter.explain(model.sql, selection: textView.selectedRange())
+        } catch {
+            notice("Select one complete PostgreSQL read statement to explain.")
+            return
+        }
+        let token = UUID()
+        checking = token
+        let revision = model.exportID, source = model.structureID, page = model.gridID
+        Task { [weak self, weak model] in
+            guard let model, self?.checking == token else { return }
+            let request = await DataExplainRequest(model, statement: statement)
+            guard let self, checking == token else { return }
+            checking = nil
+            guard model.exportID == revision, model.structureID == source, model.gridID == page,
+                  let request, current(request, in: model) else {
+                notice(DataExplainRequest.changed.message)
+                return
+            }
+            formatMessage = nil
+            explanation = request
+        }
+    }
+
+    func confirm(_ request: DataExplainRequest) {
+        guard checking == nil, explanation?.id == request.id, let model else { return }
+        checking = request.id
+        Task { [weak self, weak model] in
+            let generation = await request.link.chatActionGeneration
+            guard let self, checking == request.id, explanation?.id == request.id else { return }
+            cancelExplanation()
+            guard let model, generation == request.generation, current(request, in: model) else {
+                notice(DataExplainRequest.changed.message)
+                return
+            }
+            model.explain(request)
+        }
+    }
+
     func format() {
+        guard explanation == nil, checking == nil else { return }
         guard available, let model, model.browsing, model.page == .console, !model.busy,
               model.gridID == formatPage, model.structureID == formatSource, let source = model.selected,
               let textView, textView.isEditable, textView.selectedRanges.count == 1,
@@ -109,6 +424,7 @@ final class DataSQLEditor: NSView, ObservableObject {
                 notice("This statement is already formatted.")
                 return
             }
+            let previous = history
             textView.breakUndoCoalescing()
             textView.insertText(edit.sql, replacementRange: edit.range)
             textView.breakUndoCoalescing()
@@ -118,6 +434,11 @@ final class DataSQLEditor: NSView, ObservableObject {
             textView.setSelectedRange(next)
             textView.scrollRangeToVisible(next)
             _ = code.takeKeyboard()
+            // Format preserves the panel. Its old buttons cannot act on the replacement text.
+            if let previous, previous.owner == ObjectIdentifier(model), previous.selection == selection,
+               history == nil || history?.id == previous.id {
+                openHistory(model, grid: previous.grid, revision: previous.revision)
+            }
         } catch {
             notice((error as? DataSQLFormatter.Failure)?.rawValue ?? "Couldn’t format this statement.")
         }
@@ -128,14 +449,67 @@ final class DataSQLEditor: NSView, ObservableObject {
         AccessibilityNotification.Announcement(message).post()
     }
 
+    struct History {
+        let id = UUID()
+        let owner: ObjectIdentifier
+        let grid: UUID
+        let revision: UUID
+        let draft: String
+        let selection: NSRange
+        let entries: [DataHistory.Entry]
+        var items: [String] { entries.map(\.sql) }
+    }
+
+    private func historyEditor(_ source: DataModel, grid: UUID, revision: UUID) -> NSTextView? {
+        guard available, model === source, source.page == .console, !source.busy,
+              explanation == nil, checking == nil, completion == nil,
+              source.currentNavigation(grid: grid, revision: revision), formatPage == grid, formatSource == revision,
+              let textView, textView.isEditable, textView.selectedRanges.count == 1,
+              source.sql.utf8.elementsEqual(textView.string.utf8) else { return nil }
+        return textView
+    }
+
+    func openHistory(_ source: DataModel, grid: UUID, revision: UUID) {
+        guard let editor = historyEditor(source, grid: grid, revision: revision) else { return }
+        dismissAdvice()
+        history = History(owner: ObjectIdentifier(source), grid: grid, revision: revision, draft: source.sql,
+                          selection: editor.selectedRange(), entries: source.historyEntries)
+    }
+
+    func closeHistory() {
+        if history != nil { history = nil }
+    }
+
+    func recall(_ list: History, at index: Int) {
+        // A retained action must not dismiss a newer list or move SQL between editors.
+        guard history?.id == list.id else { return }
+        closeHistory()
+        recallCell(list, at: index)
+    }
+
+    /// Notebook cells use the same snapshot checks without blocking edits while the list is visible.
+    func recallCell(_ list: History, at index: Int) {
+        guard history == nil, preview == nil, let model, ObjectIdentifier(model) == list.owner,
+              let editor = historyEditor(model, grid: list.grid, revision: list.revision),
+              editor.selectedRange() == list.selection, model.sql.utf8.elementsEqual(list.draft.utf8) else { return }
+        let current = model.historyEntries
+        guard current.count == list.entries.count, current.indices.contains(index),
+              current[index].run === list.entries[index].run,
+              current[index].sql.utf8.elementsEqual(list.entries[index].sql.utf8) else { return }
+        recall(current[index].sql)
+    }
+
     /// Keep a draft intact. Selecting the recalled SQL also lets Run send
     /// a past selection containing blank lines exactly as it was.
     func recall(_ statement: String) {
-        guard let textView else { return }
+        guard preview == nil, let textView else { return }
         let draft = code.text
         let gap = draft.isEmpty || draft.hasSuffix("\n\n") ? "" : draft.hasSuffix("\n") ? "\n" : "\n\n"
         let end = draft.utf16.count
+        textView.breakUndoCoalescing()
         textView.insertText(gap + statement, replacementRange: NSRange(location: end, length: 0))
+        textView.breakUndoCoalescing()
+        textView.undoManager?.setActionName("Recall SQL")
         let inserted = NSRange(location: end + gap.utf16.count, length: statement.utf16.count)
         textView.setSelectedRange(inserted)
         textView.scrollRangeToVisible(inserted)
@@ -143,7 +517,7 @@ final class DataSQLEditor: NSView, ObservableObject {
     }
 
     private var available: Bool {
-        guard let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+        guard preview == nil, let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
               (window.contentView as? DockRootView)?.hasSheet != true,
               (window.windowController as? DockWindowController)?.palette.isOpen != true,
               let textView, !textView.hasMarkedText() else { return false }
@@ -159,6 +533,8 @@ final class DataSQLEditor: NSView, ObservableObject {
 
     // Plain Escape reaches the responder chain after the editor's Find and Go to Line bars.
     override func cancelOperation(_ sender: Any?) {
+        if explanation != nil || checking != nil { cancelExplanation(); return }
+        if completion != nil || suggestion != nil, available, window?.firstResponder === textView { dismissAdvice(); return }
         if !stopFocusedQuery() {
             _ = nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
         }
@@ -169,10 +545,31 @@ final class DataSQLEditor: NSView, ObservableObject {
               let textView, window?.firstResponder === textView, available else {
             return super.performKeyEquivalent(with: event)
         }
+        if PairOverlayKeys.isEscape(event), !event.isARepeat, explanation != nil || checking != nil {
+            cancelExplanation()
+            return true
+        }
         if PairOverlayKeys.isEscape(event), !event.isARepeat, code.handleKey(event) || stopFocusedQuery() {
             return true
         }
+        if PairOverlayKeys.isEscape(event), !event.isARepeat, completion != nil || suggestion != nil || lookup != nil || requested != nil {
+            dismissAdvice()
+            return true
+        }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if modifiers == .control, event.charactersIgnoringModifiers == " ", let model,
+           let source = DataSQLSuggestion.Source(model, selection: textView.selectedRange()), live(source) != nil {
+            if !event.isARepeat {
+                requested = source
+                Task { [weak self] in await self?.lookUpTable(source, explicit: true) }
+            }
+            return true
+        }
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "e",
+           model?.selected?.kind == .postgres {
+            if !event.isARepeat { explain() }
+            return true
+        }
         if modifiers == [.shift, .option], event.charactersIgnoringModifiers?.lowercased() == "f" {
             if !event.isARepeat { format() }
             return true
@@ -185,7 +582,7 @@ final class DataSQLEditor: NSView, ObservableObject {
     }
 
     func canRepeat(_ stopped: DataConsoleRun.Stop) -> Bool {
-        guard let model, model.page == .console, !model.busy,
+        guard preview == nil, let model, model.page == .console, !model.busy,
               model.stoppedQuery?.run.id == stopped.run.id, model.stoppedQuery?.status == .requested,
               let statement = stopped.run.statement, let textView,
               model.sql.utf8.elementsEqual(textView.string.utf8) else { return false }
@@ -208,17 +605,62 @@ final class DataSQLEditor: NSView, ObservableObject {
     }
 
     func mark(_ range: NSRange?) {
-        guard let textView, let layout = textView.layoutManager, marked != range else { return }
+        guard marked != range else { return }
+        marked = range
+        drawUnderlines()
+        if let range { textView?.scrollRangeToVisible(range) }
+    }
+
+    private(set) var correctionTips: [NSView.ToolTipTag: NSRect] = [:]
+    private var tipWidth: CGFloat?
+
+    override func layout() {
+        super.layout()
+        if suggestion != nil, let textView, textView.bounds.width != tipWidth {
+            updateCorrectionTips(textView)
+        }
+    }
+
+    private func updateCorrectionTips(_ text: NSTextView) {
+        for tag in correctionTips.keys { text.removeToolTip(tag) }
+        correctionTips.removeAll()
+        tipWidth = text.bounds.width
+        guard let suggestion, marked == nil || marked == suggestion.edit.range,
+              let container = text.textContainer, let layout = text.layoutManager,
+              NSMaxRange(suggestion.edit.range) <= text.string.utf16.count else { return }
+
+        // Register each line separately. A single rectangle for a wrapped name
+        // would also show advice over unrelated parts of the statement.
+        let origin = text.textContainerOrigin
+        let glyphs = layout.glyphRange(forCharacterRange: suggestion.edit.range, actualCharacterRange: nil)
+        layout.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                       in: container) { bounds, _ in
+            let rect = bounds.offsetBy(dx: origin.x, dy: origin.y)
+            guard !rect.isEmpty else { return }
+            let tag = text.addToolTip(rect, owner: self, userData: nil)
+            self.correctionTips[tag] = rect
+        }
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+              userData: UnsafeMutableRawPointer?) -> String {
+        guard view === textView, correctionTips[tag]?.contains(point) == true,
+              let suggestion, live(suggestion.source) === suggestion.link else { return "" }
+        return suggestion.edit.explanation
+    }
+
+    private func drawUnderlines() {
+        guard let textView, let layout = textView.layoutManager else { return }
+        updateCorrectionTips(textView)
         let all = NSRange(location: 0, length: textView.string.utf16.count)
         layout.removeTemporaryAttribute(.underlineColor, forCharacterRange: all)
         layout.removeTemporaryAttribute(.underlineStyle, forCharacterRange: all)
-        marked = range
-        if let range {
+        if let range = marked ?? suggestion?.edit.range, NSMaxRange(range) <= all.length {
+            let style: NSUnderlineStyle = marked == nil ? [.single, .patternDot] : .thick
             layout.addTemporaryAttributes([
-                .underlineStyle: NSUnderlineStyle.thick.rawValue,
+                .underlineStyle: style.rawValue,
                 .underlineColor: Theme.Color.del
             ], forCharacterRange: range)
-            textView.scrollRangeToVisible(range)
         }
     }
 }
@@ -226,7 +668,6 @@ final class DataSQLEditor: NSView, ObservableObject {
 private struct DataCode: NSViewRepresentable {
     let editor: DataSQLEditor
     @ObservedObject var model: DataModel
-    @Binding var showingHistory: Bool
 
     func makeNSView(context: Context) -> DataSQLEditor { editor }
 
@@ -237,15 +678,18 @@ private struct DataCode: NSViewRepresentable {
         view.code.applyColors()
         view.code.text = model.sql
         view.code.onAction = { [weak model, weak view] action in
-            guard action == .textChanged, let view else { return }
+            guard action == .textChanged, let view, view.preview == nil else { return }
             if view.formatMessage != nil { view.formatMessage = nil }
             model?.sql = view.code.text
         }
-        view.onRun = { [weak model, weak view, id = model.selectedID, history = $showingHistory] statement in
-            guard let model, model.selectedID == id, model.page == .console, !model.busy,
-                  let selection = view?.textView?.selectedRange(),
+        view.onRun = { [weak model, weak view, id = model.selectedID, controls = view.controls,
+                        grid = model.gridID, revision = model.structureID] statement in
+            guard let model, let view, view.controls == controls, view.preview == nil,
+                  model.gridID == grid, model.structureID == revision,
+                  model.selectedID == id, model.page == .console, !model.busy,
+                  let selection = view.textView?.selectedRange(),
                   statement.matches(model.sql, selection: selection) else { return }
-            history.wrappedValue = false
+            view.closeHistory()
             model.run(statement.sql, source: statement)
         }
         let position = model.console?.error.position ?? 0
@@ -259,48 +703,416 @@ private struct DataCode: NSViewRepresentable {
 
 struct DataConsoleView: View {
     @ObservedObject var model: DataModel
+    @State var sizes = DataConsoleSplit()
     @StateObject private var editor = DataSQLEditor()
-    @State private var showingHistory = false
+    @State private var sideBySide = false
+    @State private var notebook = false
+    @State private var cells: UUID?
+    @State private var focus = false
+    @State private var folded = false
 
-    var body: some View {
+    @State private var submitted: DataHistory.Run?
+    @State private var showingPlan = false
+    @State private var selection: NSRange?
+
+    private var visibleHistory: DataSQLEditor.History? {
+        guard let list = editor.history, list.owner == ObjectIdentifier(model), model.page == .console,
+              !model.busy, model.currentNavigation(grid: list.grid, revision: list.revision) else { return nil }
+        return list
+    }
+
+    private var showingHistory: Bool { visibleHistory != nil }
+
+    private var canFold: Bool {
+        !model.busy && model.consoleRun == nil && editor.checking == nil
+            && editor.explanation == nil && editor.completion == nil
+    }
+
+    private var showingCells: Bool {
+        notebook && cells != nil && !model.busy && !showingHistory && model.page == .console
+            && model.currentNavigation(grid: model.gridID, revision: model.structureID)
+    }
+
+    private var hasPlanTab: Bool { model.consolePlan != nil || DataExplainRequest.target(model) != nil }
+
+    private var showingEmptyPlan: Bool {
+        showingPlan && !showingHistory && !model.busy && model.consolePlan == nil && hasPlanTab
+    }
+
+    private var suggestionSource: DataSQLSuggestion.Source? {
+        guard editor.preview == nil, !showingHistory, editor.focused, editor.checking == nil, editor.explanation == nil,
+              editor.workbench == nil || DataWorkbenchSchema.current(model) else { return nil }
+        return DataSQLSuggestion.Source(model, selection: selection)
+    }
+
+    private func correction(_ suggestion: DataSQLSuggestion) -> some View {
+        let edit = suggestion.edit
+        let explanation = edit.explanation
+        return HStack {
+            Text(verbatim: explanation)
+                .foregroundStyle(DataLook.soft)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Use \(edit.name)") { editor.use(suggestion) }
+                .buttonStyle(.bordered)
+                .help("Replace only this \(edit.kind.rawValue.lowercased()) name. Escape dismisses the suggestion.")
+                .accessibilityIdentifier("data.console.correct")
+        }
+    }
+
+    private var live: some View {
+        GeometryReader { box in
+            let inspector = DataLook.inspector(box.size.width)
+            let center = DataLook.sidebar + inspector
+            let rail = editor.workbench != nil && box.size.width >= center + DataLook.sidebar
+            let docked = rail && box.size.width >= center + DataLook.sidebar + inspector
+            let schema = editor.workbenchSchema(model)
+            let menu = completionMenu(schema, docked: docked)
+            VStack(spacing: 0) {
+                header
+                HStack(spacing: 0) {
+                    if rail, let visit = editor.workbench {
+                        VStack(spacing: 0) {
+                            names(schema)
+                            if schema != nil {
+                                Text("Recent statements").foregroundStyle(DataLook.soft)
+                                    .frame(height: DataLook.row)
+                                history(snapshot, bench: visit).id(visit)
+                                    .disabled(!canFold || showingHistory)
+                            }
+                        }
+                        .frame(width: DataLook.sidebar)
+                        .background(DataLook.wash)
+                    }
+                    VStack(spacing: 0) {
+                        if !rail, editor.workbench != nil {
+                            DisclosureGroup("Schema") {
+                                names(schema).frame(maxHeight: box.size.height / 2)
+                            }
+                            .accessibilityIdentifier("data.console.workbench.compact")
+                            .padding(.horizontal, 12)
+                        }
+                        panes(menu, docked: docked)
+                    }
+                    if docked {
+                        inspectorContent(menu, available: schema != nil)
+                            .frame(width: inspector)
+                            .background(DataLook.wash)
+                    }
+                }
+            }
+        }
+        .onAppear { editor.restoreSelection() }
+    }
+
+    private func completionMenu(_ schema: DataWorkbenchSchema?, docked: Bool) -> DataSQLCompletionMenu? {
+        guard let menu = editor.completion, menu.source == suggestionSource,
+              editor.workbench == nil || schema != nil else { return nil }
+        return DataSQLCompletionMenu(menu: menu, editor: editor, workbench: schema, docked: docked)
+    }
+
+    @ViewBuilder private func names(_ schema: DataWorkbenchSchema?) -> some View {
+        if let schema, let visit = editor.workbench {
+            DataConsoleWorkbench(schema: schema) { [grid = model.gridID] in
+                editor.model === model && editor.workbench == visit && model.gridID == grid
+                    && model.structureID == schema.revision && DataWorkbenchSchema.current(model)
+            }
+            .id([visit, model.gridID, schema.revision])
+        } else {
+            Text(model.cut || model.schema?.cut == true ? "The schema is incomplete." : "No verified schema is available.")
+                .foregroundStyle(DataLook.mute).padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .accessibilityIdentifier("data.console.workbench.unavailable")
+        }
+    }
+
+    private func inspectorContent(_ completion: DataSQLCompletionMenu?, available: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("SQL suggestions").foregroundStyle(DataLook.soft).padding(12)
+            if let completion {
+                completion.detail.id(completion.menu.index).id(completion.menu.id)
+            } else if let suggestion = editor.suggestion, suggestion.source == suggestionSource {
+                ScrollView { correction(suggestion).padding(12) }
+            } else if available {
+                Text("Type a table name after FROM or JOIN, or use a table alias followed by a dot to see its columns.")
+                    .foregroundStyle(DataLook.mute).padding(.horizontal, 12)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("data.console.workbench.inspector")
+    }
+
+    private func panes(_ completion: DataSQLCompletionMenu?, docked: Bool) -> some View {
         VStack(spacing: 0) {
-            header
+            if !docked, let suggestion = editor.suggestion, suggestion.source == suggestionSource, suggestion.source.error == nil {
+                correction(suggestion).padding(.horizontal, 16).padding(.bottom, 8)
+            }
             if let message = editor.formatMessage {
                 Text(message).foregroundStyle(DataLook.soft)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.bottom, 8)
                     .accessibilityIdentifier("data.console.format.message")
             }
-            VSplitView {
-                DataCode(editor: editor, model: model, showingHistory: $showingHistory)
-                    .frame(minHeight: 100, maxHeight: .infinity)
-                output.frame(minHeight: 100, maxHeight: .infinity, alignment: .top)
+            DataConsoleLayout(sideBySide: sideBySide && !focus && editor.workbench == nil, notebook: notebook,
+                              folded: focus && folded && canFold, sizes: $sizes) {
+                DataCode(editor: editor, model: model)
+                    .overlay {
+                        if let run = model.consoleRun {
+                            if let statement = run.statement, statement.matchesDocument(model.sql) {
+                                DataConsoleStatementMark(editor: editor, line: statement.startLine, running: true).id(run.id)
+                            }
+                        } else if !model.busy, model.page == .console, editor.explanation == nil, editor.checking == nil,
+                                  let selection, !model.sql.isEmpty {
+                            DataConsoleIdleMark(editor: editor, document: model.sql, selection: selection)
+                                .id(selection).id(model.exportID)
+                        }
+                    }
+            } answer: {
+                if let review = editor.explanation {
+                    DataExplainConfirmation(request: review, editor: editor)
+                } else if let completion {
+                    completion.id(completion.menu.id)
+                } else {
+                    output(docked: docked)
+                }
+            }
+            if focus { focusBar }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            if let visit = editor.preview {
+                if editor.model === model, editor.current(visit) {
+                    DataDialectPreview(editor: editor, visit: visit).id(visit.id)
+                }
+            } else {
+                live
             }
         }
         .font(DataLook.ui())
         .foregroundStyle(DataLook.text)
         .buttonStyle(.plain)
-        .onChange(of: model.selectedID) { showingHistory = false }
-        .onChange(of: model.structureID) { editor.formatMessage = nil }
-        .onChange(of: model.busy) { editor.formatMessage = nil }
-        .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { showingHistory = false } }
+        .onChange(of: ObjectIdentifier(model)) { submitted = nil; cells = nil; folded = false; editor.closeHistory() }
+        .onChange(of: DataDialectSource(model)) { editor.clearDialects() }
+        .task(id: suggestionSource) { await editor.lookUpTable(suggestionSource) }
+        .onAppear { selection = editor.textView?.selectedRange() }
+        .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification, object: editor.textView)) { _ in
+            selection = editor.textView?.selectedRanges.count == 1 ? editor.textView?.selectedRange() : nil
+            if selection != editor.history?.selection { editor.closeHistory() }
+        }
+    }
+
+    var body: some View {
+        content
+        .onChange(of: model.structureID) { cells = nil; folded = false; showingPlan = false; editor.closeHistory(); editor.formatMessage = nil; editor.cancelExplanation() }
+        .onChange(of: model.gridID) { cells = nil; folded = false; showingPlan = false; editor.closeHistory(); editor.cancelExplanation() }
+        .onChange(of: editor.explanation?.id) { _, id in if id != nil { editor.closeHistory() } }
+        .onChange(of: model.busy) { _, busy in
+            editor.closeHistory()
+            editor.formatMessage = nil
+            // A new review can start as soon as the model goes idle, before this view catches up.
+            if busy && model.busy {
+                cells = nil
+                if editor.preview != nil { editor.clearDialects() }
+                editor.cancelExplanation()
+            }
+        }
+        .onChange(of: model.exportID) {
+            if let visit = editor.preview, !editor.current(visit) { editor.clearDialects() }
+        }
+        .onChange(of: model.sql) {
+            if let list = editor.history, !model.sql.utf8.elementsEqual(list.draft.utf8) { editor.closeHistory() }
+            if editor.explanation?.statement.matchesDocument(model.sql) == false { editor.cancelExplanation() }
+        }
+        .onChange(of: model.consolePlan?.id) { _, id in
+            showingPlan = id != nil
+            if id != nil { cells = nil; folded = false; editor.closeHistory() }
+        }
+        // A fast reply can finish between renders. Only this editor's run
+        // controls the selected tab, even though connections share history.
+        .onReceive(model.$consoleRun) { run in
+            if let run {
+                submitted = run.history
+                cells = nil
+                folded = false
+                showingPlan = false
+            } else if let receipt = submitted {
+                submitted = nil
+                guard notebook, !receipt.explain, case .completed = receipt.outcome,
+                      model.consolePlan == nil, model.historyEntries.contains(where: { $0.run === receipt })
+                else { return }
+                cells = UUID()
+            }
+        }
+        .onDisappear { submitted = nil; cells = nil; editor.clearDialects(); editor.closeHistory(); editor.cancelExplanation() }
+        .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { editor.closeHistory() } }
+    }
+
+    private var explainUnavailable: String? {
+        guard !model.busy, editor.checking == nil, editor.explanation == nil,
+              DataExplainRequest.target(model) != nil, let selection else {
+            return "Open a PostgreSQL connection and select one read statement."
+        }
+        do {
+            _ = try DataSQLFormatter.explain(model.sql, selection: selection)
+            return nil
+        } catch {
+            return "Select one complete PostgreSQL read statement to explain."
+        }
+    }
+
+    private var focusBar: some View {
+        let hidden = folded && canFold
+        let title = hidden ? "Show answer" : "Hide answer"
+        return HStack {
+            Button {
+                if canFold { folded.toggle() }
+            } label: {
+                Label(title, systemImage: hidden ? "chevron.up" : "chevron.down")
+            }
+            .fixedSize()
+            .disabled(!canFold)
+            .accessibilityLabel(Text(title))
+            .accessibilityIdentifier("data.console.focus.answer")
+            Spacer(minLength: 0)
+            if hidden, !showingHistory, !showingEmptyPlan, let result = model.console {
+                Text(verbatim: result.hasError ? "Query error" : Self.summary(result))
+                    .monospacedDigit().foregroundStyle(result.hasError ? DataLook.red : DataLook.mute)
+                    .accessibilityIdentifier("data.console.focus.summary")
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 16)
+        .frame(height: DataLook.row)
+        .background(DataLook.wash)
+        .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification, object: editor.textView)) { note in
+            guard let text = note.object as? NSTextView, text === editor.textView,
+                  text.window?.firstResponder === text, !model.busy,
+                  editor.explanation == nil, editor.checking == nil else { return }
+            folded = true
+        }
+        .onReceive(model.$console.dropFirst()) { if $0 != nil { folded = false } }
+        .onReceive(model.$error.dropFirst()) { if $0 != nil { folded = false } }
+    }
+
+    private var layoutButtons: some View {
+        HStack(spacing: 0) {
+            Button {
+                editor.setWorkbench(editor.workbench == nil)
+                notebook = false
+                focus = false
+                cells = nil
+            } label: {
+                Image(systemName: "rectangle.split.3x1")
+                    .foregroundStyle(editor.workbench != nil ? DataLook.green : DataLook.text)
+                    .frame(width: DataLook.row, height: DataLook.row).contentShape(Rectangle())
+            }
+            .help(editor.workbench == nil ? "Workbench: browse names and recent statements" : "Leave Workbench")
+            .accessibilityLabel("Workbench")
+            .accessibilityAddTraits(editor.workbench != nil ? .isSelected : [])
+            .accessibilityIdentifier("data.console.workbench")
+            Button {
+                editor.setWorkbench(false)
+                focus.toggle()
+                notebook = false
+                cells = nil
+                folded = focus && model.console == nil && model.error == nil && model.stoppedQuery == nil
+                    && !showingPlan && !showingHistory && canFold
+            } label: {
+                Image(systemName: "viewfinder")
+                    .foregroundStyle(focus ? DataLook.green : DataLook.text)
+                    .frame(width: DataLook.row, height: DataLook.row).contentShape(Rectangle())
+            }
+            .help(focus ? "Leave Focus" : "Focus: fold the answer while typing")
+            .accessibilityLabel("Focus")
+            .accessibilityAddTraits(focus ? .isSelected : [])
+            .accessibilityIdentifier("data.console.focus")
+            Button {
+                editor.setWorkbench(false)
+                focus = false
+                notebook.toggle()
+                editor.closeHistory()
+                cells = notebook ? UUID() : nil
+                showingPlan = false
+            } label: {
+                Image(systemName: "book.closed")
+                    .foregroundStyle(notebook ? DataLook.green : DataLook.text)
+                    .frame(width: DataLook.row, height: DataLook.row).contentShape(Rectangle())
+            }
+            .help(notebook ? "Leave Notebook" : "Notebook: show earlier queries above the editor")
+            .accessibilityLabel("Notebook")
+            .accessibilityAddTraits(notebook ? .isSelected : [])
+            .accessibilityIdentifier("data.console.notebook")
+            .disabled(model.busy || editor.checking != nil || editor.explanation != nil)
+            Button {
+                editor.setWorkbench(false)
+                focus = false
+                notebook = false
+                cells = nil
+                sideBySide.toggle()
+            } label: {
+                Image(systemName: sideBySide ? "rectangle.split.1x2" : "rectangle.split.2x1")
+                    .frame(width: DataLook.row, height: DataLook.row).contentShape(Rectangle())
+            }
+            .help(sideBySide ? "Stack query above answer" : "Show query and answer side by side when space allows")
+            .accessibilityLabel(sideBySide ? "Stacked" : "Side by side")
+            .accessibilityIdentifier("data.console.layout")
+        }
+    }
+
+    @ViewBuilder private var connectionTitle: some View {
+        if let connection = model.selected {
+            Text(verbatim: connection.name).font(DataLook.ui(14, .semibold)).layoutPriority(1)
+            DataTagMark(tag: connection.tag).fixedSize()
+            DataSourceLabel(connection: connection)
+        }
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            if let connection = model.selected {
-                Text(verbatim: connection.name).font(DataLook.ui(14, .semibold)).layoutPriority(1)
-                DataTagMark(tag: connection.tag).fixedSize()
-                DataSourceLabel(connection: connection)
+        let actions = queryActions
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                connectionTitle
+                Spacer(minLength: 0)
+                layoutButtons
+                actions
             }
-            Spacer(minLength: 0)
-            Text(verbatim: model.schema?.server ?? "").foregroundStyle(DataLook.mute)
+            VStack(spacing: 0) {
+                HStack(spacing: 10) { connectionTitle; Spacer(minLength: 0); layoutButtons }
+                HStack(spacing: 10) { Spacer(minLength: 0); actions }
+            }
+            .padding(.vertical, 8)
+        }
+        .lineLimit(1).padding(.leading, 20).padding(.trailing, 12).frame(minHeight: 52)
+    }
+
+    private var queryActions: some View {
+        HStack(spacing: 10) {
+            if let source = DataDialectSource(model) {
+                DataDialectMenu(source: source, selected: source.active) { [controls = editor.controls] dialect in
+                    editor.choose(dialect, on: source, controls: controls)
+                }
+                .disabled(model.busy || editor.checking != nil || editor.explanation != nil)
+            } else if model.currentDiscovery {
+                Text(verbatim: model.schema?.server ?? "").foregroundStyle(DataLook.mute)
+            }
             Button("Format") { [grid = model.gridID, source = model.structureID] in
                 if model.gridID == grid && model.structureID == source { editor.format() }
             }
-            .fixedSize().disabled(model.busy || model.sql.isEmpty || model.selected == nil)
+            .fixedSize().disabled(model.busy || editor.explanation != nil || model.sql.isEmpty || model.selected == nil)
             .help("Format the selection or current statement (⇧⌥F)")
             .accessibilityIdentifier("data.console.format")
+            if model.selected?.kind == .postgres {
+                let unavailable = explainUnavailable
+                Button("Explain ⌘E") { [grid = model.gridID, source = model.structureID] in
+                    if model.gridID == grid && model.structureID == source { editor.explain() }
+                }
+                .fixedSize().disabled(unavailable != nil)
+                .help(unavailable ?? "Review and run EXPLAIN ANALYZE for the current statement (⌘E)")
+                .accessibilityIdentifier("data.console.explain")
+            }
             if let run = model.consoleRun {
                 Button { model.stopConsole(run.id) } label: {
                     Label("Stop", systemImage: "stop.fill")
@@ -311,7 +1123,10 @@ struct DataConsoleView: View {
                 .fixedSize().help("Stop the query (⌘. or Escape in the editor)")
                 .accessibilityIdentifier("data.console.stop")
             } else {
-                Button(action: editor.submit) {
+                Button { [controls = editor.controls, grid = model.gridID, revision = model.structureID] in
+                    guard controls == editor.controls, model.gridID == grid, model.structureID == revision else { return }
+                    editor.submit()
+                } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "play").font(DataLook.ui(11))
                         Text("Run")
@@ -322,55 +1137,136 @@ struct DataConsoleView: View {
                     .padding(.horizontal, 12).frame(height: 28)
                     .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .disabled(model.busy || model.sql.allSatisfy(\.isWhitespace))
+                .fixedSize()
+                .disabled(model.busy || editor.explanation != nil || editor.checking != nil || model.sql.allSatisfy(\.isWhitespace))
                 .help("Run the selection or the statement under the cursor (⌘↩)")
                 .accessibilityIdentifier("data.console.run")
             }
         }
-        .lineLimit(1).padding(.leading, 20).padding(.trailing, 12).frame(height: 52)
     }
 
-    private var output: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 16) {
-                HStack(spacing: 2) {
-                    DataSegment(title: "Results", selected: !showingHistory) { showingHistory = false }
-                    DataSegment(title: "History", selected: showingHistory) { showingHistory = true }
-                }
-                .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
-                if let run = model.consoleRun {
-                    ProgressView().controlSize(.small)
-                    TimelineView(.periodic(from: .now, by: Limits.commandStepsEvery)) { _ in
-                        Text(verbatim: run.runningLabel).monospacedDigit()
-                            .accessibilityIdentifier("data.console.running")
-                    }
-                } else if showingHistory {
-                    Text("\(model.statements.count) queries")
-                } else if let result = model.console {
-                    Text(verbatim: Self.summary(result))
-                        .monospacedDigit().textSelection(.enabled)
-                }
-                Spacer(minLength: 0)
+    private var outputTabs: some View {
+        HStack(spacing: 2) {
+            DataSegment(title: "Results", selected: !showingHistory && !showingCells && !(showingPlan && hasPlanTab)) {
+                cells = nil
+                editor.closeHistory()
+                showingPlan = false
             }
-            .foregroundStyle(DataLook.mute).padding(.horizontal, 16).frame(height: 44)
-            if showingHistory {
-                history
+            if hasPlanTab {
+                DataSegment(title: "Plan", selected: showingPlan) {
+                    cells = nil
+                    editor.closeHistory()
+                    showingPlan = true
+                }
+                .disabled(model.busy || editor.checking != nil)
+                .accessibilityIdentifier("data.console.plan")
+            }
+            DataSegment(title: notebook ? "Cells" : "History", selected: showingHistory || showingCells) {
+                [grid = model.gridID, revision = model.structureID] in
+                if notebook {
+                    guard model.currentNavigation(grid: grid, revision: revision), !model.busy else { return }
+                    showingPlan = false
+                    cells = UUID()
+                } else {
+                    editor.openHistory(model, grid: grid, revision: revision)
+                    if showingHistory { showingPlan = false }
+                }
+            }
+            .disabled(model.busy || editor.checking != nil)
+        }
+        .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private var outputStatus: some View {
+        if let run = model.consoleRun {
+            HStack {
+                ProgressView().controlSize(.small)
+                TimelineView(.periodic(from: .now, by: Limits.commandStepsEvery)) { _ in
+                    Text(verbatim: run.runningLabel).monospacedDigit()
+                        .accessibilityIdentifier("data.console.running")
+                }
+            }
+        } else if showingCells {
+            Text("Only the latest result is kept")
+        } else if let list = visibleHistory {
+            Text("\(list.entries.count) queries")
+        } else if !showingEmptyPlan, let result = model.console {
+            let summary = Self.summary(result)
+            if !summary.isEmpty {
+                Text(verbatim: summary).monospacedDigit().textSelection(.enabled)
+                    .accessibilityIdentifier("data.console.summary")
+            }
+        }
+    }
+
+    private var emptyPlan: some View {
+        let unavailable = explainUnavailable
+        return VStack(spacing: 8) {
+            Text("No plan yet").font(DataLook.ui(14, .medium))
+                .accessibilityIdentifier("data.console.plan.empty")
+            Text("Explain runs the selected statement with EXPLAIN ANALYZE. Review it before it runs.")
+                .foregroundStyle(DataLook.soft).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Explain this statement") { [grid = model.gridID, source = model.structureID,
+                                                document = model.exportID, controls = editor.controls, selection] in
+                guard showingEmptyPlan, editor.model === model, controls == editor.controls,
+                      model.gridID == grid, model.structureID == source, model.exportID == document,
+                      let selection, editor.textView?.selectedRange() == selection else { return }
+                editor.explain()
+            }
+            .buttonStyle(.bordered)
+            .disabled(unavailable != nil)
+            .help(unavailable ?? "Review the current statement before running Explain")
+            .accessibilityIdentifier("data.console.plan.explain")
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var snapshot: DataSQLEditor.History {
+        DataSQLEditor.History(owner: ObjectIdentifier(model), grid: model.gridID, revision: model.structureID,
+                             draft: model.sql, selection: selection ?? NSRange(location: NSNotFound, length: 0),
+                             entries: model.historyEntries)
+    }
+
+    private func output(docked: Bool) -> some View {
+        VStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { outputTabs; outputStatus }.fixedSize()
+                VStack(alignment: .leading, spacing: 6) {
+                    outputTabs
+                    outputStatus.fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(DataLook.mute).padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let cells, showingCells {
+                history(snapshot, visit: cells).id(cells)
+            } else if let list = visibleHistory {
+                history(list).id(list.id)
+            } else if showingEmptyPlan {
+                emptyPlan
             } else if let stopped = model.stoppedQuery {
                 DataConsoleStopped(stopped: stopped, editor: editor, sql: model.sql,
                                    hasPrevious: model.console != nil)
             }
-            if !showingHistory, let result = model.console, !model.isRunning {
+            if !showingCells, !showingHistory, !showingEmptyPlan, let result = model.console, !model.isRunning {
                 if !result.notice.isEmpty {
                     Text(verbatim: result.notice).foregroundStyle(DataLook.mute)
+                        .accessibilityIdentifier("data.console.notice")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
                 }
                 if result.hasError {
-                    error(result.error)
+                    error(result.error, docked: docked)
+                } else if showingPlan, let plan = model.consolePlan {
+                    DataExplainView(plan: plan, result: result).id(plan.id)
                 } else if !result.columns.isEmpty {
-                    DataResultGrid(result: result)
-                    DataAgentBar(model: model, result: result)
+                    DataResultGrid(result: result, imageRevision: model.consolePlan == nil ? model.exportID : nil)
+                        .id(model.structureID)
+                    if model.consolePlan == nil { DataAgentBar(model: model, result: result) }
+                    else { DataExportBar(model: model, result: result) }
                 }
-            } else if !showingHistory, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
+            } else if !showingCells, !showingHistory, !showingEmptyPlan, !model.isRunning, model.stoppedQuery == nil, model.error == nil {
                 Text("Nothing has run yet")
                     .foregroundStyle(DataLook.mute)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -379,48 +1275,81 @@ struct DataConsoleView: View {
     }
 
     static func summary(_ result: BNDataResult) -> String {
-        var facts = [result.tag, "\(result.elapsedMs) ms"]
-        if result.more {
-            let rows = Limits.dataQueryRowsMax.formatted(.number.locale(Locale(identifier: "en_US")))
-            if result.rows.count < Limits.dataQueryRowsMax {
-                facts.append("\(result.rows.count.formatted()) shown  ·  First \(rows) rows at most")
-            } else {
-                facts.append("First \(rows) rows")
-            }
-        }
-        return facts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        var facts = result.consoleFacts
+        if !result.tag.isEmpty { facts.append(result.tag) }
+        return facts.joined(separator: "  ·  ")
     }
 
-    @ViewBuilder private var history: some View {
-        let items = model.statements
+    @ViewBuilder private func history(_ list: DataSQLEditor.History, visit: UUID? = nil, bench: UUID? = nil) -> some View {
+        let items = list.entries
         if items.isEmpty {
             Text("No history for this connection").foregroundStyle(DataLook.mute)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(items.indices, id: \.self) { i in
+                    ForEach(items.indices, id: \.self) { offset in
+                        let i = visit == nil ? offset : items.count - 1 - offset
+                        let entry = items[i]
+                        let sql = bench == nil ? entry.sql : ToolCallText.safe(entry.sql)
+                        let details = entry.run.map { historyDetails($0) }
                         Button {
-                            editor.recall(items[i])
-                            showingHistory = false
+                            if let bench {
+                                guard editor.workbench == bench, editor.model === model, DataWorkbenchSchema.current(model),
+                                      sql == entry.sql else { return }
+                                editor.recallCell(list, at: i)
+                            } else if let visit {
+                                guard visit == cells, showingCells, editor.model === model else { return }
+                                editor.recallCell(list, at: i)
+                            } else {
+                                editor.recall(list, at: i)
+                            }
                         } label: {
-                            Text(verbatim: items[i]).font(DataLook.mono()).lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: sql).font(DataLook.mono()).lineLimit(visit == nil ? 2 : nil)
+                                    .multilineTextAlignment(.leading)
+                                if let details {
+                                    Text(details).font(DataLook.ui(12)).monospacedDigit()
+                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 9))
                         }
                         .help("Put it in the editor")
+                        .disabled(bench != nil && sql != entry.sql)
+                        .accessibilityLabel(Text(verbatim: sql + (details.map { ", " + String($0.characters) } ?? "")))
+                        .accessibilityIdentifier(bench != nil ? "data.console.workbench.history.\(i)"
+                            : visit == nil ? "data.console.history.\(i)" : "data.console.cell.\(i)")
                     }
                 }
                 .padding(.horizontal, 8)
             }
+            .defaultScrollAnchor(visit == nil ? .top : .bottom)
         }
     }
 
-    private func error(_ error: BNDataQueryError) -> some View {
+    private func historyDetails(_ run: DataHistory.Run) -> AttributedString {
+        let when = run.submittedAt.formatted(date: .abbreviated, time: .standard)
+        let action = run.explain ? "Explain  ·  " : ""
+        var line = AttributedString(when + "  ·  " + action)
+        line.foregroundColor = DataLook.mute
+        var state = AttributedString(run.outcome.label)
+        state.foregroundColor = run.outcome.failed ? DataLook.red : DataLook.soft
+        line.append(state)
+        return line
+    }
+
+    private func error(_ error: BNDataQueryError, docked: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text(verbatim: error.message).font(DataLook.ui(13.5)).foregroundStyle(DataLook.red)
+                if !model.busy, model.selected?.kind == .postgres, model.errorSchemaID == model.structureID,
+                   let statement = model.consoleStatement,
+                   let line = DataConsoleErrorLine(statement, position: error.position, in: model.sql) {
+                    line
+                }
                 if !error.detail.isEmpty { Text(verbatim: error.detail) }
                 if !error.hint.isEmpty { Text(verbatim: "Hint  \(error.hint)") }
                 if !error.code.isEmpty {
@@ -428,6 +1357,9 @@ struct DataConsoleView: View {
                     Text(verbatim: "\(label)  \(error.code)").font(DataLook.mono()).foregroundStyle(DataLook.mute)
                 }
                 if !model.busy, model.consoleStatement?.errorRange(error.position, in: model.sql) != nil {
+                    if !docked, let suggestion = editor.suggestion, suggestion.source == suggestionSource, suggestion.source.error != nil {
+                        correction(suggestion)
+                    }
                     Button("Show in editor") { editor.showError(error) }
                         .buttonStyle(.bordered).accessibilityIdentifier("data.console.showError")
                 }

@@ -8,6 +8,15 @@ enum PhoneDrawerGrouping: Hashable {
     case status, stages, groups
 }
 
+extension PhoneDrawerRow {
+    func projectStage(in project: PhoneRailProject?, source: PhoneDrawerGroups?) -> BNWorkspaceStage? {
+        guard let project, let source, fromSyncedHost, source.current, source == project.source,
+              recordID == project.id.record, projectID == project.id.project,
+              let stage, PhoneStageChip.word(stage) != nil else { return nil }
+        return stage
+    }
+}
+
 struct PhoneDrawerGroupingPicker: View {
     @Binding var grouping: PhoneDrawerGrouping
     let hasGroups: Bool

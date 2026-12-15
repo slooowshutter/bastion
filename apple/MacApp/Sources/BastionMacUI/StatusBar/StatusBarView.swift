@@ -60,6 +60,9 @@ final class StatusBarView: NSView {
         source.changed = { [weak self] in self?.reload() }
         // Card A933. A switch in Settings or in the right-click menu shows at once.
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: StatusBarSettings.didChange, object: source.settings)
+        if !(source is StatusBarMirror) {
+            NotificationCenter.default.addObserver(self, selector: #selector(previewChanged(_:)), name: StatusBarSettings.didPreviewStyle, object: source.settings)
+        }
         reload()
     }
 
@@ -86,7 +89,8 @@ final class StatusBarView: NSView {
         let given = source.items
         let settings = self.settings
         let before = height
-        let picked = StatusBarLooks.look(settings.style)
+        let preview = canPreview ? settings.stylePreview?.style : nil
+        let picked = StatusBarLooks.look(preview ?? settings.style)
         let newLook = picked.style.id != look.style.id
         if newLook { look = picked }
         context.busy = given.contains { $0.id == .working && $0.tone == .busy }
@@ -206,6 +210,14 @@ final class StatusBarView: NSView {
     @objc private func settingsChanged(_ note: Notification) {
         reload()
         if let open = shownMenu, case .context = open.kind { open.update(contextLines()) }
+    }
+
+    private var canPreview: Bool {
+        window != nil && !isHiddenOrHasHiddenAncestor && !(source is StatusBarMirror) && settings.show
+    }
+
+    @objc private func previewChanged(_ note: Notification) {
+        if canPreview || look.style.id != settings.style { reload() }
     }
 
     /// The open menu of an item follows its newest rows; it closes when the
@@ -588,8 +600,30 @@ final class StatusBarItemView: NSView {
         identifier = NSUserInterfaceItemIdentifier("statusBar.\(item.id.rawValue)")
         setAccessibilityLabel(item.tooltip)
         setAccessibilityRole(item.isClickable ? .button : .staticText)
+        if item.id == .usage {
+            focusRingType = acceptsFirstResponder ? .exterior : .none
+            setAccessibilityHelp(acceptsFirstResponder ? "Press Space to see reset times. Press Return again to open Usage." : nil)
+        }
         if !item.isClickable { pressed = false }
         invalidateText()
+    }
+
+    override var acceptsFirstResponder: Bool { item.id == .usage && item.menu != nil }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { bounds.fill() }
+
+    override func keyDown(with event: NSEvent) {
+        guard acceptsFirstResponder, window?.firstResponder === self, window?.attachedSheet == nil,
+              !isHiddenOrHasHiddenAncestor,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              let key = event.charactersIgnoringModifiers, [" ", "\r", "\u{3}"].contains(key)
+        else { return super.keyDown(with: event) }
+        guard !event.isARepeat else { return }
+        // The footer is the only action. Take it from the current menu,
+        // since a new reading can arrive while the panel is open.
+        let run = isOpen ? item.menu?.footer?.run : nil
+        activate()
+        run?()
     }
 
     /// Card A2203. Where it stands and in what state, for its look.

@@ -36,6 +36,7 @@ struct DockTabArt {
     /// does: a hovered tab shows it over the end of its title, and over the
     /// mark of its chat's state.
     func width(of panel: DockPanel, front: Bool) -> CGFloat {
+        if panel.isProjectTab { return DockMetrics.tabPadding * 2 + DockMetrics.plusGlyph }
         var width = DockMetrics.tabPadding * 2 + ceil(title(panel, lit: true).size().width)
         if panel.glyph != nil { width += DockMetrics.fileGlyph + DockMetrics.tabSpacing }
         if let aside = aside(panel) { width += DockMetrics.tabSpacing - DockMetrics.asideTuck + ceil(aside.size().width) }
@@ -100,6 +101,15 @@ struct DockTabArt {
             tokens.text.color(spec.edge == .notion ? tokens.pressAlpha : tokens.tintAlpha).setFill()
             shape.fill()
         }
+        if panel.isProjectTab {
+            let color = (front || hover ? tokens.text : tokens.soft).color()
+            if let image = StatusBarParts.symbol("gearshape", size: DockMetrics.plusGlyph, weight: .regular) {
+                StatusBarParts.tint(image, centredIn: rect, color: color)
+            } else {
+                PaletteGlyph.settings.draw(in: rect, size: DockMetrics.plusGlyph, color: color)
+            }
+            return
+        }
         let button = closeRect(in: rect)
         NSGraphicsContext.saveGraphicsState()
         // The close button of a hovered tab covers the end of its title.
@@ -110,7 +120,11 @@ struct DockTabArt {
         if let glyph = panel.glyph {
             // The web's `p.mute` for the glyph, as for the count.
             let box = CGRect(x: x, y: (rect.midY - DockMetrics.fileGlyph / 2).rounded(), width: DockMetrics.fileGlyph, height: DockMetrics.fileGlyph)
-            glyph.draw(in: box, size: DockMetrics.fileGlyph, color: tokens.soft.color())
+            if let path = panel.filePath {
+                ReviewGlyph.file(path).draw(in: box, size: DockMetrics.fileGlyph, stroke: DockMetrics.fileGlyphStroke, color: tokens.soft.color())
+            } else {
+                glyph.draw(in: box, size: DockMetrics.fileGlyph, color: tokens.soft.color())
+            }
             x += DockMetrics.fileGlyph + DockMetrics.tabSpacing
         }
         text.draw(at: CGPoint(x: x, y: (rect.midY - textSize.height / 2).rounded()))
@@ -213,7 +227,7 @@ enum DockGlyph {
     /// `circle-x` ("Fix checks") and `archive` ("Archive").
     case commit, push, merge, failed, archive
     /// Card A955. Lucide's `layout-dashboard`, before the title of the Dashboard's tab and in the "+".
-    case dashboard, database
+    case dashboard, database, history
 
     @MainActor
     func draw(in box: CGRect, size: CGFloat, color: NSColor) {
@@ -324,6 +338,14 @@ enum DockGlyph {
             path.line(to: at(20, 8))
             path.move(to: at(10, 12))
             path.line(to: at(14, 12))
+        case .history:
+            path.appendArc(withCenter: at(12, 12), radius: 9 * scale, startAngle: 160, endAngle: -168, clockwise: true)
+            path.move(to: at(3, 4))
+            path.line(to: at(3, 10))
+            path.line(to: at(9, 10))
+            path.move(to: at(12, 7))
+            path.line(to: at(12, 12))
+            path.line(to: at(16, 14))
         case .database:
             path.appendOval(in: CGRect(origin: at(3, 2), size: CGSize(width: 18 * scale, height: 6 * scale)))
             for y in [12.0, 19.0] {

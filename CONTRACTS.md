@@ -143,9 +143,26 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 
 | Name | Value | What | From |
 |---|---|---|---|
+| `TALK_SAMPLE_HZ` | 16,000 Hz | Mono PCM for Talk | CONTRACTS-11.md §3 |
+| `TALK_HOLD_TAIL_MS` | 1,200 ms | Capture after releasing the focused Talk key | CONTRACTS-mac-talk.md §2 |
+| `HABIT_MAX` | 32 | Weekly project reports per host, leaving room for every run and note inside IDEA_LIST_BYTES | CONTRACTS-habits.md |
+| `HABIT_HISTORY` | 6 | Latest reports kept for one habit | CONTRACTS-habits.md |
+| `HABIT_UPCOMING` | 5 | Upcoming weekly slots that can be skipped or restored | CONTRACTS-habits.md |
+| `HABIT_EPOCH_MS` | 367,200,000 ms | First Monday at 06:00 UTC after the Unix epoch | CONTRACTS-habits.md |
+| `HABIT_WEEK_MS` | 604,800,000 ms | Report duration and weekly period | CONTRACTS-habits.md |
+| `HABIT_CHECK_EVERY` | 60 seconds | Clock check for due habits | CONTRACTS-habits.md |
+| `HABIT_PAST_MS` | 14,400,000 ms | Activity history in Around now | CONTRACTS-habits.md |
+| `HABIT_FUTURE_MS` | 28,800,000 ms | Upcoming report window | CONTRACTS-habits.md |
+| `HABIT_BUCKET_MS` | 600,000 ms | Completed tool calls per interval | CONTRACTS-habits.md |
+| `HABIT_AXIS_MS` | 7,200,000 ms | Activity chart time label interval | CONTRACTS-habits.md |
 | `MAX_TERMINAL_FRAME` | 65,536 bytes | A terminal frame, header included | A 5.1 |
 | `MAX_TERMINAL_PAYLOAD` | 65,520 bytes | The payload of a terminal frame | A 5.1 |
 | `MAX_MESSAGE_FRAME` | 1,048,576 bytes | A message frame, and a record | A 5.1 |
+| `ARTIFACT_PREVIEW_WIDTH` | 1,280 CSS pixels | Width of an isolated page thumbnail | testing-ui ArtifactThumb |
+| `ARTIFACT_PREVIEW_HEIGHT` | 800 CSS pixels | Height of an isolated page thumbnail | testing-ui ArtifactThumb |
+| `ARTIFACT_PREVIEW_TIMEOUT` | Same as `SEARCH_TIMEOUT` | Maximum wait for a local page thumbnail from a workspace | A3939, as for a local search |
+| `ARTIFACT_GRID_TWO` | 640 points | Minimum content width for two saved artifact columns | testing-ui dashboard Artifacts |
+| `ARTIFACT_GRID_THREE` | 1,040 points | Minimum content width for three saved artifact columns | testing-ui dashboard Artifacts |
 | `RESUME_WINDOW_BYTES` | 33,554,432 bytes (32 MiB) | A viewer this far behind or less gets exact bytes | A 6 |
 | `SNAPSHOT_LINES` | 5,000 lines | Scrollback in a snapshot, above the screen | A 6 |
 | `OUTPUT_WINDOW` | 5 ms | Output is grouped in windows of this length | A 6 |
@@ -173,6 +190,8 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `MIN_TERMINAL_SIZE`, `MAX_TERMINAL_SIZE` | 2, 1,000 | Columns and rows of a terminal | L |
 | `DEFAULT_COLS`, `DEFAULT_ROWS` | 80, 24 | The size when `open_terminal` gives 0 and 0 | L |
 | `CLIENT_SCROLLBACK_LINES` | 50,000 lines | Scrollback of a terminal view in the app | L |
+| `REDIS_DEFAULT_PORT` | 6379 | Default port when the selected address omits one | CONTRACTS-redis.md §1 |
+| `DATA_PLAN_ESTIMATE_FACTOR` | 4 | Highlight a PostgreSQL step only when one per-loop row count exceeds the other by more than this factor | testing-ui SQL console, Plan |
 | `PORT_STABLE`, `PORT_TEST` | 7433, 7434 | The two engines of a host | L |
 | `MAX_SOCKET_PATH` | 103 bytes | The path of a Unix socket on macOS | macOS |
 | `DISK_LOW_BYTES` | 30 GB | `bastion doctor` warns below this free space | A 4.5 |
@@ -180,6 +199,8 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `ENGINE_STOP_WAIT` | 12 seconds | The app waits this long for the planned stop of its Local engine before it kills it: the wait for `goodbye` (2 seconds), three steps of the stop sequence, and a margin (client only) | L |
 
 Part 4 adds the limits of CONTRACTS-4.md section 16.
+
+Machine load (CONTRACTS-load.md) keeps at most `MACHINE_LOAD_HISTORY` (30 days, the Month range). Samples reuse `HOT_SAMPLE_EVERY` from CONTRACTS-8 §19. No timers or files are added.
 
 ## 6. Streams
 

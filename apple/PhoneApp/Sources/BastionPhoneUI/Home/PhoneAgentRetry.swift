@@ -42,14 +42,21 @@ struct PhoneAgentRetry: Equatable {
 }
 
 extension PhoneModel {
+    // Details, the watched failure and its confirmation must refer to the same pairing and generation.
+    func agentSource(on id: String) -> (PhoneHost, PhoneDrawerGroups, Int)? {
+        guard hosts.count(where: { $0.id == id }) == 1, let host = hosts.first(where: { $0.id == id }),
+              let connection = connection(ofRecord: id), let generation = modelListsConnection[id],
+              let source = PhoneDrawerGroups.live(self).first(where: { $0.recordID.utf8.elementsEqual(id.utf8) }),
+              source.current, source.recordGeneration == generation, source.isLive(on: host, connection: connection)
+        else { return nil }
+        return (host, source, generation)
+    }
+
     func watchedRetry() -> PhoneAgentRetry? {
         guard !chatCatchingUp, let chat, let id = chatRecordID,
-              let host = hosts.first(where: { $0.id == id }), host.state == .ready,
-              let link = connection(ofRecord: id),
+              let (host, source, generation) = agentSource(on: id),
               let record = host.work.chats.first(where: { $0.chatID == chat.chatID }),
               record.state == .exited else { return nil }
-        let source = PhoneDrawerGroups(host, machine: PhoneRoot.machine(of: host.record).name, connection: link)
-        guard source.current else { return nil }
-        return PhoneAgentRetry(chat.state, record: record, source: source, generation: modelListsConnection[id, default: 0])
+        return PhoneAgentRetry(chat.state, record: record, source: source, generation: generation)
     }
 }

@@ -707,13 +707,19 @@ public final class CodeView: NSView {
         for kind in CodeKind.allCases { colors[kind] = code[kind].color() }
         let local = found.map { ColoredSpan(start: $0.start - range.location, length: $0.length, color: $0.color) }
         let text = range.location == 0 && range.length == storage.length ? storage.string : (storage.string as NSString).substring(with: range)
-        let kinds = CodeKind.spans(in: text, language: storedLanguage, rules: local)
+        let highlights = code.highlights(in: text, language: storedLanguage, rules: local)
         storage.beginEditing()
         if range.length > 0 { storage.setAttributes(base, range: range) }
-        for span in kinds {
+        for span in highlights.kinds {
             let spanRange = NSRange(location: range.location + span.start, length: span.length)
             guard spanRange.location >= 0, spanRange.location + spanRange.length <= storage.length else { continue }
             storage.addAttribute(.foregroundColor, value: colors[span.kind] ?? Theme.Code.fg, range: spanRange)
+        }
+        if let color = code.custom[.functions]?.color() {
+            for call in highlights.functions {
+                let callRange = NSRange(location: range.location + call.lowerBound, length: call.count)
+                storage.addAttribute(.foregroundColor, value: color, range: callRange)
+            }
         }
         storage.endEditing()
         paintedCode = code

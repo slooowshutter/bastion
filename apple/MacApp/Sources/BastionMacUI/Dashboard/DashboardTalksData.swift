@@ -170,6 +170,19 @@ final class DashboardTalks: ObservableObject {
         self.dashboard = dashboard
     }
 
+    /// Keep the talk and its transcript, including when a read from before deletion is still in flight.
+    static func removeIdea(_ row: DashboardIdeaRow, in dashboard: DashboardModel) {
+        guard let key = row.talk, let talks = kept.object(forKey: dashboard) else { return }
+        if talks.reading == key {
+            talks.readNumber += 1
+            talks.reading = nil
+        }
+        talks.readWith[key] = nil
+        guard var talk = talks.wholes[key]?.talk else { return }
+        talk.ideas.removeAll { $0.ideaID == row.id.id && $0.createdMs == row.idea.createdMs && $0.editedMs <= row.idea.editedMs }
+        talks.wholes[key] = DashboardTalkWhole(talk)
+    }
+
     var commands: DashboardCommands? { dashboard.flatMap(DashboardCommands.of) }
 
     /// Every talk, newest first by the start of its last part (a resumed talk comes to the top), then by its ID.

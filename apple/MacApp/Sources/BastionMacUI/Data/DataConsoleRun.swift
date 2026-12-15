@@ -2,8 +2,36 @@ import AppKit
 import BastionKit
 import SwiftUI
 
+extension BNDataResult {
+    var consoleFacts: [String] {
+        // Zero cannot distinguish an omitted duration from a sub-millisecond run.
+        let time = elapsedMs > 0 ? "\(elapsedMs) ms" : ""
+        var facts: [String] = []
+        if !hasError, !columns.isEmpty {
+            let count = self.rows.count
+            let format = IntegerFormatStyle<Int>(locale: Locale(identifier: "en_US"))
+            let rows = count == 1 ? "1 row" : "\(count.formatted(format)) rows"
+            let duration = time.isEmpty ? "" : " in \(time)"
+            if !more {
+                facts.append(rows + duration)
+            } else if count == Limits.dataQueryRowsMax {
+                facts.append("First \(rows)" + duration)
+            } else {
+                facts.append("\(count.formatted(format)) shown" + duration)
+                facts.append(count < Limits.dataQueryRowsMax
+                    ? "First \(Limits.dataQueryRowsMax.formatted(format)) rows at most"
+                    : "More rows excluded")
+            }
+        } else if !time.isEmpty {
+            facts.append(time)
+        }
+        return facts
+    }
+}
+
 struct DataConsoleRun {
-    let id: String
+    let history: DataHistory.Run
+    var id: String { history.id }
     let statement: DataStatement?
     let started = ContinuousClock.now
 

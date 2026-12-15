@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 // Settings, from the account at the foot of the drawer (d1-claude.tsx `SettingsSheet`): the account, then the
@@ -12,17 +13,26 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var usageSource: @MainActor (String) -> PhoneUsageSource?
     var limitsSource: @MainActor (String) -> PhoneUsageSource?
     var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
+    var hubRetry: PhoneHubRetry?
+    var toolsModel: PhoneModel?
+    var voiceSettings: VoiceSettingsStore?
+    var alerts: PhoneAlertPreferences?
+    @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
+    var terminalVisible: @MainActor () -> Bool = { false }
     @State var selectedID: String? = nil
     @ViewBuilder var voice: () -> Voice
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
     @State private var showing: Shown?
+    @State private var alertTarget: PhoneAlertSettings.Target?
+    @State private var priorities: PhoneKeyPrioritiesRead?
 
-    private enum Shown: String, Identifiable {
-        case usage, tools, voice, machines, network
-        var id: String { rawValue }
+    private enum Shown: Hashable, Identifiable {
+        case usage, tools, voice, machines(UUID), network
+        var id: Self { self }
     }
 
     private var selected: PhoneMachineRow? {
@@ -30,7 +40,54 @@ struct PhoneSettingsSheet<Voice: View>: View {
         return machines.first { $0.link == .connected } ?? machines.first
     }
 
+    // Voice follows the Ideas host, even if the drawer selected a different Mac.
+    var voiceDetail: String? {
+        guard shown, let selected, selected.link == .connected,
+              machines.count(where: { $0.id == selected.id }) == 1,
+              let voiceSettings, voiceSettings.read, voiceSettings.canEdit,
+              let owner = voiceSettings.host.retryMachine?(), owner.source.recordID == selected.id else { return nil }
+        let name = voiceSettings.settings.voiceName
+        guard name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        let text = name.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
+    var priorityTarget: PhoneKeyPrioritiesRead.Target? {
+        guard shown, showing == nil, alertTarget == nil, terminalVisible(), let toolsModel, let selected,
+              machines.count(where: { $0.id == selected.id }) == 1,
+              machines.count(where: { $0.machine.name.lowercased() == selected.machine.name.lowercased() }) == 1
+        else { return nil }
+        return PhoneKeyPrioritiesRead.Target(selected, on: toolsModel)
+    }
+
     private var machineCount: String { machines.count == 1 ? "1 Mac" : "\(machines.count) Macs" }
+
+    /// Keep all paired Macs and their relative order after the selected one.
+    private var preferredMachines: [PhoneMachineRow] {
+        guard let selectedID, !selectedID.isEmpty, machines.count(where: { $0.id == selectedID }) == 1,
+              let index = machines.firstIndex(where: { $0.id.utf8.elementsEqual(selectedID.utf8) }),
+              index != machines.startIndex else { return machines }
+        var rows = machines
+        let selected = rows.remove(at: index)
+        rows.insert(selected, at: 0)
+        return rows
+    }
+
+    func machinesSheet(visible: @escaping @MainActor () -> Bool) -> MachinesSheet {
+        let available = shown && Set(machines.map(\.id)).count == machines.count
+        return MachinesSheet(
+            machines: preferredMachines, actions: actions,
+            terminalModel: available ? toolsModel : nil,
+            terminalVisible: { available && terminalVisible() && visible() })
+    }
+
+    private var organization: String? {
+        guard shown, showing == nil, alertTarget == nil, priorities == nil, let machine = selected, machine.link == .connected,
+              machines.count(where: { $0.id == machine.id }) == 1, let host = limitsSource(machine.id),
+              host.homeLimits != nil, host.currentLimits(on: machine.id), host.organizations.count == 1,
+              let owner = host.organizations.first, !owner.organizationID.isEmpty else { return nil }
+        return OrganizationAccounts.display(owner.name)
+    }
 
     private var networkCount: String? {
         guard let machine = selected, machine.link == .connected, let entry = actions.network?.entry(machine.id),
@@ -55,20 +112,39 @@ struct PhoneSettingsSheet<Voice: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PhoneTheme.Home.sectionTop) {
                     profile
-                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil, source: limitsSource, settings: nil)
+                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil && alertTarget == nil && priorities == nil,
+                                   source: limitsSource,
+                                   settings: nil, accountPicker: accountPicker)
                         .environment(\.phoneUsageMachine, $selectedID)
                     VStack(spacing: 0) {
                         row("Usage", symbol: "chart.bar", id: "usage") { showing = .usage }
                         if tools != nil {
                             row("Tools", symbol: "wrench.and.screwdriver", id: "tools") { showing = .tools }
                         }
-                        row("Voice", symbol: "waveform", id: "voice") { showing = .voice }
-                        row("Machines", symbol: "desktopcomputer", id: "machines", detail: machineCount) { showing = .machines }
+                        row("Voice", symbol: "waveform", id: "voice", detail: voiceDetail) { showing = .voice }
+                        row("Machines", symbol: "desktopcomputer", id: "machines", detail: machineCount) { showing = .machines(UUID()) }
                         if actions.network != nil {
                             row("Network", symbol: "wifi", id: "network", detail: networkCount) { showing = .network }
                         }
+                        opening
                         appearance
-                        row("Notifications", symbol: "bell", id: "notifications", last: true, outside: true) { PhoneRoot.openSettings() }
+                        if let alerts {
+                            let target = PhoneAlertSettings.Target(selected, preferences: alerts)
+                            row("Agent alerts", symbol: "bell.badge", id: "alerts", detail: target.machine?.machine.name) {
+                                alertTarget = target
+                            }
+                        }
+                        row("Notifications", symbol: "bell", id: "notifications", last: toolsModel == nil, outside: true) {
+                            PhoneRoot.openSettings()
+                        }
+                        if toolsModel != nil {
+                            let target = priorityTarget
+                            row("API key priorities", symbol: "key", id: "keyPriorities", last: true) {
+                                guard let target, target == priorityTarget, priorities == nil else { return }
+                                priorities = PhoneKeyPrioritiesRead(target)
+                            }
+                            .disabled(target == nil)
+                        }
                     }
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(C.surface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(C.line))
@@ -84,14 +160,46 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .presentationBackground(C.bg)
         .sheet(item: $showing) { shown in
             switch shown {
-            case .usage: PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID)
+            case .usage:
+                PhoneUsageSheet(machines: machines, source: usageSource, selectedID: selectedID, accountPicker: accountPicker,
+                    changes: toolsModel.map { model in
+                        let visible: @MainActor () -> Bool = { [route = $showing, active = self.shown, terminalVisible] in
+                            active && terminalVisible() && route.wrappedValue == .usage
+                        }
+                        return (model, visible)
+                    })
             case .tools:
-                if let tools { PhoneToolsSheet(machines: machines, source: tools, selectedID: selected?.id) }
+                if let tools {
+                    PhoneToolsSheet(machines: machines, source: tools, retry: self.shown ? hubRetry : nil,
+                                    model: self.shown ? toolsModel : nil, selectedID: selected?.id)
+                }
             case .voice: voice()
-            case .machines: MachinesSheet(machines: machines, actions: actions)
+            case .machines:
+                machinesSheet { [route = $showing] in route.wrappedValue == shown }
             case .network:
-                if let network = actions.network { NetworkSheet(machines: machines, network: network) }
+                if let network = actions.network { NetworkSheet(machines: preferredMachines, network: network) }
             }
+        }
+        .sheet(item: $alertTarget) { target in
+            if let alerts {
+                PhoneAlertSettings(target: target, preferences: alerts) { [route = $alertTarget, mac = $selectedID] in
+                    shown && route.wrappedValue?.id == target.id &&
+                        (mac.wrappedValue == nil || mac.wrappedValue == target.machine?.id)
+                }
+            }
+        }
+        .sheet(item: $priorities) { reader in
+            if let toolsModel {
+                PhoneKeyPrioritiesSheet(reader: reader, model: toolsModel) { [route = $priorities, mac = $selectedID] in
+                    route.wrappedValue === reader && priorityTarget == reader.target &&
+                        (mac.wrappedValue == nil || mac.wrappedValue == reader.target.link.source.recordID)
+                }
+            }
+        }
+        .onChange(of: priorityTarget) { _, target in
+            guard let priorities, priorities.target != target else { return }
+            priorities.close()
+            self.priorities = nil
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.settings")
@@ -99,6 +207,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
 
     private var profile: some View {
         let name = selected?.machine.name ?? "Bastion"
+        let detail = [organization, machineCount, "this iPhone"].compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
             Text(verbatim: String(name.prefix(1)).uppercased())
                 .phoneFont(20, .semibold)
@@ -108,10 +217,46 @@ struct PhoneSettingsSheet<Voice: View>: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: name).phoneFont(17, .semibold).foregroundStyle(C.text)
-                Text(verbatim: machineCount + " · this iPhone").phoneFont(13.5).foregroundStyle(C.soft)
+                Text(verbatim: detail).phoneFont(13.5).foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(name), \(detail)"))
+        .accessibilityIdentifier("settings.profile")
+    }
+
+    private var opening: some View {
+        let home = opensOnHome == true
+        return Menu {
+            Picker("Open on", selection: Binding(get: { home }, set: { opensOnHome = $0 ? true : nil })) {
+                Text("Home").tag(true)
+                Text("Last chat").tag(false)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "house").phoneFont(16).foregroundStyle(C.soft)
+                    .frame(width: 24).accessibilityHidden(true)
+                ViewThatFits(in: .horizontal) {
+                    HStack { openingText(home).fixedSize() }
+                    VStack(alignment: .leading) { openingText(home) }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").phoneFont(12.5, .semibold).foregroundStyle(C.faint)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .overlay(alignment: .bottom) { Rectangle().fill(C.line).frame(height: 1).padding(.leading, 50) }
+        .accessibilityLabel("Open on")
+        .accessibilityValue(home ? "Home" : "Last chat")
+        .accessibilityIdentifier("settings.opening")
+    }
+
+    @ViewBuilder private func openingText(_ home: Bool) -> some View {
+        Text("Open on").phoneFont(16).foregroundStyle(C.text)
+        Text(home ? "Home" : "Last chat").phoneFont(14.5).foregroundStyle(C.soft)
     }
 
     private var appearance: some View {

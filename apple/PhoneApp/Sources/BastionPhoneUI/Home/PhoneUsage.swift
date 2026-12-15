@@ -46,11 +46,19 @@ struct PhoneUsageSource: Sendable {
     let limits: @Sendable (PhoneUsageRange) async throws -> BNLimitSamples
     let tokens: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
     var tools: PhoneToolActivity.Source?
+    var models: PhoneModelSpendSource?
+    var daily: PhoneUsageDailySource?
+    var turns: PhoneWorkspaceTurnsSource?
+    var homeLimits: (id: PhoneModelSpendSource.ID, current: @MainActor @Sendable () -> Bool)?
+    var split: PhoneUsageSplitSource?
+    var accountSwitch: (@MainActor @Sendable (String) -> AccountSwitchAction.Target?)?
+    var resetDefaults: (@MainActor @Sendable (PhoneMachineRow) -> [UsageChange<ResetDefault>.Target]?)?
+    var waiting: (@MainActor @Sendable () -> [UsageWaitAction.Target]?)?
 
     @MainActor
     static func live(recordID: String, model: PhoneModel, home: Bool = false) -> Self? {
         guard let host = model.hosts.first(where: { $0.id == recordID }), PhoneMachineRow.link(of: host) == .connected,
-            !home || !host.catchingUp,
+            !host.catchingUp, home || model.hosts.count(where: { $0.id == recordID }) == 1,
             let connection = model.connection(ofRecord: recordID)
         else { return nil }
         let current = model.chatRecordID == recordID && !host.catchingUp && !model.chatCatchingUp ? model.chat?.chatID : nil
@@ -66,10 +74,57 @@ struct PhoneUsageSource: Sendable {
                 try await connection.usageQuery(
                     fromMs: range.tokensFromMs, toMs: range.toMs, groupBy: [.workspace], utcOffsetMinutes: range.offsetMinutes)
             })
-        if home, let paired = host.record.firstHostID, !paired.isEmpty {
+        if !home {
+            source.models = PhoneModelSpendSource.live(model, recordID: recordID)
+            if let verified = source.models {
+                if verified.id.epoch != nil {
+                    if let link = PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
+                                                   generation: verified.id.machine.generation)?.id,
+                       link.source == verified.id.machine, link.epoch == verified.id.epoch {
+                        source.resetDefaults = { row in
+                            guard let live = PhoneMachineLink(recordID, hosts: model.hosts, connection: connection,
+                                                              generation: model.modelListsConnection[recordID, default: 0]),
+                                  live.id == link, live.matches(row) else { return nil }
+                            return targets(on: model, verified: verified) { work in
+                                work.organizations.compactMap { ResetDefault($0, in: work.organizations) }
+                            }
+                        }
+                    }
+                    source.daily = PhoneUsageDailySource.live(model, recordID: recordID)
+                    source.turns = PhoneWorkspaceTurnsSource.live(model, recordID: recordID)
+                    let owners = host.work.organizations
+                    source.split = PhoneUsageSplitSource(
+                        id: verified.id,
+                        current: {
+                            guard verified.current(), let host = model.hosts.first(where: { $0.id == recordID }),
+                                  host.work.organizations == owners else { return nil }
+                            return (host.work, model.hostNow(of: recordID))
+                        },
+                        query: { request in
+                            try await connection.usageQuery(fromMs: request.fromMs, toMs: request.toMs,
+                                                            groupBy: request.groupBy, utcOffsetMinutes: 0)
+                        })
+                }
+                source.accountSwitch = { id in
+                    targets(on: model, verified: verified) { work -> [AccountSwitch]? in
+                        guard let owner = work.organizations.first(where: { $0.organizationID == id }),
+                              let policy = AccountSwitch(owner, in: work.organizations) else { return nil }
+                        return [policy]
+                    }?.first
+                }
+                source.waiting = {
+                    targets(on: model, verified: verified) { UsageWait.list(in: $0) }
+                }
+            }
+        } else if let paired = host.record.firstHostID, !paired.isEmpty {
             let identity = PhoneToolActivity.Identity(
                 recordID: recordID, hostID: paired, connection: ObjectIdentifier(connection),
-                generation: model.modelListsConnection[recordID, default: 0])
+                generation: model.modelListsConnection[recordID, default: 0], epoch: host.host.epoch)
+            // Reuse the same generation check as Usage, without exposing a
+            // model query or loading a token report on the Home limits path.
+            if let verified = PhoneModelSpendSource.live(model, recordID: recordID) {
+                source.homeLimits = (.init(machine: identity, epoch: identity.epoch), verified.current)
+            }
             source.tools = .init(
                 identity: identity,
                 query: { window in
@@ -82,6 +137,23 @@ struct PhoneUsageSource: Sendable {
                 })
         }
         return source
+    }
+
+    /// The switches use the current host stream and recheck pairing,
+    /// generation and epoch without requiring a spend or limits query.
+    @MainActor private static func targets<Policy: UsageLimitPolicy>(
+        on model: PhoneModel, verified: PhoneModelSpendSource, policies: (WorkState) -> [Policy]?
+    ) -> [UsageChange<Policy>.Target]? {
+        let identity = verified.id.machine
+        guard verified.current(), let host = model.hosts.first(where: { $0.id == identity.recordID }),
+              let machine = OrganizationAccounts.display(host.record.name),
+              model.hosts.count(where: { OrganizationAccounts.display($0.record.name)?.lowercased() == machine.lowercased() }) == 1,
+              let connection = model.connection(ofRecord: identity.recordID), ObjectIdentifier(connection) == identity.connection
+        else { return nil }
+        return policies(host.work)?.map {
+            .init(hostID: identity.hostID, machine: machine, connection: connection, policy: $0,
+                  revision: identity.generation, epoch: verified.id.epoch)
+        }
     }
 }
 
@@ -102,6 +174,7 @@ struct PhoneUsageReport: Sendable {
         let percent: Double?
         let reset: Date?
         let expired: Bool
+        var point: LimitPoint?
     }
 
     struct Workspace: Equatable, Sendable {
@@ -111,18 +184,43 @@ struct PhoneUsageReport: Sendable {
 
     var limits: [Limit] = []
     var workspaces: [Workspace] = []
+    var breakdown: WorkspaceBreakdown?
+    var workspaceSnapshot: [String: BNWorkspace] = [:]
     var limitsCut = false
     var tokensCut = false
     var limitsError: String?
     var tokensError: String?
+    var models: PhoneModelSpendSource.Request?
+    var daily: PhoneUsageDailySource.Target?
+    var turns: PhoneWorkspaceTurnsSource?
+    var limitOwners: [BNOrganization]?
+    var limitSource: PhoneModelSpendSource.ID?
+    var historyRevision: UUID?
+    var uncertainWindows = Set<Window>()
 
-    mutating func read(_ history: BNLimitSamples, now: Date) {
+    mutating func read(_ history: BNLimitSamples, now: Date, range: PhoneUsageRange? = nil) {
         limitsCut = history.cut
+        uncertainWindows.removeAll()
         var latest: [Window: LimitPoint] = [:]
         for sample in history.samples {
             let point = LimitPoint(sample)
             let key = Window(kind: point.kind, account: point.account, name: point.window)
-            if let previous = latest[key], previous.tsMs > point.tsMs { continue }
+            if let previous = latest[key] {
+                if previous.tsMs > point.tsMs { continue }
+                if previous.tsMs < point.tsMs {
+                    uncertainWindows.remove(key)
+                } else if previous.usedPercent != point.usedPercent || previous.resetsAtMs != point.resetsAtMs
+                            || !previous.account.utf8.elementsEqual(point.account.utf8)
+                            || !previous.window.utf8.elementsEqual(point.window.utf8) {
+                    uncertainWindows.insert(key)
+                }
+            }
+            if let range, !(range.limitsFromMs..<range.toMs).contains(point.tsMs) { uncertainWindows.insert(key) }
+            // These statuses block the account even when the percentage
+            // suggests room (CONTRACTS-6, 9.2). Don't promise that balance.
+            if sample.status == "limited" || sample.status == "rejected", let used = point.usedPercent, used < 100 {
+                uncertainWindows.insert(key)
+            }
             latest[key] = point
         }
         limits = latest.map { key, point in
@@ -130,29 +228,45 @@ struct PhoneUsageReport: Sendable {
             let reset = point.resetsAtMs > 0 && date < .distantFuture ? date : nil
             let expired = reset.map { $0 <= now } ?? false
             let percent = point.usedPercent.flatMap { $0.isFinite && $0 >= 0 && !expired ? $0 : nil }
-            return Limit(id: key, percent: percent, reset: reset, expired: expired)
+            return Limit(id: key, percent: percent, reset: reset, expired: expired,
+                         point: history.cut || uncertainWindows.contains(key) ? nil : point)
         }.sorted { ($0.id.kind, $0.id.account, $0.id.name) < ($1.id.kind, $1.id.account, $1.id.name) }
     }
 
     mutating func read(_ report: BNUsageReport, workspaces known: [BNWorkspace]) {
         tokensCut = report.cut
-        let names = Dictionary(known.map { ($0.workspaceID, $0.label) }, uniquingKeysWith: { first, _ in first })
-        workspaces = report.rows.map { raw in
-            let row = UsageRowValue(raw)
+        let rows = UsageRowValue.pricedRows(in: report)
+        breakdown = WorkspaceBreakdown(rows: rows, cut: report.cut, partial: WorkspaceBreakdown.partialTokens(report))
+        tokensError = breakdown == nil ? "The workspace report was invalid." : nil
+        let groups = Dictionary(grouping: known, by: \.workspaceID)
+        workspaceSnapshot.removeAll()
+        workspaces = rows.map { row in
             let id = row.keys.first ?? ""
-            let name = names[id] ?? (id.isEmpty ? "Unknown workspace" : id)
-            // A malformed host can overflow the sum of individually valid buckets.
-            var total: UInt64?
-            for bucket in row.buckets.compactMap({ $0 }) {
-                let (next, overflow) = (total ?? 0).addingReportingOverflow(bucket)
-                guard !overflow else {
-                    tokensError = "A token total was too large to display."
-                    return Workspace(name: name, tokens: nil)
-                }
-                total = next
+            if id != "unknown", !id.isEmpty, let matches = groups[id], matches.count == 1, let space = matches.first,
+               id.utf8.elementsEqual(space.workspaceID.utf8) {
+                workspaceSnapshot[id] = space
             }
-            return Workspace(name: name, tokens: total)
+            // The compact report retains its key for unresolved workspaces.
+            // The screen uses only labels verified against the current stream.
+            let name = workspaceSnapshot[id]?.label ?? (id.isEmpty ? "Unknown workspace" : id)
+            return Workspace(name: name, tokens: row.tokens)
         }.sorted { ($0.tokens ?? 0) > ($1.tokens ?? 0) }
+    }
+
+    func workspaceNames(in current: [BNWorkspace]) -> [String: String] {
+        let groups = Dictionary(grouping: current, by: \.workspaceID)
+        return workspaceSnapshot.compactMapValues { original in
+            guard let matches = groups[original.workspaceID], matches.count == 1, let space = matches.first,
+                  original.workspaceID.utf8.elementsEqual(space.workspaceID.utf8),
+                  original.projectID.utf8.elementsEqual(space.projectID.utf8), original.createdMs == space.createdMs,
+                  original.label.utf8.elementsEqual(space.label.utf8), space.label != space.workspaceID,
+                  !space.title.isEmpty || !space.name.isEmpty,
+                  !space.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !space.label.unicodeScalars.contains(where: {
+                      $0.properties.generalCategory == .control || $0.properties.isBidiControl
+                  }) else { return nil }
+            return space.label
+        }
     }
 }
 
@@ -164,6 +278,7 @@ final class PhoneUsageLoader {
         let period: PhoneUsagePeriod?
         var connectionID: ObjectIdentifier?
         var refresh: UUID?
+        var identity: PhoneModelSpendSource.ID?
     }
 
     private(set) var request: Request?
@@ -179,17 +294,43 @@ final class PhoneUsageLoader {
         request = next
         report = nil
         guard let next, let source, next.connectionID == source.connectionID else { return }
+        func currentHost() -> Bool {
+            guard let identity = next.identity else { return true }
+            guard identity.machine.recordID == next.recordID, identity.machine.connection == source.connectionID else { return false }
+            if next.period == nil {
+                return identity == source.homeLimits?.id && source.homeLimits?.current() == true
+            }
+            return identity == source.models?.id && source.models?.current() == true
+        }
+        guard currentHost() else { return }
         let range = PhoneUsageRange(next.period ?? .today, now: source.now, timeZone: timeZone)
         var result = PhoneUsageReport()
+        result.limitOwners = source.organizations
+        result.limitSource = next.period == nil ? next.identity : source.models?.id
+        if next.period != nil {
+            // At midnight the token interval may be empty. Limits still have a full week.
+            result.historyRevision = attempt
+        }
+        // Capture the same interval and account identities before either read.
+        // Opening a disclosure later must not move the report's upper bound.
+        if let models = source.models, let period = next.period, models.id.machine.recordID == next.recordID,
+           models.id.machine.connection == source.connectionID, range.tokensFromMs < range.toMs {
+            let request = PhoneModelSpendSource.Request(attempt: attempt, id: models.id, period: period,
+                                                        range: range, zone: timeZone)
+            result.models = request
+            result.daily = source.daily?.target(request, timeZone: timeZone)
+            result.turns = source.turns
+        }
         do {
             let history = try await source.limits(range)
             guard !Task.isCancelled, current == attempt else { return }
-            result.read(history, now: source.now)
+            result.read(history, now: source.now, range: range)
         } catch {
             guard !Task.isCancelled, current == attempt else { return }
             Self.log.error("limit_history failed: \(String(describing: error), privacy: .private)")
             result.limitsError = PhoneCreateError.of(error).message
         }
+        guard currentHost() else { return }
         guard next.period != nil else {
             report = result
             return
@@ -200,7 +341,7 @@ final class PhoneUsageLoader {
             Self.log.error("usage_query failed: \(String(describing: error), privacy: .private)")
             result.tokensError = PhoneCreateError.of(error).message
         }
-        guard !Task.isCancelled, current == attempt else { return }
+        guard !Task.isCancelled, current == attempt, currentHost() else { return }
         report = result
     }
 }

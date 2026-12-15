@@ -318,8 +318,34 @@ struct BuildItChoices: Equatable, Sendable {
     var host = ""
     /// The host is connected now.
     var ready = false
+    // Only a new build on the current Ideas host offers a suggestion.
+    // A retry keeps its own choices, even if a project has disappeared.
+    var version: Int?
+    var rememberedProject = false
+    var sourceProjects: [BNProject] = []
+    var sourcePosts: [PhoneXPost] = []
 
     static let none = BuildItChoices()
+
+    func initialProject(named: BuildChoice?) -> String {
+        rememberedProject ? project : named?.id ?? project
+    }
+
+    func namedProject(for source: BuildItSource) -> BuildChoice? {
+        guard ready, version != nil else { return nil }
+        let match: BNProject?
+        switch source {
+        case .idea(_, let title):
+            match = BuildProjectMatch.named(in: title, projects: sourceProjects)
+        case .post(let id, _, _, _, let line, _):
+            guard let post = sourcePosts.first(where: { $0.id.utf8.elementsEqual(id.utf8) }),
+                  let first = post.content.shown.split(whereSeparator: \.isNewline).first,
+                  first.utf8.elementsEqual(line.utf8) else { return nil }
+            match = BuildProjectMatch.named(in: post.content.segments, projects: sourceProjects)
+        }
+        guard let match else { return nil }
+        return projects.first { $0.id.utf8.elementsEqual(match.projectID.utf8) && $0.name.utf8.elementsEqual(match.name.utf8) }
+    }
 }
 
 /// What Start sends (`start_build`), and what the sheet says after it.
@@ -328,6 +354,8 @@ struct BuildRequest: Equatable, Sendable {
     var projectID: String
     var agent: String
     var note: String
+    var version: Int?
+    var projectName: String?
 }
 
 /// The state of an ask, as a row says it (5.4).

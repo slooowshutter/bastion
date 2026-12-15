@@ -1,15 +1,16 @@
 //! Card E17. The tables `workspace` and `intent`, and the port blocks
 //! (CONTRACTS-2.md sections 2, 6.1 step 6, and 6.6).
 //!
-//! A workspace travels as `pb::Workspace`: every field of the message is a
-//! column. `state` and `step` are stored as the numbers of the schema, and
+//! A workspace travels as `pb::Workspace`. Its pin lives in `engine`.
+//! `state` and `step` are stored as the numbers of the schema, and
 //! `error` as its code and its message (code 0: no error, and `error` is
 //! `None` when it is read).
 
 use std::collections::BTreeSet;
 
 use bastion_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
-use bastion_protocol::{ids::new_id, pb};
+use bastion_protocol::ids::{is_valid_id, new_id};
+use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{Result, Store, StoreError};
@@ -26,11 +27,27 @@ pub struct IntentRow {
     pub done_ms: Option<u64>,
 }
 
-/// The columns of `workspace` that hold a `pb::Workspace`, in the order of
-/// `workspace_of`.
+const PIN_PREFIX: &str = "workspace_pin:";
+
+/// Read the host's decision in the same snapshot as the workspace.
 const WORKSPACE_COLUMNS: &str = "workspace_id, project_id, name, branch, start_ref, state, step, \
      error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
-     moved_to_host_id, moved_ms, came_from_host_id, move_id, title, owner_title, group_id, level, chief_thread_id";
+     moved_to_host_id, moved_ms, came_from_host_id, move_id, title, owner_title, group_id, level, chief_thread_id, \
+     (SELECT value FROM engine WHERE key = ?1 || workspace.workspace_id) AS pin";
+
+fn pin_of(value: String) -> Result<pb::WorkspacePin> {
+    let (pinned, changed_ms) =
+        serde_json::from_str::<(bool, u64)>(&value).map_err(|error| StoreError::Corrupt(format!("invalid workspace pin: {error}")))?;
+    if changed_ms == 0 {
+        return Err(StoreError::Corrupt("a workspace pin has no revision".into()));
+    }
+    Ok(pb::WorkspacePin { pinned, changed_ms })
+}
+
+fn remove_pin(tx: &rusqlite::Transaction<'_>, workspace_id: &str) -> Result<()> {
+    tx.execute("DELETE FROM engine WHERE key = ?1 || ?2", params![PIN_PREFIX, workspace_id])?;
+    Ok(())
+}
 
 fn u64_of(value: i64, column: &str) -> Result<u64> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{column} does not fit a u64: {value}")))
@@ -90,6 +107,7 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
         move_id: row.get("move_id")?,
         title,
         group_id: row.get("group_id")?,
+        pin: row.get::<_, Option<String>>("pin")?.map(pin_of).transpose()?,
         // Part 30 (CONTRACTS-30.md 2.4): the columns of 0033_part30.sql, as
         // they are stored. A stored 0 means "You steer": the engine reads it
         // so where it makes the message (`chief::level_of`).
@@ -148,13 +166,13 @@ impl Store {
     pub fn workspaces(&self) -> Result<Vec<pb::Workspace>> {
         let sql = format!("SELECT {WORKSPACE_COLUMNS} FROM workspace ORDER BY created_ms, workspace_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        stmt.query_and_then([], workspace_of)?.collect()
+        stmt.query_and_then([PIN_PREFIX], workspace_of)?.collect()
     }
 
     pub fn workspace(&self, workspace_id: &str) -> Result<Option<pb::Workspace>> {
-        let sql = format!("SELECT {WORKSPACE_COLUMNS} FROM workspace WHERE workspace_id = ?1");
+        let sql = format!("SELECT {WORKSPACE_COLUMNS} FROM workspace WHERE workspace_id = ?2");
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(params![workspace_id])?;
+        let mut rows = stmt.query(params![PIN_PREFIX, workspace_id])?;
         match rows.next()? {
             Some(row) => Ok(Some(workspace_of(row)?)),
             None => Ok(None),
@@ -163,9 +181,44 @@ impl Store {
 
     /// The workspaces of one project, in the same order.
     pub fn workspaces_of(&self, project_id: &str) -> Result<Vec<pb::Workspace>> {
-        let sql = format!("SELECT {WORKSPACE_COLUMNS} FROM workspace WHERE project_id = ?1 ORDER BY created_ms, workspace_id");
+        let sql = format!("SELECT {WORKSPACE_COLUMNS} FROM workspace WHERE project_id = ?2 ORDER BY created_ms, workspace_id");
         let mut stmt = self.conn().prepare(&sql)?;
-        stmt.query_and_then(params![project_id], workspace_of)?.collect()
+        stmt.query_and_then(params![PIN_PREFIX, project_id], workspace_of)?.collect()
+    }
+
+    /// An explicit unpin is a decision too. Only an untouched workspace has revision zero.
+    pub fn set_workspace_pin(&self, set: &pb::SetWorkspacePin, now_ms: u64) -> Result<pb::Workspace> {
+        if !is_valid_id(&set.workspace_id) || set.created_ms == 0 {
+            return Err(StoreError::Invalid(
+                "a workspace pin needs its workspace ID and creation time".into(),
+            ));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        let mut workspace = self
+            .workspace(&set.workspace_id)?
+            .ok_or_else(|| StoreError::NotFound(set.workspace_id.clone()))?;
+        if workspace.created_ms != set.created_ms || workspace.state() != pb::WorkspaceState::Ready || workspace.archived_ms != 0 {
+            return Err(StoreError::Refused("the workspace changed or is no longer ready".into()));
+        }
+        let previous = workspace.pin.map_or(0, |pin| pin.changed_ms);
+        if previous != set.expected_changed_ms {
+            return Err(StoreError::Refused("the workspace pin changed, review it again".into()));
+        }
+        if workspace.pin.is_none_or(|pin| pin.pinned != set.pinned) {
+            let next = previous
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Corrupt("workspace pin revision overflow".into()))?;
+            let changed_ms = now_ms.max(next);
+            let value = serde_json::to_string(&(set.pinned, changed_ms))
+                .map_err(|error| StoreError::Corrupt(format!("cannot encode workspace pin: {error}")))?;
+            self.set_engine_value(&format!("{PIN_PREFIX}{}", set.workspace_id), &value)?;
+            workspace.pin = Some(pb::WorkspacePin {
+                pinned: set.pinned,
+                changed_ms,
+            });
+        }
+        tx.commit()?;
+        Ok(workspace)
     }
 
     /// How many workspaces have this state.
@@ -299,6 +352,8 @@ impl Store {
             return Err(StoreError::NotFound(workspace_id.to_string()));
         }
         tx.execute("DELETE FROM tool_state WHERE workspace_id = ?1", params![workspace_id])?;
+        remove_pin(&tx, workspace_id)?;
+        crate::saved_artifacts::remove_copies(&tx, workspace_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -557,10 +612,16 @@ impl Store {
         let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
         // `chat_turn` and `chat_prompt` go with their chat, `checkpoint`
         // with its workspace (ON DELETE CASCADE).
+        tx.execute(
+            "DELETE FROM engine WHERE key IN (SELECT ?1 || chat_id FROM chat WHERE workspace_id = ?2)",
+            params![crate::chats::FAILURE_PREFIX, workspace_id],
+        )?;
         tx.execute("DELETE FROM chat WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
         // The tool profile of the workspace (CONTRACTS-4.md 4.2 rule 3).
         tx.execute("DELETE FROM tool_state WHERE workspace_id = ?1", params![workspace_id])?;
+        remove_pin(&tx, workspace_id)?;
+        crate::saved_artifacts::remove_copies(&tx, workspace_id)?;
         tx.execute(
             "UPDATE intent SET done_ms = COALESCE(done_ms, ?1) WHERE intent_id = ?2",
             params![i64_of(now_ms, "done_ms")?, intent_id],

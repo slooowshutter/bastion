@@ -18,6 +18,8 @@ final class ChatPaneSlot {
     let pane: ChatPaneView
     /// The chat from its stream. `nil` with no connection to its host.
     var model: ChatModel?
+    /// Even an identical request must be reviewed again after a replay or handoff.
+    var approvalVisit = UUID()
     /// The rows of the list are older than the state.
     var rowsAreStale = true
     /// The nested runs from the records that the rows of the list were made with.
@@ -178,6 +180,14 @@ extension ChatController {
     }
 
     func wire(_ pane: ChatPaneView) {
+        pane.composer.slashChoices = { [weak self, weak pane] text in
+            guard let self, let slot = self.slot(holding: pane) else { return nil }
+            return self.slashTarget(slot, text: text)
+        }
+        pane.composer.onSlash = { [weak self, weak pane] command, target, text in
+            guard let self, let slot = self.slot(holding: pane) else { return }
+            self.chooseSlash(command, target: target, text: text, slot: slot)
+        }
         pane.composer.onAction = { [weak self, weak pane] action in
             guard let self, let slot = self.slot(holding: pane) else { return }
             self.send(action, in: slot)

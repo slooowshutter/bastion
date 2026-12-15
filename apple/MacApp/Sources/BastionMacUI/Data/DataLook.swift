@@ -106,6 +106,7 @@ struct DataSearchField: View {
     let prompt: String
     @Binding var text: String
     var connectionLayout: PageLayout?
+    var focusRequest: Binding<Bool>? = nil
     @State private var expanded = false
     @FocusState private var focused: Bool
 
@@ -136,6 +137,11 @@ struct DataSearchField: View {
             TextField(connectionLayout == nil ? prompt : "Filter connections", text: $text,
                       prompt: Text(connectionLayout == .notion ? "Search" : prompt).foregroundStyle(DataLook.mute))
                 .textFieldStyle(.plain).focused($focused)
+                .onChange(of: focusRequest?.wrappedValue, initial: true) { _, requested in
+                    guard requested == true else { return }
+                    focused = true
+                    focusRequest?.wrappedValue = false
+                }
             if !text.isEmpty {
                 Button {
                     if connectionLayout != nil { focused = true }

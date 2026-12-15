@@ -49,21 +49,82 @@ final class DashboardModel: ObservableObject {
 
     let style: StyleModel
     private let defaults: UserDefaults
+    let savedWorkspaceViews: HomeSavedViews
+    let announcements = DashboardAnnouncements()
+    let habits = DashboardHabits()
+    let talkRoom = MacTalkRoom()
+    private(set) var overviewVisit = UUID()
+    private var lastOverviewMac: TalkDestination?
+    private var pendingTalk: TalkDestination?
     @Published private(set) var look: DashboardLook
+    /// Projects can open without a selected project, including when the list is empty.
+    @Published private var directProjects = false
+    var showingProjects: Bool { directProjects || titleProject != nil }
+
     /// The project opened from the workspace title is local to this visit to Home.
-    @Published var titleProject: AgentsProject.ID?
+    @Published var titleProject: AgentsProject.ID? {
+        didSet {
+            guard oldValue != titleProject else { return }
+            if directProjects { directProjects = false }
+            projectVisitChanged()
+        }
+    }
+
+    func showProjects() {
+        guard page == .overview, !showingProjects else { return }
+        directProjects = true
+        projectVisitChanged()
+    }
+
+    func leaveProjects() {
+        if directProjects {
+            directProjects = false
+            projectVisitChanged()
+        } else if titleProject != nil {
+            titleProject = nil
+        }
+    }
+
+    private func projectVisitChanged() {
+        retireOverviewTalk()
+        activeAtWorkMenu = nil
+        needsYou.cancelAdvance()
+        announcements.clear()
+        if showingProjects {
+            for (key, card) in needsYou.shown { forgetNeedsYouShown(key, token: card.token) }
+        }
+    }
+
+    @Published var artifacts: DashboardArtifacts?
     @Published var page: DashboardPageID {
         didSet {
-            if titleProject != nil {
-                if page == .overview && oldValue != .overview { return }
-                titleProject = nil
+            if let artifacts {
+                artifacts.close()
+                self.artifacts = nil
             }
+            if oldValue != page {
+                retireOverviewTalk(preservingRequest: oldValue == .overview && page == .talks)
+                if oldValue == .habits { habits.close() }
+                needsYou.cancelAdvance()
+                announcements.restart(self)
+            }
+            activeAtWorkMenu = nil
+            if titleProject != nil, page == .overview, oldValue != .overview { return }
+            leaveProjects()
             if page != oldValue { defaults.set(page.rawValue, forKey: Self.pageKey) }
         }
     }
     @Published private(set) var state = DashboardState()
+    @Published private(set) var agentTargets: [String: DashboardAgentTarget] = [:]
+    @Published private(set) var chief = AgentsChief()
+    weak var activeAtWorkMenu: NSMenu?
     @Published private(set) var now = Date()
-    @Published var filter = DashboardFilter.all
+    @Published var filter = DashboardFilter.all {
+        didSet { if oldValue != filter { overviewVisit = UUID() } }
+    }
+    @Published private(set) var inboxStarts: [ChatKey: AgentsAction] = [:]
+    @Published var setAsideCalls: [ChatKey: AgentsSetAsideCall] = [:]
+    @Published var branchUsage: AgentsBranchRead?
     /// The lead whose sub-agents show at its right; `nil`: the first that has some (the web's choice).
     @Published var chosenLead: String?
 
@@ -96,6 +157,7 @@ final class DashboardModel: ObservableObject {
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
         self.style = style
         self.defaults = defaults
+        savedWorkspaceViews = HomeSavedViews(defaults: defaults)
         look = DashboardLook(style.tokens)
         page = defaults.string(forKey: Self.pageKey).flatMap(DashboardPageID.init(rawValue:)) ?? .overview
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
@@ -104,6 +166,9 @@ final class DashboardModel: ObservableObject {
     }
 
     @objc private func layoutChanged(_ note: Notification) {
+        retireOverviewTalk()
+        needsYou.pendingWork = nil
+        announcements.restart(self)
         objectWillChange.send()
     }
 
@@ -113,12 +178,26 @@ final class DashboardModel: ObservableObject {
 
     /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
     func appRegistered() {
+        if artifacts != nil {
+            artifacts?.close()
+            artifacts = DashboardArtifacts(self)
+            artifacts?.refresh()
+        }
+        retireOverviewTalk()
+        activeAtWorkMenu = nil
+        needsYou.pendingWork = nil
         appGeneration += 1
+        announcements.restart(self)
     }
 
     /// Card A1002. The tab came forward.
     func cameForward() {
+        artifacts?.close()
+        retireOverviewTalk()
+        activeAtWorkMenu = nil
+        needsYou.cancelAdvance()
         forward += 1
+        announcements.restart(self)
     }
 
     // MARK: The window (part 22, card A2207)
@@ -145,18 +224,93 @@ final class DashboardModel: ObservableObject {
 
     /// Reads the app and the clock again; the views draw only what changed.
     func refresh() {
+        artifacts?.refresh()
+        if page == .overview {
+            let current = talkDestination
+            if lastOverviewMac != current {
+                lastOverviewMac = current
+                overviewVisit = UUID()
+                objectWillChange.send()
+            }
+        } else if let pendingTalk, pendingTalk != talkDestination {
+            self.pendingTalk = nil
+        }
         let next = read()
+        let targets = next.leads.isEmpty ? [:] : agentDestinations()
+        if targets != agentTargets { agentTargets = targets }
+        let threads = AgentsChief.read(next, in: self)
+        if threads != chief { chief = threads }
         if next != state { state = next }
+        if let branchUsage, !branchUsage.matches(in: self, link: AgentsLink.of(self)) {
+            self.branchUsage = nil
+        }
+        if !setAsideCalls.isEmpty {
+            for agent in next.leads where agent.lastTurn?.setAside == true && setAsideCalls[agent.chatKey] != nil {
+                setAsideCalls[agent.chatKey] = nil
+            }
+        }
+        refreshInboxStarts()
+        if !showingProjects { announcements.refresh(self) }
         // An empty project can disappear without changing any entry in the queue.
         if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
             syncNeedsYouProject(NeedsYouProjects(work.source.hosts()))
         }
+        advanceAnsweredQuestion()
         let time = clock()
         // The clock of the page moves by the minute: a draw a second would be for nothing.
         if Int(time.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) { now = time }
     }
 
     var nowMs: UInt64 { UInt64(max(0, now.timeIntervalSince1970 * 1000)) }
+
+    // The shortcut only opens the picker. MacTalkRoom still decides which Mac can start a session.
+    struct TalkDestination: Equatable {
+        let app: ObjectIdentifier
+        let placement: UUID
+        let home: Bool
+        let selected: String?
+        let target: LiveMachineTarget?
+        let generation: Int?
+        let epoch: UInt32?
+    }
+
+    var talkDestination: TalkDestination? {
+        guard !isFixture, !showingProjects, let app = registeredApp(), !app.stopping,
+              let owner, owner.work === app.work, let board = owner.dashboard else { return nil }
+        let id = app.work.currentHostID
+        return TalkDestination(app: ObjectIdentifier(app), placement: board.placement, home: board.isInHome,
+                               selected: id, target: id.flatMap { LiveMachineTarget.resolve($0, in: app) },
+                               generation: id.flatMap { app.dashboardGeneration($0) },
+                               epoch: id.flatMap { app.hosts[$0]?.state.epoch })
+    }
+
+    private func retireOverviewTalk(preservingRequest: Bool = false) {
+        overviewVisit = UUID()
+        lastOverviewMac = nil
+        if !preservingRequest { pendingTalk = nil }
+    }
+
+    private func canOpenTalk(_ destination: TalkDestination) -> Bool {
+        guard !needsYou.windowHidden, let board = owner?.dashboard,
+              board.isInHome || board.isInFront, board.presentationWindow != nil,
+              board.allowsPresentationAction, board.canOpenWindow,
+              !board.view.isHiddenOrHasHiddenAncestor else { return false }
+        return talkDestination == destination
+    }
+
+    func openOverviewTalk(_ destination: TalkDestination, visit: UUID) {
+        guard page == .overview, visit == overviewVisit, !needsYou.cover.covered,
+              canOpenTalk(destination) else { return }
+        // The Talks button can mount during the page change.
+        pendingTalk = destination
+        page = .talks
+    }
+
+    func takeOverviewTalk() -> Bool {
+        guard let destination = pendingTalk else { return false }
+        pendingTalk = nil
+        return page == .talks && canOpenTalk(destination)
+    }
 
     // MARK: Mission Control
 
@@ -185,6 +339,26 @@ final class DashboardModel: ObservableObject {
     /// "Needs you": the agents that wait and those that failed, in the order of the agents.
     var inbox: [DashboardAgent] {
         state.needsYou.filter { filter.matches($0.status) }
+    }
+
+    var missedStarts: [DashboardAgent] {
+        guard !inboxStarts.isEmpty else { return [] }
+        return state.leads.filter { !$0.status.needsOwner && inboxStarts[$0.chatKey] != nil }
+    }
+
+    // A failed start can leave the last completed turn and the rail dot unchanged.
+    func refreshInboxStarts() {
+        var starts: [ChatKey: AgentsAction] = [:]
+        if page == .overview, layout() == .classic, !showingProjects, !isFixture,
+           filter.matches(.failed), let chat = owner?.chat {
+            let link = AgentsLink.of(self)
+            if link.chat !== chat { link.chat = chat }
+            let rows = Dictionary(grouping: state.all, by: \.id)
+            for agent in state.leads where agent.status != .needsYou && agent.status != .running && rows[agent.id]?.count == 1 {
+                starts[agent.chatKey] = link.inboxRetry(for: agent, in: self)
+            }
+        }
+        if starts != inboxStarts { inboxStarts = starts }
     }
 
     /// Card A955c. How many agents need you, as the status bar counts them: the page list, the pill and every block.
