@@ -1005,6 +1005,30 @@ async fn one_post(shared: &Arc<Shared>, message: &str, is_initialize: bool, toke
     }
 }
 
+/// A completed POST can also be a notification or a JSON-RPC error. Only a
+/// matching success authorizes another tool request. Decode the envelope
+/// directly so duplicate IDs or results cannot hide a conflicting answer.
+fn confirms_recovery(init: &str, reply: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Response {
+        jsonrpc: String,
+        id: Value,
+        result: Value,
+        #[serde(flatten)]
+        extra: serde_json::Map<String, Value>,
+    }
+
+    let (Ok(request), Ok(response)) = (serde_json::from_str::<Value>(init), serde_json::from_str::<Response>(reply)) else {
+        return false;
+    };
+    response.jsonrpc == "2.0"
+        && (response.id.is_string() || response.id.is_number())
+        && request.get("id") == Some(&response.id)
+        && response.result.is_object()
+        && !response.extra.contains_key("error")
+        && !response.extra.contains_key("method")
+}
+
 /// Runs one message: the `401` refresh and the `404` `initialize` of 6.3 rules
 /// 3 and 4, one time each.
 async fn run(shared: &Arc<Shared>, message: &str, first_initialize: bool) -> Result<Option<String>, HttpError> {
@@ -1065,10 +1089,11 @@ async fn run(shared: &Arc<Shared>, message: &str, first_initialize: bool) -> Res
                     })?;
                 let mut no_token = None;
                 match one_post(shared, &init, true, &mut no_token).await? {
-                    Step::Done(_) => {}
+                    Step::Done(_) if shared.header_keys.is_none() => {}
+                    Step::Done(Some(reply)) if confirms_recovery(&init, &reply) => {}
                     _ => {
                         return Err(HttpError::NotMcp {
-                            at,
+                            at: if shared.header_keys.is_some() { String::new() } else { at },
                             cause: "the initialize again failed".to_string(),
                         });
                     }
