@@ -64,16 +64,45 @@ struct PhoneProjectLayoutMenu: View {
     }
 }
 
+struct PhoneProjectTableRow {
+    let review: UInt32?
+    let created: String?
+    let lastChat: String?
+
+    init(_ row: PhoneDrawerRow, dates: WorkspaceDates<PhoneDrawerRow>, sources: [PhoneDrawerGroups]) {
+        if let number = row.currentReview(in: sources)?.number, row.menu?.pull == number,
+           let archive = row.archive, !archive.branch.isEmpty, archive.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+           archive.createdMs == row.createdMs {
+            review = number
+        } else {
+            review = nil
+        }
+
+        let stamp = Date.FormatStyle(timeZone: dates.calendar.timeZone).day().month(.abbreviated).year()
+        created = dates.reported(row.createdMs)?.formatted(stamp)
+        if let end = row.touchedMs, end >= (row.createdMs ?? 0) {
+            lastChat = dates.reported(end)?.formatted(stamp)
+        } else {
+            lastChat = nil
+        }
+    }
+}
+
 struct PhoneProjectRows: View {
     let layout: PhoneProjectLayout
     let rows: [PhoneDrawerRow]
     let details: PhoneAgentDetails
     let displayedMonth: Date?
     let now: Date
+    var reviewSources: [PhoneDrawerGroups] = []
     let open: @MainActor (PhoneDrawerRow) -> Void
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     @ScaledMetric(relativeTo: .body) private var columnWidth = H.continueWidth
     @Environment(\.timeZone) private var zone
+
+    private var workspaceDates: WorkspaceDates<PhoneDrawerRow> {
+        WorkspaceDates(timeZone: zone, nowMs: UInt64(max(0, now.timeIntervalSince1970 * 1000)), rows: rows)
+    }
 
     var body: some View {
         switch layout {
@@ -93,16 +122,15 @@ struct PhoneProjectRows: View {
                 ForEach(rows) { row in card(row) }
             }
         case .table:
+            let dates = workspaceDates
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: H.gap) {
-                    columns("Workspace", "Stage", "Branch", "Activity")
+                    columns("Workspace", "Stage", "Review", "Branch", "Activity", "Created", "Last chat")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                     ForEach(rows) { row in
                         Divider()
-                        workspace(row) {
-                            columns(row.workspace.name, PhoneProjectLayout.stage(row),
-                                    row.workspace.branch.isEmpty ? "—" : row.workspace.branch, row.workspace.detail)
-                        }
+                        workspace(row) { tableRow(row, dates: dates) }
                     }
                 }
             }
@@ -119,7 +147,7 @@ struct PhoneProjectRows: View {
                 }
             }
         case .calendar, .timeline:
-            let dates = WorkspaceDates(timeZone: zone, nowMs: UInt64(max(0, now.timeIntervalSince1970 * 1000)), rows: rows)
+            let dates = workspaceDates
             if layout == .calendar {
                 PhoneProjectCalendar(dates: dates, displayed: displayedMonth) { row in workspace(row) { summary(row) } }
             } else {
@@ -128,12 +156,25 @@ struct PhoneProjectRows: View {
         }
     }
 
-    private func columns(_ name: String, _ stage: String, _ branch: String, _ activity: String) -> some View {
+    private func tableRow(_ row: PhoneDrawerRow, dates: WorkspaceDates<PhoneDrawerRow>) -> some View {
+        let item = PhoneProjectTableRow(row, dates: dates, sources: reviewSources)
+        let stage = PhoneProjectLayout.stage(row)
+        let space = row.workspace
+        let spoken = [space.name, stage, item.review.map { "Pull request \($0)" } ?? "Review unavailable",
+                      space.branch, space.detail, "Created \(item.created ?? "date unavailable")",
+                      "Last chat \(item.lastChat ?? "date unavailable")"].filter { !$0.isEmpty }
+        return columns(space.name, stage, item.review.map { "#\($0)" } ?? "—", space.branch.isEmpty ? "—" : space.branch,
+                       space.detail, item.created ?? "—", item.lastChat ?? "—")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: spoken.joined(separator: ", ")))
+    }
+
+    private func columns(_ name: String, _ values: String...) -> some View {
         HStack(alignment: .top, spacing: H.gap) {
             Text(verbatim: name).fontWeight(.medium).frame(width: columnWidth, alignment: .leading)
-            Text(verbatim: stage).frame(width: columnWidth, alignment: .leading)
-            Text(verbatim: branch).frame(width: columnWidth, alignment: .leading)
-            Text(verbatim: activity).frame(width: columnWidth, alignment: .leading)
+            ForEach(values.indices, id: \.self) { index in
+                Text(verbatim: values[index]).frame(width: columnWidth, alignment: .leading)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }

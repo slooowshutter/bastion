@@ -350,7 +350,7 @@ struct PhoneHomeScreen: View {
             // The count opens the list without replacing the inspector remembered by Agents.
             PhoneAgentsScreen(home: values, page: visit.page, selection: visit.workingOnly ? nil : $selectedAgent,
                               open: actions.openAgent, openChief: shown ? actions.openChief : nil,
-                              toolsModel: shown ? memoryModel : nil,
+                              toolsModel: shown ? memoryModel : nil, reviewSources: shown ? actions.reviewSources : [],
                               filter: PhoneAgentsFilter(state: visit.workingOnly ? .working : nil))
         }
         .sheet(isPresented: $showingActivity) {

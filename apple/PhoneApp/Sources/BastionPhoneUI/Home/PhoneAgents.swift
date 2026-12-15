@@ -240,6 +240,7 @@ struct PhoneAgentsScreen: View {
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     var toolsModel: PhoneModel?
+    var reviewSources: [PhoneDrawerGroups] = []
     @State private var tools: PhoneProjectTools?
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
@@ -344,7 +345,7 @@ struct PhoneAgentsScreen: View {
                             if !group.rows.isEmpty {
                                 PhoneProjectRows(
                                     layout: drill?.layout ?? layout, rows: group.rows, details: details, displayedMonth: displayedMonth, now: now,
-                                    open: { select($0, chatID: nil) }, inspect: { inspect($0) })
+                                    reviewSources: reviewSources, open: { select($0, chatID: nil) }, inspect: { inspect($0) })
                             }
                         } else {
                             PhoneAgentsTree(items: group.agents, filter: $filter, models: models,
