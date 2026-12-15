@@ -36,10 +36,23 @@ extension PhoneAgentTurnsSource {
     @MainActor func recentTurns(
         _ target: RecentTarget, clock: PhoneModel.HostClock, visible: @MainActor () -> Bool
     ) async -> Result<RecentTurnHistory, PhoneCreateError>? {
-        guard target.offersReply, clock.recordID == target.machine.source.recordID else { return nil }
-        return await readRecent(target, visible: { visible() && turnClock() == clock }, query: turnQuery,
-                                unsupported: "Update this Mac to check recorded turns.",
-                                unavailable: "This Mac couldn’t provide the recorded turns.")
+        let record = machine.source.recordID
+        guard target.offersReply, target.machine.source.recordID.utf8.elementsEqual(record.utf8),
+              clock.recordID.utf8.elementsEqual(record.utf8) else { return nil }
+        let unavailable = "This Mac couldn’t provide the recorded turns."
+        guard clock.offset.isFinite else { return .failure(.init(message: unavailable)) }
+        let result = await readRecent(target, visible: {
+            guard visible(), let live = turnClock() else { return false }
+            return live.offset == clock.offset && live.recordID.utf8.elementsEqual(record.utf8)
+        }, query: turnQuery, unsupported: "Update this Mac to check recorded turns.", unavailable: unavailable)
+        // The decoder has already checked every interval is ordered and nonoverlapping.
+        guard case .success(let page) = result, let first = page.turns.first, let last = page.turns.last else { return result }
+        guard let (_, hostNow) = current() else { return nil }
+        guard Double(first.startedMs) / 1000 > clock.offset,
+              Date(timeIntervalSince1970: Double(last.outcome.completedMs) / 1000) <= hostNow else {
+            return .failure(.init(message: unavailable))
+        }
+        return result
     }
 
     @MainActor private func readRecent<Value: Sendable>(
