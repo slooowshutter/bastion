@@ -532,8 +532,17 @@ struct DataCellInspector: View {
             Group {
                 if cell.isNull {
                     Text("NULL").italic().foregroundStyle(DataLook.faint)
+                } else if json, !cell.cut {
+                    if metadata != nil, model.page == .rows, model.rows?.hasError == false,
+                       model.currentNavigation(grid: model.gridID, revision: model.structureID) {
+                        DataJSONCell(cell: cell)
+                            .id(model.gridID)
+                            .id(model.structureID)
+                    } else {
+                        Text("Reopen the table to inspect this JSON value.").foregroundStyle(DataLook.mute)
+                    }
                 } else {
-                    Text(verbatim: json && !cell.cut && !cell.text.isEmpty ? formatted(cell.text) : cell.text + (cell.cut ? "…" : ""))
+                    Text(verbatim: cell.text + (cell.cut ? "…" : ""))
                         .font(json ? DataLook.mono() : DataLook.ui(13)).textSelection(.enabled)
                 }
             }
@@ -541,16 +550,5 @@ struct DataCellInspector: View {
             .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
         }
         .padding(.horizontal, 16).padding(.vertical, 24)
-    }
-
-    private func formatted(_ raw: String) -> String {
-        do {
-            let value = try JSONSerialization.jsonObject(with: Data(raw.utf8), options: .fragmentsAllowed)
-            let data = try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .withoutEscapingSlashes, .fragmentsAllowed])
-            return String(decoding: data, as: UTF8.self)
-        } catch {
-            // SQLite permits plain text even in a column declared JSON.
-            return raw + "\n\n" + error.localizedDescription
-        }
     }
 }
