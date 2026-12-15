@@ -217,7 +217,8 @@ struct PhoneToolAccess: View {
         let restore = pending?.row(in: map, source: source, check: check, watched: watch?.id) == nil ? nil : pending
         return Group {
             if let selected, let calls = selected.calls {
-                PhoneAgentCallsSheet(calls: calls, tool: selected.access.name, clock: watch?.clock)
+                PhoneAgentCallsSheet(calls: calls, tool: selected.access.name, clock: watch?.clock,
+                                     activityDescription: selected.activityDescription)
             } else {
                 ScrollViewReader { reader in
                     ScrollView {

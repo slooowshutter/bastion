@@ -8,6 +8,7 @@ public struct ChatToolAccess: Sendable, Equatable {
         public let source: String
         public let status: String
         public let available: Bool
+        let origin: BNToolOrigin
         let callFamily: CallFamily?
     }
 
@@ -145,7 +146,7 @@ public struct ChatToolAccess: Sendable, Equatable {
             }
             if known && tool.nextPrompt { status += " · Changes apply at the next prompt" }
             items.append(Row(id: index, name: name ?? "Hidden tool", source: source ?? "Unverified source",
-                             status: status, available: enabled,
+                             status: status, available: enabled, origin: tool.origin,
                              callFamily: known && name == tool.name && (tool.server.isEmpty || server == tool.server)
                                 ? CallFamily(tool) : nil))
         }

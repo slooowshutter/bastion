@@ -52,7 +52,7 @@ struct AgentsAccessMap: View {
         VStack(alignment: .leading, spacing: 0) {
             if let selection = opened, let tool, let calls = tool.calls, let held {
                 AgentsToolCalls(model: model, kind: .other(tool.access.name), calls: calls,
-                                clock: AgentsToolClock(held, in: model)) {
+                                clock: AgentsToolClock(held, in: model), activityDescription: tool.activityDescription) {
                     guard visible, opened == selection else { return }
                     returning = selection
                     opened = nil
