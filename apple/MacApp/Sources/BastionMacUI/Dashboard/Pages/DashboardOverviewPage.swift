@@ -1,3 +1,4 @@
+import AppKit
 import BastionKit
 import SwiftUI
 
@@ -591,6 +592,55 @@ struct DashboardAgentBody: View {
     }
 }
 
+/// Selecting the lead and pressing its Open button are separate keyboard destinations.
+@MainActor
+struct OverviewLeadKeys {
+    enum Focus: Hashable { case card, open }
+
+    let target: DashboardAgentTarget?
+    private let model: DashboardModel
+    private let lead: DashboardAgent
+    private let visit: UUID
+    private let placement: UUID?
+    private let appID: ObjectIdentifier?
+    private let generation: Int?
+    private let epoch: UInt32?
+
+    init(_ lead: DashboardAgent, in model: DashboardModel) {
+        self.lead = lead
+        self.model = model
+        target = model.destination(for: lead)
+        visit = model.overviewVisit
+        placement = model.owner?.dashboard?.placement
+        let app = model.registeredApp()
+        appID = app.map(ObjectIdentifier.init)
+        generation = app?.dashboardGeneration(lead.hostID)
+        epoch = app?.hosts[lead.hostID]?.state.epoch
+    }
+
+    func handle(_ key: KeyEquivalent, modifiers: EventModifiers, phase: KeyPress.Phases,
+                focus: Focus?, visible: Bool) -> Bool {
+        guard focus == .card, phase == .down, modifiers.isEmpty, key == .return || key == .space,
+              !(model.owner?.dashboard?.presentationWindow?.firstResponder is NSTextView) else { return false }
+        return press(visible: visible)
+    }
+
+    @discardableResult
+    func press(visible: Bool) -> Bool {
+        let app = model.registeredApp()
+        guard visible, model.layout() == .classic, model.acceptsOverviewAction(visit),
+              let board = model.owner?.dashboard, board.placement == placement,
+              board.view.window === board.presentationWindow, appID == app.map(ObjectIdentifier.init),
+              app?.stopping != true, generation == app?.dashboardGeneration(lead.hostID),
+              epoch == app?.hosts[lead.hostID]?.state.epoch,
+              let target, target.parent.isEmpty, model.shownLeads.contains(lead),
+              let (_, drawn, current, _) = model.currentAgent(lead, target: target),
+              drawn == lead, current == lead else { return false }
+        model.chosenLead = lead.id
+        return true
+    }
+}
+
 /// A lead: a click shows its sub-agents at its right, at once; "Open" opens its chat (card A955c: no double click,
 /// so a single click waits for nothing).
 private struct LeadCard: View {
@@ -598,9 +648,13 @@ private struct LeadCard: View {
     let agent: DashboardAgent
     let isOpen: Bool
     @State private var hovering = false
+    @State private var visible = false
+    @FocusState private var focus: OverviewLeadKeys.Focus?
 
     var body: some View {
         let look = model.look
+        let keys = OverviewLeadKeys(agent, in: model)
+        let viewport = NeedsYouScroll<EmptyView>.viewport
         let kids = agent.children
         VStack(alignment: .leading, spacing: 0) {
             DashboardAgentBody(agent: agent, look: look)
@@ -613,6 +667,7 @@ private struct LeadCard: View {
                 DashboardSmallButton(title: "Open", look: look) { [visit = model.overviewVisit] in
                     if model.acceptsOverviewAction(visit) { model.openChat(agent) }
                 }
+                    .focused($focus, equals: .open)
                     .accessibilityIdentifier("dashboard.lead.open.\(agent.id)")
             }
             .padding(.leading, 10)
@@ -621,15 +676,41 @@ private struct LeadCard: View {
             .frame(minHeight: DashboardMetrics.footHeight)
         }
         .dashboardCard(look, radius: look.innerRadius, lifted: isOpen || hovering)
-        .opacity(isOpen || hovering ? 1 : 0.76)
+        .opacity(isOpen || hovering || focus == .card ? 1 : 0.76)
         .overlay { DashboardCurveAccent(agent: agent, look: look) }
+        .overlay {
+            if focus == .card {
+                RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous)
+                    .strokeBorder(look.accent, lineWidth: SettingsMetrics.cardOutlineOn)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { [visit = model.overviewVisit] in
             if model.acceptsOverviewAction(visit) { model.chosenLead = agent.id }
         }
         .onHover { hovering = $0 }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focus, equals: .card)
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let page = proxy.bounds(of: .named(viewport)) else { return false }
+            return page.intersects(CGRect(origin: .zero, size: proxy.size))
+        } action: { visible = $0 }
+        .onKeyPress(keys: [.return, .space], phases: .down) { event in
+            keys.handle(event.key, modifiers: event.modifiers, phase: event.phase,
+                        focus: focus, visible: visible) ? .handled : .ignored
+        }
+        .onChange(of: keys.target) { focus = nil }
+        .onDisappear {
+            visible = false
+            focus = nil
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: "\(agent.name), \(agent.status.word)"))
+        .accessibilityAddTraits(model.chosenLead == agent.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default) { keys.press(visible: visible) }
         .accessibilityIdentifier("dashboard.lead.\(agent.id)")
     }
 
@@ -885,6 +966,7 @@ private struct Timeline: View {
         let look = model.look
         let leads = model.shownLeads
         let turns = DashboardRunningTurn.readings(leads, in: model)
+        let moments = OverviewLaneMoment.readings(leads, in: model)
         // Card A955c. The agents this view shows, as the Agents block counts them.
         let shown = leads + leads.flatMap { model.subAgents(of: $0) }
         let running = shown.filter { $0.status == .running }.count
@@ -956,7 +1038,8 @@ private struct Timeline: View {
 
             VStack(spacing: 0) {
                 ForEach(leads) { agent in
-                    LaneRow(model: model, agent: agent, names: names, lane: lane, turn: turns[agent.id])
+                    LaneRow(model: model, agent: agent, names: names, lane: lane, turn: turns[agent.id],
+                            moment: moments[agent.id] ?? OverviewLaneMoment(agent: agent))
                 }
             }
             .padding(.horizontal, 16)
@@ -977,14 +1060,86 @@ private struct Timeline: View {
     ]
 }
 
-/// One lead's lane: its name, model and state at the left; at its last change in the last three hours, a mark
-/// with its time (a chat that works now: at now).
+/// A chat's last activity can be newer than the wait or result it reports.
+struct OverviewLaneMoment {
+    let date: Date
+    let title: String
+
+    init?(agent: DashboardAgent, offset: TimeInterval? = nil, result: DashboardLastTurn? = nil, wait: UInt64? = nil) {
+        guard agent.status != .running, let activity = agent.changedMs else { return nil }
+        let correction = offset.flatMap { $0.isFinite ? $0 : nil }
+        let millis: UInt64
+        if correction != nil, agent.status == .needsYou, let wait, wait == agent.waitsSinceMs,
+           wait >= DashboardState.knownFrom, wait <= activity {
+            millis = wait
+            title = "Waiting since"
+        } else if correction != nil, let result, result == agent.lastTurn, !result.setAside,
+                  result.outcome.completedMs >= DashboardState.knownFrom, result.outcome.completedMs <= activity,
+                  (agent.status == .done && result.outcome.status == .completed) ||
+                  (agent.status == .failed && result.outcome.status == .failed) {
+            millis = result.outcome.completedMs
+            title = agent.status == .done ? "Finished at" : "Failed at"
+        } else {
+            millis = activity
+            title = "Last change"
+        }
+        let seconds = Double(millis) / 1000
+        date = Date(timeIntervalSince1970: seconds - (correction ?? 0))
+    }
+
+    @MainActor func position(in model: DashboardModel, lane: CGFloat) -> (x: CGFloat, label: String, atEnd: Bool)? {
+        let start = Double(model.spanStartMs)
+        let now = Double(model.nowMs)
+        let at = date.timeIntervalSince1970 * 1000
+        guard now > start, at >= start, at <= now + 60_000 else { return nil }
+        let x = CGFloat((min(at, now) - start) / (now - start)) * lane
+        return (x, "\(title) \(model.clock(of: date))", x > lane * 0.6)
+    }
+
+    /// Check the current connection and reports once for all visible rows.
+    @MainActor static func readings(_ agents: [DashboardAgent], in model: DashboardModel) -> [String: Self] {
+        let passive = agents.filter { $0.status != .running }
+        guard !passive.isEmpty, let app = model.registeredApp(), model.owner?.chat === app.chat else { return [:] }
+        let hosts = app.chat.hosts()
+        let targets = DashboardAgentTarget.targets(hosts, chat: app.chat, fixture: false)
+        let outcomes = passive.contains { $0.lastTurn != nil } ? DashboardLastTurn.read(hosts, chat: app.chat) : [:]
+        let groups = Dictionary(grouping: passive, by: \.hostID)
+        var readings: [String: Self] = [:]
+        for fact in app.machineFacts {
+            guard let listed = groups[fact.id], let host = DashboardMachinesSource.readyHost(fact, in: app),
+                  let offset = host.verifiedClockOffset, offset.isFinite, host.state.epoch != nil else { continue }
+            let records = Dictionary(grouping: host.work.chats, by: \.chatID)
+            let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            for agent in listed {
+                guard let target = model.destination(for: agent), targets[agent.id] == target,
+                      target.connection == ObjectIdentifier(host.connection),
+                      let space = spaces[agent.workspaceID]?.first, space.createdMs > 0,
+                      space.moveID.isEmpty, space.movedMs == 0, space.movedToHostID.isEmpty,
+                      let chat = records[agent.id]?.first, target.matches(chat), chat.createdMs >= space.createdMs,
+                      chat.activeMs == agent.changedMs, !app.chat.isBehind(ofChat: agent.id, onHost: fact.id) else { continue }
+                var wait: UInt64?
+                if agent.status == .needsYou, chat.state == .requiresAction, chat.pendingApprovals > 0,
+                   let state = NeedsYouItem.heldState(target.shown, in: app.chat), target.matches(state.chat),
+                   state.lastSeq == chat.lastSeq, state.sessionState == .requiresAction,
+                   let request = state.approvals.first, !request.itemID.isEmpty,
+                   let entry = state.entries.last(where: { $0.id == request.itemID }), entry.tsMs >= chat.createdMs {
+                    wait = entry.tsMs
+                }
+                readings[agent.id] = Self(agent: agent, offset: offset, result: outcomes[agent.id], wait: wait)
+            }
+        }
+        return readings
+    }
+}
+
+/// A lead's lane marks current work, a recorded event or the last reported activity.
 private struct LaneRow: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let names: CGFloat
     let lane: CGFloat
     let turn: DashboardRunningTurn?
+    let moment: OverviewLaneMoment?
 
     var body: some View {
         let look = model.look
@@ -1067,21 +1222,7 @@ private struct LaneRow: View {
 
     /// Where the mark goes, its words, and whether it ends at its time (late in the lane) or starts there.
     private func mark() -> (x: CGFloat, label: String, atEnd: Bool)? {
-        let start = Double(model.spanStartMs)
-        let now = Double(model.nowMs)
         if agent.status == .running { return (lane, turn?.elapsed ?? "Working now", true) }
-        guard let changed = agent.changedMs else { return nil }
-        let at = Double(changed)
-        guard at >= start, at <= now + 60_000 else { return nil }
-        let x = CGFloat((min(at, now) - start) / (now - start)) * lane
-        let time = model.clock(of: Date(timeIntervalSince1970: at / 1000))
-        let label: String =
-            switch agent.status {
-            case .needsYou: "Waiting since \(time)"
-            case .failed: "Failed at \(time)"
-            case .done: "Finished at \(time)"
-            case .idle, .running: "Last change \(time)"
-            }
-        return (x, label, x > lane * 0.6)
+        return moment?.position(in: model, lane: lane)
     }
 }
