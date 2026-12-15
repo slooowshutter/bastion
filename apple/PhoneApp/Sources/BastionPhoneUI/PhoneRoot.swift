@@ -1823,9 +1823,11 @@ struct PhoneLiveRoot: View {
 
     private var buildReceipt: PhoneBuildReceipt? {
         guard buildPath != nil else { return nil }
+        // Subscribe here so a new visit redraws the buttons even if all rows are identical.
+        let renderedVisit = buildVisit
         return PhoneBuildReceipt(model: model, ideas: ideas, visit: {
-            guard let path = buildPath else { return nil }
-            return (buildVisit, path)
+            guard buildVisit == renderedVisit, let path = buildPath else { return nil }
+            return (renderedVisit, path)
         }, openChat: { row, chatID in
             opening.cancel()
             openRow(row, chatID: chatID)
@@ -3470,7 +3472,9 @@ extension PhoneRoot {
                         answering: answers[key], answerFailed: failed.contains(key)))))
             case .turnEnd(let end):
                 let parts = [end.model, end.time, end.duration, end.status ?? ""].filter { !$0.isEmpty }
-                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: replies[end.id]))
+                let reply = replies[end.id]
+                let paths: [String] = thread ? [] : reply.map { WorkspaceArtifact.references(in: $0) } ?? []
+                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: reply, artifactPaths: paths))
             case .notice(let notice):
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):

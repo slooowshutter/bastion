@@ -249,6 +249,7 @@ struct PhoneChatEntry: Identifiable, Sendable, Equatable {
     var block: PhoneBlock
     var commandApprovals: [String: ChatCommandApproval] = [:]
     var reply: String?
+    var artifactPaths: [String] = []
 }
 
 struct PhoneApproval: Sendable, Equatable {

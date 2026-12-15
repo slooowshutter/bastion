@@ -95,6 +95,12 @@ struct ChatScreen: View {
         return live.actions.slashTarget(live.values)
     }
 
+    private func replyPages() -> PhoneArtifacts? {
+        guard scenePhase == .active, !railCovered, enabled, !thread, !making, !showingChats, !showingLevel,
+              step == nil, pendingArchive == nil, let calls = agentCalls?() else { return nil }
+        return artifacts?(calls)
+    }
+
     var body: some View {
         let dock = live.flatMap(PhoneApprovalDock.init)
         let info = dock == nil && !thread ? live.flatMap { ship?.bar?($0.values) } : nil
@@ -116,7 +122,8 @@ struct ChatScreen: View {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             if live.map({ PhoneChatStarter.shows($0.values) }) != true {
-                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps, preview: preview)
+                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps, preview: preview,
+                         replyPages: replyPages)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                     .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
@@ -812,6 +819,8 @@ private struct ChatList: View {
     var openSteps: Set<String> = []
 
     var preview: PhoneChangesPreview?
+    let replyPages: @MainActor () -> PhoneArtifacts?
+    @State private var artifact: PhoneArtifacts.Visit?
     @State private var changes: (id: PhoneChangesPreview.ID, summary: PhoneChangesSummary)?
     @State private var sheet: PhoneChangesEntry?
     @Environment(\.scenePhase) private var phase
@@ -850,12 +859,15 @@ private struct ChatList: View {
     private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values) } }
 
     var body: some View {
+        let target = phase == .active && sheet == nil && blocks.contains(where: { !$0.artifactPaths.isEmpty })
+            ? replyPages()?.target : nil
+        let selection = $artifact
         ScrollViewReader { proxy in
             ScrollView {
                 // A chat of a host makes its rows when they come near; the
                 // sample is drawn as the approved picture.
                 if live != nil {
-                    LazyVStack(alignment: .leading, spacing: 0) { rows }
+                    LazyVStack(alignment: .leading, spacing: 0) { rows(target) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, K.listTop)
@@ -872,7 +884,7 @@ private struct ChatList: View {
                         // the end of its replay: it fades in, in place.
                         .animation(.easeOut(duration: K.landFade)) { $0.opacity(blocks.isEmpty && working == nil ? 0 : 1) }
                 } else {
-                    VStack(alignment: .leading, spacing: 0) { rows }
+                    VStack(alignment: .leading, spacing: 0) { rows(nil) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, PhoneTheme.Metric.side)
                         .padding(.top, K.listTop)
@@ -883,7 +895,7 @@ private struct ChatList: View {
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .modifier(ChatPullGesture(transcriptAtTop: atTop))
-            .preference(key: ChatPullBlocked.self, value: sheet != nil)
+            .preference(key: ChatPullBlocked.self, value: sheet != nil || artifact != nil)
             // The newest stays in view while the owner is at the bottom (it
             // is asked before the change: the new row is not in view yet).
             .onChange(of: blocks.last) { old, new in
@@ -906,10 +918,15 @@ private struct ChatList: View {
             .sheet(item: $sheet, onDismiss: { reader.visit = nil }) {
                 PhoneChangesSheet(entry: $0, title: $0.step == nil ? "Changes" : "File changes")
             }
+            .sheet(item: selection) { visit in
+                PhoneArtifactsSheet(visit: visit, selection: selection, latest: replyPages)
+                    .id(visit.id)
+            }
+            .onChange(of: target) { if artifact?.source.target != target { artifact = nil } }
             .onChange(of: preview?.steps?.owner) { closeStep() }
             .onChange(of: preview?.id) { closeStep() }
             .onChange(of: phase) { if phase != .active { closeStep() } }
-            .onDisappear { closeStep() }
+            .onDisappear { closeStep(); artifact = nil }
             .onChange(of: changes?.id) { _, shown in
                 guard shown != nil, let last = blocks.last?.id, reader.scroll.atBottom(newest: last) else { return }
                 proxy.scrollTo(last, anchor: .bottom)
@@ -938,7 +955,7 @@ private struct ChatList: View {
         }
     }
 
-    @ViewBuilder private var rows: some View {
+    @ViewBuilder private func rows(_ target: PhoneArtifacts.Target?) -> some View {
         if let live, live.values.hasOlder || live.values.loadingOlder {
             OlderRow(values: live.values, actions: live.actions)
         }
@@ -956,6 +973,12 @@ private struct ChatList: View {
                         attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply
                     )
                     .equatable()
+                    if let target, !entry.artifactPaths.isEmpty {
+                        PhoneReplyArtifacts(entry: entry) { page in
+                            guard phase == .active, sheet == nil, artifact == nil else { return }
+                            artifact = replyPages()?.open(page, from: target)
+                        }
+                    }
                 }
                 if !waiting, !entry.commandApprovals.isEmpty, case .tool(_, _, let steps) = entry.block {
                     ForEach(steps) { step in
