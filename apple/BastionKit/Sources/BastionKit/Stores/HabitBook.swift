@@ -10,9 +10,11 @@ public final class HabitBook {
     public private(set) var loading = false
     public private(set) var saving = false
     public private(set) var message: String?
-    private(set) var notice: String?
+    private var receipt: (id: String, text: String)?
+    var notice: String? { receipt?.text }
+    var noticeHabitID: String? { receipt?.id }
 
-    func dismissNotice() { notice = nil }
+    func dismissNotice() { receipt = nil }
 
     private(set) var activity: BNHabitActivity?
     private(set) var readingActivity = false
@@ -86,7 +88,7 @@ public final class HabitBook {
         snapshot = nil
         loading = false
         saving = false
-        notice = nil
+        dismissNotice()
         message = nil
     }
 
@@ -109,7 +111,7 @@ public final class HabitBook {
     ) async -> Bool {
         guard !Task.isCancelled, self.target == target, operation == nil, let snapshot else { return false }
         guard current() == target else { close(); return false }
-        notice = nil
+        dismissNotice()
         guard revision.utf8.elementsEqual(snapshot.revision.utf8),
               let request = Self.request(action, in: snapshot) else {
             message = "Check your habit and refresh the list before trying again."
@@ -121,15 +123,28 @@ public final class HabitBook {
         return await perform(request, on: target, current: current)
     }
 
-    private static func confirmation(_ change: BNChangeHabit, in snapshot: BNHabitBook) -> String? {
-        func name(_ id: String) -> String? {
-            snapshot.habits.first { $0.task.habitID == id }?.task.name
+    private static func confirmation(_ change: BNChangeHabit, in snapshot: BNHabitBook) -> (id: String, text: String)? {
+        func habit(_ id: String) -> BNHabit? {
+            snapshot.habits.first { $0.task.habitID == id }
         }
         switch change.action {
-        case .pause(let id): return name(id).map { "Paused “\($0)”. Resume it to run on schedule." }
-        case .resume(let id): return name(id).map { "“\($0)” is on again." }
-        case .skip(let slot): return name(slot.habitID).map { "Skipped one run of “\($0)”." }
-        case .restore(let slot): return name(slot.habitID).map { "Restored one run of “\($0)”." }
+        case .create(let draft):
+            guard let row = habit(draft.habitID) else { return nil }
+            return (draft.habitID, "Created “\(row.task.name)”. First run scheduled for \(HabitRow.date(row.nextMs)).")
+        case .runNow(let id):
+            guard let row = habit(id), let run = row.history.first, run.manual else { return nil }
+            let workspaces = run.workspaces == 1 ? "workspace" : "workspaces"
+            let calls = run.calls == 1 ? "completed tool call" : "completed tool calls"
+            return (id, "Manual report for “\(row.task.name)” · \(run.workspaces.formatted()) \(workspaces) · "
+                + "\(run.calls.formatted()) \(calls). Schedule unchanged.")
+        case .pause(let id):
+            return habit(id).map { (id, "Paused “\($0.task.name)”. Resume it to run on schedule.") }
+        case .resume(let id):
+            return habit(id).map { (id, "“\($0.task.name)” is on again.") }
+        case .skip(let slot):
+            return habit(slot.habitID).map { (slot.habitID, "Skipped one run of “\($0.task.name)”.") }
+        case .restore(let slot):
+            return habit(slot.habitID).map { (slot.habitID, "Restored one run of “\($0.task.name)”.") }
         default: return nil
         }
     }
@@ -168,7 +183,7 @@ public final class HabitBook {
                         self.message = "Habits changed again. Review the latest reports."
                         return false
                     }
-                    self.notice = Self.confirmation(change, in: fresh)
+                    self.receipt = Self.confirmation(change, in: fresh)
                 }
                 return true
             } catch {
