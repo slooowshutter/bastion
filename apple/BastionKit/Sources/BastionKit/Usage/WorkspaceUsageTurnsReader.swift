@@ -4,9 +4,21 @@ struct WorkspaceUsageTask: Identifiable, Equatable {
     let request: AgentTurnReport.Request
     let title: String
     let running: Bool
-    var elapsed: String?
+    private var observedMs: UInt64?
     var resultSequence: UInt64?
     var id: String { request.chatID }
+    var elapsed: String? { observedMs.map(ChatRows.duration) }
+
+    func advances(visible: Bool, phase: ScenePhase) -> Bool {
+        visible && phase != .background && observedMs != nil
+    }
+
+    func elapsed(after interval: Duration) -> String? {
+        guard let observedMs, interval >= .zero,
+              let delta = UInt64(exactly: (interval / .milliseconds(1)).rounded(.down)) else { return nil }
+        let (total, overflow) = observedMs.addingReportingOverflow(delta)
+        return overflow ? nil : ChatRows.duration(total)
+    }
 
     static func rows(
         workspaceID: String, interval: Range<UInt64>, chats: [BNChat], running: Set<String>, hostNow: Date? = nil
@@ -23,9 +35,9 @@ struct WorkspaceUsageTask: Identifiable, Equatable {
                 !title.unicodeScalars.contains { $0.properties.isBidiControl || $0.properties.generalCategory == .control }
                 ? ToolCallText.safe(title) : "Untitled chat"
             var row = Self(request: request, title: label, running: chat.state == .running && running.contains(chat.chatID))
-            if row.running, let hostNow, chat.runningTurnStart(hostNow: hostNow) != nil,
+            if row.running, !chat.hasRetry, let hostNow, chat.runningTurnStart(hostNow: hostNow) != nil,
                let now = UInt64(exactly: (hostNow.timeIntervalSince1970 * 1000).rounded(.down)), now >= chat.turnStartedMs {
-                row.elapsed = ChatRows.duration(now - chat.turnStartedMs)
+                row.observedMs = now - chat.turnStartedMs
             }
             // A past turn must not stand in for the answer to work still in progress.
             if chat.state == .idle || chat.state == .exited,

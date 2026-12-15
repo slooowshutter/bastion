@@ -24,6 +24,7 @@ public struct UsageRowValue: Equatable, Sendable {
     public var costUsd: Double = 0
     private enum Prices: Equatable, Sendable { case legacy, complete, partial, missing, invalid }
     private var prices: Prices = .legacy
+    private(set) var workspaceModelSummary: String?
 
     /// A zero amount is meaningful only if the host counted the contributing prices.
     public var reportedCost: Double? {
@@ -58,7 +59,54 @@ public struct UsageRowValue: Equatable, Sendable {
             let price = coverage[index]
             rows[index].prices = price.reported == 0 ? .missing : price.reported == price.rows ? .complete : .partial
         }
+        if valid, let summaries = modelSummaries(in: report) {
+            for index in rows.indices { rows[index].workspaceModelSummary = summaries[index] }
+        }
         return rows
+    }
+
+    /// Each model contributes at most once to a turn. A turn can still
+    /// contribute to several models, so compare their sum to the row count.
+    private static func modelSummaries(in report: BNUsageReport) -> [String?]? {
+        let models = report.workspaceModels
+        guard !report.cut, !models.isEmpty, models.count <= Limits.usageRowsMax else { return nil }
+        var result: [String?] = []
+        var cursor = 0
+        var previousID = ""
+        for (row, price) in zip(report.rows, report.priceCoverage) {
+            let id = price.key
+            guard BastionID.isValid(id), previousID.utf8.lexicographicallyPrecedes(id.utf8) else { return nil }
+            previousID = id
+            var remaining = price.rows
+            var previous: String?
+            var best: UInt64 = 0
+            var leader: String?
+            var identified = true
+            while cursor < models.count, models[cursor].workspaceID.utf8.elementsEqual(id.utf8) {
+                let item = models[cursor]
+                guard item.turns > 0, item.turns <= row.turns, item.turns <= remaining else { return nil }
+                if let previous, !previous.utf8.lexicographicallyPrecedes(item.model.utf8) { return nil }
+                previous = item.model
+                remaining -= item.turns
+                cursor += 1
+                let name = item.model
+                if name.utf8.count > Limits.titleMaxBytes || name.lowercased() == "unknown"
+                    || name.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_.+:-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.+:-]*)*/) == nil
+                    || ToolCallText.sensitive(name) {
+                    identified = false
+                }
+                if item.turns > best {
+                    leader = name
+                    best = item.turns
+                } else if item.turns == best {
+                    leader = nil
+                }
+            }
+            guard remaining == 0 else { return nil }
+            let turns = row.turns == 1 ? "turn" : "turns"
+            result.append(identified ? leader.map { "Most used · \($0) · \(best) of \(row.turns) \(turns)" } : nil)
+        }
+        return cursor == models.count ? result : nil
     }
 
     public var durationMs: UInt64 = 0

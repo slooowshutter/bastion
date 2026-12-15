@@ -14,6 +14,7 @@ public struct WorkspaceBreakdown: Equatable, Sendable {
         public let input: UInt64?
         public let output: UInt64?
         public let durationMs: UInt64
+        public let modelSummary: String?
         public fileprivate(set) var offset = 0.0
         public fileprivate(set) var width = 0.0
 
@@ -59,7 +60,8 @@ public struct WorkspaceBreakdown: Equatable, Sendable {
             guard tokens != nil || row.buckets.allSatisfy({ $0 == nil }) else { return nil }
             entries.append(Row(id: id, cost: row.reportedCost, tokens: tokens,
                                input: UsageRowValue.sum([row.inputNew, row.cacheRead, row.cacheWrite]),
-                               output: UsageRowValue.sum([row.output, row.reasoning]), durationMs: row.durationMs))
+                               output: UsageRowValue.sum([row.output, row.reasoning]), durationMs: row.durationMs,
+                               modelSummary: cut ? nil : row.workspaceModelSummary))
         }
         let count = UsageRowValue.sum(entries.map(\.tokens))
         guard count != nil || entries.allSatisfy({ $0.tokens == nil }) else { return nil }
