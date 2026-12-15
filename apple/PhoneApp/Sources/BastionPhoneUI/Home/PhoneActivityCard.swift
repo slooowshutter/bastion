@@ -4,6 +4,16 @@ private typealias C = PhoneTheme.Color
 private typealias H = PhoneTheme.Home
 private typealias M = PhoneTheme.Metric
 
+private extension PhoneActivity.Status {
+    var color: Color {
+        switch self {
+        case .completed: C.add
+        case .waiting: C.orange
+        case .failed: C.del
+        }
+    }
+}
+
 private struct ActivityNote: View {
     let activity: PhoneActivity
 
@@ -90,9 +100,9 @@ struct PhoneActivityCard: View {
     }
 
     @ViewBuilder private var counts: some View {
-        Text("\(activity.completed) completed").foregroundStyle(C.add)
-        Text("\(activity.waiting) waiting").foregroundStyle(C.orange)
-        Text("\(activity.failed) failed").foregroundStyle(C.del)
+        ForEach(PhoneActivity.Status.allCases, id: \.self) { status in
+            Text(verbatim: "\(activity.total(status)) \(status.rawValue.lowercased())").foregroundStyle(status.color)
+        }
     }
 
     private var chart: some View {
@@ -131,8 +141,52 @@ struct PhoneActivityCard: View {
     }
 }
 
+struct PhoneActivityFilter: View {
+    let activity: PhoneActivity
+    @Binding var selected: PhoneActivity.Status?
+
+    var body: some View {
+        if !activity.choices(including: selected).isEmpty {
+            Menu {
+                choices
+            } label: {
+                Label(title(selected), systemImage: "line.3.horizontal.decrease.circle")
+                    .phoneFont(H.rowSize, .medium)
+                    .foregroundStyle(C.accent)
+                    .frame(minHeight: M.tap)
+            }
+            .accessibilityLabel("Filter by latest chat state")
+            .accessibilityValue(Text(verbatim: title(selected)))
+            .accessibilityIdentifier("activity.filter")
+        }
+    }
+
+    @ViewBuilder var choices: some View {
+        choice(nil)
+        ForEach(activity.choices(including: selected), id: \.self) { status in choice(status) }
+    }
+
+    private func title(_ status: PhoneActivity.Status?) -> String {
+        "\(status?.rawValue ?? "All") · \(activity.total(status))"
+    }
+
+    private func choice(_ status: PhoneActivity.Status?) -> some View {
+        Button {
+            selected = status
+        } label: {
+            if selected == status {
+                Label(title(status), systemImage: "checkmark")
+            } else {
+                Text(verbatim: title(status))
+            }
+        }
+        .accessibilityIdentifier("activity.filter." + (status?.rawValue.lowercased() ?? "all"))
+    }
+}
+
 struct PhoneActivityList: View {
     let activity: PhoneActivity
+    @State var selected: PhoneActivity.Status? = nil
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -146,6 +200,7 @@ struct PhoneActivityList: View {
                     .phoneFont(H.sectionSize, .semibold)
                     .foregroundStyle(C.text)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("activity.title")
                 Spacer(minLength: H.gap)
                 Button("Done") { dismiss() }
                     .phoneFont(H.rowSize, .medium)
@@ -157,15 +212,24 @@ struct PhoneActivityList: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: H.gap) {
                     ActivityNote(activity: activity)
-                    if activity.count == 0 {
+                    PhoneActivityFilter(activity: activity, selected: $selected)
+                    if selected != nil && activity.total(selected) == 0 {
+                        Text("No matching chats in the last 24 hours.").phoneFont(H.rowSize).foregroundStyle(C.text)
+                            .accessibilityIdentifier("activity.noMatches")
+                        Button("Show all chats") { selected = nil }
+                            .foregroundStyle(C.accent)
+                            .frame(minHeight: M.tap)
+                            .accessibilityIdentifier("activity.showAll")
+                    } else if activity.count == 0 {
                         Text("No recorded updates in the last 24 hours.").phoneFont(H.rowSize).foregroundStyle(C.text)
                     }
-                    ForEach(activity.hours) { hour in
+                    ForEach(activity.hours(matching: selected)) { hour in
                         if !hour.updates.isEmpty {
                             Text(hour.summary)
                                 .phoneFont(H.rowSize, .semibold)
                                 .foregroundStyle(C.text)
                                 .accessibilityAddTraits(.isHeader)
+                                .accessibilityIdentifier("activity.hour.\(hour.id)")
                             ForEach(hour.updates) { update in chat(update) }
                         }
                     }
@@ -186,14 +250,20 @@ struct PhoneActivityList: View {
     private func chat(_ update: PhoneActivity.Update) -> some View {
         let row = update.row
         let chat = update.chat
+        let time = update.time(in: timeZone)
+        let spoken = [chat.title, update.status?.rawValue, row.workspace.name, row.workspace.machine.name, time]
+            .compactMap { $0 }.joined(separator: ", ")
         return Button {
             if open(row, chat.id) { dismiss() } else { unavailable = true }
         } label: {
             HStack(spacing: H.gap) {
                 VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
                     Text(verbatim: chat.title).phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+                    if let status = update.status {
+                        Text(verbatim: status.rawValue).foregroundStyle(status.color)
+                    }
                     Text(verbatim: "\(row.workspace.name) · \(row.workspace.machine.name)")
-                    Text(verbatim: update.time(in: timeZone)).monospacedDigit()
+                    Text(verbatim: time).monospacedDigit()
                 }
                 .phoneFont(H.detailSize)
                 .foregroundStyle(C.soft)
@@ -205,6 +275,7 @@ struct PhoneActivityList: View {
             .background(RoundedRectangle(cornerRadius: H.cardRadius).fill(C.surface))
             .contentShape(Rectangle())
         }
+        .accessibilityLabel(Text(verbatim: spoken))
         .accessibilityHint("Opens this chat")
         .accessibilityIdentifier("activity.chat.\(row.id).\(chat.id)")
     }
