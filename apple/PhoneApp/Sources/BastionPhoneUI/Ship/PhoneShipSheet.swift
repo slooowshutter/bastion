@@ -561,6 +561,21 @@ struct PhoneShipSheet: View {
         return items
     }
 
+    // Only the watched snapshot pairs checks with timings. The details
+    // response can describe an older run of the same check.
+    private func timedGit(for pull: BNPullRequest, number: UInt32?) -> BNGitState? {
+        guard let git, git.hasPullRequest, !git.checkTimings.isEmpty, git.pullRequest == pull,
+              !reading, !busy, readFailure == nil, PhoneShipTrack(values, details: shown) != nil
+        else { return nil }
+        // The live sheet gets its number only after verifying the Mac and read generation.
+        if reviewSource != nil { return number == pull.number ? git : nil }
+        if let shown {
+            guard shown.hasPullRequest, shown.pullRequest.number == pull.number, shown.pullRequest.state == pull.state,
+                  shown.pullRequest.url.utf8.elementsEqual(pull.url.utf8) else { return nil }
+        }
+        return git
+    }
+
     @ViewBuilder private func checksGroup(_ pullRequest: BNPullRequest, number: UInt32?) -> some View {
         let open = isChecksOpen(pullRequest)
         let checks = PhoneShipTrack.Checks(pullRequest)
@@ -611,9 +626,13 @@ struct PhoneShipSheet: View {
             .accessibilityIdentifier("ship.checks.toggle")
 
             if open && !pullRequest.checks.isEmpty {
-                ForEach(Array(pullRequest.checks.enumerated()), id: \.offset) { _, check in
+                let source = timedGit(for: pullRequest, number: number)
+                let measuredAt = now ?? Date()
+                ForEach(Array(pullRequest.checks.enumerated()), id: \.offset) { index, check in
                     hairline
-                    PhoneShipCheckRow(check: check) { openURLIfSafe(check.url) }
+                    PhoneShipCheckRow(check: check, duration: source?.checkDuration(at: index, now: measuredAt)) {
+                        openURLIfSafe(check.url)
+                    }
                 }
             }
         }
@@ -1007,6 +1026,7 @@ private struct PhoneShipMethodsSheet: View {
 
 struct PhoneShipCheckRow: View {
     var check: BNCheck
+    var duration: String?
     var open: () -> Void
 
     static func look(for state: BNCheckState) -> (icon: String, color: Color, word: String) {
@@ -1035,7 +1055,14 @@ struct PhoneShipCheckRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
-                Text(look.word).phoneFont(S.captionSize).foregroundStyle(look.color)
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(look.word)
+                    if let duration { Text(verbatim: duration).monospacedDigit() }
+                }
+                .phoneFont(S.captionSize)
+                .foregroundStyle(look.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, duration == nil ? 0 : S.gap / 2)
                 if opens {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -1049,7 +1076,7 @@ struct PhoneShipCheckRow: View {
         .buttonStyle(PhonePlainStyle())
         .disabled(!opens)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(check.name), \(look.word)"))
+        .accessibilityLabel(Text(verbatim: "\(check.name), \(look.word)" + (duration.map { ", " + $0 } ?? "")))
         .accessibilityAddTraits(opens ? .isLink : [])
         .accessibilityIdentifier("ship.check")
     }

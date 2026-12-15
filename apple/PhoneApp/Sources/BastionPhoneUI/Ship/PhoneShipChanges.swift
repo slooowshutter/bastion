@@ -26,6 +26,7 @@ struct PhoneShipChanges: Equatable, Sendable {
         // A periodic fetch and a check finishing don't change the workspace diff.
         git.fetchedMs = 0
         git.clearPullRequest()
+        git.checkTimings = []
         return Self(target: target, connection: ObjectIdentifier(connection),
                     generation: model.modelListsConnection[key.recordID, default: 0], epoch: host.host.epoch,
                     origin: project.originURL, base: values.base, git: git)

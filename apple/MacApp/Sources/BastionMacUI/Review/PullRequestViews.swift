@@ -30,6 +30,8 @@ public struct CheckInfo: Equatable, Sendable, Identifiable {
     public var state: State
     /// Empty: the check has no page to open.
     public var url: String
+    /// The drawer attaches the validated time to the row from the same observation.
+    var duration: String?
 
     public var id: String { name }
 
@@ -486,7 +488,8 @@ public enum ChecksID {
 /// At the right, `rowPaddingX` from the edge, for a running, skipped or
 /// cancelled check: the word of the state (`ChecksID.word(name)`:
 /// `state.word`, drawn with a capital) in `metaFont`, the web's `mute`. A
-/// passed or failed check says its state by its mark alone. The name ends
+/// passed or failed check says its state by its mark alone. A measured
+/// time follows “Running” or stands alone for a finished run. The name ends
 /// `checkGap` before the word.
 ///
 /// **The note** (`ChecksID.note`), when not empty: `noteHeight` high at
@@ -663,18 +666,26 @@ private final class CheckRowButton: ShellButton {
     /// Card A915. The mark of the state in `checkSlot`; the name in `text`
     /// (`mute` when skipped or cancelled); at the right, in `mute`, the word
     /// of a state that the mark does not say alone ("Running", "Skipped",
-    /// "Cancelled"). The web shows a check's time there; a check of the
-    /// schema has none, so a passed or failed one shows its mark only.
+    /// "Cancelled"). A run with a known duration also reports it to VoiceOver.
     private func configureTheWebsWay(_ check: CheckInfo) {
         markView.state = check.state
         markView.identifier = NSUserInterfaceItemIdentifier(ChecksID.mark(check.name))
         nameField.stringValue = check.name
         nameField.identifier = NSUserInterfaceItemIdentifier(ChecksID.name(check.name))
         nameField.textColor = check.state == .skipped || check.state == .cancelled ? Theme.Review.mute : Theme.Color.text
-        wordField.stringValue = check.state.word
+        let state = check.state.word
+        let status = state.prefix(1).uppercased() + state.dropFirst()
         wordField.identifier = NSUserInterfaceItemIdentifier(ChecksID.word(check.name))
-        wordField.isHidden = check.state == .passed || check.state == .failed
-        toolTip = check.state.word.prefix(1).uppercased() + check.state.word.dropFirst()
+        if let duration = check.duration {
+            wordField.stringValue = check.state == .pending ? "\(state), \(duration)" : duration
+            wordField.isHidden = false
+            toolTip = "\(status), \(duration)"
+        } else {
+            wordField.stringValue = state
+            wordField.isHidden = check.state == .passed || check.state == .failed
+            toolTip = status
+        }
+        setAccessibilityLabel("\(check.name), \(toolTip ?? status)")
     }
 
     override func layout() {
@@ -688,8 +699,9 @@ private final class CheckRowButton: ShellButton {
         var right = width - look.rowPaddingX
         if !wordField.isHidden {
             let wordSize = fittedSize(wordField)
-            wordField.frame = NSRect(x: right - wordSize.width, y: ((height - wordSize.height) / 2).rounded() + 1, width: wordSize.width, height: wordSize.height)
-            right -= wordSize.width + look.checkGap
+            let wordWidth = min(wordSize.width, max(0, right - x))
+            wordField.frame = NSRect(x: right - wordWidth, y: ((height - wordSize.height) / 2).rounded() + 1, width: wordWidth, height: wordSize.height)
+            right -= wordWidth + look.checkGap
         }
         let nameSize = fittedSize(nameField)
         nameField.frame = NSRect(x: x, y: ((height - nameSize.height) / 2).rounded(), width: max(0, min(nameSize.width, right - x)), height: nameSize.height)

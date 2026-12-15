@@ -865,7 +865,18 @@ public final class ReviewController {
             model.emptyText = gitEnded.isEmpty ? "Loading…" : "The state of the branch was not read: \(gitEnded)"
             return model
         }
-        return ChecksDrawerModel.make(pullRequest: git.hasPullRequest ? PullRequestInfo(git.pullRequest) : nil, error: git.prError)
+        var model = ChecksDrawerModel.make(pullRequest: git.hasPullRequest ? PullRequestInfo(git.pullRequest) : nil, error: git.prError)
+        // The list can outlive a disconnected stream. Only time the current branch and observation.
+        guard !git.checkTimings.isEmpty, gitEnded.isEmpty, let key, let selection = ready,
+              selection.hostID == key.hostID, selection.workspace.workspaceID == key.workspaceID,
+              !git.branch.isEmpty, git.branch.utf8.elementsEqual(selection.workspace.branch.utf8),
+              isReady(key.hostID), movedReason(key) == nil,
+              sample != nil || (pageGitSource != nil && fileSource(key) == pageGitSource) else { return model }
+        let instant = now()
+        for index in model.checks.indices {
+            model.checks[index].duration = git.checkDuration(at: index, now: instant)
+        }
+        return model
     }
 
     // MARK: - Files
