@@ -283,7 +283,13 @@ extension PaletteController {
         for (item, score) in chatSendCommands(in: rows, matching: query) {
             all.append((item, score, all.count))
         }
+        if let (item, score) = notificationSoundCommand(in: rows, matching: query) {
+            all.append((item, score, all.count))
+        }
         if !query.isEmpty {
+            if let (talk, score) = talkItem(query) {
+                all.append((talk, score, all.count))
+            }
             let ranked = all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
             guard ranked.count < Self.fileLimit else { return ranked }
             return ranked + shippingItems().prefix(Self.fileLimit - ranked.count)

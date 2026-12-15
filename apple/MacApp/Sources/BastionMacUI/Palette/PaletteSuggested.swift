@@ -40,9 +40,60 @@ extension PaletteController {
                   self.step.isRoot, current() else { return }
             let pick = PalettePick(title: title, placeholder: "Find a review, chat or workspace", items: { [weak self] query in
                 guard let self, case .pick(let pick) = self.step, pick.title == title, current() else { return [] }
-                return self.recentItems(after: self.shippingItems(suggested: current), query: query, current: current)
+                var rows = self.shippingItems(suggested: current)
+                if rows.count < Self.fileLimit, let (talk, _) = self.talkItem(query, suggested: current) {
+                    rows.append(talk)
+                }
+                return self.recentItems(after: rows, query: query, current: current)
             })
             self.enter(.pick(pick), text: "")
         }
+    }
+}
+
+extension PaletteController {
+    /// This is the Overview shortcut. The ordinary Talks command still opens the page alone.
+    func talkItem(_ query: String, suggested: (@MainActor () -> Bool)? = nil) -> (PaletteItem, Double)? {
+        let title = "Talk…"
+        guard let match = PaletteMatch.fuzzy(query, title), let owner, owner.palette === self, let card,
+              let board = owner.dashboard, !board.isDetached, board.isInHome || board.isInFront,
+              board.model.page == .overview, let app = board.model.registeredApp(),
+              let destination = board.model.talkDestination else { return nil }
+        let key = "overview.talk"
+        let visit = board.model.overviewVisit
+        let registration = board.model.appGeneration
+        let selection = app.work.selected
+        let current: @MainActor () -> Bool = { [weak app, weak owner, weak board] in
+            guard let app, let owner, let board, board.belongs(to: owner), owner.dashboard === board,
+                  (app.host as? DockAppHost)?.controller === owner, board.model.registeredApp() === app,
+                  board.model.appGeneration == registration, board.model.overviewVisit == visit,
+                  board.model.talkDestination == destination, board.model.page == .overview,
+                  !board.isDetached, board.isInHome || board.isInFront, !board.view.isHiddenOrHasHiddenAncestor,
+                  !board.model.needsYou.windowHidden, !owner.chief.isOn, app.work.selected == selection,
+                  !owner.root.hasSheet, owner.window?.attachedSheet == nil, !app.anySheetOpen(), NSApp.modalWindow == nil,
+                  owner.dock.draggedPanel == nil, owner.dock.renaming == nil else { return false }
+            return suggested?() != false
+        }
+        guard current() else { return nil }
+        let available: @MainActor () -> Bool = { [weak self, weak owner, weak card, rowGeneration] in
+            guard let self, let owner, self.owner === owner, let card, self.card === card, self.rowGeneration == rowGeneration,
+                  let window = card.window, window === owner.window, window.contentView === owner.root, !window.isMiniaturized,
+                  !card.field.isHiddenOrHasHiddenAncestor, !card.list.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(card.scroll),
+                  let responder = window.firstResponder,
+                  (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true
+            else { return false }
+            return current()
+        }
+        let row = PaletteItem(key: key, label: title, hits: match.hits, detail: "Choose a Mac", group: suggested == nil ? nil : "Suggested",
+                              run: { [weak self, weak owner, weak card, weak board] in
+            guard let self, let owner, let board, let card, let window = card.window else { return }
+            owner.root.layoutSubtreeIfNeeded()
+            guard self.items.indices.contains(self.selected), self.items[self.selected].key == key,
+                  let rect = card.list.rect(ofRow: self.selected), card.list.visibleRect.intersects(rect), available() else { return }
+            self.close()
+            guard !self.isOpen, owner.window === window, current() else { return }
+            board.model.openOverviewTalk(destination, visit: visit)
+        }, contentAvailable: available)
+        return (row, match.score)
     }
 }
