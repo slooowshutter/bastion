@@ -1264,6 +1264,26 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// A push or creation reviewed on this connection must never be resent on another one.
+    public func runShipWrite(_ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        guard connectionVersion == Limits.protocolVersion else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        switch command {
+        case .pushBranch, .createPullRequest: break
+        default: throw CommandError(code: .invalidArgument, message: "Choose Push or Create in Ship.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        switch reply.result {
+        case .pullRequest, .done: return
+        case .error(let error):
+            throw CommandError(code: error.code, message: "Check the branch on GitHub before trying again.")
+        default: throw Self.otherKind
+        }
+    }
+
     /// Review one open request. The caller also matches this target against the visible project and login.
     public func preparePullMerge(
         _ request: BNPreparePullMerge, generation: Int, expectedHostID: String
