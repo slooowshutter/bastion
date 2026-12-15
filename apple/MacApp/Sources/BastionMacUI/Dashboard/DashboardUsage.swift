@@ -1003,6 +1003,20 @@ final class DashboardUsage: ObservableObject {
         return ModelComparison(visit: modelVisit, target: target, request: request)
     }
 
+    func spendToolCalls(_ target: Daily.Target, visit: UUID) async throws -> UInt64 {
+        func current() -> Bool {
+            !Task.isCancelled && visit == modelVisit && target.spend.period == .today
+                && displayedDaily?.target == target && data.breakdown != nil
+                && switchingApp.map { uncovered(in: $0) } == true
+        }
+        guard let connection, current() else { throw CancellationError() }
+        let count = try await connection.spendToolCalls(
+            interval: target.spend.interval, offsetMinutes: target.query.offsetMinutes,
+            generation: target.generation, expectedHostID: target.welcome)
+        guard await connection.chatActionGeneration == target.generation, current() else { throw CancellationError() }
+        return count
+    }
+
     func compareModels(_ shown: ModelComparison) async throws -> ModelSpendChange {
         let target = shown.target
         guard let connection, !Task.isCancelled, shown.visit == modelVisit, displayedDaily?.target == target
