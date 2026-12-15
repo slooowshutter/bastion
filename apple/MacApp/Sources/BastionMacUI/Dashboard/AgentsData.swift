@@ -244,6 +244,7 @@ enum AgentsData {
         var id: String { agent.id }
         let agent: DashboardAgent
         let childCount: Int
+        let waitingBelow: Bool
         /// At each depth, does the line continue to a later sibling?
         let branches: [Bool]
     }
@@ -262,16 +263,37 @@ enum AgentsData {
         }
     }
 
+    // A lead stores its descendants in rail order. Follow parent links so a folded
+    // branch can only report a wait beneath that branch, never one on a sibling.
+    private static func descendantUrgency(of root: DashboardAgent, in children: [String: [DashboardAgent]]) -> Int {
+        var pending = children[root.id] ?? []
+        var visited: Set<String> = [root.id]
+        var best = urgency(.idle)
+        while let child = pending.popLast() {
+            guard child.hostID.utf8.elementsEqual(root.hostID.utf8),
+                  child.workspaceID.utf8.elementsEqual(root.workspaceID.utf8),
+                  visited.insert(child.id).inserted else { continue }
+            if child.status == .needsYou { return urgency(.needsYou) }
+            best = min(best, urgency(child.status))
+            if let more = children[child.id] { pending.append(contentsOf: more) }
+        }
+        return best
+    }
+
     /// Cards already on screen keep their places while answers arrive. New arrivals
     /// start at the end in urgency order, retaining the rail order within a tier.
     static func forTree(_ state: DashboardState, keeping order: [DashboardRowKey]) -> DashboardState {
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         func position(_ agent: DashboardAgent) -> (Int, Int) {
             if let slot = rank[leadKey(agent)] { return (slot, 0) }
-            return (order.count, urgency(agent.status))
+            let own = urgency(agent.status)
+            guard !agent.children.isEmpty, agent.status != .needsYou else { return (order.count, own) }
+            let children = Dictionary(grouping: agent.children) { $0.parentID ?? agent.id }
+            return (order.count, min(own, descendantUrgency(of: agent, in: children)))
         }
         var result = state
-        result.leads.sort { position($0) < position($1) }
+        result.leads = state.leads.map { (agent: $0, position: position($0)) }
+            .sorted { $0.position < $1.position }.map(\.agent)
         return result
     }
 
@@ -282,8 +304,12 @@ enum AgentsData {
             var stack: [(DashboardAgent, [Bool])] = [(lead, [])]
             while let (agent, branches) = stack.popLast() {
                 let next = children[agent.id] ?? []
-                rows.append(TreeRow(agent: agent, childCount: next.count, branches: branches))
-                if folded.contains(agent.id) { continue }
+                let closed = folded.contains(agent.id)
+                let waiting = closed && !next.isEmpty && agent.hostID.utf8.elementsEqual(lead.hostID.utf8)
+                    && agent.workspaceID.utf8.elementsEqual(lead.workspaceID.utf8)
+                    && descendantUrgency(of: agent, in: children) == urgency(.needsYou)
+                rows.append(TreeRow(agent: agent, childCount: next.count, waitingBelow: waiting, branches: branches))
+                if closed { continue }
                 for index in next.indices.reversed() {
                     stack.append((next[index], branches + [index < next.count - 1]))
                 }

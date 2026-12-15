@@ -123,7 +123,7 @@ struct AgentsTree: View {
                     AgentsCard(model: model, agent: row.agent, turn: turns[row.id], stopped: stopped.contains(row.id),
                                usage: report?.summary(for: row.id, includingChildren: row.childCount > 0),
                                isFront: row.id == front, children: row.childCount, open: !folded.contains(row.id),
-                               keys: AgentsTreeKeys(row.agent, in: model, link: link),
+                               waitingBelow: row.waitingBelow, keys: AgentsTreeKeys(row.agent, in: model, link: link),
                                select: select) { fold(row.id) }
                 }
             }
@@ -175,6 +175,7 @@ struct AgentsCard: View {
     let isFront: Bool
     let children: Int
     let open: Bool
+    let waitingBelow: Bool
     let keys: AgentsTreeKeys
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor () -> Void
@@ -245,6 +246,13 @@ struct AgentsCard: View {
                     .help(open ? "Fold its sub-agents" : "Show its sub-agents")
                     .accessibilityIdentifier("\(AgentsID.card(agent.id)).fold")
                 }
+            }
+            if waitingBelow {
+                Text("A sub-agent needs you")
+                    .font(look.ui(12.5)).foregroundStyle(look.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, DashboardAgentsMetrics.toolGap)
+                    .accessibilityIdentifier("\(AgentsID.card(agent.id)).waitingBelow")
             }
             if let usage {
                 Text(verbatim: children > 0 ? "Branch · \(usage)" : usage)
