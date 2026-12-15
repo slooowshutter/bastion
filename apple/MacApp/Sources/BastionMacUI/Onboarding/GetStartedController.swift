@@ -139,13 +139,44 @@ public final class GetStartedController {
     private var waiting: [String: Set<GetStartedToolID>] = [:]
     /// The GitHub login that the tab made on each Mac, and its terminal.
     private var githubLogin: [String: (loginID: String, terminalID: String)] = [:]
-    /// Card A1704. The GitHub login that the tab made on each Mac, until it works: it then becomes the login of the
-    /// organization when that one has none (CONTRACTS-17.md 4.3 rule 1).
-    private var loginForOrganization: [String: String] = [:]
+    private struct GitHubRecipient: Equatable {
+        let machine: GetStartedFacts.Machine
+        let mac: LiveMachineTarget?
+        let generation: Int?
+        let epoch: UInt32?
+        let organizationID: String
+        let created: UInt64
+        let previousLogin: String
+    }
+
+    private struct GitHubAssignment {
+        let recipient: GitHubRecipient
+        var login: BNGitLogin?
+        var seen = false
+        var account: String?
+    }
+
+    private var loginForOrganization: [String: GitHubAssignment] = [:]
     /// The Macs whose `gh` was looked for with `check_git_login`, and those where it is missing.
     private var githubChecked: Set<String> = []
     private var githubMissing: Set<String> = []
+    /// One object per attempt. A late reply cannot supply the terminal for a new attempt.
+    final class AgentLogin {
+        let account: String
+        var terminalID: String?
+
+        init(account: String) { self.account = account }
+    }
+
+    private var agentLogins: [String: [GetStartedToolID: AgentLogin]] = [:]
     private var agentTerminals: Set<String> = []
+
+    func agentLogin(on hostID: String, agentID: String, account: String) -> AgentLogin? {
+        guard let tool = GetStartedToolID(rawValue: agentID), let attempt = agentLogins[hostID]?[tool],
+              attempt.account.utf8.elementsEqual(account.utf8) else { return nil }
+        return attempt
+    }
+
     /// The Macs before "Add a machine…": a new one becomes the chosen Mac.
     private var machinesBeforeAdd: Set<String>?
 
@@ -325,16 +356,21 @@ public final class GetStartedController {
     /// login whose terminal ended is checked once, to find a missing `gh`.
     private func followLogins() {
         let open = source.agentTerminals()
-        if !agentTerminals.subtracting(open).isEmpty {
-            for (hostID, tools) in waiting {
-                for tool in tools where tool.isAgent {
-                    statuses[hostID]?[tool] = nil
-                    failures[hostID]?[tool] = nil
-                    waiting[hostID]?.remove(tool)
-                }
-            }
+        // Standalone sources only report the set. The app supplies the exact ID before presenting it.
+        if app == nil, open.count == 1, let id = open.first, !agentTerminals.contains(id) {
+            let pending = agentLogins.values.flatMap(\.values)
+            if pending.count == 1, let only = pending.first, only.terminalID == nil { only.terminalID = id }
         }
         agentTerminals = open
+        for (hostID, logins) in agentLogins {
+            for (tool, attempt) in logins {
+                guard let id = attempt.terminalID, !open.contains(id) else { continue }
+                agentLogins[hostID]?[tool] = nil
+                statuses[hostID]?[tool] = nil
+                failures[hostID]?[tool] = nil
+                waiting[hostID]?.remove(tool)
+            }
+        }
         for (hostID, made) in githubLogin {
             guard let login = source.work(hostID)?.gitLogins.first(where: { $0.gitLoginID == made.loginID }) else { continue }
             guard login.terminalID != made.terminalID || login.state == .loggedIn else { continue }
@@ -345,25 +381,65 @@ public final class GetStartedController {
         giveLoginsToOrganizations()
     }
 
-    /// Card A1704. A GitHub login that the tab made and that works now becomes the login of the organization when it
-    /// has none, so "Clone from GitHub" needs no visit to its settings. The organization is the first one, whose
-    /// accounts the tab checks (`account(of:in:)`). A login that never works is never given.
+    // The first organization is chosen only at the start. While the terminal is open
+    // the list can change, or a reconnect can replace the host behind the same ID.
+    private func recipient(on hostID: String, in work: WorkState, id: String) -> (GitHubRecipient, BNOrganization)? {
+        let machines = source.machines().filter { $0.id == hostID }
+        guard machines.count == 1, let machine = machines.first, machine.isReady,
+              !id.isEmpty, work.organizations.count(where: { $0.organizationID == id }) == 1,
+              let organization = work.organizations.first(where: { $0.organizationID.utf8.elementsEqual(id.utf8) }),
+              organization.createdMs > 0, organization.gitLoginID.isEmpty || !work.gitLogins.contains(where: {
+                  $0.gitLoginID == organization.gitLoginID
+              }) else { return nil }
+        let mac = LiveMachineTarget.resolve(hostID, in: app)
+        let generation = app?.dashboardGeneration(hostID)
+        let epoch = app?.hosts[hostID]?.state.epoch
+        if let app {
+            guard app.getStarted === self, mac != nil, generation != nil, epoch != nil, BastionID.isValid(id) else { return nil }
+        }
+        let target = GitHubRecipient(machine: machine, mac: mac, generation: generation, epoch: epoch,
+                                     organizationID: id, created: organization.createdMs, previousLogin: organization.gitLoginID)
+        return (target, organization)
+    }
+
+    private func currentAssignment(_ assignment: GitHubAssignment) -> (BNOrganization, BNGitLogin?)? {
+        let target = assignment.recipient
+        let hostID = target.machine.id
+        guard let work = source.work(hostID), let (live, organization) = recipient(on: hostID, in: work, id: target.organizationID),
+              live == target else { return nil }
+        guard let made = assignment.login else { return (organization, nil) }
+        let matches = work.gitLogins.filter { $0.gitLoginID == made.gitLoginID }
+        // The reply may precede the host stream. Once seen, a missing login is a removal.
+        if matches.isEmpty && !assignment.seen { return (organization, nil) }
+        guard matches.count == 1, let login = matches.first, login.gitLoginID.utf8.elementsEqual(made.gitLoginID.utf8),
+              login.name.utf8.elementsEqual(made.name.utf8), login.terminalID.isEmpty || login.terminalID == made.terminalID,
+              login.state == .loggedOut || (login.state == .loggedIn && !login.account.contains(where: \.isWhitespace))
+        else { return nil }
+        if let account = assignment.account, login.state != .loggedIn || !login.account.utf8.elementsEqual(account.utf8) { return nil }
+        return (organization, login)
+    }
+
     private func giveLoginsToOrganizations() {
-        for (hostID, loginID) in loginForOrganization {
-            guard let work = source.work(hostID), work.gitLogins.contains(where: { $0.gitLoginID == loginID && $0.state == .loggedIn }) else { continue }
-            loginForOrganization[hostID] = nil
-            // An organization whose login is not on this Mac (removed) has none either.
-            guard var organization = work.organizations.first, !work.gitLogins.contains(where: { $0.gitLoginID == organization.gitLoginID }) else {
+        for (hostID, assignment) in loginForOrganization {
+            guard let (_, login) = currentAssignment(assignment) else {
+                loginForOrganization[hostID] = nil
                 continue
             }
-            organization.gitLoginID = loginID
-            var update = BNUpdateOrganization()
-            update.organization = organization
+            guard let login else { continue }
+            loginForOrganization[hostID]?.seen = true
+            guard login.state == .loggedIn, assignment.account == nil else { continue }
+            loginForOrganization[hostID]?.account = login.account
             Task { [weak self] in
-                guard let self else { return }
+                guard let self, let pending = self.loginForOrganization[hostID], pending.account == login.account,
+                      pending.login == assignment.login, pending.recipient == assignment.recipient else { return }
+                self.loginForOrganization[hostID] = nil
+                // Re-read the whole row so an intervening settings edit is preserved.
+                guard let (latest, _) = self.currentAssignment(pending) else { return }
+                var update = BNUpdateOrganization()
+                update.organization = latest
+                update.organization.gitLoginID = login.gitLoginID
                 if case .failure(let failure) = await self.source.run(hostID, .updateOrganization(update)) {
-                    getStartedLogger.error(
-                        "update_organization on \(hostID, privacy: .public), to give it its GitHub login: \(failure.message, privacy: .public)")
+                    getStartedLogger.error("update_organization on \(hostID, privacy: .public), to give it its GitHub login: \(failure.message, privacy: .public)")
                 }
             }
         }
@@ -401,6 +477,7 @@ public final class GetStartedController {
             guard let hostID else { return }
             statuses[hostID] = nil
             failures[hostID] = nil
+            agentLogins[hostID] = nil
             waiting[hostID] = waiting[hostID]?.filter { !$0.isAgent }
             githubChecked.remove(hostID)
             githubMissing.remove(hostID)
@@ -429,15 +506,20 @@ public final class GetStartedController {
     private func logIn(_ tool: GetStartedToolID, on hostID: String) {
         let account = checkedAccounts[hostID]?[tool] ?? Self.account(of: tool.rawValue, in: source.work(hostID))
         let optionalLogin = tool == .claude ? model.facts.claudeLogin : nil
+        let attempt = AgentLogin(account: account)
+        agentLogins[hostID, default: [:]][tool] = attempt
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.agentLogins[hostID]?[tool] === attempt else { return }
             if let optionalLogin, !self.canLogIn(optionalLogin) {
+                self.agentLogins[hostID]?[tool] = nil
                 self.waiting[hostID]?.remove(tool)
                 self.refresh()
                 return
             }
             if let failure = await self.source.logIn(hostID, tool.rawValue, account) {
                 getStartedLogger.error("open_agent_login \(tool.rawValue, privacy: .public) on \(hostID, privacy: .public): \(failure.message, privacy: .public)")
+                guard self.agentLogins[hostID]?[tool] === attempt else { return }
+                self.agentLogins[hostID]?[tool] = nil
                 self.waiting[hostID]?.remove(tool)
                 self.refresh()
             }
@@ -447,7 +529,13 @@ public final class GetStartedController {
     /// `create_git_login`: the host opens the terminal "GitHub login", where
     /// the owner types `gh auth login` (CONTRACTS-2.md section 7).
     private func logInGitHub(on hostID: String) {
-        let taken = Set((source.work(hostID)?.gitLogins ?? []).map { $0.name.lowercased() })
+        let work = source.work(hostID)
+        let existing = Set((work?.gitLogins ?? []).map(\.gitLoginID))
+        let taken = Set((work?.gitLogins ?? []).map { $0.name.lowercased() })
+        loginForOrganization[hostID] = nil
+        if let work, let id = work.organizations.first?.organizationID, let (target, _) = recipient(on: hostID, in: work, id: id) {
+            loginForOrganization[hostID] = GitHubAssignment(recipient: target)
+        }
         var create = BNCreateGitLogin()
         create.name = (["GitHub"] + (2...9).map { "GitHub \($0)" }).first { !taken.contains($0.lowercased()) } ?? "GitHub \(taken.count + 1)"
         Task { [weak self] in
@@ -455,12 +543,19 @@ public final class GetStartedController {
             switch await self.source.run(hostID, .createGitLogin(create)) {
             case .success(.gitLogin(let login)):
                 self.githubLogin[hostID] = (login.gitLoginID, login.terminalID)
-                self.loginForOrganization[hostID] = login.gitLoginID
+                if !login.gitLoginID.isEmpty, !existing.contains(login.gitLoginID), !login.terminalID.isEmpty,
+                   login.name == create.name, self.app == nil || BastionID.isValid(login.gitLoginID) {
+                    self.loginForOrganization[hostID]?.login = login
+                } else {
+                    self.loginForOrganization[hostID] = nil
+                }
                 self.source.showTerminal(login.terminalID)
             case .success:
+                self.loginForOrganization[hostID] = nil
                 getStartedLogger.error("create_git_login on \(hostID, privacy: .public): an answer with no login")
                 self.waiting[hostID]?.remove(.gh)
             case .failure(let failure):
+                self.loginForOrganization[hostID] = nil
                 getStartedLogger.error("create_git_login on \(hostID, privacy: .public): \(failure.message, privacy: .public)")
                 self.waiting[hostID]?.remove(.gh)
                 if Self.isGitHubMissing(failure) { self.githubMissing.insert(hostID) }
