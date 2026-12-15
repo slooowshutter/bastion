@@ -129,7 +129,10 @@ extension PaletteController {
                     if let size = Double(choice) { store.chatSize = CGFloat(size) }
                 }
             case .tabCounts: toggle({ store.tabCounts }) { store.tabCounts = $0 }
-            default: break
+            case .motion:
+                choices(AppearanceRow.motions, saved: { store.motion.rawValue }, preview: store.palettePreview) {
+                    if let choice = Motion.Choice(rawValue: $0) { store.motion = choice }
+                }
             }
         case .editor:
             guard let store = page.store(model) as? EditorSettings,
