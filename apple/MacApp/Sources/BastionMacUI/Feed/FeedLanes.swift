@@ -308,6 +308,18 @@ private struct FeedStrip: View {
     }
 
     private func row(_ event: Event) -> some View {
+        Group {
+            if let open = event.commitChanges(in: commits) {
+                FeedCommitLink(event: event, calendar: calendar, open: open) { contents(event) }
+            } else {
+                contents(event).focusable()
+            }
+        }
+        .onHover { highlight(event.id, mark: false, on: $0) }
+        .focused($focusedRow, equals: event.id)
+    }
+
+    private func contents(_ event: Event) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             entry(event)
             if event.turn != nil, let inspection {
@@ -317,8 +329,6 @@ private struct FeedStrip: View {
         .padding(6)
         .background(lit == event.id ? look.accentWash : Color.clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
-        .onHover { highlight(event.id, mark: false, on: $0) }
-        .focusable().focused($focusedRow, equals: event.id)
     }
 
     private func chatAction(_ event: Event) -> (@MainActor () -> Void)? {
@@ -352,8 +362,8 @@ private struct FeedStrip: View {
             Spacer(minLength: 0)
             if event.request != nil {
                 FeedAnswer(event: event, open: openPending)
-            } else if event.commit, let open = commits?.changes {
-                FeedCommitLink(event: event, open: open)
+            } else if event.commitChanges(in: commits) != nil {
+                Image(systemName: "arrow.up.right").foregroundStyle(look.accent).accessibilityHidden(true)
             } else if let open = chatAction(event) {
                 Button(action: open) { Image(systemName: "arrow.up.right") }
                     .help("Open chat").accessibilityLabel("Open chat")
