@@ -1023,6 +1023,14 @@ struct PhoneLiveRoot: View {
                 projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
                 attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
         }
+        func failedStarts() -> NeedsYouFailedStarts? {
+            guard canReviewFailedStarts, !model.previousStarts.isEmpty || model.watchedRetry() != nil else { return nil }
+            return NeedsYouFailedStarts(home: homeValues(), controls: agentControls, answers: answers,
+                                        available: { canReviewFailedStarts }) { target in
+                opening.cancel()
+                showing = .needsAgent(target)
+            }
+        }
         func machineAgents(_ sheet: PhoneRootSheet) -> PhoneMachineAgents {
             let approval = PhoneAgentApproval.Route(notifier: notifier) {
                 loaded && scenePhase == .active && showing == sheet && !drawerOpen
@@ -1163,7 +1171,7 @@ struct PhoneLiveRoot: View {
                 .phoneTab(shown: tab == .chief)
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
-                        values: needs, actions: needsActions(shipping), answers: answers,
+                        values: needs, actions: needsActions(shipping), answers: answers, failedStarts: failedStarts(),
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil
                             && ideaFlow.sheet == nil && ideaFlow.viewing == nil ? notifier : nil,
                         review: { ref, workspaceID in
@@ -1759,6 +1767,12 @@ struct PhoneLiveRoot: View {
 
     private var canConfirmTestAnswer: Bool {
         needsListVisible && testAnswerUncovered
+    }
+
+    private var canReviewFailedStarts: Bool {
+        canConfirmTestAnswer && !opening.pending && !homeStart.busy && !ideaUnavailable
+            && archiveUndo.failure == nil && archiveUndo.restoring == nil && railRestoring == nil
+            && model.answersOnTheirWay.isEmpty && answers.state.sending.isEmpty && answers.state.chiefSending.isEmpty
     }
 
     private var testAnswerUncovered: Bool {

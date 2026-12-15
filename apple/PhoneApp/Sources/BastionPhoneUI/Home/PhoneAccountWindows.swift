@@ -24,31 +24,52 @@ extension PhoneUsageSource {
         guard let connectionID else { return homeLimits == nil }
         guard let verified = homeLimits, let epoch = verified.id.epoch else { return false }
         let machine = verified.id.machine
-        return machine.recordID == recordID && machine.connection == connectionID && !machine.hostID.isEmpty
+        return machine.recordID.utf8.elementsEqual(recordID.utf8) && machine.connection == connectionID && !machine.hostID.isEmpty
             && machine.epoch == epoch && verified.current()
     }
 
     /// Agent IDs name registry entries. The limit history instead keys each alias by agent kind,
     /// without its organization. An alias shared by two Claude accounts is ambiguous.
     static func activeClaude(in work: WorkState, chatID: String) -> String? {
-        guard let chat = work.chats.first(where: { $0.chatID == chatID }),
-            !chat.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            let space = work.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
-            let project = work.projects.first(where: { $0.projectID == space.projectID })
-        else { return nil }
+        // Find collisions using Swift equality, then verify the exact spelling on the wire.
+        func exact<Row>(_ rows: [Row], _ key: KeyPath<Row, String>, _ id: String) -> Row? {
+            guard !id.isEmpty else { return nil }
+            let matches = rows.filter { $0[keyPath: key] == id }
+            guard matches.count == 1, let row = matches.first, row[keyPath: key].utf8.elementsEqual(id.utf8) else { return nil }
+            return row
+        }
+        guard let chat = exact(work.chats, \.chatID, chatID),
+              let space = exact(work.workspaces, \.workspaceID, chat.workspaceID),
+              let project = exact(work.projects, \.projectID, space.projectID) else { return nil }
         let id = AgentKinds.orClaude(chat.agent)
-        if let agent = work.agents.first(where: { $0.agentID == id }) {
-            guard agent.kind == .claude, !agent.hasModelProvider else { return nil }
-        } else if id != AgentKinds.claude.builtInID { return nil }
+        if id != AgentKinds.claude.builtInID || work.agents.contains(where: { $0.agentID == id }) {
+            guard let agent = exact(work.agents, \.agentID, id), agent.kind == .claude, !agent.hasModelProvider else { return nil }
+        }
         return uniquelyOwnedClaude(chat.account, in: work, organization: project.organizationID) ? chat.account : nil
     }
 
     static func uniquelyOwnedClaude(_ name: String, in work: WorkState, organization: String) -> Bool {
-        let owners = work.organizations.flatMap { org in
-            org.accounts.filter { AgentKinds.orClaude($0.agent) == AgentKinds.claude.id && $0.name == name }
-                .map { _ in org.organizationID }
+        guard !organization.isEmpty, let owner = usageOwner(name, in: work.organizations) else { return false }
+        return owner.organizationID.utf8.elementsEqual(organization.utf8)
+    }
+
+    /// The same aliases as checkedAccounts, including legacy accounts without an ID or agent.
+    fileprivate static func usageOwner(_ name: String, in organizations: [BNOrganization]) -> BNOrganization? {
+        guard OrganizationAccounts.display(name) == name else { return nil }
+        let alias = name.lowercased()
+        var match: (BNOrganization, BNAgentAccount)?
+        for org in organizations {
+            for account in org.accounts where AgentKinds.orClaude(account.agent) == AgentKinds.claude.id
+                && account.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == alias {
+                guard match == nil, account.name.utf8.elementsEqual(name.utf8) else { return nil }
+                match = (org, account)
+            }
         }
-        return owners == [organization]
+        guard let (owner, account) = match,
+              organizations.count(where: { $0.organizationID == owner.organizationID }) == 1,
+              account.accountID.isEmpty || organizations.flatMap(\.accounts).count(where: { $0.accountID == account.accountID }) == 1
+        else { return nil }
+        return owner
     }
 }
 
@@ -71,9 +92,9 @@ extension PhoneHomeUsageAccount {
         let names = configured.map(\.name) + accounts.map(\.id.name)
         return names.compactMap { name in
             guard let row = rows.removeValue(forKey: name)?.first else { return nil }
-            let readings = row.organization == nil ? [] : row.windows
             let windows = PhoneAccountWindow.allCases.map { window in
-                readings.first { $0.id.name == window.rawValue } ??
+                let reading = row.organization == nil ? nil : row.reading(window.rawValue)
+                return reading ??
                     PhoneUsageReport.Limit(
                         id: .init(kind: kind, account: name, name: window.rawValue), percent: nil, reset: nil, expired: false)
             }
@@ -82,11 +103,20 @@ extension PhoneHomeUsageAccount {
         }
     }
 
+    private func matches(_ window: PhoneUsageReport.Limit) -> Bool {
+        guard window.id.kind == id.kind, window.id.account.utf8.elementsEqual(id.name.utf8) else { return false }
+        guard let point = window.point else { return true }
+        return point.kind == id.kind && point.account.utf8.elementsEqual(id.name.utf8)
+    }
+
+    private func reading(_ name: String) -> PhoneUsageReport.Limit? {
+        let limits = windows.filter { $0.id.name == name }
+        guard limits.count == 1, let limit = limits.first, matches(limit) else { return nil }
+        return limit
+    }
+
     func matchedAllowance(for name: String, now: Date) -> PhoneUsageWarning? {
-        guard organization != nil, usageNote == nil else { return nil }
-        let matches = windows.filter { $0.id.name == name }
-        guard matches.count == 1, let window = matches.first, window.id.kind == id.kind,
-              window.id.account.utf8.elementsEqual(id.name.utf8) else { return nil }
+        guard organization != nil, usageNote == nil, let window = reading(name) else { return nil }
         return PhoneUsageWarning(window, now: now)
     }
 
@@ -98,8 +128,8 @@ extension PhoneHomeUsageAccount {
     }
 
     func windows(first choice: PhoneAccountWindow) -> [PhoneUsageReport.Limit] {
-        guard let index = windows.firstIndex(where: { $0.id.name == choice.rawValue }), index != 0 else { return windows }
-        var ordered = windows
+        var ordered = windows.filter(matches)
+        guard let index = ordered.firstIndex(where: { $0.id.name == choice.rawValue }), index != 0 else { return ordered }
         ordered.insert(ordered.remove(at: index), at: 0)
         return ordered
     }
@@ -113,11 +143,10 @@ extension PhoneHomeUsageAccount {
             account.id.kind == AgentKinds.claude.id && (host.activeClaude.map { account.id.name == $0 } ?? true)
         }
         guard candidates.count == 1, let account = candidates.first, account.usageNote == nil,
-              !account.id.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              host.organizations.flatMap(\.accounts).filter({
-                  AgentKinds.orClaude($0.agent) == account.id.kind && $0.name == account.id.name
-              }).count == 1 else { return nil }
-        return account.windows.first { $0.id.name == PhoneAccountWindow.five.rawValue }?.id
+              host.activeClaude?.utf8.elementsEqual(account.id.name.utf8) != false,
+              let owner = PhoneUsageSource.usageOwner(account.id.name, in: host.organizations),
+              account.organization?.utf8.elementsEqual(owner.name.utf8) == true else { return nil }
+        return account.reading(PhoneAccountWindow.five.rawValue)?.id
     }
 }
 

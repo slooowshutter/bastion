@@ -392,6 +392,7 @@ struct PhoneAgentControl: View {
     let controls: PhoneAgentControls
     let item: PhoneAgentsTreeRow
     let turn: PhoneAgentTurn
+    var presented: @MainActor () -> Bool = { true }
     @Environment(\.scenePhase) private var phase
     @State private var confirmation: PhoneAgentControls.Confirmation?
     @State private var preparing = false
@@ -410,6 +411,7 @@ struct PhoneAgentControl: View {
                 Text(verbatim: message)
             } else {
                 Button(name, role: retry ? nil : .destructive) {
+                    guard phase == .active, presented() else { return }
                     preparing = true
                 }
                 .disabled(preparing || phase != .active)
@@ -418,9 +420,11 @@ struct PhoneAgentControl: View {
                 .accessibilityIdentifier(identifier + item.workspace.id + "." + item.chat.id)
                 .task(id: preparing) {
                     guard preparing else { return }
+                    guard phase == .active, presented() else { preparing = false; return }
                     let ready = await controls.prepare(turn, item: item)
-                    guard !Task.isCancelled, phase == .active else { return }
+                    guard !Task.isCancelled else { return }
                     preparing = false
+                    guard phase == .active, presented() else { return }
                     confirmation = ready
                     stale = ready == nil
                 }
@@ -429,8 +433,11 @@ struct PhoneAgentControl: View {
                     set: { if !$0 { confirmation = nil } }
                 ), presenting: confirmation) { action in
                     Button(retry ? "Try again" : "Stop", role: retry ? nil : .destructive) {
-                        guard phase == .active, action.turn == turn else { stale = true; return }
-                        Task { stale = !(await controls.perform(action, item: item)) }
+                        guard phase == .active, presented(), action.turn == turn else { stale = true; return }
+                        Task {
+                            guard phase == .active, presented() else { return }
+                            stale = !(await controls.perform(action, item: item))
+                        }
                     }
                     .accessibilityIdentifier(identifier + "confirm")
                     Button("Cancel", role: .cancel) {}

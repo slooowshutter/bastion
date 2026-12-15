@@ -476,12 +476,13 @@ final class NeedsYouAnswers {
         let report: @MainActor (String) -> Void
     }
 
-    private(set) var visiting = false
+    private(set) var listVisit: UUID?
+    var visiting: Bool { listVisit != nil }
     private var submission: TestSubmission?
     var chiefSubmission: NeedsYouChiefReceipt?
 
     func testVisit(_ visible: Bool) {
-        visiting = visible
+        listVisit = visible ? UUID() : nil
         submission = nil
         chiefSubmission = nil
     }
@@ -668,6 +669,7 @@ struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
     var answers: NeedsYouAnswers?
+    var failedStarts: NeedsYouFailedStarts?
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
@@ -679,12 +681,14 @@ struct NeedsYouScreen: View {
     @State private var moved = false
     @State private var noting: NeedsYouNoting?
     @State private var filter = NeedsYouFilter()
+    @State private var retryVisit = UUID()
     @Environment(\.phoneChief) private var phoneChief
 
     private static let space = "needs-you.list"
 
     var body: some View {
-        let matches = filter.apply(to: values)
+        let starts = phase == .active && noting == nil ? failedStarts?.starts ?? [] : []
+        let matches = filter.apply(to: values, failedStarts: starts)
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
@@ -712,9 +716,9 @@ struct NeedsYouScreen: View {
                             }
                         }
                         .padding(PhoneTheme.Metric.side)
-                    } else if values.isEmpty {
+                    } else if values.isEmpty && starts.isEmpty {
                         NothingWaits()
-                    } else if matches.visible.isEmpty {
+                    } else if matches.isEmpty {
                         Text("No items match these filters.")
                             .phoneFont(N.emptyTitleSize, .semibold)
                             .foregroundStyle(C.text)
@@ -722,7 +726,7 @@ struct NeedsYouScreen: View {
                             .padding(.top, N.emptyTop)
                             .accessibilityIdentifier("needsYou.filteredEmpty")
                     }
-                    groups(matches.visible)
+                    groups(matches.visible, starts: matches.failedStarts)
                     if let source {
                         NeedsYouDoneToday(model: source.model, filter: filter)
                     }
@@ -739,13 +743,16 @@ struct NeedsYouScreen: View {
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
-            if !values.isEmpty || filter.isActive {
+            if !values.isEmpty || !starts.isEmpty || filter.isActive {
                 NeedsYouFilterBar(filter: $filter, matches: matches)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
+        .onChange(of: filter) { retryVisit = UUID() }
+        .onDisappear { retryVisit = UUID() }
         .onChange(of: noting?.id) { _, item in
+            retryVisit = UUID()
             if item != nil {
                 answers?.dismissTestReceipt()
                 answers?.dismissChiefReceipt()
@@ -770,8 +777,8 @@ struct NeedsYouScreen: View {
         .accessibilityIdentifier("screen.needsYou")
     }
 
-    @ViewBuilder private func groups(_ values: NeedsYouValues) -> some View {
-        let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty]
+    @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart]) -> some View {
+        let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty, !starts.isEmpty]
         let chief = !values.chief.isEmpty
         if chief {
             NeedsYouChiefHead(count: values.chief.count)
@@ -812,8 +819,17 @@ struct NeedsYouScreen: View {
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }
         }
+        if let failedStarts, !starts.isEmpty {
+            WorkspaceGroupHead(title: "Couldn’t start", count: starts.count, first: !chief && !heads[0])
+            PhoneHomeFailedStarts(starts: starts, controls: failedStarts.controls, presented: { [retryVisit, filter] start in
+                phase == .active && noting == nil && self.retryVisit == retryVisit && self.filter == filter
+                    && failedStarts.current(start)
+            }, inspect: failedStarts.open)
+            .id(retryVisit)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+        }
         if heads[1] {
-            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0])
+            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0] && starts.isEmpty)
             VStack(spacing: N.cardGap) {
                 ForEach(values.tests) { test in
                     TestCard(
@@ -825,7 +841,7 @@ struct NeedsYouScreen: View {
             }
         }
         if heads[2] {
-            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: !chief && !heads[0] && !heads[1])
+            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: !chief && !heads[0] && !heads[1] && starts.isEmpty)
             ForEach(Array(values.setups.enumerated()), id: \.element.id) { place, setup in
                 Button { actions.openSetup(setup) } label: { SetupRow(setup: setup, manyMachines: values.manyMachines) }
                     .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.setups.count - 1, inset: W.rowDot + W.rowDotGap))

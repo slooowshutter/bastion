@@ -24,14 +24,17 @@ struct PhoneHomeFailedStart: Identifiable {
 struct PhoneHomeFailedStarts: View {
     let starts: [PhoneHomeFailedStart]
     let controls: PhoneAgentControls
-    let inspect: (PhoneAgentDetails.Agent) -> Void
+    var presented: @MainActor (PhoneHomeFailedStart) -> Bool = { _ in true }
+    let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(starts) { start in
                 Divider()
-                Button { inspect(start.agent) } label: {
+                Button {
+                    if phase == .active, presented(start) { inspect(start.agent) }
+                } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: start.item.chat.title)
@@ -51,7 +54,8 @@ struct PhoneHomeFailedStarts: View {
                 .buttonStyle(PhonePlainStyle())
                 .disabled(phase != .active)
                 .accessibilityIdentifier("home.failedStart.open")
-                PhoneAgentControl(controls: controls, item: start.item, turn: start.turn)
+                PhoneAgentControl(controls: controls, item: start.item, turn: start.turn,
+                                  presented: { presented(start) })
             }
         }
         .accessibilityElement(children: .contain)
