@@ -179,6 +179,10 @@ struct PhoneAgentCallsSheet: View {
                 expanded = open ? nil : call.id
             } label: {
                 HStack {
+                    Image(systemName: PhoneStep.Kind.of(verb: call.line.verb).symbol)
+                        .phoneFont(PhoneTheme.Steps.icon)
+                        .foregroundStyle(C.soft)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: H.gap) {
                         Text(verbatim: title).phoneFont(H.rowSize, .medium)
                         Text(verbatim: detail).phoneFont(H.detailSize).foregroundStyle(call.failed ? C.del : C.soft)
