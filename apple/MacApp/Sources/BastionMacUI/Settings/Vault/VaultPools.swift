@@ -67,6 +67,40 @@ extension BNVaultPool {
     }
 }
 
+enum KeyPriorityMove {
+    case up, down, first
+
+    func order(_ ids: [String], moving id: String) -> [String]? {
+        guard let from = ids.firstIndex(of: id) else { return nil }
+        let to = switch self {
+        case .up: from - 1
+        case .down: from + 1
+        case .first: 0
+        }
+        guard from != to, ids.indices.contains(to) else { return nil }
+        var ordered = ids
+        let key = ordered.remove(at: from)
+        ordered.insert(key, at: to)
+        return ordered
+    }
+}
+
+struct KeyPriorityFirstButton: View {
+    let name: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.up.to.line")
+                .frame(width: AgentsMetrics.smallButtonHeight, height: AgentsMetrics.smallButtonHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Move to first")
+        .accessibilityLabel(Text(verbatim: "Move \(name) to first"))
+    }
+}
+
 struct VaultPools: View {
     @ObservedObject var feed: VaultFeed
     @ObservedObject private var providers: VoiceProvidersFeed
@@ -83,7 +117,7 @@ struct VaultPools: View {
     var body: some View {
         VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
             SettingsHeading(title: "API key priority", tokens: tokens) { EmptyView() }
-            note("The host tries the top key first. Move a key up to give it priority. Replace or remove the original in its provider or Vault row above.")
+            note("Use the arrows to set priority. Supported services try the top key first. Replace or remove the original in its provider or Vault row above.")
             if feed.facts.host?.isReady != true {
                 note("Connect to this machine to change its keys.")
             }
@@ -188,6 +222,13 @@ struct VaultPools: View {
                     }
                     .accessibilityLabel("Check \(key.name) for \(check.scope)")
                     .help("Check this saved key for \(check.scope).")
+                }
+                if index > 0, let listing = facts.checkedOrderListing {
+                    KeyPriorityFirstButton(name: key.name) {
+                        feed.during(visit) {
+                            feed.movePoolKey(key.keyID, move: .first, in: pool, hostID: hostID, listing: listing)
+                        }
+                    }
                 }
                 moveButton(key, in: pool, up: true, enabled: index > 0)
                 moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)

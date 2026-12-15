@@ -214,6 +214,7 @@ struct VaultPageFacts: Equatable {
     var inactivePools: [BNVaultPool] = []
     var poolEdit: VaultPoolEdit?
     var poolEnabled = false
+    var checkedOrderListing: Int?
     var poolBusy: String?
     var poolErrors: [String: String] = [:]
     var checkable: Set<String> = []
@@ -988,14 +989,19 @@ final class VaultFeed: ObservableObject {
     }
 
     func movePoolKey(_ id: String, up: Bool, in pool: BNVaultPool, hostID: String) {
-        guard requireCurrent(hostID), accepts(pool, hostID: hostID), poolEdit == nil, let index = pool.keys.firstIndex(where: { $0.keyID == id }) else { return }
-        let target = index + (up ? -1 : 1)
-        guard pool.keys.indices.contains(target) else { return }
+        movePoolKey(id, move: up ? .up : .down, in: pool, hostID: hostID)
+    }
+
+    func movePoolKey(_ id: String, move: KeyPriorityMove, in pool: BNVaultPool, hostID: String, listing: Int? = nil) {
+        guard requireCurrent(hostID), accepts(pool, hostID: hostID), poolEdit == nil, let vault else { return }
+        if move == .first {
+            guard showing > 0, vault.checkedOrder, listing == applied else { return }
+        }
+        let ids = pool.keys.map(\.keyID)
+        guard let next = move.order(ids, moving: id) else { return }
         var order = BNVaultKeyOrder()
-        order.previousIds = pool.keys.map(\.keyID)
-        order.keyIds = order.previousIds
-        order.keyIds.swapAt(index, target)
-        guard let vault else { return }
+        order.previousIds = ids
+        order.keyIds = next
         if vault.checkedOrder {
             guard vault.matchesActive(pool), !pool.providerID.isEmpty,
                   pool.providerID == "azure" ? pool.azureResource != nil : pool.endpoint.isEmpty else {
@@ -1505,6 +1511,7 @@ final class VaultFeed: ObservableObject {
         facts.poolEnabled = host.isReady && reading == nil && listError == nil && busy.isEmpty && addBusy == nil
             && poolBusy == nil && providers.state(hostID).busy == nil
         facts.poolBusy = poolBusy
+        facts.checkedOrderListing = vault.checkedOrder ? applied : nil
         facts.poolEdit = poolEdit
         facts.poolErrors = poolErrors
         facts.checking = checking

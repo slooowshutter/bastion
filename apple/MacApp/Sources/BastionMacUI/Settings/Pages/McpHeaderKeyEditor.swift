@@ -101,14 +101,15 @@ import SwiftUI
     }
 
     func move(_ keyID: String, up: Bool, visit: UUID?, submit: Submit) {
-        guard let list, let visit, self.visit == visit, form == nil,
-              let index = list.keys.firstIndex(where: { $0.keyID == keyID }) else { return }
-        let destination = up ? index - 1 : index + 1
-        guard list.keys.indices.contains(destination) else { return }
-        var ids = list.keys.map(\.keyID)
-        ids.swapAt(index, destination)
+        move(keyID, move: up ? .up : .down, visit: visit, submit: submit)
+    }
+
+    func move(_ keyID: String, move: KeyPriorityMove, visit: UUID?, submit: Submit) {
+        guard let list, let visit, self.visit == visit, form == nil, BastionID.isValid(list.revision) else { return }
+        let ids = list.keys.map(\.keyID)
+        guard Set(ids).count == ids.count, let next = move.order(ids, moving: keyID) else { return }
         present(nil)
-        submit(list.revision, .order(.with { $0.keyIds = ids }))
+        submit(list.revision, .order(.with { $0.keyIds = next }))
     }
 }
 
@@ -145,6 +146,11 @@ import SwiftUI
                     Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
                     Text(verbatim: key.name).frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
+                    if index > 0 {
+                        KeyPriorityFirstButton(name: key.name) {
+                            draft.move(key.keyID, move: .first, visit: visit, submit: submit)
+                        }
+                    }
                     move(key, up: true, visit: visit).disabled(index == 0)
                     move(key, up: false, visit: visit).disabled(index == list.keys.count - 1)
                     Menu {
