@@ -191,3 +191,48 @@ struct PhoneAgentDetails {
         }
     }
 }
+
+extension PhoneAgentDetails.Agent {
+    /// A finished turn has no diff of its own. Only show current totals for the exact workspace on screen.
+    @MainActor func workspaceChanges(_ access: PhoneToolAccess.Source, route: PhoneAgentApproval.Route) -> String? {
+        let model = route.notifier.model
+        guard let turn = lastTurn, turn.status == .completed, chat.outcome == turn,
+              route.visible(), model.presence.active, case .agent(let selected) = access.id,
+              selected.target == target, access.current(), row.fromSyncedHost,
+              model.connection(ofRecord: id.recordID) === access.connection,
+              model.modelListsConnection[id.recordID] == target.generation,
+              let link = PhoneMachineLink(id.recordID, hosts: model.hosts, connection: access.connection, generation: target.generation),
+              link.id.source.connection == target.connection, link.id.epoch == target.epoch,
+              link.id.source.hostID.utf8.elementsEqual(target.pairing.utf8),
+              let owner = NeedsYouTestTarget.project(on: link.host, workspace: id.workspaceID, created: target.workspaceCreated,
+                                                     branch: target.branch, projectID: id.projectID),
+              owner.createdMs > 0, owner.createdMs == target.projectCreated,
+              owner.organizationID.utf8.elementsEqual(target.organization.utf8), owner.name.utf8.elementsEqual(project.utf8)
+        else { return nil }
+
+        let work = link.host.work
+        let chats = work.chats(ofWorkspace: id.workspaceID)
+        guard let space = work.workspaces.first(where: { $0.workspaceID == id.workspaceID }), !space.hasError,
+              chats.count == row.chats.count, chats.allSatisfy({ $0.pendingApprovals == 0 && $0.state != .requiresAction }),
+              let record = chats.first(where: { $0.chatID.utf8.elementsEqual(id.chatID.utf8) }),
+              record.lastSeq == chat.replySequence, record.activeMs == chat.activeMs,
+              record.recordedTurnOutcome == turn, link.host.displayTurn(record, in: space) == turn,
+              let report = work.progress[id.workspaceID], report.stage == row.stage, report.updatedMs >= turn.completedMs,
+              Date(timeIntervalSince1970: Double(report.updatedMs) / 1000) <= model.hostNow(of: id.recordID),
+              Int(report.linesAdded) == row.workspace.added, Int(report.linesRemoved) == row.workspace.removed
+        else { return nil }
+        if let watched = model.chat, chats.contains(where: { $0.chatID == watched.chatID }) {
+            guard model.chatRecordID == id.recordID, !model.chatCatchingUp, watched.holdsCurrentTranscript(on: access.connection),
+                  watched.state.approvals.isEmpty, watched.state.sessionState != .requiresAction,
+                  chats.contains(where: { $0.chatID == watched.chatID && $0.lastSeq == watched.state.lastSeq })
+            else { return nil }
+        }
+        let key = PhoneGitKey(recordID: id.recordID, workspaceID: id.workspaceID)
+        let watching = model.gitWatchers[key] != nil
+        let git = watching ? model.gits[key] : nil
+        guard !watching || git?.state != nil,
+              let progress = PhoneWorkspaceFacts.Progress(report, space: space, chats: chats, watched: git),
+              progress.waits != nil else { return nil }
+        return progress.changes
+    }
+}

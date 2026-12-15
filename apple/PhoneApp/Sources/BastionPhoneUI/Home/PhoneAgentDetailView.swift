@@ -51,7 +51,9 @@ struct PhoneAgentElapsed: View {
 struct PhoneAgentContext: View {
     let agent: PhoneAgentDetails.Agent
     let model: String?
+    var access: PhoneToolAccess.Source?
     var openProject: (@MainActor () -> Void)?
+    @Environment(\.phoneAgentApproval) private var approvalRoute
 
     var body: some View {
         VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -64,6 +66,9 @@ struct PhoneAgentContext: View {
             field("State", agent.state).accessibilityIdentifier("inspect.state")
             if let outcome = agent.lastTurn?.outcomeLine {
                 field("Last turn", outcome).accessibilityIdentifier("inspect.lastTurn")
+                if let access, let approvalRoute, let changes = agent.workspaceChanges(access, route: approvalRoute) {
+                    field("Workspace changes", changes).accessibilityIdentifier("inspect.workspaceChanges")
+                }
             }
             if let start = agent.turnStarted {
                 field("Turn started", start.formatted(date: .abbreviated, time: .shortened))
@@ -178,7 +183,7 @@ struct PhoneAgentDetailView: View {
         let children = team.filter { $0.target.parent == agent.target.chat }
         return List {
             Section {
-                PhoneAgentContext(agent: agent, model: controls?.modelLabel(agent), openProject: openProject)
+                PhoneAgentContext(agent: agent, model: controls?.modelLabel(agent), access: access, openProject: openProject)
                 if agent.approvals == 1, let approvalRoute, let access,
                    let review = PhoneAgentApproval(approvalRoute, access: access), review.id.agent.target == agent.target {
                     PhoneAgentApprovalButton(review: review)
