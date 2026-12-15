@@ -169,6 +169,7 @@ targets:
     platform: iOS
     sources:
       - path: VoiceActivity
+      - path: App/VoiceButtonIntent.swift
       - path: Sources/BastionPhoneUI/Voice/VoiceActivityAttributes.swift
     info:
       path: VoiceActivity/Info.plist
