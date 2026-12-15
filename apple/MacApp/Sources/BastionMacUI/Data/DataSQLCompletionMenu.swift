@@ -3,6 +3,8 @@ import SwiftUI
 struct DataSQLCompletionMenu: View {
     let menu: DataSQLCompletion
     let editor: DataSQLEditor
+    var workbench: DataWorkbenchSchema?
+    var docked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -11,8 +13,10 @@ struct DataSQLCompletionMenu: View {
                 let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
                 layout {
                     choices(size: box.size)
-                    DataLook.line.frame(width: wide ? 1 : nil, height: wide ? nil : 1)
-                    detail.id(menu.index)
+                    if !docked {
+                        DataLook.line.frame(width: wide ? 1 : nil, height: wide ? nil : 1)
+                        detail.id(menu.index)
+                    }
                 }
             }
             DataLook.line.frame(height: 1)
@@ -45,7 +49,7 @@ struct DataSQLCompletionMenu: View {
                             .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Insert \(item.name) from \(item.scope)")
-                        .accessibilityValue(Text(verbatim: item.summary))
+                        .accessibilityValue(Text(verbatim: summary(item)))
                         .accessibilityAddTraits(i == menu.index ? .isSelected : [])
                         .accessibilityIdentifier("data.console.complete.\(i - items.startIndex)")
                         .id(i)
@@ -57,28 +61,35 @@ struct DataSQLCompletionMenu: View {
         }
     }
 
-    private var detail: some View {
+    private func summary(_ item: DataSQLCompletion.Item) -> String {
+        workbench != nil && item.table != nil ? "Table" : item.summary
+    }
+
+    var detail: some View {
         let current = menu.choices.items[menu.index]
+        let name = "\(current.scope).\(current.name)"
         return ScrollView {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: "\(current.scope).\(current.name)").font(DataLook.mono())
-                Text(verbatim: current.summary).foregroundStyle(DataLook.soft)
-                if let value = current.reportedDefault {
+                Text(verbatim: name).font(DataLook.mono())
+                Text(verbatim: summary(current)).foregroundStyle(DataLook.soft)
+                if workbench == nil, let value = current.reportedDefault {
                     Text(verbatim: "Default \(value)").font(DataLook.mono())
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("data.console.complete.default")
                 }
-                if !current.comment.isEmpty {
+                if workbench == nil, !current.comment.isEmpty {
                     Text(verbatim: current.comment).foregroundStyle(DataLook.mute)
                 }
                 if let table = current.table {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(table.columns.indices, id: \.self) { i in
                             let column = table.columns[i]
-                            HStack {
-                                Text(verbatim: column.name).font(DataLook.mono())
-                                Spacer()
-                                Text(verbatim: column.type).foregroundStyle(DataLook.mute)
+                            if workbench?.allows(name, column.name) != false {
+                                HStack {
+                                    Text(verbatim: column.name).font(DataLook.mono())
+                                    Spacer()
+                                    Text(verbatim: column.type).foregroundStyle(DataLook.mute)
+                                }
                             }
                         }
                     }

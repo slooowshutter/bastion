@@ -50,19 +50,40 @@ struct DataConsoleErrorLine: View {
     }
 }
 
-struct DataConsoleRunningMark: View {
+struct DataConsoleIdleMark: View {
+    let editor: DataSQLEditor
+    let document: String
+    let selection: NSRange
+    @State private var line: Int?
+
+    // Finding the blank lines around a caret can span the whole draft.
+    private nonisolated static func start(in document: String, displayed: String, selection: NSRange) async -> Int? {
+        guard !Task.isCancelled, document.utf8.elementsEqual(displayed.utf8) else { return nil }
+        return DataStatement(document, selection: selection)?.startLine
+    }
+
+    var body: some View {
+        Color.clear.overlay {
+            if let line { DataConsoleStatementMark(editor: editor, line: line, running: false) }
+        }
+        .allowsHitTesting(false)
+        .task {
+            let generation = editor.code.textGeneration
+            let start = await Self.start(in: document, displayed: editor.code.text, selection: selection)
+            guard !Task.isCancelled, generation == editor.code.textGeneration, editor.preview == nil,
+                  let text = editor.textView, text.selectedRange() == selection, !text.hasMarkedText() else { return }
+            line = start
+        }
+    }
+}
+
+struct DataConsoleStatementMark: View {
     let editor: DataSQLEditor
     let line: Int
+    let running: Bool
     @State private var top: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
-
-    init?(_ editor: DataSQLEditor, statement: DataStatement?, document: String) {
-        guard let statement, statement.matchesDocument(document) else { return nil }
-        self.editor = editor
-        // CodeView numbers each LF, including the LF of a CRLF.
-        line = document.utf16.prefix(statement.range.location).reduce(1) { $1 == 0x0a ? $0 + 1 : $0 }
-    }
 
     private func place() {
         top = line <= editor.code.lineCount ? editor.code.gutterLineTop(line) : nil
@@ -72,13 +93,13 @@ struct DataConsoleRunningMark: View {
         if let clip = editor.textView?.enclosingScrollView?.contentView {
             Color.clear.overlay(alignment: .topLeading) {
                 if let top {
-                    Image(systemName: "play.fill")
-                        .foregroundStyle(contrast == .increased ? DataLook.text : DataLook.green)
-                        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && contrast != .increased)
+                    Image(systemName: running ? "play.fill" : "play")
+                        .foregroundStyle(contrast == .increased ? DataLook.text : (running ? DataLook.green : DataLook.mute))
+                        .symbolEffect(.pulse, options: .repeating, isActive: running && !reduceMotion && contrast != .increased)
                         .frame(width: Theme.Code.gutterPaddingRight, height: editor.code.lineHeight)
                         .offset(x: Theme.Code.gutterWidth - Theme.Code.gutterPaddingRight, y: top)
-                        .accessibilityLabel("Running statement starting on editor line \(line)")
-                        .accessibilityIdentifier("data.console.runningMarker")
+                        .accessibilityLabel(running ? "Running statement starting on editor line \(line)" : "Run statement starting on editor line \(line)")
+                        .accessibilityIdentifier(running ? "data.console.runningMarker" : "data.console.idleMarker")
                 }
             }
             .clipped().allowsHitTesting(false)
