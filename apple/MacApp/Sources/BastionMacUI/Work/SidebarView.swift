@@ -42,6 +42,7 @@ enum SidebarID {
     static let footerProject = "sidebar.footerProject"
     static let footerName = "sidebar.footerName"
     static let footerUsage = "sidebar.footerUsage"
+    static let accountUsage = "sidebar.accountUsage"
     /// The items of the menu of New workspace, and of a row's menu.
     static func newWorkspaceItem(_ projectID: String) -> String { "sidebar.newWorkspaceItem.\(projectID)" }
     static let addProjectItem = "sidebar.addProjectItem"
@@ -512,6 +513,19 @@ final class SidebarView: FlippedView {
                 add(label, count: count, project: project)
             }
         }
+        let accounts = DockWorkShell.accountUsage(for: self)
+        if !accounts.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Accounts", action: nil, keyEquivalent: "").isEnabled = false
+            let window = UsageSummary.label(of: UsageSummary.session)
+            for title in accounts {
+                let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+                item.identifier = NSUserInterfaceItemIdentifier(SidebarID.accountUsage)
+                item.isEnabled = false
+                item.toolTip = window
+                item.setAccessibilityLabel("\(title), \(window)")
+            }
+        }
         if onManageProjects != nil {
             menu.addItem(.separator())
             let manage = menu.addItem(withTitle: "Manage projects", action: #selector(manageProjects(_:)), keyEquivalent: "")
@@ -521,6 +535,13 @@ final class SidebarView: FlippedView {
             manage.identifier = NSUserInterfaceItemIdentifier(SidebarID.manageProjects)
         }
         return menu
+    }
+
+    /// Do not move a project action under the pointer when the readings change.
+    func checkAccountMenu() {
+        guard let menu = shownMenu else { return }
+        let displayed = menu.items.filter { $0.identifier?.rawValue == SidebarID.accountUsage }.map(\.title)
+        if !displayed.isEmpty, displayed != DockWorkShell.accountUsage(for: self) { menu.cancelTracking() }
     }
 
     @objc private func manageProjects(_ item: NSMenuItem) {
