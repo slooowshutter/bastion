@@ -60,6 +60,28 @@ extension PaletteController {
                 button.lightLink()
             }
         }
+        if target == "chat:title-project" {
+            guard let project = owner.root.projectButton.linkProject(in: owner),
+                  let source = PaletteWorkspaceSource(project.id.hostID, in: owner)
+            else { return ([], "The project name isn’t visible in this window.") }
+            let visit = owner.root.commandCenter.linkVisit
+            let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar
+            let workspaceVisit = sidebar?.workspaceVisit
+            return row("Show project · " + project.name) { [weak sidebar] bar, owner in
+                let button = owner.root.projectButton
+                @MainActor func current() -> Bool {
+                    owner.root.commandCenter.linkVisit == visit && owner.work?.selected == selection
+                        && (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar
+                        && sidebar?.workspaceVisit == workspaceVisit && owner.dashboard?.model.layout() == layout
+                        && PaletteWorkspaceSource(project.id.hostID, in: owner) == source
+                        && button.linkProject(in: owner) == project
+                }
+                guard current() else { return }
+                bar.close()
+                guard !bar.isOpen, current() else { return }
+                owner.root.commandCenter.lightLink(on: button)
+            }
+        }
         if target.hasPrefix("data:") {
             let name = String(target.dropFirst("data:".count))
             guard ["home", "settings", "sql-rows", "sql-structure", "sql-console"].contains(name)

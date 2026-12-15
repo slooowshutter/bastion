@@ -143,7 +143,7 @@ final class DockRootView: NSView {
 
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
-        if subview is PaletteCardView || hasSheet || (commandCenter.linkHighlight != nil && PageCover.isCovered(commandCenter)) {
+        if subview is PaletteCardView || hasSheet || commandCenter.linkHighlight?.superview.map({ PageCover.isCovered($0) }) == true {
             commandCenter.endLink()
         }
     }

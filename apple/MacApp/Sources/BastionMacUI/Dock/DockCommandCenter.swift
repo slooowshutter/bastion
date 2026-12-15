@@ -39,10 +39,11 @@ final class DockCommandCenter: NSButton {
         return !PageCover.isCovered(self)
     }
 
-    func lightLink() {
-        let link = DockCommandCenterLink(frame: bounds, accent: style.tokens.accent)
+    func lightLink(on control: NSControl? = nil) {
+        let button = control ?? self
+        let link = DockCommandCenterLink(frame: button.bounds, accent: style.tokens.accent)
         linkHighlight = link
-        addSubview(link)
+        button.addSubview(link)
         DispatchQueue.main.asyncAfter(deadline: .now() + link.ring.duration / .seconds(1)) { [weak self, weak link] in
             guard let self, let link, self.linkHighlight === link else { return }
             self.endLink()

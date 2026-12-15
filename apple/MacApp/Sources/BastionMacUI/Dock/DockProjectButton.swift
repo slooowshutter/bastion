@@ -48,6 +48,7 @@ final class DockProjectButton: HoverControl {
     func follow(_ root: DockRootView) {
         let next = destination(root)
         guard project != next else { return }
+        retireLink()
         project = next
         toolTip = next.map { "\($0.name): its repositories and tools" }
         setAccessibilityLabel(next.map { "Open project \($0.name) in Home" })
@@ -66,13 +67,35 @@ final class DockProjectButton: HoverControl {
 
     override func accessibilityPerformPress() -> Bool { open() }
 
-    private func open() -> Bool {
+    private func retireLink() {
+        guard let owner = window?.windowController as? DockWindowController else { return }
+        let center = owner.root.commandCenter
+        if center.linkHighlight?.superview === self || owner.palette.isOpen { center.endLink() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        retireLink()
+    }
+
+    override var isEnabled: Bool {
+        didSet { if oldValue && !isEnabled { retireLink() } }
+    }
+
+    func linkProject(in owner: DockWindowController) -> Destination? {
+        guard let window, owner.window === window, !window.isMiniaturized, NSApp.modalWindow == nil,
+              window.contentView === owner.root, superview === owner.root, owner.root.projectButton === self,
+              alphaValue > 0, !bounds.isEmpty, owner.root.bounds.contains(frame), isCurrent(in: owner),
+              !PageCover.isCovered(self) else { return nil }
+        return project
+    }
+
+    private func isCurrent(in owner: DockWindowController) -> Bool {
         guard !isHiddenOrHasHiddenAncestor, isEnabled, let project, pressed == nil || pressed == project,
-              let window, let owner = window.windowController as? DockWindowController, let dashboard = owner.dashboard,
+              let window, window.windowController === owner, let dashboard = owner.dashboard,
               !owner.root.isHome, owner.root.chiefHost == nil, !owner.chief.isOn,
-              window.attachedSheet == nil, !owner.root.hasSheet, !owner.palette.isOpen,
+              window.attachedSheet == nil, !owner.root.hasSheet,
               owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
-              (window.firstResponder as? NSTextView)?.isFieldEditor != true,
               destination(owner.root) == project, let work = NeedsYouWork.of(dashboard.model) else { return false }
         if let panel = owner.workShell?.view.list as? WorkPanelView,
            panel.sidebar.workspacePress != nil || panel.sidebar.ownerForm != nil ||
@@ -87,6 +110,13 @@ final class DockProjectButton: HoverControl {
               spaces.count == 1, let space = spaces.first, space.projectID == project.id.projectID,
               NeedsYouWorkState.counts(space) else { return false }
 
+        return true
+    }
+
+    private func open() -> Bool {
+        guard let project, let owner = window?.windowController as? DockWindowController,
+              !owner.palette.isOpen, (window?.firstResponder as? NSTextView)?.isFieldEditor != true,
+              isCurrent(in: owner) else { return false }
         owner.showProjectInHome(project.id)
         return owner.home.isOn
     }
