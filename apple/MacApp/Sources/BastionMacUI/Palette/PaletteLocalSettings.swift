@@ -33,7 +33,7 @@ final class LocalSettingPreview {
 }
 
 extension PaletteController {
-    private func activePicker(_ owner: DockWindowController, _ window: NSWindow, _ card: PaletteCardView) -> Bool {
+    func activePicker(_ owner: DockWindowController, _ window: NSWindow, _ card: PaletteCardView) -> Bool {
         guard self.owner === owner, owner.palette === self,
               self.card === card, owner.window === window, card.window === window, window.contentView === owner.root,
               !window.isMiniaturized, !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,

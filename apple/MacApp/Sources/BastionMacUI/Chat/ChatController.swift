@@ -399,9 +399,62 @@ public final class ChatController {
 
     private func markSeen(_ chat: ShownChat) {
         let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID)?.lastSeq ?? 0)
-        guard newest > seenSeq(chat.chatID) else { return }
-        seen[chat.chatID] = newest
-        storeSeen(chat.chatID)
+        advanceSeen(chat.chatID, through: newest)
+    }
+
+    private func advanceSeen(_ id: String, through newest: UInt64) {
+        guard newest > seenSeq(id) else { return }
+        seen[id] = newest
+        storeSeen(id)
+    }
+
+    struct UnreadPosition: Equatable {
+        let chat: String
+        let created: UInt64
+        let sequence: UInt64
+    }
+
+    func unreadPositions(in selected: WorkSelection) -> [UnreadPosition] {
+        let hosts = currentHosts()
+        let host = selected.hostID, workspace = selected.workspace.workspaceID
+        guard selection() == selected, isReady(host), selected.workspace.state == .ready,
+              !host.isEmpty, !workspace.isEmpty, let project = selected.project, !project.chief,
+              !project.projectID.isEmpty, project.projectID == selected.workspace.projectID,
+              let work = hosts.first(where: { $0.chip.id == host })?.work,
+              hosts.filter({ $0.chip.id == host }).count == 1,
+              work.projects.filter({ $0.projectID == project.projectID }) == [project],
+              work.workspaces.filter({ $0.workspaceID == workspace }) == [selected.workspace] else { return [] }
+        var positions: [UnreadPosition] = []
+        for chat in work.chats where chat.workspaceID == workspace {
+            let id = chat.chatID
+            guard !id.isEmpty, !Self.waitsOnOwner(chat),
+                  AgentDot.of(chat: chat, seenSeq: seenSeq(id),
+                              lastTurnFailed: chat.hasLastTurn && chat.lastTurn.status == .failed) == .unread,
+                  dot(of: chat) == .unread, !isBehind(ofChat: id, onHost: host) else { continue }
+            if let held = heldState(ofChat: id, onHost: host) {
+                guard held.chat.chatID == id, held.chat.workspaceID == workspace, held.chat.createdMs == chat.createdMs,
+                      held.approvals.isEmpty, held.lastSeq == chat.lastSeq, held.sessionState == chat.state
+                else { continue }
+            }
+            positions.append(UnreadPosition(chat: id, created: chat.createdMs, sequence: chat.lastSeq))
+        }
+        guard !positions.isEmpty else { return [] }
+        // The Mac stores seen positions by chat ID alone. A collision would clear another dot too.
+        var ids = Set(positions.map(\.chat))
+        guard ids.count == positions.count else { return [] }
+        let unread = ids
+        for other in hosts {
+            for chat in other.work.chats where unread.contains(chat.chatID) {
+                guard ids.remove(chat.chatID) != nil else { return [] }
+            }
+        }
+        return positions
+    }
+
+    func markWorkspaceRead(_ selected: WorkSelection, positions: [UnreadPosition]) {
+        guard !positions.isEmpty, unreadPositions(in: selected) == positions else { return }
+        for position in positions { advanceSeen(position.chat, through: position.sequence) }
+        changed()
     }
 
     /// Writes the seen position of a chat at once when it was not written in

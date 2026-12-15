@@ -501,6 +501,7 @@ extension PaletteController {
                 ?? Shortcut.caps(of: NextUnreadMenu.makeItem(target: nil, action: nil))
             list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: keys, run: next.run))
         }
+        if let markReadCommand { list.append(markReadCommand) }
         // Card A926. Part 8's sheets: "Add a machine…" always, and the move
         // while one can start; with more than one place, they are a second step.
         if let add = actions.addMachine, add.isOn() {
