@@ -1725,16 +1725,13 @@ struct PhoneLiveRoot: View {
                     drawerOpen = false
                     showing = .newWorkspace
                 }),
-            replies: { row in
+            replies: { rows in
                 guard loaded, atRoot, scenePhase == .active, !flow.isOpen, contents.place == drawerPlace,
                       drawer == (project.map { DrawerMode.project($0.id) } ?? .menu),
                       showing == nil, ideaFlow.sheet == nil, ideaFlow.viewing == nil, searchStart == nil,
                       archiveUndo.confirmation == nil, archiveUndo.failure == nil, archiveUndo.restoring == nil,
-                      railRestoring == nil, !ideaUnavailable, notifier.opening == nil,
-                      contents.rows.count(where: { $0.id == row.id }) == 1,
-                      let owner = contents.groupHosts.first(where: { $0.recordID == row.recordID }) else { return nil }
-                return PhoneDrawerReply(row, owner: owner, place: contents.place, project: project,
-                                        model: model, controls: agentControls)
+                      railRestoring == nil, !ideaUnavailable, notifier.opening == nil else { return [:] }
+                return PhoneDrawerReply.projected(rows, in: contents, project: project, model: model, controls: agentControls)
             })
     }
 
