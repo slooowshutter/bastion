@@ -61,6 +61,10 @@ final class DashboardModel: ObservableObject {
     @Published private var directProjects = false
     var showingProjects: Bool { directProjects || titleProject != nil }
 
+    var showsProjectOrganizations: Bool {
+        layout() == .notion || (page == .overview && showingProjects && !isFixture)
+    }
+
     var offersProjectTools: Bool {
         page == .overview && !isFixture && (layout() == .notion || showingProjects) && owner?.chief.isOn != true
     }

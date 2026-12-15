@@ -930,11 +930,12 @@ public final class WorkController: ObservableObject {
     }
 
     func homeOrganizationTargets(in model: DashboardModel) -> [HomeOrganizationTarget] {
-        homeOrganizationTargets(in: model, checkingSheet: false)
+        guard model.layout() == .notion else { return [] }
+        return homeOrganizationTargets(in: model, checkingSheet: false)
     }
 
     private func homeOrganizationTargets(in model: DashboardModel, checkingSheet: Bool) -> [HomeOrganizationTarget] {
-        guard model.layout() == .notion, creatingFromHome == nil else { return [] }
+        guard model.showsProjectOrganizations, creatingFromHome == nil else { return [] }
         let all = hosts()
         return all.compactMap { host in
             let chip = host.chip
@@ -1004,6 +1005,11 @@ public final class WorkController: ObservableObject {
 
     func firstRepository(_ owner: HomeOrganization, in model: DashboardModel, checkingSheet: Bool = false) -> HomeFirstRepositoryChoice? {
         let id = owner.id
+        let classic = model.layout() == .classic
+        if classic {
+            guard !model.needsYou.windowHidden, let board = model.owner?.dashboard,
+                  board.presentationWindow != nil, !board.view.isHiddenOrHasHiddenAncestor else { return nil }
+        }
         guard !owner.unavailable, creatingHomeOrganization == nil, waitingLogin == nil,
               let place = homeOrganizationTargets(in: model, checkingSheet: checkingSheet).first(where: { $0.id == id.hostID }),
               place.machine.utf8.elementsEqual(owner.machine.utf8),
@@ -1014,12 +1020,15 @@ public final class WorkController: ObservableObject {
               addition.machine.record.name.utf8.elementsEqual(owner.machine.utf8),
               let record = addition.organization, record.createdMs > 0, !record.name.isEmpty,
               record.name.utf8.elementsEqual(owner.name.utf8) else { return nil }
-        return HomeFirstRepositoryChoice(place: place, addition: addition, appGeneration: model.appGeneration)
+        return HomeFirstRepositoryChoice(place: place, addition: addition, appGeneration: model.appGeneration,
+                                         classicVisit: classic ? model.overviewVisit : nil,
+                                         classicPlacement: classic ? model.owner?.dashboard?.placement : nil)
     }
 
     func addFirstRepository(_ choice: HomeFirstRepositoryChoice, for owner: HomeOrganization, in model: DashboardModel,
                             visible: @escaping @MainActor () -> Bool) {
-        guard visible(), firstRepository(owner, in: model) == choice else { return }
+        guard visible(), choice.classicVisit == nil || DashboardPageKeys(model).canPress,
+              firstRepository(owner, in: model) == choice else { return }
         let current: @MainActor () -> Bool = { [weak self, weak model] in
             guard let self, let model, visible() else { return false }
             return self.firstRepository(owner, in: model, checkingSheet: self.sheet != nil) == choice
