@@ -192,6 +192,22 @@ final class DashboardHub {
         }
     }
 
+    func setupServers(_ item: HomeProjectSummary, visit: UUID) -> (@MainActor () -> Void)? {
+        guard servers.isEmpty, let target = access(item, visit: visit),
+              let owner, let work = NeedsYouWork.of(owner),
+              let window = owner.owner?.dashboard?.presentationWindow else { return nil }
+        return { [weak self, weak owner, weak work, weak window, version] in
+            guard let self, self.version == version, self.canReviewProjectTools,
+                  let owner, self.owner === owner, let work, NeedsYouWork.of(owner) === work,
+                  let board = owner.owner?.dashboard, board.model === owner, board.canOpenWindow,
+                  let window, board.presentationWindow === window,
+                  !board.view.visibleRect.isEmpty, !PageCover.isCovered(board.view, in: board.view.visibleRect),
+                  self.servers.isEmpty, self.access(item, visit: visit) == target,
+                  self.app?.chat.part5.openAgentsPage != nil else { return }
+            self.source?.openServers(item.id.hostID)
+        }
+    }
+
     private func review(_ name: String, key: AgentsProject.ID, visit: UUID, version: UUID) {
         guard self.version == version, let owner, let source, let captured, canReviewProjectTools,
               report(key, visit: visit) != nil, let server = eligible(name, on: key.hostID) else { return }

@@ -36,6 +36,17 @@ struct HomeProjectTools: View {
                 }
                 if rows.isEmpty {
                     Text("This Mac reports no MCP servers.")
+                    if let setup = source.hub?.setupServers(item, visit: visit) {
+                        Button {
+                            if current() { setup() }
+                        } label: {
+                            Text(verbatim: "Set up MCP servers on \(item.project.machine)…")
+                                .font(look.ui(M.quietFont, .medium)).foregroundStyle(look.accent)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home.project.tools.setup")
+                    }
                 } else {
                     ForEach(rows) { row in
                         DashboardFlow(spacing: M.lineGap, lineSpacing: M.sideGap) {
