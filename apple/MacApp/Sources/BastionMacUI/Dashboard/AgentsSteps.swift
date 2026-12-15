@@ -61,12 +61,16 @@ struct AgentsSteps: View {
     private var look: DashboardLook { model.look }
 
     var body: some View {
-        let needsCalls = opened != nil || !visibleRows.isEmpty || detail.steps.contains { $0.activity.duration != nil }
+        let checklist = model.layout() == .notion && !model.needsYou.windowHidden && !model.needsYou.cover.covered
+        let needsCalls = opened != nil || !visibleRows.isEmpty || detail.steps.contains {
+            $0.activity.duration != nil || (checklist && $0.status == .done)
+        }
         let recent = visible && needsCalls ? AgentsStepChoice.recent(detail, model: model, link: link) : nil
         let call = recent.flatMap { opened?.current(detail, visit: link.accessVisit, in: $0.source, calls: $0.calls) }
         let calls: [AgentsToolCall] = recent.map { history in
             choices.compactMap { $0?.current(detail, visit: link.accessVisit, in: history.source, calls: history.calls) }
         } ?? []
+        let results = checklist && call == nil ? previews(calls, source: recent?.source) : []
         let strip = timeline(calls, selected: call?.id)
         let live = running(call, calls: calls, source: recent?.source)
         AgentsStepTimes(model: model, clock: live?.clock, calls: live?.calls ?? []) { elapsed in
@@ -80,7 +84,7 @@ struct AgentsSteps: View {
                     if let call {
                         inspector(call, elapsed: elapsed[call.id])
                     } else {
-                        list(elapsed)
+                        list(elapsed, results: results)
                     }
                 }
             }
@@ -150,7 +154,22 @@ struct AgentsSteps: View {
         }
     }
 
-    private func list(_ elapsed: [String: String]) -> some View {
+    // Check the whole output once per redraw, outside the elapsed-time ticker.
+    private func previews(_ calls: [AgentsToolCall], source: AgentsToolSource?) -> [String?] {
+        guard let source else { return [] }
+        return detail.steps.map { step in
+            guard step.status == .done, !step.activity.pending,
+                  let call = calls.first(where: { $0.id.utf8.elementsEqual(step.id.utf8) }),
+                  AgentsToolActivity(call) == step.activity, !call.inputCut, !call.line.outputCut,
+                  let entry = source.state.entries.last(where: { $0.id.utf8.elementsEqual(step.id.utf8) }),
+                  !entry.turnID.isEmpty, !entry.isStreaming, case .item(let item) = entry.body, !item.textCut,
+                  !ToolCallText.sensitive(call.line.output) else { return nil }
+            let line = String(call.line.output.prefix { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
+            return line.isEmpty ? nil : line
+        }
+    }
+
+    private func list(_ elapsed: [String: String], results: [String?]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             let count = detail.tools.reduce(0) { $0 + $1.calls }
             Text("Showing \(detail.steps.count) of \(count) loaded \(count == 1 ? "call" : "calls")")
@@ -158,13 +177,21 @@ struct AgentsSteps: View {
                 .accessibilityIdentifier("dashboard.agents.steps.count")
             ForEach(Array(detail.steps.enumerated()), id: \.element.id) { index, step in
                 let time = elapsed[step.id]
+                let result = results.indices.contains(index) ? results[index] : nil
+                let label = "Inspect \(step.label), \(status(step.activity, elapsed: time))"
                 Button {
                     guard visible, choices.indices.contains(index), let choice = choices[index],
                           choice.current(detail, model: model, link: link) != nil else { return }
                     opened = choice
                 } label: {
                     HStack(spacing: 4) {
-                        row(step, elapsed: time)
+                        VStack(alignment: .leading, spacing: 0) {
+                            row(step, elapsed: time)
+                            if let result {
+                                Text(verbatim: result).font(look.mono(12)).foregroundStyle(look.muted)
+                                    .lineLimit(1).padding(.leading, 30)
+                            }
+                        }
                         Image(systemName: "chevron.right").font(look.ui(11)).foregroundStyle(look.muted)
                     }
                     .contentShape(Rectangle())
@@ -173,7 +200,7 @@ struct AgentsSteps: View {
                 .focusable()
                 .focused($focus, equals: step.id)
                 .background { visibility(step.id, running: step.activity.running) }
-                .accessibilityLabel("Inspect \(step.label), \(status(step.activity, elapsed: time))")
+                .accessibilityLabel(Text(verbatim: result.map { label + ", " + $0 } ?? label))
                 .accessibilityIdentifier("dashboard.agents.step.\(index)")
                 .onAppear {
                     if returning == step.id {
@@ -232,9 +259,23 @@ struct AgentsSteps: View {
         self.opened = nil
     }
 
+    private func checkmark(_ step: AgentsStep) -> some View {
+        let mark: (String, Color) = switch step.status {
+        case .done: ("checkmark.circle.fill", look.green)
+        case .failed: ("exclamationmark.circle.fill", look.red)
+        case .declined: ("nosign", look.red)
+        case .cancelled: ("stop.circle", look.muted)
+        case .waiting: ("hand.raised", look.amber)
+        case .running: step.activity.pending ? ("clock", look.muted) : ("play.circle", look.accent)
+        }
+        return Image(systemName: mark.0).font(look.ui(13, .medium)).foregroundStyle(mark.1)
+            .frame(width: 20, height: 20)
+    }
+
     private func row(_ step: AgentsStep, elapsed: String? = nil) -> some View {
         HStack(spacing: 10) {
-            AgentsStepMark(step: step, look: look)
+            if model.layout() == .notion { checkmark(step) }
+            else { AgentsStepMark(step: step, look: look) }
             Text(step.label)
                 .font(look.ui(DashboardMetrics.bodyFont))
                 .foregroundStyle(step.activity.failed ? look.red : look.body)
