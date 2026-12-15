@@ -57,12 +57,51 @@ final class DashboardModel: ObservableObject {
     private var lastOverviewMac: TalkDestination?
     private var pendingTalk: TalkDestination?
     @Published private(set) var look: DashboardLook
+    /// Projects can open without a selected project, including when the list is empty.
+    @Published private var directProjects = false
+    var showingProjects: Bool { directProjects || titleProject != nil }
+
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID? {
-        didSet { if oldValue != titleProject { overviewVisit = UUID() } }
+        didSet {
+            guard oldValue != titleProject else { return }
+            if directProjects { directProjects = false }
+            projectVisitChanged()
+        }
     }
+
+    func showProjects() {
+        guard page == .overview, !showingProjects else { return }
+        directProjects = true
+        projectVisitChanged()
+    }
+
+    func leaveProjects() {
+        if directProjects {
+            directProjects = false
+            projectVisitChanged()
+        } else if titleProject != nil {
+            titleProject = nil
+        }
+    }
+
+    private func projectVisitChanged() {
+        retireOverviewTalk()
+        activeAtWorkMenu = nil
+        needsYou.cancelAdvance()
+        announcements.clear()
+        if showingProjects {
+            for (key, card) in needsYou.shown { forgetNeedsYouShown(key, token: card.token) }
+        }
+    }
+
+    @Published var artifacts: DashboardArtifacts?
     @Published var page: DashboardPageID {
         didSet {
+            if let artifacts {
+                artifacts.close()
+                self.artifacts = nil
+            }
             if oldValue != page {
                 retireOverviewTalk(preservingRequest: oldValue == .overview && page == .talks)
                 if oldValue == .habits { habits.close() }
@@ -70,10 +109,8 @@ final class DashboardModel: ObservableObject {
                 announcements.restart(self)
             }
             activeAtWorkMenu = nil
-            if titleProject != nil {
-                if page == .overview && oldValue != .overview { return }
-                titleProject = nil
-            }
+            if titleProject != nil, page == .overview, oldValue != .overview { return }
+            leaveProjects()
             if page != oldValue { defaults.set(page.rawValue, forKey: Self.pageKey) }
         }
     }
@@ -86,6 +123,8 @@ final class DashboardModel: ObservableObject {
         didSet { if oldValue != filter { overviewVisit = UUID() } }
     }
     @Published private(set) var inboxStarts: [ChatKey: AgentsAction] = [:]
+    @Published var setAsideCalls: [ChatKey: AgentsSetAsideCall] = [:]
+    @Published var branchUsage: AgentsBranchRead?
     /// The lead whose sub-agents show at its right; `nil`: the first that has some (the web's choice).
     @Published var chosenLead: String?
 
@@ -139,6 +178,11 @@ final class DashboardModel: ObservableObject {
 
     /// Card A974. The app is there now: the pages that showed "Not connected yet" read it.
     func appRegistered() {
+        if artifacts != nil {
+            artifacts?.close()
+            artifacts = DashboardArtifacts(self)
+            artifacts?.refresh()
+        }
         retireOverviewTalk()
         activeAtWorkMenu = nil
         needsYou.pendingWork = nil
@@ -148,6 +192,7 @@ final class DashboardModel: ObservableObject {
 
     /// Card A1002. The tab came forward.
     func cameForward() {
+        artifacts?.close()
         retireOverviewTalk()
         activeAtWorkMenu = nil
         needsYou.cancelAdvance()
@@ -179,6 +224,7 @@ final class DashboardModel: ObservableObject {
 
     /// Reads the app and the clock again; the views draw only what changed.
     func refresh() {
+        artifacts?.refresh()
         if page == .overview {
             let current = talkDestination
             if lastOverviewMac != current {
@@ -195,8 +241,16 @@ final class DashboardModel: ObservableObject {
         let threads = AgentsChief.read(next, in: self)
         if threads != chief { chief = threads }
         if next != state { state = next }
+        if let branchUsage, !branchUsage.matches(in: self, link: AgentsLink.of(self)) {
+            self.branchUsage = nil
+        }
+        if !setAsideCalls.isEmpty {
+            for agent in next.leads where agent.lastTurn?.setAside == true && setAsideCalls[agent.chatKey] != nil {
+                setAsideCalls[agent.chatKey] = nil
+            }
+        }
         refreshInboxStarts()
-        announcements.refresh(self)
+        if !showingProjects { announcements.refresh(self) }
         // An empty project can disappear without changing any entry in the queue.
         if page == .needsYou, needsYou.projectID != nil, let work = NeedsYouWork.of(self) {
             syncNeedsYouProject(NeedsYouProjects(work.source.hosts()))
@@ -221,7 +275,7 @@ final class DashboardModel: ObservableObject {
     }
 
     var talkDestination: TalkDestination? {
-        guard !isFixture, titleProject == nil, let app = registeredApp(), !app.stopping,
+        guard !isFixture, !showingProjects, let app = registeredApp(), !app.stopping,
               let owner, owner.work === app.work, let board = owner.dashboard else { return nil }
         let id = app.work.currentHostID
         return TalkDestination(app: ObjectIdentifier(app), placement: board.placement, home: board.isInHome,
@@ -295,7 +349,7 @@ final class DashboardModel: ObservableObject {
     // A failed start can leave the last completed turn and the rail dot unchanged.
     func refreshInboxStarts() {
         var starts: [ChatKey: AgentsAction] = [:]
-        if page == .overview, layout() == .classic, titleProject == nil, !isFixture,
+        if page == .overview, layout() == .classic, !showingProjects, !isFixture,
            filter.matches(.failed), let chat = owner?.chat {
             let link = AgentsLink.of(self)
             if link.chat !== chat { link.chat = chat }

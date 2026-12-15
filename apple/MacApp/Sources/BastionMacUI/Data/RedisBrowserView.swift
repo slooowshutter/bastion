@@ -6,6 +6,8 @@ struct RedisBrowserView: View {
     var data: DataModel?
     let close: @MainActor () -> Void
     @State private var folders: [Data] = []
+    @State private var grid: RedisKeyGrid?
+    @State private var showingMemory = false
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -74,10 +76,31 @@ struct RedisBrowserView: View {
                             .accessibilityIdentifier("data.redis.error")
                     }
                     status(revision)
-                    if !model.keys.isEmpty && (model.measureCount > 0 || !model.measurements.isEmpty) {
-                        RedisMeasurementView(count: model.measureCount, measured: model.measurements.count,
-                                             loaded: model.keys.count) {
-                            model.measure(revision: revision)
+                    if !model.keys.isEmpty {
+                        HStack(spacing: 8) {
+                            RedisMeasurementView(count: model.measureCount, measured: model.measurements.count,
+                                                 loaded: model.keys.count) {
+                                model.measure(revision: revision)
+                            }
+                            Spacer(minLength: 0)
+                            if !showingMemory {
+                                Button(grid == nil ? "Grid" : "Tree") {
+                                    searching = false
+                                    grid = grid == nil ? RedisKeyGrid() : nil
+                                }
+                                .fixedSize()
+                                .help(grid == nil ? "Sort all loaded keys" : "Return to the key tree")
+                                .accessibilityIdentifier("data.redis.grid")
+                            }
+                            if !model.measurements.isEmpty {
+                                Button(showingMemory ? "Keys" : "Memory") {
+                                    searching = false
+                                    showingMemory.toggle()
+                                }
+                                .fixedSize()
+                                .accessibilityIdentifier("data.redis.memory")
+                                .help(showingMemory ? "Return to keys" : "Compare sizes from loaded measurements")
+                            }
                         }
                     }
                 }
@@ -89,8 +112,13 @@ struct RedisBrowserView: View {
                         Text("Run reads one batch. Each additional batch contacts Redis again.")
                             .foregroundStyle(DataLook.soft).padding(12)
                     }
+                } else if showingMemory && !model.measurements.isEmpty {
+                    RedisMemoryView(summary: RedisMemorySummary(model.measurements), canOpen: model.canOpen) { key in
+                        guard showingMemory, model.measurements[key]?.hasMemoryBytes == true else { return }
+                        model.open(key, revision: revision)
+                    }
                 } else {
-                    tree(revision)
+                    keys(revision)
                 }
             }
             Spacer(minLength: 0)
@@ -100,9 +128,15 @@ struct RedisBrowserView: View {
         .privacySensitive()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("data.redis.browser")
+        .onChange(of: model.measurements.isEmpty) { _, empty in
+            if empty { showingMemory = false }
+        }
+        .onChange(of: model.selected?.sourceID) { grid = nil }
         .onExitCommand {
             if model.showingServer { model.closeServer(revision: revision) }
             else if model.detail != nil { model.closeDetail(revision: revision) }
+            else if showingMemory && !searching { showingMemory = false }
+            else if grid != nil && !searching { grid = nil }
             else if searching || !model.pattern.isEmpty {
                 folders = []
                 model.setPattern("", revision: revision)
@@ -213,13 +247,20 @@ struct RedisBrowserView: View {
         }
     }
 
-    private func tree(_ revision: UUID) -> some View {
-        let prefix = folders.last ?? Data()
-        let tree = RedisKeyTree(keys: model.keys, prefix: prefix)
+    private func keys(_ revision: UUID) -> some View {
+        let order = grid
+        let prefix = order == nil ? folders.last ?? Data() : Data()
+        let rows = order?.rows(keys: model.keys, measurements: model.measurements)
+            ?? RedisKeyTree(keys: model.keys, prefix: prefix).rows
         return VStack(alignment: .leading, spacing: 0) {
-            if !folders.isEmpty {
+            if let order {
+                order.controls { field in
+                    guard model.revision == revision, !showingMemory, grid == order else { return }
+                    grid?.select(field)
+                }
+            } else if !folders.isEmpty {
                 Button {
-                    if folders.last == prefix { folders.removeLast() }
+                    if grid == nil, !showingMemory, folders.last == prefix { folders.removeLast() }
                 } label: {
                     Label(RedisKeyDetail.label(prefix), systemImage: "chevron.left")
                         .font(DataLook.mono()).lineLimit(1).truncationMode(.middle)
@@ -230,12 +271,13 @@ struct RedisBrowserView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(tree.rows) { row in
+                    ForEach(rows) { row in
                         switch row {
                         case .folder(let name, let count):
                             let label = RedisKeyDetail.label(Data(name.dropFirst(prefix.count).dropLast()))
                             Button {
-                                guard model.revision == revision, (folders.last ?? Data()) == prefix else { return }
+                                guard model.revision == revision, grid == nil, !showingMemory,
+                                      (folders.last ?? Data()) == prefix else { return }
                                 folders.append(name)
                             } label: {
                                 rowLabel(label, symbol: "folder", note: count.formatted())
@@ -247,29 +289,32 @@ struct RedisBrowserView: View {
                             let missing = model.missingKeys.contains(name)
                             let measurement = model.measurements[name]
                             Button {
-                                guard (folders.last ?? Data()) == prefix else { return }
+                                guard !showingMemory, grid == order, order != nil || (folders.last ?? Data()) == prefix else { return }
                                 model.open(name, revision: revision)
                             } label: {
                                 if let measurement {
-                                    measuredRow(label, measurement)
+                                    measuredRow(label, measurement, received: order == nil ? nil : model.measuredAt[name])
                                 } else {
-                                    rowLabel(label, symbol: "key", note: missing ? "Missing at last read" :
-                                             name.count > Limits.dataCellMaxBytes ? "Too long to open" : "")
+                                    let note = if missing { "Missing at last read" }
+                                        else if name.count > Limits.dataCellMaxBytes { "Too long to open" }
+                                        else { order == nil ? "" : "Unmeasured" }
+                                    rowLabel(label, symbol: "key", note: note)
                                         .foregroundStyle(missing ? DataLook.mute : DataLook.text)
                                 }
                             }
                             .disabled(!model.canOpen(name))
-                            .accessibilityIdentifier("data.redis.key")
+                            .accessibilityIdentifier(order == nil ? "data.redis.key" : "data.redis.grid.key")
                         }
                     }
                 }
             }
-            .id(prefix)
+            .id(prefix).id(order)
         }
     }
 
-    private func measuredRow(_ title: String, _ row: BNRedisMeasurement) -> some View {
+    private func measuredRow(_ title: String, _ row: BNRedisMeasurement, received: Date?) -> some View {
         let note = RedisMeasurementView.note(row)
+            + (received.map { " · Received " + $0.formatted(date: .abbreviated, time: .standard) } ?? "")
         return HStack(spacing: 8) {
             Image(systemName: "key").frame(width: 16).foregroundStyle(DataLook.soft)
             VStack(alignment: .leading, spacing: 2) {

@@ -149,6 +149,7 @@ impl HostNumbers {
             snapshot.supports_idea_deletion = false;
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
+            snapshot.terminals.iter_mut().for_each(old_terminal);
             // Part 30 (CONTRACTS-30.md 2.3): version 1 knows no Chief.
             // Part 32 (CONTRACTS-32.md section 2): version 1 gets no project icon.
             snapshot.projects.iter_mut().for_each(old_project);
@@ -199,6 +200,7 @@ pub fn rewrite_host_event(version: u32, event: &mut Event) {
         Event::WorkspacePorts(report) => report.sources.clear(),
         Event::OrganizationUpserted(organization) => old_organization(organization),
         Event::ChatUpserted(chat) => old_chat(chat),
+        Event::TerminalUpserted(terminal) => old_terminal(terminal),
         Event::ProjectUpserted(project) => old_project(project),
         _ => {}
     }
@@ -212,6 +214,10 @@ pub fn rewrite_session_reset(version: u32, reset: &mut pb::SessionReset) {
     {
         old_chat(chat);
     }
+}
+
+fn old_terminal(terminal: &mut pb::TerminalInfo) {
+    terminal.foreground_command = None;
 }
 
 /// A pull request as protocol 1 knows it: no `conflicts` (CONTRACTS-6.md
@@ -230,6 +236,7 @@ pub fn rewrite_git_state(version: u32, state: &mut pb::GitState) {
         state.uncommitted = 0;
         state.lines_added = None;
         state.lines_removed = None;
+        state.check_timings.clear();
         if let Some(pull_request) = &mut state.pull_request {
             old_pull_request(pull_request);
         }
@@ -248,6 +255,8 @@ pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
         Some(Outcome::Project(project)) => old_project(project),
         Some(Outcome::Organization(organization)) => old_organization(organization),
         Some(Outcome::Chat(chat)) => old_chat(chat),
+        Some(Outcome::Terminal(terminal)) => old_terminal(terminal),
+        Some(Outcome::Terminals(list)) => list.terminals.iter_mut().for_each(old_terminal),
         Some(Outcome::Checkpoint(checkpoint)) => old_checkpoint(checkpoint),
         Some(Outcome::Checkpoints(list)) => list.checkpoints.iter_mut().for_each(old_checkpoint),
         Some(Outcome::Events(list)) => list.events.retain_mut(|event| rewrite_agent_event(version, event)),
@@ -332,6 +341,8 @@ fn old_chat(chat: &mut pb::Chat) {
     chat.continues_at_ms = 0;
     chat.continue_at_reset.clear();
     chat.turn_started_ms = None;
+    chat.last_turn = None;
+    chat.failure_set_aside = None;
 }
 
 fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {
@@ -350,6 +361,31 @@ fn old_kind(kind: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e4173_only_protocol_two_reports_check_timings() {
+        let state = pb::GitState {
+            pull_request: Some(pb::PullRequest {
+                checks: vec![pb::Check {
+                    name: "test".into(),
+                    state: pb::CheckState::Pending as i32,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            check_timings: vec![pb::CheckTiming {
+                started_at: "2026-12-05T10:00:00Z".into(),
+                completed_at: String::new(),
+            }],
+            ..Default::default()
+        };
+        let mut current = state.clone();
+        rewrite_git_state(2, &mut current);
+        assert_eq!(current, state);
+        rewrite_git_state(1, &mut current);
+        assert!(current.check_timings.is_empty());
+        assert_eq!(current.pull_request, state.pull_request);
+    }
 
     #[test]
     fn t23_version_1_gets_no_continue_at_a_reset() {
@@ -890,6 +926,138 @@ mod e3976_tests {
             };
             rewrite_result(version, &mut result);
             assert_eq!(result.result, Some(Outcome::Chat(expected)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod e4132_tests {
+    use super::*;
+
+    #[test]
+    fn e4132_legacy_clients_receive_no_turn_outcome() {
+        let legacy = pb::Chat {
+            last_seq: 42,
+            state: pb::SessionState::Exited as i32,
+            ..Default::default()
+        };
+        let current = pb::Chat {
+            last_turn: Some(pb::ChatTurnOutcome {
+                status: pb::TurnStatus::Failed as i32,
+                seq: 40,
+                completed_ms: 85,
+                duration_ms: Some(0),
+            }),
+            ..legacy.clone()
+        };
+        for (version, expected) in [(1, &legacy), (2, &current)] {
+            let mut snapshot = pb::HostSnapshot {
+                chats: vec![current.clone()],
+                ..Default::default()
+            };
+            HostNumbers::start(version, 0, &mut snapshot);
+            assert_eq!(snapshot.chats, std::slice::from_ref(expected));
+            let mut event = Event::ChatUpserted(current.clone());
+            rewrite_host_event(version, &mut event);
+            assert_eq!(event, Event::ChatUpserted(expected.clone()));
+            let mut reset = pb::SessionReset {
+                chat: Some(current.clone()),
+                ..Default::default()
+            };
+            rewrite_session_reset(version, &mut reset);
+            assert_eq!(reset.chat.as_ref(), Some(expected));
+            let mut result = pb::CommandResult {
+                result: Some(Outcome::Chat(current.clone())),
+                ..Default::default()
+            };
+            rewrite_result(version, &mut result);
+            assert_eq!(result.result, Some(Outcome::Chat(expected.clone())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod e4142_tests {
+    use super::*;
+
+    #[test]
+    fn e4142_no_acknowledgement_metadata_on_a_legacy_snapshot() {
+        for set in [false, true] {
+            let current = pb::Chat {
+                last_seq: 37,
+                failure_set_aside: Some(set),
+                last_turn: Some(pb::ChatTurnOutcome {
+                    seq: 35,
+                    status: pb::TurnStatus::Failed as i32,
+                    completed_ms: 80,
+                    duration_ms: None,
+                }),
+                ..Default::default()
+            };
+            for version in [1, 2] {
+                let mut snapshot = pb::HostSnapshot {
+                    chats: vec![current.clone()],
+                    ..Default::default()
+                };
+                HostNumbers::start(version, 0, &mut snapshot);
+                let mut change = Event::ChatUpserted(current.clone());
+                rewrite_host_event(version, &mut change);
+                let expected = if version == 2 {
+                    current.clone()
+                } else {
+                    pb::Chat {
+                        last_seq: 37,
+                        ..Default::default()
+                    }
+                };
+                assert_eq!(snapshot.chats, std::slice::from_ref(&expected));
+                assert_eq!(change, Event::ChatUpserted(expected));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod terminal_activity_tests {
+    use super::{Event, HostNumbers, Outcome, pb, rewrite_host_event, rewrite_result};
+
+    #[test]
+    fn e4229_version_one_omits_samples_and_version_two_preserves_known_idle() {
+        for version in [1, 2] {
+            for active in [Some(true), Some(false), None] {
+                let info = pb::TerminalInfo {
+                    name: "Setup".into(),
+                    foreground_command: active,
+                    ..Default::default()
+                };
+                let mut expected = info.clone();
+                if version == 1 {
+                    expected.foreground_command = None;
+                }
+                let mut snapshot = pb::HostSnapshot {
+                    terminals: vec![info.clone()],
+                    ..Default::default()
+                };
+                let mut numbers = HostNumbers::start(version, 7, &mut snapshot);
+                assert_eq!(snapshot.terminals, [expected.clone()]);
+                let mut event = Event::TerminalUpserted(info.clone());
+                assert_eq!(numbers.number(8, &event), Some(8));
+                rewrite_host_event(version, &mut event);
+                assert_eq!(event, Event::TerminalUpserted(expected.clone()));
+
+                let list = |row| Outcome::Terminals(pb::TerminalList { terminals: vec![row] });
+                for (sent, received) in [
+                    (Outcome::Terminal(info.clone()), Outcome::Terminal(expected.clone())),
+                    (list(info), list(expected)),
+                ] {
+                    let mut reply = pb::CommandResult {
+                        result: Some(sent),
+                        ..Default::default()
+                    };
+                    rewrite_result(version, &mut reply);
+                    assert_eq!(reply.result, Some(received));
+                }
+            }
         }
     }
 }

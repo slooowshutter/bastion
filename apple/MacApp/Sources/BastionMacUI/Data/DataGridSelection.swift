@@ -65,8 +65,14 @@ final class DataGridKeys: NSView, ObservableObject {
             return
         }
         model.selectCell(row: row, column: col)
+        revealCell(row: row, column: col, revision: model.gridID)
+    }
+
+    func revealCell(row: Int, column: Int, revision: UUID) {
+        guard let model = current, model.gridID == revision, model.rowIndex == row,
+              model.columnIndex == column, model.cell != nil else { return }
         // The pinned column titles cover the top of the viewport.
-        var target = Self.cellRect(row: row, column: col)
+        var target = Self.cellRect(row: row, column: column)
         target.origin.y -= Self.header
         target.size.height += Self.header
         if scrollToVisible(target) { revealedY = visibleRect.minY }

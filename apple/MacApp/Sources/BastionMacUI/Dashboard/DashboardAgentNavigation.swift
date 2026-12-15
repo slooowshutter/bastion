@@ -81,6 +81,16 @@ extension DashboardModel {
         return (current, drawn, live, chat)
     }
 
+    func openFailedChat(_ agent: DashboardAgent, from menu: NSMenu, observed: AtWorkFailure) {
+        guard activeAtWorkMenu === menu else { return }
+        activeAtWorkMenu = nil
+        guard let (_, drawn, live, _) = currentAgent(agent, target: observed.target),
+              [drawn, live].allSatisfy({ $0.status == .failed && $0.lastTurn == agent.lastTurn
+                  && $0.name == agent.name && $0.task == agent.task && $0.model == agent.model }),
+              AtWorkFailure(live, in: self) == observed else { return }
+        openChat(live)
+    }
+
     func openAgent(_ agent: DashboardAgent, target: DashboardAgentTarget?, from machine: DashboardMachinesSource? = nil,
                    atWork: NSMenu? = nil, inChat: Bool = false, activity: DashboardMachineActivity? = nil) {
         if let atWork {
@@ -95,7 +105,7 @@ extension DashboardModel {
             let facts = machine.facts()
             let matches = facts.filter { $0.id == agent.hostID }
             let hosts = machine.hosts()
-            guard page == .machines, DashboardMachinesSource.of(self) === machine,
+            guard page == .machines, artifacts == nil, DashboardMachinesSource.of(self) === machine,
                   DashboardAgentTarget.targets(hosts, chat: chat, fixture: isFixture)[agent.id] == target,
                   matches.count == 1, matches.first?.workspaces != nil else { return }
             if let activity {
@@ -106,7 +116,7 @@ extension DashboardModel {
                 guard current.leads.first(where: { $0.hostID == agent.hostID && $0.workspaceID == agent.workspaceID })?.id == agent.id else { return }
             }
         } else {
-            guard page == .overview, layout() == .classic, titleProject == nil, shownLeads.contains(where: { $0.id == agent.id }) else { return }
+            guard page == .overview, layout() == .classic, !showingProjects, shownLeads.contains(where: { $0.id == agent.id }) else { return }
         }
         if inChat {
             openChat(live)
@@ -132,7 +142,8 @@ struct DashboardOpenAgent: View {
         let target = model.destination(for: agent)
         let placement = model.owner?.dashboard?.placement
         let label = "Open \(agent.name) in Agents"
-        let action = {
+        let action = { [visit = model.overviewVisit] in
+            guard machine != nil || model.acceptsOverviewAction(visit) else { return }
             if visible, placement == model.owner?.dashboard?.placement {
                 model.openAgent(agent, target: target, from: machine, activity: activity)
             }

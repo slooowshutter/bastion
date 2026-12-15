@@ -21,23 +21,28 @@ struct AgentsStepChoice: Equatable {
         when = step.atMs
     }
 
-    @MainActor fileprivate func matches(_ detail: AgentsDetail, in live: AgentsToolSource) -> Bool {
-        guard live.id == source,
-              live.state.approvals.isEmpty, live.state.chat.state != .requiresAction,
+    @MainActor fileprivate static func recent(_ detail: AgentsDetail, model: DashboardModel, link: AgentsLink)
+        -> (source: AgentsToolSource, calls: ArraySlice<AgentsToolCall>)? {
+        guard link.arming.onScreen, detail.request == nil, detail.agent.status != .needsYou,
+              let live = link.toolSource(detail.agent), link.showsTools(live.id, in: model),
+              live.state.approvals.isEmpty, live.state.chat.state != .requiresAction else { return nil }
+        let rows = ChatRows.make(live.state, timeZone: model.timeZone, locale: model.locale)
+        return (live, AgentsToolSource.loaded(in: live.state, rows: rows).suffix(AgentsData.stepCount))
+    }
+
+    @MainActor fileprivate func current(_ detail: AgentsDetail, visit: UUID, in live: AgentsToolSource,
+                                        calls: ArraySlice<AgentsToolCall>) -> AgentsToolCall? {
+        guard self.visit == visit, live.id == source,
               let entry = live.state.entries.first(where: { $0.id.utf8.elementsEqual(item.utf8) }),
               entry.turnID.utf8.elementsEqual(turn.utf8), (entry.tsMs == 0 ? nil : entry.tsMs) == when,
               detail.steps.contains(where: { $0.id.utf8.elementsEqual(item.utf8) && $0.tool == kind && $0.atMs == when })
-        else { return false }
-        return true
+        else { return nil }
+        return calls.first { $0.id.utf8.elementsEqual(item.utf8) && $0.kind == kind }
     }
 
     @MainActor func current(_ detail: AgentsDetail, model: DashboardModel, link: AgentsLink) -> AgentsToolCall? {
-        guard link.arming.onScreen, link.accessVisit == visit, detail.request == nil, detail.agent.status != .needsYou,
-              link.showsTools(source, in: model), let live = link.toolSource(detail.agent), matches(detail, in: live)
-        else { return nil }
-        let rows = ChatRows.make(live.state, timeZone: model.timeZone, locale: model.locale)
-        return AgentsToolSource.loaded(in: live.state, rows: rows).suffix(AgentsData.stepCount)
-            .first { $0.id.utf8.elementsEqual(item.utf8) && $0.kind == kind }
+        guard let recent = Self.recent(detail, model: model, link: link) else { return nil }
+        return current(detail, visit: link.accessVisit, in: recent.source, calls: recent.calls)
     }
 }
 
@@ -56,18 +61,27 @@ struct AgentsSteps: View {
     private var look: DashboardLook { model.look }
 
     var body: some View {
-        let call = visible ? opened?.current(detail, model: model, link: link) : nil
-        let live = running(call)
+        let needsCalls = opened != nil || !visibleRows.isEmpty || detail.steps.contains { $0.activity.duration != nil }
+        let recent = visible && needsCalls ? AgentsStepChoice.recent(detail, model: model, link: link) : nil
+        let call = recent.flatMap { opened?.current(detail, visit: link.accessVisit, in: $0.source, calls: $0.calls) }
+        let calls: [AgentsToolCall] = recent.map { history in
+            choices.compactMap { $0?.current(detail, visit: link.accessVisit, in: history.source, calls: history.calls) }
+        } ?? []
+        let strip = timeline(calls, selected: call?.id)
+        let live = running(call, calls: calls, source: recent?.source)
         AgentsStepTimes(model: model, clock: live?.clock, calls: live?.calls ?? []) { elapsed in
             VStack(alignment: .leading, spacing: 0) {
                 if detail.request != nil || detail.agent.status == .needsYou {
                     // A request owns the space between its box and buttons. A new
                     // one also retires any inspector without moving keyboard focus.
                     ForEach(detail.steps) { row($0) }
-                } else if let call {
-                    inspector(call, elapsed: elapsed[call.id])
                 } else {
-                    list(elapsed)
+                    strip
+                    if let call {
+                        inspector(call, elapsed: elapsed[call.id])
+                    } else {
+                        list(elapsed)
+                    }
                 }
             }
         }
@@ -84,26 +98,33 @@ struct AgentsSteps: View {
         }
     }
 
-    private func running(_ inspected: AgentsToolCall?) -> (clock: AgentsToolClock, calls: [AgentsToolCall])? {
+    private func timeline(_ calls: [AgentsToolCall], selected: String?) -> some View {
+        // The strip takes newest first. Keep only the drawn timing and identity
+        // for its action, then check the live result again before opening it.
+        let times = calls.map { ($0.id, $0.durationMs) }
+        return AgentStepStrip(calls: calls.reversed(), selected: selected, accent: look.accent,
+                              failure: look.red, height: DashboardAgentsMetrics.toolTile / 2) { id in
+            guard visible, let duration = times.first(where: { $0.0.utf8.elementsEqual(id.utf8) })?.1, duration > 0,
+                  let choice = choices.compactMap({ $0 }).first(where: { $0.item.utf8.elementsEqual(id.utf8) }),
+                  let current = choice.current(detail, model: model, link: link),
+                  !current.pending, current.durationMs == duration else { return }
+            opened = choice
+        }
+        .font(look.ui(12.5))
+        .foregroundStyle(look.muted)
+    }
+
+    private func running(_ inspected: AgentsToolCall?, calls: [AgentsToolCall], source: AgentsToolSource?)
+        -> (clock: AgentsToolClock, calls: [AgentsToolCall])? {
         guard visible, !model.isFixture, detail.request == nil, detail.agent.status == .running,
               link.arming.onScreen, model.page == .agents, !model.needsYou.windowHidden else { return nil }
         if let inspected {
             guard visibleInspector == inspected.id, AgentsToolActivity(inspected).running else { return nil }
         } else if visibleRows.isEmpty { return nil }
-        guard let source = link.toolSource(detail.agent), link.showsTools(source.id, in: model),
-              let clock = AgentsToolClock(source, in: model) else { return nil }
+        guard let source, let clock = AgentsToolClock(source, in: model) else { return nil }
         if let inspected { return (clock, [inspected]) }
 
-        let rows = ChatRows.make(source.state, timeZone: model.timeZone, locale: model.locale)
-        let calls = AgentsToolSource.loaded(in: source.state, rows: rows).suffix(AgentsData.stepCount)
-        let verified = calls.filter { call in
-            guard AgentsToolActivity(call).running, visibleRows.contains(call.id) else { return false }
-            return choices.contains { choice in
-                guard let choice, choice.visit == link.accessVisit, call.id.utf8.elementsEqual(choice.item.utf8),
-                      call.kind == choice.kind else { return false }
-                return choice.matches(detail, in: source)
-            }
-        }
+        let verified = calls.filter { AgentsToolActivity($0).running && visibleRows.contains($0.id) }
         return verified.isEmpty ? nil : (clock, verified)
     }
 

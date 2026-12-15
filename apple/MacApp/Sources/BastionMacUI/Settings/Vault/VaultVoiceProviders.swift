@@ -200,6 +200,16 @@ final class VoiceProvidersFeed: ObservableObject {
         }
         let key = VaultFeed.trimmed(state.key)
         guard !key.isEmpty else { return }
+        if let reason = VaultFeed.nameRefusal(value: key, names: [target.provider.name, state.endpoint],
+                                              pool: target.active, inactive: target.inactive) {
+            change(hostID) {
+                if VaultFeed.nameMatchesValue($0.endpoint, key) { $0.endpoint = "" }
+                $0.key = ""
+                $0.reactivation = nil
+                $0.refused[provider] = reason
+            }
+            return
+        }
         if let reason = VaultFeed.refusal(value: key) { return rejectEdit(hostID, provider, reason) }
         guard let endpoint = target.destination(VaultFeed.trimmed(state.endpoint)) else {
             return rejectEdit(hostID, provider, "Check the provider endpoint and try again.")

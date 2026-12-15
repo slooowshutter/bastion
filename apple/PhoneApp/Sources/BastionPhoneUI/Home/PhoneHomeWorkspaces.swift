@@ -107,13 +107,14 @@ struct PhoneHomeWorkspaces: View {
     private func label(_ workspace: PhoneHomeWorkspace, activity: Date?) -> some View {
         let row = workspace.row
         let age = activity.map { PhoneFormat.age(seconds: Int(now.timeIntervalSince($0))) } ?? "Activity unknown"
-        let state = row.chats.isEmpty ? "No chats" : row.workspace.state.spoken
+        let state = row.displayWorkspace.state
+        let status = row.chats.isEmpty ? "No chats" : state.spoken
         return HStack(alignment: .top, spacing: H.gap) {
-            PhoneProjectBadge(face: row.face, size: H.project, state: row.workspace.state)
+            PhoneProjectBadge(face: row.face, size: H.project, state: state)
             VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
                 Text(verbatim: row.workspace.name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
                 Text(verbatim: "\(workspace.project) · \(workspace.machine)")
-                Text(verbatim: "\(PhoneProjectLayout.stage(row)) · \(state) · \(age)")
+                Text(verbatim: "\(PhoneProjectLayout.stage(row)) · \(status) · \(age)")
             }
             .phoneFont(H.detailSize).foregroundStyle(C.soft)
             .fixedSize(horizontal: false, vertical: true)

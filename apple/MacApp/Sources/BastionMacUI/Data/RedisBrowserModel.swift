@@ -32,6 +32,7 @@ final class RedisBrowserModel: ObservableObject {
     private(set) var firstSeen: [Data: Date] = [:]
     private(set) var missingKeys = Set<Data>()
     private(set) var measurements: [Data: BNRedisMeasurement] = [:]
+    private(set) var measuredAt: [Data: Date] = [:]
     private var measurementSizes: [Data: Int] = [:]
     private var measureRequest: BNReadRedisMetadata?
     private var measurementHalt: String?
@@ -170,6 +171,7 @@ final class RedisBrowserModel: ObservableObject {
         firstSeen.removeAll()
         missingKeys.removeAll()
         measurements.removeAll()
+        measuredAt.removeAll()
         measurementSizes.removeAll()
         measureRequest = nil
         measurementHalt = nil
@@ -352,8 +354,10 @@ final class RedisBrowserModel: ObservableObject {
                 model.measurementHalt = "Measurements stopped at the retained data limit. Narrow the filter."
                 return
             }
+            let received = Date()
             for (index, key) in request.keys.enumerated() {
                 model.measurements[key] = rows[index]
+                model.measuredAt[key] = received
                 model.measurementSizes[key] = sizes[index]
                 if rows[index].kind == "none" { model.missingKeys.insert(key) }
                 else { model.missingKeys.remove(key) }
@@ -396,6 +400,7 @@ final class RedisBrowserModel: ObservableObject {
             model.detail = reply
             model.detailReadAt = Date()
             if model.measurements.removeValue(forKey: key) != nil {
+                model.measuredAt.removeValue(forKey: key)
                 model.measurementSizes.removeValue(forKey: key)
                 model.prepareMeasurement()
             }

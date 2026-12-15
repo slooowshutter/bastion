@@ -133,6 +133,8 @@ struct RedisKeyDetail: View {
                 if !missing && key.kind == "string" {
                     Divider()
                     if key.hasValue {
+                        DataImageButton(source: .redis(key))
+                            .id(readAt).id(browser?.revision)
                         RedisStringInspector(preview: RedisStringPreview(key), totalKnown: key.hasStringBytes)
                             .id(key.request.key)
                             .id(readAt)

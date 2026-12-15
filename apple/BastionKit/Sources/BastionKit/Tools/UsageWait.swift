@@ -70,10 +70,17 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         }
     }
 
+    // The host can retain a timer until it rechecks the organization default at the deadline.
+    private var scheduledRestart: UInt64? {
+        let time = chat.continuesAtMs
+        guard automatic, time > 0, Date(timeIntervalSince1970: Double(time) / 1000) < .distantFuture else { return nil }
+        return time
+    }
+
     public static func summary(_ rows: [Self]) -> String {
         if rows.isEmpty { return "No chat waits for a reset." }
         let count = rows.count
-        let armed = rows.count { $0.chat.continuesAtMs != 0 }
+        let armed = rows.count { $0.scheduledRestart != nil }
         let waiting = count == 1 ? "1 chat waits for a reset." : "\(count) chats wait for a reset."
         if armed == 0 { return waiting + " No automatic restart is scheduled." }
         return waiting + (armed == 1 ? " 1 automatic restart is scheduled." : " \(armed) automatic restarts are scheduled.")
@@ -189,9 +196,8 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
     public static func restartExplanation(_ rows: [Self]) -> String? {
         var times = Set<UInt64>()
         var shared = false
-        for row in rows where row.canChange && row.automatic {
-            let time = row.chat.continuesAtMs
-            guard time > 0, Date(timeIntervalSince1970: Double(time) / 1000) < .distantFuture else { continue }
+        for row in rows where row.canChange {
+            guard let time = row.scheduledRestart else { continue }
             if !times.insert(time).inserted { shared = true }
         }
         guard !times.isEmpty else { return nil }
@@ -217,8 +223,8 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         if chat.continueAtReset == "off", chat.continuesAtMs == 0 { return "“\(title)” waits for you." }
         guard chat.continueAtReset == "on" else { return nil }
         if chat.continuesAtMs == 0 { return "Automatic restart is on for “\(title)”. No restart is scheduled." }
-        guard Date(timeIntervalSince1970: Double(chat.continuesAtMs) / 1000) > now,
-              let time = date(chat.continuesAtMs, now: now, timeZone: timeZone, locale: locale) else { return nil }
+        guard let restart = scheduledRestart, Date(timeIntervalSince1970: Double(restart) / 1000) > now,
+              let time = date(restart, now: now, timeZone: timeZone, locale: locale) else { return nil }
         return "“\(title)” has a restart scheduled for \(time)."
     }
 
@@ -239,7 +245,7 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         }
         let activity = date(chat.activeMs).map { "Last active \($0)" }
         let reset = date(chat.resetsAtMs).map { "Reset \($0)" } ?? "Reset time unknown"
-        let next = date(chat.continuesAtMs).map { "Restart scheduled for \($0)" }
+        let next = scheduledRestart.flatMap(date).map { "Restart scheduled for \($0)" }
             ?? (chat.continueAtReset == "on" ? "No restart is scheduled" : "Waits for you")
         return [activity, reset, next].compactMap { $0 }.joined(separator: " · ")
     }

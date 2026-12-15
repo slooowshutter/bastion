@@ -11,6 +11,7 @@ struct PhoneAgentCallsSheet: View {
     var tool: String?
     var clock: PhoneToolClock?
     var hasEarlierEvents: Bool?
+    var activityDescription: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var category: String?
@@ -29,6 +30,12 @@ struct PhoneAgentCallsSheet: View {
         VStack(alignment: .leading, spacing: H.gap) {
             if tool != nil {
                 heading(shown.count)
+                if let activityDescription {
+                    Text(verbatim: activityDescription)
+                        .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("access.calls.activity")
+                }
             } else {
                 HStack {
                     if showingAccess {

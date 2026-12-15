@@ -118,6 +118,14 @@ public final class StyleModel {
         apply(next)
     }
 
+    /// Keep the selected preset and publish one change for all of its roles.
+    func resetCodeOverrides() {
+        guard previewID == nil, !saved.codeColors.isEmpty else { return }
+        var next = saved
+        next.codeColors = [:]
+        apply(next)
+    }
+
     private func apply(_ next: StyleSettings) {
         // Even a deliberate re-selection of the saved choice supersedes a
         // preview. The displayed value may already be the choice we save.

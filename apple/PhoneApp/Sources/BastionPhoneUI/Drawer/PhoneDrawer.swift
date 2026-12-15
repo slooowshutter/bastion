@@ -84,6 +84,8 @@ struct PhoneDrawerChat: Identifiable, Equatable, Sendable {
     var createdMs: UInt64 = 0
     var agentID = ""
     var replySequence: UInt64 = 0
+    var outcome: BNChatTurnOutcome?
+    var failureSetAside: Bool?
 }
 
 /// One workspace of the drawer, with its project and its chats.
@@ -102,6 +104,7 @@ struct PhoneDrawerRow: Identifiable, Equatable, Sendable {
     var face: ProjectFace? = nil
     var fromSyncedHost = false
     var review: PhoneDrawerReview?
+    var hasNextStep = false
 
     var id: String { PhoneStageChip.key(recordID: recordID, workspaceID: workspace.id) }
 
@@ -136,6 +139,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     /// The items of Needs you that stop an agent.
     var needsYou = 0
     var needsDetail: String?
+    var shippingNote: String?
     /// Card A3011: a thread of Chief works on a Mac: the mark of its row twinkles.
     var chiefWorking = false
     /// Ideas this phone keeps until a Mac takes them.
@@ -155,6 +159,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var archivedCount: Int?
     var groupHosts: [PhoneDrawerGroups] = []
     var ideasHostVersion = 0
+    var shippingTargets: [PhoneGitKey: NeedsYouShipping] = [:]
 }
 
 struct PhoneDrawerActions {
@@ -300,6 +305,10 @@ struct PhoneDrawer: View {
                     if cancelCommand != nil && results.term.isEmpty {
                         commandSuggestions
                     } else {
+                        if visible, results.term.isEmpty, let project, let rail, let model = actions.searchActions?.model,
+                           let target = rail.panelTarget(project, in: model) {
+                            newWorkspace(in: project, rail: rail, target: target, model: model)
+                        }
                         if results.term.isEmpty && project == nil { places }
                         if project == nil, !values.groupHosts.isEmpty {
                             PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
@@ -411,7 +420,7 @@ struct PhoneDrawer: View {
             ForEach(results.places) { place in
                 PhoneDrawerSearchRow(place: place, marked: mark == .place(place.id)) {
                     guard visible else { return }
-                    actions.openPlace(place.id, query: query, term: term, dismissSearch: clearSearch)
+                    actions.openPlace(place.id, query: query, term: term, source: place, dismissSearch: clearSearch)
                 }
                 .disabled(!visible || !actions.canOpenPlaces())
             }
@@ -499,7 +508,7 @@ struct PhoneDrawer: View {
                 PhoneDrawerSearchRow(recent: item) {
                     guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                           actions.canOpenPlaces() else { return }
-                    item.row.openSelection(item.chat, source: item.source, actions: actions, dismiss: clearSearch)
+                    item.open(at: values.place, actions: actions, dismiss: clearSearch)
                 }
                 .disabled(!visible || !actions.canOpenPlaces())
             }
@@ -578,6 +587,27 @@ struct PhoneDrawer: View {
         .accessibilityIdentifier(project == nil ? "drawer.rail" : "rail.back")
     }
 
+    private func newWorkspace(
+        in project: PhoneRailProject, rail: PhoneRail, target: PhoneWorkspaceProject, model: PhoneModel
+    ) -> some View {
+        let title = "New workspace in \(target.choice.name)"
+        return Button {
+            guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  rail.panelTarget(project, in: model) == target else { return }
+            rail.pick(.start(target))
+        } label: {
+            Label { Text(verbatim: title) } icon: { Image(systemName: "plus") }
+                .phoneFont(D.nameSize, .medium)
+                .foregroundStyle(C.accent)
+                .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                .padding(.horizontal, D.side)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: "\(title), \(project.source.machine)"))
+        .accessibilityIdentifier("rail.project.new")
+    }
+
     private func clearSearch() {
         searching = false
         selection = nil
@@ -645,6 +675,11 @@ struct PhoneDrawer: View {
 
     // MARK: The places
 
+    static func placeLabel(_ title: String, badge: Int, note: String?) -> String {
+        if badge > 0, let note { return "\(title), \(badge) to answer, \(note)" }
+        return badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title
+    }
+
     private var places: some View {
         VStack(spacing: 0) {
             place("Dashboard", symbol: "square.grid.2x2", on: values.place == .dashboard, id: "dashboard", action: actions.openDashboard)
@@ -654,7 +689,7 @@ struct PhoneDrawer: View {
                 id: "chief", note: values.chiefWorking ? "Working" : nil, action: actions.openChief)
             place(
                 "Needs you", symbol: "hand.raised", on: values.place == .needsYou, id: "needsYou",
-                badge: values.needsYou, action: actions.openNeedsYou)
+                badge: values.needsYou, note: values.shippingNote, action: actions.openNeedsYou)
             place(
                 "Talk", symbol: "waveform", on: false, id: "talk", note: values.talking ? "Talking" : nil, hint: "Starts a talk with your voice agent",
                 action: actions.talk)
@@ -711,7 +746,7 @@ struct PhoneDrawer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title)
+        .accessibilityLabel(Self.placeLabel(title, badge: badge, note: note))
         .accessibilityHint(hint)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("drawer.\(id)")
@@ -768,26 +803,42 @@ struct PhoneDrawer: View {
         row.chats.count > 1 && (open.contains(row.id) || (onScreen(row) && !closed.contains(row.id)))
     }
 
+    private func select(_ row: PhoneDrawerRow, chat: PhoneDrawerChat?, shown: String) {
+        guard query == shown else { return }
+        guard !shown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, actions.searchActions != nil else {
+            actions.openWorkspace(row, chat?.id)
+            return
+        }
+        guard visible, let source = values.selectionSource(row) else { return }
+        row.openSelection(chat, source: source, actions: actions, dismiss: clearSearch)
+    }
+
     private func row(_ row: PhoneDrawerRow, marked: Bool) -> some View {
         let here = onScreen(row)
         let expanded = isOpen(row)
         let pinned = values.pinned.contains(row.id)
         let source = values.groupHosts.first { $0.recordID == row.recordID }
-        let next = (grouping == .stages || project != nil) && source?.connectionID != nil ? row.stageAction : nil
+        let stage = row.projectStage(in: project, source: source)
         let review = row.currentReview(in: values.groupHosts)
         let badge = grouping == .groups && project == nil && values.hasGroups ? review : nil
-        let subtitle = next?.subtitle(pending: row.pendingChecks(review)) ?? ""
-        let detail = subtitle.isEmpty ? row.workspace.detail : subtitle
-        var spoken = row.workspace
-        spoken.detail = detail
-        let below = next != nil && (textSize >= .xLarge || row.chats.count > 1)
+        let pending = row.pendingChecks(review)
+        var spoken = row.displayWorkspace
+        let status = project == nil && grouping == .status
+        let ready = status ? values.statusShipping(row, on: source) : nil
+        let showAction = status ? spoken.state != .failed && (ready != nil || pending)
+            : (project == nil ? grouping == .stages : stage != nil)
+        let next = showAction && source?.connectionID != nil ? row.stageAction : nil
+        let subtitle = next?.subtitle(pending: pending) ?? ""
+        if !status && !subtitle.isEmpty && spoken.state != .failed { spoken.detail = subtitle }
+        let chip = stage.flatMap(PhoneStageChip.word).map { PhoneStageChip(word: $0, tone: .plain) }
+        let below = next != nil && (status || project != nil || textSize >= .xLarge || row.chats.count > 1)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
         return VStack(spacing: 0) {
             layout {
                 HStack(spacing: D.placeGap) {
-                    Button { actions.openWorkspace(row, nil) } label: {
+                    Button { [shown = query] in select(row, chat: nil, shown: shown) } label: {
                         HStack(spacing: D.placeGap) {
-                            PhoneProjectBadge(face: row.face, size: D.project, state: row.workspace.state)
+                            PhoneProjectBadge(face: row.face, size: D.project, state: spoken.state)
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(alignment: .firstTextBaseline, spacing: D.rowInset) {
                                     PhoneDrawerMatch(text: row.workspace.name)
@@ -796,25 +847,33 @@ struct PhoneDrawer: View {
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
                                     if let badge { PhoneDrawerReviewMark(review: badge) }
-                                    if marked {
-                                        PhoneDrawerReturnMark()
-                                    } else if next == nil {
+                                    if project != nil || (status && next != nil) || (!marked && next == nil) {
                                         Text(row.workspace.age)
                                             .phoneFont(D.ageSize)
                                             .monospacedDigit()
                                             .foregroundStyle(C.faint)
+                                            .fixedSize(horizontal: project != nil, vertical: false)
                                     }
+                                    if marked { PhoneDrawerReturnMark() }
                                 }
-                                PhoneDrawerMatch(text: detail)
-                                    .phoneFont(D.detailSize)
-                                    .foregroundStyle(PhoneDrawer.detailColor(row.workspace.state))
-                                    .lineLimit(1)
+                                HStack(spacing: D.sectionBottom) {
+                                    // Pending checks replace the button's stage symbol with a spinner.
+                                    if let stage, next == nil || pending {
+                                        Image(systemName: PhoneStageChip.symbol(stage))
+                                            .foregroundStyle(PhoneStageChip.color(stage))
+                                            .accessibilityHidden(true)
+                                    }
+                                    PhoneDrawerMatch(text: spoken.detail)
+                                        .foregroundStyle(PhoneDrawer.detailColor(spoken.state))
+                                        .lineLimit(1)
+                                }
+                                .phoneFont(D.detailSize)
                             }
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(Text(verbatim: spoken.spoken(host: spoken.machine) + (badge.map { ", " + $0.spoken } ?? "")))
+                    .accessibilityLabel(Text(verbatim: spoken.spoken(host: spoken.machine, stage: chip) + (badge.map { ", " + $0.spoken } ?? "")))
                     .accessibilityHint(marked ? "Press Return to open" : "")
                     .accessibilityIdentifier("drawer.workspace.\(row.recordID).\(row.workspace.id)")
                     if row.chats.count > 1 {
@@ -844,14 +903,38 @@ struct PhoneDrawer: View {
                     }
                 }
                 if let next, let source {
-                    PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) {
+                    let button = PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) {
                         guard visible else { return }
+                        if status {
+                            guard grouping == .status, actions.canOpenPlaces(), let model = actions.searchActions?.model,
+                                  let host = row.currentHost(source, in: model) else { return }
+                            if let ready {
+                                guard ready.sheet(in: model) != nil else { return }
+                            } else {
+                                guard let current = PhoneHomeReview(row, in: PhoneDrawerGroups.live(model)),
+                                      current.source == source, current.checksPending, current.sheet(on: host) != nil else { return }
+                            }
+                        }
                         searching = false
                         swiped = nil
                         actions.workspaceAction(.ship, row, source)
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.leading, below ? D.project + D.placeGap : 0)
+                    if status {
+                        HStack(spacing: D.placeGap) {
+                            button.fixedSize(horizontal: false, vertical: true)
+                            if !subtitle.isEmpty && subtitle != spoken.detail {
+                                Text(verbatim: subtitle)
+                                    .phoneFont(D.detailSize)
+                                    .foregroundStyle(C.soft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.leading, D.project + D.placeGap)
+                    } else {
+                        button.fixedSize(horizontal: project == nil, vertical: project != nil)
+                            .padding(.leading, below ? D.project + D.placeGap : 0)
+                    }
                 }
             }
             .padding(.leading, D.searchRadius)
@@ -953,9 +1036,9 @@ struct PhoneDrawer: View {
             ForEach(row.chats) { chat in
                 let target = source?.targets[chat.id]
                 HStack(spacing: 0) {
-                    Button { actions.openWorkspace(row, chat.id) } label: {
+                    Button { [shown = query] in select(row, chat: chat, shown: shown) } label: {
                         HStack(spacing: D.placeGap - 2) {
-                            Circle().fill(chat.state.color).frame(width: D.chatDot, height: D.chatDot)
+                            Circle().fill(chat.displayState.color).frame(width: D.chatDot, height: D.chatDot)
                             PhoneDrawerMatch(text: chat.title)
                                 .phoneFont(D.chatSize)
                                 .foregroundStyle(C.text)
@@ -969,7 +1052,7 @@ struct PhoneDrawer: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel("\(chat.state.spoken), \(chat.title)")
+                    .accessibilityLabel("\(chat.displayState.spoken), \(chat.title)")
                     .accessibilityIdentifier("drawer.chat.\(chat.id)")
                     if let target {
                         let shown = reply?.target == target

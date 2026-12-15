@@ -256,6 +256,8 @@ final class DashboardController {
         guard let chat else { return DashboardState() }
         let hosts = work?.hosts() ?? chat.hosts()
         var state = DashboardState.make(hosts: hosts, dots: chat.railDots(), lists: chat.part5.agentLists)
+        // The rail also feeds notifications. Only the Dashboard uses passive turn summaries.
+        state.applyLastTurns(hosts: hosts, chat: chat)
         state.asks = NeedsYouItem.items(of: state, chat: chat, hosts: hosts, reader: reader)
         // Card A955c. Since when each agent waits, where the app holds its chat's state: the time of the tool call
         // that waits for the owner (its first approval's).

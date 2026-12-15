@@ -136,11 +136,11 @@ struct HomeViewsMenu: View {
         let mode = presentation
         let composed = dashboard()
         let filter = selection.filter
-        let project = model.titleProject
+        let keys = DashboardPageKeys(model)
         let displayed = saved.views
         return { action in
-            guard model.layout() == .notion, model.page == .overview, presentation == mode,
-                  dashboard() == composed, selection.filter == filter, model.titleProject == project else { return }
+            guard keys.canPress, model.layout() == .notion, model.page == .overview, presentation == mode,
+                  dashboard() == composed, selection.filter == filter else { return }
             let live = AgentsProject.ordered(work.source.hosts())
             switch action {
             case .new:

@@ -32,8 +32,13 @@ struct DataSQLPage: View {
         if let title = title(for: table.object.kind, on: source.kind) {
             Text(title).font(DataLook.ui(14, .semibold)).accessibilityAddTraits(.isHeader)
             if DataStructureSection.definition.count(table) > 0 {
-                DataDefinition(model: model, table: table, source: source, revision: model.gridID, write: writeDefinition)
-                    .id(model.structureID)
+                VStack(alignment: .leading, spacing: 8) {
+                    if source.kind == .sqlite {
+                        DataAgentBar(model: model, result: nil)
+                    }
+                    DataDefinition(model: model, table: table, source: source, revision: model.gridID, write: writeDefinition)
+                }
+                .id(model.structureID)
             } else {
                 Text("The host returned no definition for this object.").foregroundStyle(DataLook.mute)
             }

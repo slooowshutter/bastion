@@ -84,7 +84,7 @@ struct PhoneHomeValues: Equatable, Sendable {
 
     var summary: String { summary(includingAgents: true) }
 
-    func summary(includingAgents: Bool) -> String {
+    func summary(includingAgents: Bool, reviewSources: [PhoneDrawerGroups] = []) -> String {
         if waiting?.stale == true { return "Showing the last known activity. Some updates may be missing." }
         let pending = waiting?.total ?? needsYou
         var parts: [String] = []
@@ -93,6 +93,18 @@ struct PhoneHomeValues: Equatable, Sendable {
             parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
         }
         if pending > 0 { parts.append(pending == 1 ? "1 item needs you" : "\(pending) items need you") }
+        // Shipping already has one row per workspace and Mac. A verified review
+        // can still be in progress while the agent is busy and View is unavailable.
+        let reviewing = shipping.count { row in
+            guard let review = PhoneHomeReview(row, in: reviewSources), row.menu?.pull == review.number,
+                  let archive = row.archive, !archive.branch.isEmpty,
+                  archive.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+                  archive.createdMs == UInt64(exactly: row.workspace.created),
+                  syncedRecordIDs?.contains(row.recordID) != false else { return false }
+            let matches = machines.filter { $0.recordID == row.recordID }
+            return matches.count == 1 && matches.first?.link == .connected
+        }
+        if reviewing > 0 { parts.append(reviewing == 1 ? "1 workspace is in review" : "\(reviewing) workspaces are in review") }
         let ready = ship.count
         if ready > 0 { parts.append(ready == 1 ? "1 is ready to ship" : "\(ready) are ready to ship") }
         if parts.isEmpty { return "" }
@@ -131,7 +143,8 @@ struct PhoneHomeActions {
     /// Talk: a talk with the voice agent starts, on the Ideas place that shows it; while one runs, it opens there.
     var talk: @MainActor () -> Void = {}
     var openNeedsYou: @MainActor () -> Void = {}
-    var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    /// Standalone workspaces. Live Home uses the same checked route as its chat buttons.
+    var open: (@MainActor (PhoneDrawerRow) -> Void)?
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
@@ -204,7 +217,8 @@ struct PhoneHomeScreen: View {
                         // The timeline's minute boundary predates chats updated during this minute.
                         let now = Date()
                         let cards = values.continuations(at: now)
-                        let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0)
+                        let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0,
+                                                     reviewSources: actions.reviewSources)
                         VStack(alignment: .leading, spacing: 0) {
                             PhoneHomeOverviewHeader(date: context.date, active: overview.active) {
                                 guard available else { return }
@@ -232,6 +246,15 @@ struct PhoneHomeScreen: View {
                                     inspect(agent, workingOnly: false)
                                 }
                             }
+                            if let source = actions.usageSource {
+                                PhoneHomeUsage(
+                                    machines: values.machines, shown: available,
+                                    source: source, settings: {
+                                        guard available else { return }
+                                        actions.openSettings()
+                                    }, spending: spending)
+                                .padding(.top, H.sectionTop)
+                            }
                             PhoneHomeWorkspaces(
                                 cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
                                 openWorkspace: { workspace in
@@ -245,12 +268,6 @@ struct PhoneHomeScreen: View {
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
-                    if let source = actions.usageSource {
-                        PhoneHomeUsage(
-                            machines: values.machines, shown: available,
-                            source: source, settings: actions.openSettings, spending: spending)
-                        .padding(.top, H.sectionTop)
-                    }
                     let listed = Set(values.shipping.map(\.id))
                     let working = values.working.filter { !listed.contains($0.id) }
                     if !working.isEmpty { section("Working now", rows: working, details: details) }
@@ -324,6 +341,7 @@ struct PhoneHomeScreen: View {
             // The count opens the list without replacing the inspector remembered by Agents.
             PhoneAgentsScreen(home: values, page: visit.page, selection: visit.workingOnly ? nil : $selectedAgent,
                               open: actions.openAgent, openChief: shown ? actions.openChief : nil,
+                              toolsModel: shown ? memoryModel : nil,
                               filter: PhoneAgentsFilter(state: visit.workingOnly ? .working : nil))
         }
         .sheet(isPresented: $showingActivity) {
@@ -566,7 +584,14 @@ struct PhoneHomeScreen: View {
                 ForEach(rows) { row in
                     let review = shipping ? PhoneHomeReview(row, in: actions.reviewSources) : nil
                     stack {
-                        Button { actions.open(row) } label: {
+                        Button {
+                            guard available else { return }
+                            if let open = actions.open {
+                                open(row)
+                            } else if !actions.openAgent(row, nil) {
+                                response = "This workspace is no longer available."
+                            }
+                        } label: {
                             HStack(spacing: H.gap) {
                                 PhoneProjectBadge(face: row.face, size: H.project, state: row.workspace.state)
                                 VStack(alignment: .leading, spacing: 2) {

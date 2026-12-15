@@ -199,6 +199,8 @@ struct MachinesSheetList: View {
     @Environment(\.phoneMachineAgents) private var agents
     @State private var selected: PhoneMachineDetails.Selection?
     @State private var inspecting: Inspection?
+    @State private var artifacts: PhoneMachineArtifacts?
+    @State private var machineVisit = UUID()
 
     private struct Inspection: Identifiable {
         let id = UUID()
@@ -218,13 +220,24 @@ struct MachinesSheetList: View {
         return selected
     }
 
+    private var libraryVisible: Bool {
+        phase == .active && visible() && inspecting == nil && (agents?.approval.visible() ?? true)
+    }
+
     private func details(for selection: PhoneMachineDetails.Selection) -> PhoneMachineDetails? {
         guard selection == current, let store = actions.machineHealth,
               let mac = machines.first(where: { $0.id == selection.link.source.recordID }) else { return nil }
         let controls = visible() && agents?.approval.visible() == true ? agents?.controls : nil
         var details = PhoneMachineDetails(mac, selection: selection, store: store, controls: controls)
+        if let terminalModel, libraryVisible, terminalModel.presence.active {
+            details?.artifacts = { [visit = machineVisit] in
+                guard libraryVisible, visit == machineVisit, selection == current, artifacts == nil else { return }
+                artifacts = PhoneMachineArtifacts(selection, model: terminalModel)
+            }
+        }
         details?.inspect = { item in
-            guard inspecting == nil, item.target != nil, self.details(for: selection)?.activity.contains(item) == true else { return }
+            guard artifacts == nil, inspecting == nil, item.target != nil,
+                  self.details(for: selection)?.activity.contains(item) == true else { return }
             inspecting = Inspection(selection: selection, activity: item)
         }
         return details
@@ -272,7 +285,8 @@ struct MachinesSheetList: View {
                 let target = choice(mac)
                 MachineHostRow(mac: mac, restarting: restarting, health: actions.machineHealth,
                                expanded: target.map { $0 == current }) {
-                    guard let target, choice(mac) == target else { return }
+                    guard inspecting == nil, artifacts == nil, let target, choice(mac) == target else { return }
+                    machineVisit = UUID()
                     selected = selected == target ? nil : target
                 }
                 if let target, target == current, let details = details(for: target) {
@@ -336,12 +350,19 @@ struct MachinesSheetList: View {
                 .accessibilityIdentifier("machines.thisPhone")
             }
         }
-        .accessibilityHidden(inspecting != nil)
+        .accessibilityHidden(inspecting != nil || artifacts != nil)
         .sheet(item: $inspecting) { browser($0) }
-        .onChange(of: current) { _, visible in
-            if visible == nil { inspecting = nil; selected = nil }
+        .sheet(item: $artifacts) { visit in
+            PhoneMachineArtifactsSheet(visit: visit, presented: $artifacts) {
+                libraryVisible && self.current == visit.selection && terminalModel === visit.model
+            }
         }
-        .onDisappear { if inspecting == nil { selected = nil } }
+        .onChange(of: current) { _, selection in
+            if selection != artifacts?.selection { artifacts = nil }
+            if selection == nil { inspecting = nil; selected = nil }
+        }
+        .onChange(of: libraryVisible) { if !libraryVisible { artifacts = nil } }
+        .onDisappear { if inspecting == nil && artifacts == nil { selected = nil } }
     }
 }
 
@@ -359,10 +380,12 @@ private struct MachineHostRow: View {
         // The connection owns freshness. Never display a value merely because the view remembers it.
         let fresh = current
         let reading = fresh == measured ? fresh : nil
+        let commands = restarting || expanded == nil ? nil : health?.detailsLink(mac)?.host.host.terminalActivity()?.machinesLine
+        let work = [mac.workLine, commands].compactMap { $0 }.joined(separator: "\n")
         let row = MachineRowView(
             glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
             stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
-            workLine: mac.workLine, note: mac.updateLine ?? reading?.title, expanded: expanded
+            workLine: work.isEmpty ? nil : work, note: mac.updateLine ?? reading?.title, expanded: expanded
         )
         Group {
             if let expanded {
@@ -385,7 +408,7 @@ private struct MachineHostRow: View {
                 row.accessibilityElement(children: .ignore)
             }
         }
-        .accessibilityLabel(Text(verbatim: [mac.spoken, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: [mac.spoken, commands, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityIdentifier("machines.row.\(mac.recordID)")
         .onAppear { measured = current }
         .onChange(of: fresh) { if fresh == nil { measured = nil } }

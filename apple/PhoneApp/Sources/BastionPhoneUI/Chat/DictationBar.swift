@@ -28,14 +28,28 @@ struct DictationBar: View {
     /// When the mic started; nil before.
     var startedAt: Date?
     var picture: DictationPicture? = nil
+    var feedback: String? = nil
     var cancel: @MainActor () -> Void = {}
     var done: @MainActor () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var setting
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let feedback {
+                Text(verbatim: feedback)
+                    .phoneFont(Z.pillSize, .medium)
+                    .foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("composer.dictateHold")
+            }
+            controls
+        }
+    }
+
+    private var controls: some View {
         let side = Z.send * PhoneTheme.factor(setting)
-        HStack(spacing: 0) {
+        return HStack(spacing: 0) {
             cancelButton
             if phase == .finishing {
                 transcribing

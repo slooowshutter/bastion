@@ -6,6 +6,7 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
     private typealias Reader = WorkspaceUsageTurnsReader<Visit>
     private let scope: Reader.Scope
     private let rows: [WorkspaceUsageTask]
+    private let observed = ContinuousClock.now
     private let current: @MainActor (AgentTurnReport.Request) -> Bool
     private let readTurns: @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport
     private let readCalls: @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls
@@ -42,8 +43,7 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: "Task · \(row.title)").fontWeight(.medium)
                     if row.running {
-                        let time = row.elapsed.map { " · \($0) since turn start, including waits" } ?? ""
-                        Text(verbatim: "Still running now" + time).foregroundStyle(.secondary)
+                        WorkspaceRunningLabel(row: row, observed: observed)
                             .accessibilityIdentifier("usage.turns.running." + row.id)
                     }
                     let shown = reader.selection.flatMap { $0.scope == scope && $0.matches(row) ? $0 : nil }
@@ -126,6 +126,36 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
             })
             .id(shown.id)
         }
+    }
+}
+
+private struct WorkspaceRunningLabel: View {
+    let row: WorkspaceUsageTask
+    let observed: ContinuousClock.Instant
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if row.advances(visible: visible, phase: phase) {
+                // The timeline schedules redraws. Only monotonic time advances this host observation.
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    label(row.elapsed(after: observed.duration(to: .now)))
+                }
+            } else {
+                label(row.elapsed)
+            }
+        }
+        .foregroundStyle(.secondary)
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let page = proxy.bounds(of: .scrollView) else { return false }
+            return page.intersects(CGRect(origin: .zero, size: proxy.size))
+        } action: { visible = $0 }
+    }
+
+    private func label(_ elapsed: String?) -> Text {
+        let time = elapsed.map { " · \($0) since turn start, including waits" } ?? ""
+        return Text(verbatim: "Still running now" + time)
     }
 }
 

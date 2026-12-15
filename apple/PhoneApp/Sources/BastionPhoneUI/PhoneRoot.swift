@@ -1023,19 +1023,13 @@ struct PhoneLiveRoot: View {
                 projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
                 attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
         }
-        func openAgent(_ row: PhoneDrawerRow, _ chatID: String?, in home: PhoneHomeValues) -> Bool {
-            guard home.organizations.current(row, in: model.hosts),
-                  PhoneRoot.canOpenAgent(row, chatID: chatID, in: model.hosts) else { return false }
-            openRow(row, chatID: chatID)
-            return true
-        }
         func machineAgents(_ sheet: PhoneRootSheet) -> PhoneMachineAgents {
             let approval = PhoneAgentApproval.Route(notifier: notifier) {
                 loaded && scenePhase == .active && showing == sheet && !drawerOpen
                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil && !flow.isOpen
             }
             return PhoneMachineAgents(controls: agentControls, approval: approval) { row, chat in
-                guard approval.visible(), openAgent(row, chat, in: homeValues()) else { return false }
+                guard approval.visible(), openRow(row, chatID: chat, in: homeValues()) else { return false }
                 opening.cancel()
                 showing = nil
                 return true
@@ -1050,10 +1044,8 @@ struct PhoneLiveRoot: View {
         }
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
-        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
-        let usage = PhoneDrawerUsage(
-            shown: drawer == .menu && scenePhase == .active && showing == nil,
-            hosts: model.hosts, source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) })
+        let usage = PhoneDrawerUsage(shown: drawer == .menu && scenePhase == .active && showing == nil, model: model)
+        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working, shipping: shipping, usage: usage)
         let rail = rail(for: contents, needs: needs, home: homeValues)
         let project = selectedProject(in: rail)
         let railOpen = drawer == .rail || rail?.hasPanel == true
@@ -1072,11 +1064,14 @@ struct PhoneLiveRoot: View {
                                 .disabled(inspecting)
                         } else {
                             let home = homeValues()
+                            let selected = usageMachineID
+                            let record = selected ?? home.machines.first(where: { $0.link == .connected })?.id ?? home.machines.first?.id
+                            let usageHosts = contents.groupHosts.filter { $0.recordID == record }
                             PhoneHomeScreen(
                                 values: home,
                                 actions: PhoneHomeActions(
-                                    talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
-                                    openAgent: { openAgent($0, $1, in: home) },
+                                    talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou },
+                                    openAgent: { openRow($0, chatID: $1, in: home) },
                                     openChief: { target in
                                         guard onDashboard, loaded, scenePhase == .active, showing == nil,
                                               ideaFlow.sheet == nil, ideaFlow.viewing == nil,
@@ -1110,7 +1105,15 @@ struct PhoneLiveRoot: View {
                                               ideaFlow.sheet == nil, ideaFlow.viewing == nil else { return }
                                         railSpend = report
                                     },
-                                    openSettings: { showing = .settings(recordID: usageMachineID) }, interacted: { opening.cancel() }),
+                                    openSettings: {
+                                        guard loaded, onDashboard, scenePhase == .active, showing == nil,
+                                              ideaFlow.sheet == nil, ideaFlow.viewing == nil, !flow.isOpen,
+                                              selected == usageMachineID, usageHosts.count == (record == nil ? 0 : 1),
+                                              usageHosts == PhoneDrawerGroups.live(model).filter({ $0.recordID == record }),
+                                              let sheet = PhoneDrawerValues(groupHosts: usageHosts).settings(on: model.hosts) else { return }
+                                        opening.cancel()
+                                        showing = sheet
+                                    }, interacted: { opening.cancel() }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
                                 approvalSource: loaded ? notifier : nil,
@@ -1310,7 +1313,7 @@ struct PhoneLiveRoot: View {
                 NeedsYouStepsBrowser(target: target, home: home) { row, chatID in
                     guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen,
                           showing == .needsAgent(target) else { return false }
-                    return openAgent(row, chatID, in: home)
+                    return openRow(row, chatID: chatID, in: home)
                 }
                 .environment(agentControls)
                 .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: notifier) {
@@ -1338,6 +1341,7 @@ struct PhoneLiveRoot: View {
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
                     hubRetry: hubRetry,
                     toolsModel: model,
+                    voiceSettings: talk.settings,
                     alerts: notifier.alerts,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active,
@@ -1431,17 +1435,18 @@ struct PhoneLiveRoot: View {
     }
 
     /// What the drawer shows, with the place in front.
-    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool) -> PhoneDrawerValues {
+    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool,
+                              shipping: [PhoneGitKey: NeedsYouShipping], usage: PhoneDrawerUsage?) -> PhoneDrawerValues {
         let place = drawerPlace
-        let account = PhoneRoot.drawerAccount(hosts: model.hosts)
+        let account = PhoneRoot.drawerAccount(hosts: model.hosts, usage: usage)
         var contents = PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs.count,
             needsDetail: needs.stale ? "\(NeedsYouValues.notUpToDate) · \(needs.summary)" : needs.summary,
-            chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
+            shippingNote: needs.shippingNote, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },
-            groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion)
+            groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion, shippingTargets: shipping)
         pins.display(in: &contents, model: model)
         return contents
     }
@@ -1542,8 +1547,7 @@ struct PhoneLiveRoot: View {
                           atRoot, scenePhase == .active, current.current(model), card.current(model, allWaiting: true),
                           PhoneRoot.canOpenAgent(card.row, chatID: card.chatID, in: model.hosts)
                     else { return false }
-                    openRow(card.row, chatID: card.chatID)
-                    return true
+                    return openRow(card.row, chatID: card.chatID)
                 }, active: {
                     loaded && drawer == .needsPanel && contents.place == drawerPlace && showing == nil
                         && atRoot && scenePhase == .active && current.current(model)
@@ -1732,15 +1736,13 @@ struct PhoneLiveRoot: View {
 
     /// A workspace from the drawer or the Dashboard: its chat (the one given, else the one the phone last watched
     /// there, else its newest) as the first screen.
-    private func openRow(_ row: PhoneDrawerRow, chatID: String?) {
-        guard PhoneRoot.canOpen(workspaceID: row.workspace.id, recordID: row.recordID, in: model.hosts) else { return }
-        if let chatID {
-            guard row.containsChat(chatID, on: model.hosts) else { return }
-            if model.chatRecordID != row.recordID || model.chat?.chatID != chatID { model.watchChat(chatID, on: row.recordID) }
+    @discardableResult
+    private func openRow(_ row: PhoneDrawerRow, chatID: String?, in home: PhoneHomeValues? = nil) -> Bool {
+        PhoneRoot.openRow(row, chatID: chatID, home: home, model: model) { route in
+            tab = .workspaces
+            path = [route]
+            drawerOpen = false
         }
-        tab = .workspaces
-        path = [.chat(recordID: row.recordID, workspaceID: row.workspace.id)]
-        drawerOpen = false
     }
 
     private func showShipping(_ target: NeedsYouShipping) {
@@ -1822,9 +1824,11 @@ struct PhoneLiveRoot: View {
 
     private var buildReceipt: PhoneBuildReceipt? {
         guard buildPath != nil else { return nil }
+        // Subscribe here so a new visit redraws the buttons even if all rows are identical.
+        let renderedVisit = buildVisit
         return PhoneBuildReceipt(model: model, ideas: ideas, visit: {
-            guard let path = buildPath else { return nil }
-            return (buildVisit, path)
+            guard buildVisit == renderedVisit, let path = buildPath else { return nil }
+            return (renderedVisit, path)
         }, openChat: { row, chatID in
             opening.cancel()
             openRow(row, chatID: chatID)
@@ -2454,11 +2458,8 @@ extension PhoneRoot {
     /// newest `active_ms` of its chats, else the `created_ms` of the
     /// workspace); the dot of
     /// each by `AgentDot.of(chat:seenSeq:lastTurnFailed:)` over its chats, as
-    /// the Mac app computes it, with `facts` (`PhoneModel.chatFacts`) for a
-    /// chat watched in this run: such a chat whose last turn failed shows
-    /// "failed"; a chat not watched in this run with a pending approval
-    /// shows "needs you" with the line "Needs you", and never "failed"; a
-    /// chat read up to its `last_seq` shows idle. The organization of the
+    /// the Mac app computes it. Recorded failures show even for an unopened
+    /// chat. Older hosts use only facts from a watched session. The organization of the
     /// first host and its account (`WorkspacesValues.account`), the host
     /// pill of the first record; `catchingUp` when any
     /// host catches up; one `PairedHostRow` for each host whose `row` is
@@ -2492,15 +2493,23 @@ extension PhoneRoot {
         var rows: [(recordID: String, workspace: PhoneWorkspace)] = []
         for host in hosts {
             let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
+            let outcomes = host.displayTurns()
             // Card A3011 (CONTRACTS-30.md 11.1 rule 2): Chief's own workspace is the Chief tab, not a row.
             for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
-                rows.append(
-                    (
-                        host.id,
-                        workspace(
-                            space, on: host, chats: chats[space.workspaceID] ?? [], facts: facts, now: now,
-                            progress: host.work.progress[space.workspaceID])
-                    ))
+                let own = chats[space.workspaceID] ?? []
+                let progress = host.work.progress[space.workspaceID]
+                let item = workspace(space, on: host, chats: own, facts: facts, now: now, progress: progress)
+                var setAside = false
+                let turns = own.compactMap { chat -> BNChatTurnOutcome? in
+                    let outcome = outcomes[chat.chatID]
+                    if chat.failureFlag(for: outcome, in: space) == true {
+                        setAside = true
+                        return nil
+                    }
+                    return outcome
+                }
+                rows.append((host.id, item.displaying(turns, singleChat: own.count == 1,
+                                                      hasNextStep: progress?.next.isEmpty == false, setAside: setAside)))
             }
         }
         rows.sort { before($0, $1) }
@@ -3102,13 +3111,27 @@ extension PhoneRoot {
         PhoneMachine(name: record.name, shortName: record.shortName, color: PhoneTheme.color(hex: record.colorHex))
     }
 
-    /// The dot of one chat, as the Mac app computes it: `seenSeq` and
-    /// `lastTurnFailed` are known only for a chat that the phone watched in
-    /// this run, so no other chat ever shows "failed" (9.1).
+    /// The underlying dot drives actions and read receipts. A host-reported
+    /// outcome supersedes the older watched flag and is applied only for display.
     static func dot(of chat: BNChat, facts: [String: PhoneChatFacts], on host: PhoneHost? = nil) -> AgentDot {
         let known = facts[chat.chatID]
         let marked = host?.drawerReads[chat.chatID].flatMap { $0.matches(chat) ? $0.lastSeq : nil }
-        return AgentDot.of(chat: chat, seenSeq: max(known?.seenSeq ?? 0, marked ?? 0), lastTurnFailed: known?.lastTurnFailed ?? false)
+        var watchedFailure = known?.lastTurnFailed == true && (!chat.hasLastTurn || chat.recordedTurnOutcome?.status == .failed)
+        // A start suppresses the previous badge without claiming a successful completion.
+        if watchedFailure, let host, let start = host.sessionTurns[chat.chatID],
+           start.completion == nil, !chat.hasLastTurn || start.seq > chat.lastTurn.seq,
+           let space = host.work.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
+           start.matches(chat, space: space, host: host) {
+            watchedFailure = false
+        }
+        if watchedFailure, chat.failureIsSetAside, let host,
+           let space = host.work.workspaces.first(where: { $0.workspaceID == chat.workspaceID }),
+           host.work.workspaces.count(where: { $0.workspaceID == chat.workspaceID }) == 1,
+           host.work.chats.count(where: { $0.chatID == chat.chatID }) == 1,
+           chat.failureFlag(for: host.displayTurn(chat, in: space), in: space) == true {
+            watchedFailure = false
+        }
+        return AgentDot.of(chat: chat, seenSeq: max(known?.seenSeq ?? 0, marked ?? 0), lastTurnFailed: watchedFailure)
     }
 
     /// The Mac app lists every workspace but an archived one and one that is
@@ -3269,6 +3292,29 @@ extension PhoneRoot {
     /// True when `workspaceID` is a workspace of the host of `recordID`.
     static func canOpen(workspaceID: String, recordID: String, in hosts: [PhoneHost]) -> Bool {
         hosts.contains { $0.id == recordID && holds($0, workspaceID: workspaceID) }
+    }
+
+    /// A sheet may dismiss only after the selected row passes the drawer's final chat checks.
+    static func openRow(
+        _ row: PhoneDrawerRow, chatID: String?, home: PhoneHomeValues?, model: PhoneModel, select: (PhoneLiveRoute) -> Void
+    ) -> Bool {
+        let hosts = model.hosts
+        if let home {
+            guard row.fromSyncedHost, home.organizations.current(row, in: hosts),
+                  canOpenAgent(row, chatID: chatID, in: hosts),
+                  let host = hosts.first(where: { $0.id == row.recordID }),
+                  host.record.firstHostID?.isEmpty == false, !host.catchingUp,
+                  PhoneMachineRow.link(of: host) == .connected, model.connection(ofRecord: row.recordID) != nil,
+                  let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
+                  space.label == row.workspace.name, space.branch == row.workspace.branch else { return false }
+        }
+        guard canOpen(workspaceID: row.workspace.id, recordID: row.recordID, in: hosts) else { return false }
+        if let chatID {
+            guard row.containsChat(chatID, on: hosts) else { return false }
+            if model.chatRecordID != row.recordID || model.chat?.chatID != chatID { model.watchChat(chatID, on: row.recordID) }
+        }
+        select(.chat(recordID: row.recordID, workspaceID: row.workspace.id))
+        return true
     }
 
     /// The path without the screens of a workspace that is gone: from the
@@ -3450,7 +3496,9 @@ extension PhoneRoot {
                         answering: answers[key], answerFailed: failed.contains(key)))))
             case .turnEnd(let end):
                 let parts = [end.model, end.time, end.duration, end.status ?? ""].filter { !$0.isEmpty }
-                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: replies[end.id]))
+                let reply = replies[end.id]
+                let paths: [String] = thread ? [] : reply.map { WorkspaceArtifact.references(in: $0) } ?? []
+                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: reply, artifactPaths: paths))
             case .notice(let notice):
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):

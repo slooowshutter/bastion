@@ -127,7 +127,7 @@ public struct AgentTurnChart: View {
                 let count = display.marks.count
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: count == 1 ? "1 recorded turn" : "\(count) recorded turns").font(.headline)
-                    Text(verbatim: "\(Display.cost(report.costUSD)) · \(Display.duration(report.durationMs))")
+                    Text(verbatim: "\(Display.cost(report.costUSD)) · \(Display.duration(report.durationMs))\(report.tokens.suffix)")
                         .monospacedDigit()
                 }
                 .accessibilityElement(children: .combine)
@@ -168,7 +168,7 @@ public struct AgentTurnChart: View {
         let date = Display.stamp(turn.endMs, zone: zone, dateOnly: true)
         let clock = Display.stamp(turn.endMs, zone: zone)
         return "\(Display.outcome(turn.outcome)) · Ended \(date) at \(clock) local time\n"
-            + "\(Display.cost(turn.costUSD)) · \(Display.duration(turn.durationMs))"
+            + "\(Display.cost(turn.costUSD)) · \(Display.duration(turn.durationMs))\(turn.tokens.suffix)"
     }
 
     private var range: some View {

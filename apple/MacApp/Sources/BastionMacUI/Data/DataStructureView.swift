@@ -384,7 +384,7 @@ private struct DataStructureDocument: View {
                     Text(column.nullable ? "Yes" : "No")
                         .foregroundStyle(column.nullable ? DataLook.soft : DataLook.faint)
                         .frame(width: nullWidth, alignment: .leading)
-                    Text(DataDefinition.highlighted(DataEnumCatalog.displayedDefault(column)))
+                    Text(DataDefinition.highlightedDefault(column, kind: model.selected?.kind))
                         .font(DataLook.mono()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(width: width, alignment: .leading)

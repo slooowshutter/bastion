@@ -14,14 +14,17 @@ struct DataResultGrid: View {
     private let selectedRows: IndexSet
     private let revealed: [Int]
     private let inspecting: Binding<Bool>?
+    private let imageRevision: UUID?
+    @State private var preview: (revision: UUID, row: Int, column: Int)?
     @StateObject private var keys = DataGridKeys()
     @State private var hovered: Int?
     @State private var previousY: CGFloat?
     @State private var pageRequestedAt: Int?
     @Namespace private var viewport
 
-    init(result: BNDataResult, model: DataModel? = nil, inspecting: Binding<Bool>? = nil) {
+    init(result: BNDataResult, model: DataModel? = nil, inspecting: Binding<Bool>? = nil, imageRevision: UUID? = nil) {
         self.result = result
+        self.imageRevision = imageRevision
         self.model = model
         columns = model?.rows?.columns == result.columns ? model?.rowColumns : nil
         selectedRow = model?.rowIndex
@@ -71,6 +74,10 @@ struct DataResultGrid: View {
                 .background {
                     if let model, let revision {
                         DataGridResponder(keys: keys, model: model, revision: revision, inspecting: inspecting)
+                            .onReceive(model.inspectorMoves) { step in
+                                guard step.grid == revision, step.revision == model.structureID else { return }
+                                keys.revealCell(row: step.row, column: step.column, revision: revision)
+                            }
                             .task(id: revision) {
                                 guard let column = revealed.first else { return }
                                 await Task.yield()
@@ -92,6 +99,18 @@ struct DataResultGrid: View {
             }
             .defaultScrollAnchor(.topLeading)
             .coordinateSpace(name: space)
+        }
+        .overlay {
+            if let preview, preview.revision == imageRevision,
+               result.columns.indices.contains(preview.column), result.rows.indices.contains(preview.row),
+               result.rows[preview.row].cells.indices.contains(preview.column) {
+                let cell = result.rows[preview.row].cells[preview.column]
+                ScrollView {
+                    DataImagePreview(source: .cell(cell, result.columns[preview.column])) { self.preview = nil }
+                        .id([preview.row, preview.column]).id(preview.revision).padding(12)
+                }
+                .background(DataLook.work)
+            }
         }
     }
 
@@ -167,6 +186,18 @@ struct DataResultGrid: View {
                     .accessibilityValue(spokenCell(i, j))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("data.cell.\(i).\(j)")
+                } else if let imageRevision, !result.hasError, result.rows[i].cells.indices.contains(j),
+                          DataImage.Source.cell(result.rows[i].cells[j], result.columns[j]).candidate {
+                    let show = { preview = (imageRevision, i, j) }
+                    value(i, j).textSelection(.enabled)
+                        .overlay(alignment: .trailing) {
+                            if hovered == i {
+                                Button("View as Image", systemImage: "photo", action: show)
+                                    .labelStyle(.iconOnly).padding(4).background(DataLook.work)
+                                    .help("View as Image").accessibilityIdentifier("data.image.open.\(i).\(j)")
+                            }
+                        }
+                        .accessibilityAction(named: "View as Image", show)
                 } else {
                     value(i, j).textSelection(.enabled)
                 }

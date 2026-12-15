@@ -70,7 +70,7 @@ struct PhoneProjectDashboard {
         guard count(stage) != nil else { return [] }
         return groups.compactMap { group in
             let rows = group.rows.filter { $0.stage == stage }
-            return rows.isEmpty ? nil : .init(project: group.project, rows: rows)
+            return rows.isEmpty ? nil : .init(project: group.project, rows: rows, unfilteredCount: group.rows.count)
         }
     }
 }

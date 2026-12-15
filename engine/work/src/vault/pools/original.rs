@@ -12,7 +12,7 @@ pub(super) fn replace(paths: &Paths, provider: &str, endpoint: &str, request: pb
     let _guard = lock();
     // A parse error must leave the damaged file in place, including its alternatives.
     let mut vault = parsed(paths)?.ok_or_else(selection_changed)?;
-    let current = Primaries::read(paths, &vault);
+    let current = Primaries::read(paths, &mut vault);
     let primary = current.original(provider, "").ok_or_else(selection_changed)?;
     let mut pools = vault.pools.iter().filter(|pool| pool.provider_id == provider);
     let default = Pool::new(provider.into(), String::new());
@@ -54,7 +54,7 @@ pub(super) fn replace(paths: &Paths, provider: &str, endpoint: &str, request: pb
         replace_key(&mut vault.keys[index], &primary.name, value)?;
         write(paths, &vault)?;
     }
-    answer(paths, &vault)
+    answer(paths, &mut vault)
 }
 
 #[cfg(test)]
@@ -82,6 +82,33 @@ mod tests {
         pool.order.insert(0, backup.key_id.clone());
         pool.backups.push(backup);
         pool
+    }
+
+    #[test]
+    fn e4203_originals_cannot_reuse_an_alias_and_deletion_cannot_unmask_an_old_label() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let old = new_id();
+        let config = serde_json::json!({"api_key": old, "agent_id": new_id()});
+        voice::write_state_file(&paths, &paths.voice_file(), &serde_json::to_vec(&config)?)?;
+        let id = new_id();
+        let mut group = alternatives(ELEVENLABS, &new_id());
+        group.primary_name = old.clone();
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![stored(&id, "Other", &new_id())],
+                pools: vec![group, alternatives(&id, &new_id())],
+            },
+        )?;
+        let shown = listed(&paths)?;
+        for pool in &shown.pools {
+            assert!(replace(&paths, &pool.provider_id, "", request(pool, "Preferred")).is_err());
+        }
+        let (after, _) = remove_key(&paths, ELEVENLABS)?;
+        assert_eq!(after, listed(&paths)?);
+        assert!(!read(&paths)?.labels().any(|label| label == old));
+        Ok(())
     }
 
     #[test]

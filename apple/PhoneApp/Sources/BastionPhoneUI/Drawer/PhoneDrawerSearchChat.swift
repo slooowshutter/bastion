@@ -1,6 +1,19 @@
 import BastionKit
 import Foundation
 
+extension PhoneDrawerValues {
+    // Chat IDs have to be unique across workspaces on the same Mac.
+    var chatCounts: [PhoneChatRef: Int] {
+        var counts: [PhoneChatRef: Int] = [:]
+        for row in rows {
+            for chat in row.chats {
+                counts[PhoneChatRef(recordID: row.recordID, chatID: chat.id), default: 0] += 1
+            }
+        }
+        return counts
+    }
+}
+
 struct PhoneDrawerSearchChat: Identifiable {
     struct ID: Hashable {
         let row: String
@@ -11,7 +24,7 @@ struct PhoneDrawerSearchChat: Identifiable {
     let chat: PhoneDrawerChat
     let machine: String
     let detail: String
-    private let source: PhoneDrawerGroups?
+    let source: PhoneDrawerGroups?
 
     var id: ID { ID(row: row.id, chat: chat.id) }
 
@@ -19,6 +32,7 @@ struct PhoneDrawerSearchChat: Identifiable {
         guard let terms = PhoneDrawerSearchTerms(query) else { return [] }
         let hosts = Dictionary(grouping: values.groupHosts, by: \.recordID)
         let rows = Dictionary(grouping: values.rows, by: \.id)
+        let counts = values.chatCounts
         var results: [Self] = []
         for row in values.rows where row.chats.count > 1 {
             let owners = hosts[row.recordID]
@@ -30,12 +44,14 @@ struct PhoneDrawerSearchChat: Identifiable {
             let detail = "\(row.workspace.name) · \(machine)"
             // A workspace query must not redirect Return to one of its children.
             let subtitle = current && row.menu?.ready == true && !terms.matches(detail) ? detail : ""
-            let chats = Dictionary(grouping: row.chats, by: \.id)
+            func unique(_ chat: PhoneDrawerChat) -> Bool {
+                counts[PhoneChatRef(recordID: row.recordID, chatID: chat.id)] == 1
+            }
             let matches = terms.matches(row.chats, title: \.title, detail: {
-                chats[$0.id]?.count == 1 ? subtitle : ""
+                unique($0) ? subtitle : ""
             }, requireTitleWord: true)
             for chat in matches where !chat.id.isEmpty {
-                let source = current && chats[chat.id]?.count == 1 ? owner : nil
+                let source = current && unique(chat) ? owner : nil
                 results.append(Self(row: row, chat: chat, machine: machine, detail: detail, source: source))
             }
         }
@@ -43,13 +59,12 @@ struct PhoneDrawerSearchChat: Identifiable {
     }
 
     @MainActor func open(actions: PhoneDrawerActions, dismiss: () -> Void) {
-        guard let search = actions.searchActions else {
+        guard actions.searchActions != nil else {
             dismiss()
             actions.openWorkspace(row, chat.id)
             return
         }
-        guard let source, actions.canOpenPlaces(),
-              PhoneDrawerGroups.live(search.model).filter({ $0.recordID == row.recordID }) == [source] else { return }
+        guard let source else { return }
         row.openSelection(chat, source: source, actions: actions, dismiss: dismiss)
     }
 }

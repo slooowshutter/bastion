@@ -35,7 +35,7 @@ struct DashboardOverviewPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.layout() == .notion || model.titleProject != nil {
+            if model.layout() == .notion || model.showingProjects {
                 HomeOverview(model: model)
             } else {
                 classic
@@ -74,6 +74,10 @@ struct DashboardOverviewPage: View {
                     } else {
                         Fleet(model: model, width: inner)
                         Inbox(model: model)
+                    }
+                    if model.filter == .all, !model.isFixture, let controller = model.owner?.work,
+                       let work = NeedsYouWork.of(model) {
+                        OverviewShipping(model: model, work: work, controller: controller, wide: inner >= DashboardMetrics.rowFrom)
                     }
                     if proxy.size.width >= DashboardMetrics.lanesFrom {
                         HStack(alignment: .top, spacing: DashboardMetrics.gap) {
@@ -146,7 +150,8 @@ struct MissionTop: View {
             HStack(spacing: 2) {
                 ForEach(DashboardFilter.allCases, id: \.self) { filter in
                     let on = model.filter == filter
-                    Button {
+                    Button { [visit = model.overviewVisit] in
+                        guard model.acceptsOverviewAction(visit) else { return }
                         model.filter = filter
                     } label: {
                         HStack(spacing: 6) {
@@ -605,7 +610,9 @@ private struct LeadCard: View {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
                 }
-                DashboardSmallButton(title: "Open", look: look) { model.openChat(agent) }
+                DashboardSmallButton(title: "Open", look: look) { [visit = model.overviewVisit] in
+                    if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+                }
                     .accessibilityIdentifier("dashboard.lead.open.\(agent.id)")
             }
             .padding(.leading, 10)
@@ -617,7 +624,9 @@ private struct LeadCard: View {
         .opacity(isOpen || hovering ? 1 : 0.76)
         .overlay { DashboardCurveAccent(agent: agent, look: look) }
         .contentShape(Rectangle())
-        .onTapGesture { model.chosenLead = agent.id }
+        .onTapGesture { [visit = model.overviewVisit] in
+            if model.acceptsOverviewAction(visit) { model.chosenLead = agent.id }
+        }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -664,7 +673,9 @@ private struct SubCard: View {
                 }
                 Spacer(minLength: 0)
                 if agent.status.needsOwner {
-                    DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { model.openChat(agent) }
+                    DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { [visit = model.overviewVisit] in
+                        if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+                    }
                 }
             }
             .padding(.leading, 10)
@@ -748,7 +759,7 @@ extension DashboardModel {
     /// Only the background watch has a checked send at the head of the command queue.
     /// Reuse its card without reading any more of the chat or opening a pane.
     func inboxApproval(for agent: DashboardAgent) -> NeedsYouItem? {
-        guard page == .overview, layout() == .classic, titleProject == nil,
+        guard page == .overview, layout() == .classic, !showingProjects,
               agent.status == .needsYou, filter.matches(agent.status),
               let target = destination(for: agent),
               inbox.contains(where: { destination(for: $0) == target && $0.status == agent.status }) else { return nil }
@@ -775,6 +786,11 @@ private struct InboxItem: View {
             openChat
             if let action = model.inboxStarts[agent.chatKey] {
                 AgentsActionButton(model: model, link: AgentsLink.of(model), action: action)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+            if agent.lastTurn?.eligibleFailure != nil {
+                AgentsSetAside(model: model, agent: agent)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
             }
@@ -818,8 +834,8 @@ private struct InboxItem: View {
         let failed = agent.status == .failed || start
         let ask = failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)"
         let detail = start ? (agent.taskIsCode ? "Open the chat" : agent.name) : ask
-        return Button {
-            model.openChat(agent)
+        return Button { [visit = model.overviewVisit] in
+            if model.acceptsOverviewAction(visit) { model.openChat(agent) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 DashboardGlyph(icon: .sparkle, size: 14, color: failed ? look.red : look.amber).padding(.top, 3)

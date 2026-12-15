@@ -139,6 +139,23 @@ final class SettingsModel: NSObject, ObservableObject {
     /// What the header says after "Theme": the theme's name, and "as made" or "changed".
     var headerNote: String { "\(theme.name), \(isChanged ? "changed" : "as made")" }
 
+    /// Count all the rows, including Gap and Corners while the panels are flush.
+    var themeChangeCount: Int {
+        let changes = ThemeRow.all.count { isChanged($0.field) }
+        return changes + (style.settings.code.preset.id == CodePresets.all[0].id ? 0 : 1)
+    }
+
+    var themeSummary: String {
+        let count = themeChangeCount
+        guard count > 0 else { return headerNote }
+        return "\(theme.name), \(count) \(count == 1 ? "change" : "changes")"
+    }
+
+    func resetAppearance(of id: String) {
+        guard style.previewID == nil, theme.id == id else { return }
+        style.setCustom(ThemeCustom(), for: id)
+    }
+
     /// True when the owner changed any theme, or a value of a built page differs from its default: "Restore the
     /// defaults" has something to do.
     var hasChanges: Bool { !style.settings.customs.isEmpty || style.settings.codeIsChanged || stores.contains { $0.isChanged } }

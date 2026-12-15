@@ -107,6 +107,7 @@ final class DashboardUsage: ObservableObject {
     private var ledgerAsks = 0
     private var reportAsks = 0
     private var turnOrigin: DashboardWorkspaceTurns.Origin?
+    private var modelWorkspaces: [String: ModelWorkspace] = [:]
     let turnsChanged = ObservableObjectPublisher()
     private weak var connection: Connection?
     private weak var switchingApp: AppModel?
@@ -521,6 +522,7 @@ final class DashboardUsage: ObservableObject {
     private func loadRows(on connection: Connection, now: Date, timeZone: TimeZone) {
         clearDaily()
         turnOrigin = nil
+        modelWorkspaces = [:]
         reportAsks += 1
         let mine = reportAsks
         var loading = data
@@ -537,12 +539,12 @@ final class DashboardUsage: ObservableObject {
         Task {
             let reports: (BNUsageReport, BNUsageReport)
             let loadedGeneration: Int
-            let origin: DashboardWorkspaceTurns.Origin?
+            let source: DashboardWorkspaceTurns.Source?
             do {
                 guard let generation = await connection.chatActionGeneration else { throw ConnectionError.stopped }
                 guard mine == self.reportAsks else { return }
                 guard !self.hostChanged else { self.show(); return }
-                origin = self.turnSource(generation: generation)?.origin
+                source = self.turnSource(generation: generation)
                 let workspaces = try await connection.usageQuery(fromMs: fromMs, toMs: toMs, groupBy: [.workspace], utcOffsetMinutes: offset)
                 guard await connection.chatActionGeneration == generation else { throw ConnectionError.stopped }
                 guard mine == self.reportAsks else { return }
@@ -575,7 +577,10 @@ final class DashboardUsage: ObservableObject {
             result.chats = DashboardUsageBreakdown(rows: chats, cut: reports.1.cut,
                                                   partial: WorkspaceBreakdown.partialTokens(reports.1))
             result.loadingRows = false
-            self.turnOrigin = origin
+            self.turnOrigin = source?.origin
+            if let source, !reports.0.workspaceModels.isEmpty {
+                self.modelWorkspaces = ModelWorkspace.index(source.work, through: toMs)
+            }
             self.data = result
             self.dailyGeneration = loadedGeneration
             self.syncDaily()
@@ -795,9 +800,45 @@ final class DashboardUsage: ObservableObject {
         return request
     }
 
+    // A project or workspace recreated under the same ID cannot inherit the earlier model.
+    private struct ModelWorkspace: Equatable {
+        let project: String
+        let projectCreated: UInt64
+        let created: UInt64
+        let chief: Bool
+        let title: String
+
+        static func index(_ work: WorkState, through end: UInt64) -> [String: Self] {
+            let projects = Dictionary(grouping: work.projects, by: \.projectID)
+            return Dictionary(grouping: work.workspaces, by: \.workspaceID).compactMapValues { matches in
+                guard matches.count == 1, let space = matches.first, BastionID.isValid(space.workspaceID),
+                      space.createdMs > 0, space.createdMs < end, space.state == .ready, space.archivedMs == 0,
+                      space.moveID.isEmpty, space.movedMs == 0, space.movedToHostID.isEmpty,
+                      BastionID.isValid(space.projectID), let owners = projects[space.projectID], owners.count == 1,
+                      let project = owners.first, project.createdMs > 0, project.createdMs <= space.createdMs else { return nil }
+                if project.chief {
+                    guard let home = work.chief.home, home.projectID == project.projectID,
+                          home.workspaceID == space.workspaceID, project.kind == .folder else { return nil }
+                } else if work.chief.home?.workspaceID == space.workspaceID { return nil }
+                return Self(project: project.projectID, projectCreated: project.createdMs, created: space.createdMs,
+                            chief: project.chief, title: WorkspaceHeader.title(space))
+            }
+        }
+    }
+
+    func workspaceModelTitles(in period: SpendRequest) -> [String: String] {
+        guard !modelWorkspaces.isEmpty, period == workspaceRequest, let visit = turnOrigin?.visit,
+              let app = switchingApp, app.usage.timeZone == period.timeZone,
+              Self.startOfDay(data.now, timeZone: period.timeZone) == Self.startOfDay(app.usage.now(), timeZone: period.timeZone),
+              let current = workspaceHost(generation: visit.generation), current.visit == visit,
+              current.visit.welcome.utf8.elementsEqual(visit.welcome.utf8) else { return [:] }
+        let live = ModelWorkspace.index(current.host.work, through: period.interval.upperBound)
+        return live.filter { modelWorkspaces[$0.key] == $0.value }.mapValues(\.title)
+    }
+
     // Keep the report's original addresses. A workspace or chat created under
     // a reused ID must never inherit an older report, even before the first tap.
-    private func turnSource(generation: Int) -> DashboardWorkspaceTurns.Source? {
+    private func workspaceHost(generation: Int) -> (visit: DashboardUsageMove.Visit, host: AppModel.Host)? {
         guard let source = verifiedHost(), let dashboard, let app = switchingApp, !app.stopping,
               let board = dashboard.owner?.dashboard, board.model === dashboard,
               let stream = app.dashboardGeneration(source.id) else { return nil }
@@ -810,6 +851,11 @@ final class DashboardUsage: ObservableObject {
                                             registration: dashboard.appGeneration, forward: dashboard.forward,
                                             home: board.isInHome, revision: reportAsks, offset: host.clockOffset,
                                             placement: board.placement)
+        return (visit, host)
+    }
+
+    private func turnSource(generation: Int) -> DashboardWorkspaceTurns.Source? {
+        guard let (visit, host) = workspaceHost(generation: generation), let app = switchingApp else { return nil }
         let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
         return .init(
             origin: .init(visit: visit, targets: targets), connection: host.connection,

@@ -60,20 +60,21 @@ struct PhoneRecent: View {
 
     private func label(_ update: PhoneActivity.Update) -> some View {
         let chat = update.chat
+        let state = chat.displayState
         let space = update.row.workspace
         let age = PhoneFormat.age(seconds: Int(max(0, now.timeIntervalSince1970 - Double(chat.activeMs) / 1000)))
         let line = textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap))
             : AnyLayout(HStackLayout(spacing: H.gap))
         return HStack(alignment: .firstTextBaseline, spacing: H.gap) {
-            Circle().fill(chat.state.color).frame(width: 8, height: 8)
+            Circle().fill(state.color).frame(width: 8, height: 8)
             line {
                 VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
                     Text(verbatim: chat.title)
                         .phoneFont(H.rowSize, .medium)
                         .foregroundStyle(C.text)
                         .lineLimit(textSize.isAccessibilitySize ? nil : 2)
-                    Text(verbatim: "\(chat.state.spoken) · \(space.name) · \(space.machine.name)")
+                    Text(verbatim: "\(state.spoken) · \(space.name) · \(space.machine.name)")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,6 +86,6 @@ struct PhoneRecent: View {
         .frame(minHeight: PhoneTheme.Metric.tap)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(chat.title), \(chat.state.spoken), \(space.name), \(space.machine.name), \(update.time(in: timeZone))"))
+        .accessibilityLabel(Text(verbatim: "\(chat.title), \(state.spoken), \(space.name), \(space.machine.name), \(update.time(in: timeZone))"))
     }
 }

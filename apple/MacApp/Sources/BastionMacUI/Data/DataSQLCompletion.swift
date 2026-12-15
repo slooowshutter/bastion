@@ -13,6 +13,17 @@ struct DataSQLCompletion: Identifiable {
     struct Choices {
         let range: NSRange
         let items: ArraySlice<Item>
+
+        func highlightedName(at index: Int) -> AttributedString {
+            // Only bare ASCII names enter this index. The editor's replacement
+            // length is the prefix length, even after a non-ASCII SQL literal.
+            var title = AttributedString(items[index].name)
+            if range.length > 0, let end = title.characters.index(title.startIndex, offsetBy: range.length,
+                                                                  limitedBy: title.endIndex) {
+                title[..<end].inlinePresentationIntent = .stronglyEmphasized
+            }
+            return title
+        }
     }
 
     struct Item {
@@ -37,7 +48,14 @@ struct DataSQLCompletion: Identifiable {
 
         var comment: String {
             let text = column?.comment ?? table?.comment ?? ""
-            return text.unicodeScalars.contains(where: { $0.properties.isBidiControl }) ? "" : text
+            return ToolCallText.sensitive(text) ? "" : text
+        }
+
+        var reportedDefault: String? {
+            guard let column, !column.defaultValue.allSatisfy(\.isWhitespace) else { return nil }
+            let displayed = DataEnumCatalog.displayedDefault(column)
+            // A masking notice from Structure is not a SQL expression.
+            return displayed.utf8.elementsEqual(column.defaultValue.utf8) ? displayed : nil
         }
     }
 

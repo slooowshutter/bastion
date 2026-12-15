@@ -378,7 +378,7 @@ extension NeedsYouItem {
     static func items(of state: DashboardState, chat: ChatController?, hosts: [WorkHost], reader: NeedsYouReader = NeedsYouReader()) -> [NeedsYouItem] {
         let items = state.needsYou.map { item($0, chat: chat, hosts: hosts, reader: reader) }
         reader.watches.finishRead()
-        reader.keep(Set(items.map(\.id)))
+        reader.keep(Set(items.filter { $0.agent.lastTurn?.unopened != true }.map(\.id)))
         return items.enumerated().sorted { a, b in
             if a.element.waits != b.element.waits { return a.element.waits }
             switch (a.element.agent.changedMs, b.element.agent.changedMs) {
@@ -408,6 +408,11 @@ extension NeedsYouItem {
         let project = host?.work.projects.first { $0.projectID == workspace?.projectID }?.name ?? ""
         let hostName = host?.chip.name ?? ""
         let offReason = chat?.movedReason(of: shown)
+        if agent.status == .failed, agent.lastTurn?.unopened == true {
+            // A summary cannot authorize a notice, or supply steps from an older watch.
+            return NeedsYouItem(agent: agent, kind: .failed(message: nil, notice: nil, buttons: []),
+                                hostName: hostName, project: project, said: "", offReason: offReason)
+        }
         let record = chat?.record(of: shown)
         let held = chat.flatMap { heldState(shown, in: $0) }
         let read = held.map { reader.read($0, key: NeedsYouKey.item(agent.hostID, agent.id), timeZone: chat?.timeZone ?? .current, locale: chat?.locale ?? .current) }

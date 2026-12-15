@@ -25,7 +25,9 @@ extension PhoneHomeValues {
         var latest: [PhoneGitKey: Continuation] = [:]
         for row in rows where current.contains(row.recordID) && !row.recordID.isEmpty && !row.workspace.id.isEmpty {
             let state = row.workspace.state
-            guard state != .needsYou, state != .failed, row.stage != .merged else { continue }
+            // A working sibling can mask an unopened failure on the workspace dot.
+            guard state != .needsYou, state != .failed, row.stage != .merged,
+                  !row.chats.contains(where: { $0.displayState == .failed }) else { continue }
             var newest: PhoneDrawerChat?
             var matching: PhoneDrawerChat?
             for chat in row.chats where !chat.id.isEmpty && chat.activeMs > 0 && chat.activeMs <= end {
@@ -86,7 +88,7 @@ struct PhoneHomeContinue: View {
     }
 
     private func label(_ card: PhoneHomeValues.Continuation) -> some View {
-        let space = card.row.workspace
+        let space = card.row.displayWorkspace
         let age = PhoneFormat.age(seconds: Int(max(0, now.timeIntervalSince1970 - Double(card.touched) / 1000)))
         let large = size >= .xxLarge
         let header = large ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())

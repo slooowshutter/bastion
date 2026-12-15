@@ -25,8 +25,8 @@ struct DashboardChoiceKeys<ID: Hashable> {
 }
 
 extension DashboardModel {
-    private func acceptsOverviewKey(_ visit: Int, placement: UUID?) -> Bool {
-        guard page == .overview, layout() == .classic, titleProject == nil, forward == visit,
+    private func acceptsOverviewKey(_ visit: UUID, placement: UUID?) -> Bool {
+        guard page == .overview, layout() == .classic, !showingProjects, overviewVisit == visit,
               let owner, let dashboard = owner.dashboard, dashboard.isInHome || dashboard.isInFront,
               !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
               dashboard.placement == placement, dashboard.allowsPresentationAction,
@@ -36,8 +36,8 @@ extension DashboardModel {
     }
 
     var filterKeys: DashboardChoiceKeys<DashboardFilter> {
-        DashboardChoiceKeys(choices: DashboardFilter.allCases) { [weak self, filter, forward, placement = owner?.dashboard?.placement] next in
-            guard let self, self.acceptsOverviewKey(forward, placement: placement), self.filter == filter else { return false }
+        DashboardChoiceKeys(choices: DashboardFilter.allCases) { [weak self, filter, overviewVisit, placement = owner?.dashboard?.placement] next in
+            guard let self, self.acceptsOverviewKey(overviewVisit, placement: placement), self.filter == filter else { return false }
             if next != filter { self.filter = next }
             return true
         }
@@ -46,8 +46,8 @@ extension DashboardModel {
     func spendKeys(_ usage: DashboardUsage) -> DashboardChoiceKeys<DashboardUsagePeriod> {
         let period = usage.data.period
         let host = usage.usage()?.host()
-        return DashboardChoiceKeys(choices: DashboardUsagePeriod.allCases) { [weak self, weak usage, forward, placement = owner?.dashboard?.placement] next in
-            guard let self, self.acceptsOverviewKey(forward, placement: placement), let usage, usage.data.asked, !usage.data.notConnected,
+        return DashboardChoiceKeys(choices: DashboardUsagePeriod.allCases) { [weak self, weak usage, overviewVisit, placement = owner?.dashboard?.placement] next in
+            guard let self, self.acceptsOverviewKey(overviewVisit, placement: placement), let usage, usage.data.asked, !usage.data.notConnected,
                   usage.data.period == period, !usage.hostChanged, let host, let current = usage.usage()?.host(),
                   current.id == host.id, current.connection === host.connection else { return false }
             usage.selectPeriod(next)

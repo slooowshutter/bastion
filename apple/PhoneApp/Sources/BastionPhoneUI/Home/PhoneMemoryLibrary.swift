@@ -66,7 +66,7 @@ struct PhoneMemoryLibrary<Machine: View>: View {
                     editor(nil)
                 case .note(let id):
                     if let entry = book.entries.first(where: { $0.memoryID == id }) {
-                        editor(entry).id(id)
+                        editor(entry).id(PhoneMemoryEditID(entry))
                     } else if !book.busy {
                         Text("This note is no longer available.")
                     }
@@ -194,6 +194,24 @@ private func date(_ entry: BNOwnerMemory) -> Date {
     Date(timeIntervalSince1970: Double(entry.learnedMs) / 1000)
 }
 
+// A refused edit reloads the same note ID. Keep the draft only when its
+// original record still matches, including canonically equivalent spellings.
+struct PhoneMemoryEditID: Hashable {
+    private let original: BNOwnerMemory
+
+    init(_ entry: BNOwnerMemory) { original = entry }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.original == rhs.original && lhs.original.words.utf8.elementsEqual(rhs.original.words.utf8)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(original.memoryID)
+        hasher.combine(original.learnedMs)
+        hasher.combine(original.kind)
+    }
+}
+
 private struct PhoneMemoryNote: View {
     let entry: BNOwnerMemory?
     let name: String
@@ -264,12 +282,6 @@ private struct PhoneMemoryNote: View {
             }
         }
         .disabled(busy)
-        .onChange(of: entry) { _, value in
-            guard let value else { return }
-            words = value.words
-            kind = value.kind
-            confirming = false
-        }
         .navigationTitle(entry == nil ? "Remember" : "Saved note")
     }
 }

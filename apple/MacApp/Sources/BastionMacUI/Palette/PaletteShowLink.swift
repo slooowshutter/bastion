@@ -48,6 +48,18 @@ extension PaletteController {
             })
             return ([item], nil)
         }
+        if target == "chat:command-center" {
+            let button = owner.root.commandCenter
+            guard button.canShowLink(in: owner) else { return ([], "The command center isn’t visible in this window.") }
+            let visit = button.linkVisit
+            return row("Show command center · " + button.title) { bar, owner in
+                let button = owner.root.commandCenter
+                guard visit == button.linkVisit, button.canShowLink(in: owner) else { return }
+                bar.close()
+                guard !bar.isOpen, visit == button.linkVisit, button.canShowLink(in: owner) else { return }
+                button.lightLink()
+            }
+        }
         if target.hasPrefix("data:") {
             let name = String(target.dropFirst("data:".count))
             guard ["home", "settings", "sql-rows", "sql-structure", "sql-console"].contains(name)
@@ -98,26 +110,32 @@ extension PaletteController {
         if target.hasPrefix("dashboard:"), let dashboard = owner.dashboard {
             let name = target.dropFirst("dashboard:".count)
             let id: String
-            if name == "bookmarks" {
-                id = "bookmarks.open"
+            if name == "bookmarks" || name == "projects" || name == "artifacts" {
+                id = name + ".open"
             } else if let page = DashboardPage.shown.first(where: { $0.isBuilt && $0.id.rawValue == name }) {
                 id = "dashboard." + page.id.rawValue
             } else {
                 return unsupported
             }
             guard let command = commands().first(where: { $0.id == id }) else { return unsupported }
+            let placement = dashboard.placement
             return row(command.title) { [weak dashboard] bar, window in
-                guard let dashboard, window.dashboard === dashboard else { return }
+                guard let dashboard, window.dashboard === dashboard, dashboard.placement == placement else { return }
                 bar.close()
                 command.run()
             }
         }
-        if target == "feed:" || target == "feed:feed-header" {
+        let day = FeedDayLink(rawValue: String(target))
+        if target == "feed:" || target == "feed:feed-header" || day != nil {
             let header = target == "feed:feed-header"
             guard let selection, let open = owner.dock.model.groups.lazy.compactMap({ group in
-                owner.dock.groupView(group.id).flatMap { owner.feed.menuAction(in: $0, highlightHeader: header) }
-            }).first else { return ([], "Select a connected workspace to open its activity feed.") }
-            return row("Show activity feed · " + selection.workspace.label) { bar, _ in
+                owner.dock.groupView(group.id).flatMap { owner.feed.menuAction(in: $0, highlightHeader: header, day: day) }
+            }).first else {
+                if let day { return ([], "No \(day.title) heading is available in this Feed view.") }
+                return ([], "Select a connected workspace to open its activity feed.")
+            }
+            let title = "Show activity feed · " + selection.workspace.label
+            return row(day.map { title + " · " + $0.title } ?? title) { bar, _ in
                 bar.close()
                 open()
             }

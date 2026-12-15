@@ -453,6 +453,9 @@ message TerminalInfo {
   string workspace_id = 11;
   // A name that the engine gave, for example "Setup". Empty: the tab shows `title`.
   string name = 12;
+  // Protocol 2. At last check the foreground group differed from the
+  // shell's group. Absent when unknown. CONTRACTS-8.md section 19.4.
+  optional bool foreground_command = 13;
 }
 
 message ExitStatus {
@@ -706,6 +709,10 @@ message Command {
     MergePullRequest merge_pull_request = 280;
     ReadPullRequest read_pull_request = 281;
     RefreshPullRequest refresh_pull_request = 282;
+    // 5.7.4. Only apps on protocol 2. Preparing is a read. Only a
+    // separate owner confirmation can submit the reviewed target.
+    PreparePullMerge prepare_pull_merge = 283;
+    ConfirmPullMerge confirm_pull_merge = 284;
     // Part 32 (CONTRACTS-32.md): project icons. Protocol 2 only. 340 to 349
     // are part 32's (272 to 339 are held by parts of other workspaces).
     // `list_project_icons` answers `project_icons`; `read_project_icon_file`
@@ -961,6 +968,7 @@ message CommandResult {
     RedisMetadata redis_metadata = 238;
     HabitActivity habit_activity = 239;
     McpHeaderList mcp_header_list = 240;
+    PullMergeTarget pull_merge_target = 241;
   }
 }
 
@@ -1731,6 +1739,15 @@ message GitState {
   // protocol 1.
   optional uint32 lines_added = 11;
   optional uint32 lines_removed = 12;
+  // Protocol 2. Empty or one record per pull_request.checks entry, in the same order.
+  repeated CheckTiming check_timings = 13;
+}
+
+// GitHub CheckRun timestamps. Empty fields for an unmeasured check, only
+// started_at for an in-progress run. See CONTRACTS-6.md section 5.4.
+message CheckTiming {
+  string started_at = 1;
+  string completed_at = 2;
 }
 
 // The next `git_event` has `seq + 1`.
@@ -1808,6 +1825,18 @@ message Chat {
   // Protocol 2, display only. The current running turn's TurnStarted time,
   // including intervening waits when showing elapsed time. Absent if unknown.
   optional uint64 turn_started_ms = 22;
+  // Protocol 2, display only. Cleared at the next stored TurnStarted.
+  ChatTurnOutcome last_turn = 23;
+  // Protocol 2. Present for failures that can be set aside or have been.
+  optional bool failure_set_aside = 24;
+}
+
+// The latest completed turn on this chat. No message or error text.
+message ChatTurnOutcome {
+  TurnStatus status = 1;
+  uint64 seq = 2;
+  uint64 completed_ms = 3;
+  optional uint64 duration_ms = 4;
 }
 
 // The place of a record in the journal of its chat.
@@ -2330,6 +2359,8 @@ message CheckedChatAction {
     InterruptChat interrupt = 2;
     RetryChat retry = 3;
     bool continue_at_reset = 4;
+    // True only. Acknowledge the exact observed failure without running a turn.
+    bool set_failure_aside = 5;
   }
 }
 
@@ -2664,6 +2695,34 @@ message MergePullRequest {
   MergeMethod method = 2;
 }
 
+// CONTRACTS-6.md 5.7.4. A read of the owner's selected pull request.
+message PreparePullMerge {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  uint32 number = 3;
+}
+
+// The branch and base are names. The head is a full commit ID.
+// repo contains only owner/repository, never a URL or credentials.
+message PullMergeTarget {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  string project_id = 3;
+  uint64 project_created_ms = 4;
+  string organization_id = 5;
+  string git_login_id = 6;
+  string repo = 7;
+  string branch = 8;
+  uint32 number = 9;
+  string base = 10;
+  string head = 11;
+}
+
+message ConfirmPullMerge {
+  PullMergeTarget target = 1;
+  MergeMethod method = 2;
+}
+
 // CONTRACTS-6.md 5.7.2. Reads only.
 message ReadPullRequest {
   string workspace_id = 1;
@@ -2924,12 +2983,21 @@ message UsagePriceCoverage {
   uint64 reported = 3;
 }
 
+// A turn counts once for each model it used. CONTRACTS-6.md 10.1.
+message UsageWorkspaceModel {
+  string workspace_id = 1;
+  string model = 2;
+  uint64 turns = 3;
+}
+
 message UsageReport {
   repeated UsageRow rows = 1;
   // More rows than USAGE_ROWS_MAX.
   bool cut = 2;
   // Only for MODEL or WORKSPACE alone. All returned rows in order or absent.
   repeated UsagePriceCoverage price_coverage = 3;
+  // Optional complete list for WORKSPACE alone. Absence means unknown.
+  repeated UsageWorkspaceModel workspace_models = 4;
 }
 
 message LimitHistory {

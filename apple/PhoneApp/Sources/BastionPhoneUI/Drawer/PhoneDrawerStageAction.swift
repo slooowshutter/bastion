@@ -11,7 +11,7 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
     // The title and subtitle alone cannot distinguish a changed CI owner,
     // URL or prerequisite while a context menu stays on screen.
     private let evidence: [BNLeftRow]
-    private let epoch: UInt32?
+    fileprivate let epoch: UInt32?
 
     @MainActor
     init?(_ workspace: BNWorkspace, on host: PhoneHost, progress: BNWorkspaceProgress?, number: UInt32?, changes: String) {
@@ -78,6 +78,19 @@ extension PhoneDrawerRow {
               archive.projectID == projectID, !archive.branch.isEmpty, archive.branch.utf8.elementsEqual(workspace.branch.utf8),
               archive.createdMs == UInt64(exactly: workspace.created), current.number == menu?.pull else { return false }
         return true
+    }
+}
+
+extension PhoneDrawerValues {
+    /// Keep Status in sync with Home and Needs you. Reviews only get a shortcut for verified pending checks.
+    func statusShipping(_ row: PhoneDrawerRow, on source: PhoneDrawerGroups?) -> NeedsYouShipping? {
+        guard let action = row.stageAction, action.stage == .readyForPr || action.stage == .readyToMerge,
+              let archive = row.archive, let target = shippingTargets[archive.id], target.row == row,
+              let source, source.current, source.connectionID != nil, source.recordID == row.recordID,
+              source.hostID == archive.hostID, source.epoch == action.epoch,
+              groupHosts.count(where: { $0.recordID == row.recordID || $0.hostID == archive.hostID }) == 1
+        else { return nil }
+        return target
     }
 }
 

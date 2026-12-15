@@ -85,6 +85,7 @@ final class DockRootView: NSView {
 
     /// Home or Chief's place came or went: the title bar's parts of the workspace hide or come back.
     private func placeChanged() {
+        commandCenter.endLink()
         window?.title = windowTitle
         if isPlace, !headerRightHidByHome {
             headerRightHidByHome = headerRight.map { !$0.isHidden } ?? false
@@ -140,9 +141,17 @@ final class DockRootView: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview is PaletteCardView || hasSheet || (commandCenter.linkHighlight != nil && PageCover.isCovered(commandCenter)) {
+            commandCenter.endLink()
+        }
+    }
+
     @objc private func styleChanged(_ note: Notification) {
         projectButton.needsDisplay = true
         commandCenter.needsDisplay = true
+        commandCenter.linkHighlight?.update(accent: style.tokens.accent)
         settingsButton.needsDisplay = true
         resetButton.needsDisplay = true
         needsLayout = true
@@ -159,6 +168,7 @@ final class DockRootView: NSView {
         // A different host or workspace may have exactly the same title, branch and project name.
         defer { projectButton.follow(self) }
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
+        commandCenter.endLink()
         self.title = title
         self.branch = branch
         self.isBranch = isBranch
@@ -185,6 +195,7 @@ final class DockRootView: NSView {
     /// `nil` removes it.
     func setHost(_ host: HostChip?) {
         guard host != hostChip.host else { return }
+        commandCenter.endLink()
         hostChip.host = host
         hostChip.isHidden = host == nil || isPlace
         needsLayout = true

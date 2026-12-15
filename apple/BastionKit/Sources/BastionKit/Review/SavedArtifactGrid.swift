@@ -30,12 +30,14 @@ struct SavedArtifactGrid: View {
                                   : "Open a workspace page and choose Save to keep a copy on this Mac."))
                 .accessibilityIdentifier("artifacts.saved.empty")
         } else {
+            let entries = library.search.saved(list, access: library.access)
             Text(verbatim: Self.headline(list)).font(.headline)
                 .accessibilityIdentifier("artifacts.saved.count")
             Text("Saved copies stay on this Mac when a workspace is archived.")
                 .font(.footnote).foregroundStyle(.secondary)
+            ArtifactLibrarySearchField(library: library, matches: entries.count)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: Self.columns(width, size: size))) {
-                ForEach(list.entries) { item in
+                ForEach(entries) { item in
                     if let space = library.access?.lookup(item) {
                         Button { library.choose(item, reader: reader) } label: {
                             SavedArtifactTile(item: item, space: space)

@@ -27,7 +27,8 @@ final class PhoneChatDrafts {
     private struct Entry {
         let target: Target
         let editor: UUID?
-        let text: String?
+        var text: String?
+        weak var dictation: Dictation?
     }
 
     private let model: PhoneModel
@@ -69,13 +70,55 @@ final class PhoneChatDrafts {
         let route = visit.files.route
         guard resolve(route) == visit.target else { return nil }
         let previous = entries.updateValue(Entry(target: visit.target, editor: visit.id, text: nil), forKey: route)
-        return previous?.target == visit.target ? previous?.text : nil
+        guard previous?.target == visit.target, let text = previous?.text, !text.isEmpty else { return nil }
+        return text
+    }
+
+    private func owns(_ visit: Visit) -> Bool {
+        let route = visit.files.route
+        return entries[route]?.editor == visit.id && entries[route]?.target == visit.target && resolve(route) == visit.target
+    }
+
+    func isEditing(_ visit: Visit) -> Bool {
+        owns(visit) && entries[visit.files.route]?.text == nil
+    }
+
+    /// Once the field leaves the screen, keep applying the shared dictation's
+    /// tail edits to this visit's draft. Reopening consumes it and revokes us.
+    func dictate(_ visit: Visit, on dictation: Dictation, field: DictationTarget,
+                 start: @MainActor (DictationTarget) -> Void) {
+        let route = visit.files.route
+        guard !dictation.isRunning, isEditing(visit) else { return }
+        entries[route]?.dictation = dictation
+        start(DictationTarget(read: { [weak self] in
+            guard let self, self.owns(visit) else { return "" }
+            return self.entries[route]?.text ?? field.read()
+        }, write: { [weak self] text in
+            guard let self, self.owns(visit) else { return }
+            if self.entries[route]?.text != nil { self.entries[route]?.text = text }
+            else { field.write(text) }
+        }))
+        dictation.onIdle { [weak self] in
+            guard let self, self.entries[route]?.editor == visit.id else { return }
+            self.entries[route]?.dictation = nil
+            // An error keeps the original text and the words received so far.
+            if let text = self.entries[route]?.text { self.leave(visit, text: text) }
+        }
+    }
+
+    func handOff(_ visit: Visit, text: String) -> Bool {
+        let route = visit.files.route
+        guard isEditing(visit), let dictation = entries[route]?.dictation else { return false }
+        // Empty is meaningful here. The first words may arrive after Done.
+        entries[route]?.text = text
+        dictation.finish()
+        return true
     }
 
     func leave(_ visit: Visit, text: String?) {
         let route = visit.files.route
         // Navigation can present the new editor before removing the old one.
-        guard entries[route]?.editor == visit.id else { return }
+        guard entries[route]?.editor == visit.id, entries[route]?.text == nil || entries[route]?.dictation == nil else { return }
         guard let text, !text.isEmpty, resolve(route) == visit.target else {
             entries[route] = nil
             return

@@ -41,7 +41,9 @@ struct HomeNeeds: View {
         let answering = Set(entries.filter(isAnswering).map(\.id))
         let shown = HomeOverviewData.shown(entries, all: all, rows: M.needRows, answering: answering)
         VStack(alignment: .leading, spacing: 0) {
-            HomeOverviewHead(title: "Needs you", count: entries.count, button: ("Open Needs you", HomeOverviewID.openNeedsYou, { model.page = .needsYou })) {
+            HomeOverviewHead(title: "Needs you", count: entries.count, button: ("Open Needs you", HomeOverviewID.openNeedsYou, { [visit = model.overviewVisit] in
+                if model.acceptsOverviewAction(visit) { model.page = .needsYou }
+            })) {
                 DashboardFlow(spacing: M.tagGap, lineSpacing: M.tagGap) {
                     ForEach(HomeOverviewData.kinds(entries), id: \.kind) { kind in
                         NotionTag("\(kind.count) \(kind.kind.label.lowercased())", tone: kind.kind.tone)
@@ -224,7 +226,8 @@ private struct HomeAgentRow: View {
                 let armed = model.needsYouArmed(key)
                 if let request, !request.whole { openOnPage }
                 ForEach(HomeOverviewData.buttons(item, request: request)) { button in
-                    NotionButton(button.title, kind: Self.kind(button.look), small: true) { [item] in
+                    NotionButton(button.title, kind: Self.kind(button.look), small: true) { [item, visit = model.overviewVisit] in
+                        guard model.acceptsOverviewAction(visit) else { return }
                         if let reviewIsOpen {
                             guard reviewIsOpen(), let token, model.needsYou.shown[key]?.token == token else { return }
                         }
@@ -236,7 +239,9 @@ private struct HomeAgentRow: View {
                 }
                 if !item.waits { setAside }
             } else {
-                NotionButton("Open the chat", small: true) { model.openChat(item.agent) }
+                NotionButton("Open the chat", small: true) { [visit = model.overviewVisit] in
+                    if model.acceptsOverviewAction(visit) { model.openChat(item.agent) }
+                }
                     .accessibilityIdentifier(HomeOverviewID.button("\(item.id).openChat"))
                 if !item.waits { setAside }
             }
@@ -245,7 +250,8 @@ private struct HomeAgentRow: View {
 
     /// The page "Needs you", with this item in front: it shows the request whole.
     private var openOnPage: some View {
-        NotionButton("Open", kind: .primary, small: true) {
+        NotionButton("Open", kind: .primary, small: true) { [visit = model.overviewVisit] in
+            guard model.acceptsOverviewAction(visit) else { return }
             model.pickNeedsYou(item.id)
             model.page = .needsYou
         }
@@ -253,9 +259,28 @@ private struct HomeAgentRow: View {
         .accessibilityIdentifier(HomeOverviewID.button("\(item.id).open"))
     }
 
-    /// The web's "Set aside": the item goes to the end of the list, as the page's "Later".
-    private var setAside: some View {
-        NotionButton("Set aside", kind: .ghost, small: true) { model.setAside(item) }
+    @ViewBuilder private var setAside: some View {
+        if reviewIsOpen == nil, model.page == .overview, model.layout() == .notion,
+           item.agent.lastTurn?.eligibleFailure != nil, !model.showingProjects,
+           model.needsYou.projectID == nil || model.needsYou.projectID == item.agent.project?.id,
+           let failure = AtWorkFailure(item.agent, in: model, duringDraw: true) {
+            NotionButton("Review failure", small: true) {
+                guard model.activeAtWorkMenu == nil, model.page == .overview, model.layout() == .notion,
+                      !model.showingProjects,
+                      model.needsYou.projectID == nil || model.needsYou.projectID == item.agent.project?.id,
+                      AtWorkFailure(item.agent, in: model) == failure,
+                      let (current, drawn, live, _) = model.currentAgent(item.agent, target: failure.target),
+                      drawn == item.agent, live == item.agent, model.needsYouItems.contains(item),
+                      current.asks.contains(item) else { return }
+                model.pickNeedsYou(item.id)
+                model.page = .needsYou
+            }
+            .accessibilityIdentifier(HomeOverviewID.button("\(item.id).reviewFailure"))
+        }
+        NotionButton("Later", kind: .ghost, small: true) { [visit = model.overviewVisit] in
+            if model.acceptsOverviewAction(visit) { model.setAside(item) }
+        }
+            .help("Move to the end of this list without changing the failure on the Mac")
             .accessibilityIdentifier(HomeOverviewID.button("\(item.id).setAside"))
     }
 
@@ -300,7 +325,10 @@ private struct HomeTestRow: View {
                 } else {
                     // "Starting…" is narrower than "Start the dev server": "Works" moves under the pointer, so it
                     // takes no click while the server starts, and waits its delay anew once the button settles.
-                    NotionButton("Works", kind: .ghost, small: true) { _ = work.answer(test, .works) }
+                    NotionButton("Works", kind: .ghost, small: true) {
+                        guard model.currentWorkCard(key, token: token) else { return }
+                        _ = work.answer(test, .works)
+                    }
                         .disabled(!model.needsYouArmed(key) || work.starting.contains(key) || !work.canAnswer(test))
                         .help(model.needsYouWaitNote(key) ?? "")
                         .accessibilityIdentifier(HomeOverviewID.button("\(key).works"))
@@ -323,11 +351,12 @@ private struct HomeTestRow: View {
     /// The way to its page: its path on the workspace's dev server, its full address, or the dev server to start.
     @ViewBuilder
     private var link: some View {
+        let open = NeedsYouTestActions(model: model, work: work, test: test, token: token).open
         switch test.link {
-        case .page(let path, _): HomeLinkButton(word: "Open", code: path, id: "\(test.id).open") { work.open(test) }
-        case .address(let url, let shown): HomeLinkButton(word: "Open", code: NeedsYouLink.label(url, shown: shown), id: "\(test.id).open") { work.open(test) }
+        case .page(let path, _): HomeLinkButton(word: "Open", code: path, id: "\(test.id).open", action: open)
+        case .address(let url, let shown): HomeLinkButton(word: "Open", code: NeedsYouLink.label(url, shown: shown), id: "\(test.id).open", action: open)
         case .start:
-            NotionButton(work.starting.contains(test.id) ? "Starting…" : "Start the dev server", small: true) { work.open(test) }
+            NotionButton(work.starting.contains(test.id) ? "Starting…" : "Start the dev server", small: true) { open() }
                 .disabled(work.starting.contains(test.id))
                 .accessibilityIdentifier(HomeOverviewID.button("\(test.id).start"))
         case .none, .held: EmptyView()
@@ -356,12 +385,18 @@ private struct HomeToDoRow: View {
                 } else {
                     switch todo.kind {
                     case .setup:
-                        NotionButton("Try again", small: true) { _ = work.retry(todo) }
+                        NotionButton("Try again", small: true) {
+                            guard model.currentWorkCard(key, token: token) else { return }
+                            _ = work.retry(todo)
+                        }
                             .disabled(!armed)
                             .help(model.needsYouWaitNote(key) ?? "")
                             .accessibilityIdentifier(HomeOverviewID.button("\(key).retry"))
                     case .update:
-                        NotionButton("Update…", small: true) { _ = work.update(todo) }
+                        NotionButton("Update…", small: true) {
+                            guard model.currentWorkCard(key, token: token) else { return }
+                            _ = work.update(todo)
+                        }
                             .disabled(!armed)
                             .help(model.needsYouWaitNote(key) ?? "")
                             .accessibilityIdentifier(HomeOverviewID.button("\(key).update"))
@@ -397,7 +432,8 @@ private struct HomeChiefRow: View {
             if work.sending[chief.id] != nil {
                 HomeSending()
             } else {
-                NotionButton("Open", kind: .primary, small: true) {
+                NotionButton("Open", kind: .primary, small: true) { [visit = model.overviewVisit] in
+                    guard model.acceptsOverviewAction(visit) else { return }
                     model.pickNeedsYou(chief.id)
                     model.page = .needsYou
                 }
@@ -657,8 +693,8 @@ private struct HomeDrawn<Content: View>: View {
 
     var body: some View {
         content(token)
-            .onAppear { model.noteNeedsYouShown(key, card: card, token: token) }
-            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token) }
+            .onAppear { model.noteNeedsYouShown(key, card: card, token: token, on: .overview) }
+            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token, on: .overview) }
             .onDisappear { model.forgetNeedsYouShown(key, token: token) }
     }
 }

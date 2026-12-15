@@ -397,12 +397,55 @@ struct DataCellInspector: View {
     @ObservedObject var model: DataModel
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let i = model.rowIndex, let j = model.columnIndex, let rows = model.rows,
+               !rows.hasError, rows.rows.indices.contains(i), rows.columns.indices.contains(j),
+               rows.rows[i].cells.indices.contains(j) {
+                let source = model.filterSource
+                HStack(spacing: 8) {
+                    Text(verbatim: Self.position(i, rows: rows, filtered: !model.filters.isEmpty))
+                        .monospacedDigit().foregroundStyle(DataLook.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("data.cell.position")
+                    Spacer(minLength: 0)
+                    step(to: i - 1, from: source, previous: true)
+                    step(to: i + 1, from: source, previous: false)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .accessibilityElement(children: .contain)
+                DataLook.line.frame(height: 1)
+            }
+            details
+        }
+    }
+
+    static func position(_ row: Int, rows: BNDataResult, filtered: Bool) -> String {
+        var text = "Row \((row + 1).formatted()) of \(rows.rows.count.formatted()) loaded"
+        if filtered { text += " · Filtered" }
+        if rows.more { text += " · More available" }
+        return text
+    }
+
+    private func step(to row: Int, from source: DataRowFilterSource, previous: Bool) -> some View {
+        let label = previous ? "Previous row" : "Next row"
+        return Button {
+            model.stepInspector(to: row, from: source)
+        } label: {
+            Image(systemName: previous ? "chevron.up" : "chevron.down")
+                .frame(width: DataLook.row, height: DataLook.row).contentShape(Rectangle())
+        }
+        .disabled(!model.canStepInspector(to: row, from: source))
+        .help(label).accessibilityLabel(label)
+        .accessibilityIdentifier(previous ? "data.cell.previous" : "data.cell.next")
+    }
+
+    private var details: some View {
         ScrollView {
             if let cell = model.cell, let i = model.rowIndex, let j = model.columnIndex,
                let rows = model.rows, rows.rows.indices.contains(i), rows.columns.indices.contains(j) {
                 let row = rows.rows[i]
                 VStack(alignment: .leading, spacing: 0) {
-                    value(cell, column: rows.columns[j], metadata: model.rowColumns?[j])
+                    value(cell, column: rows.columns[j], metadata: model.rowColumns?[j], expanded: row.cells[j].cut)
                     DataLook.line.frame(height: 1).padding(.horizontal, 16)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: title(row, columns: rows.columns, index: i))
@@ -451,7 +494,7 @@ struct DataCellInspector: View {
         return "Row \(index + 1)"
     }
 
-    private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?) -> some View {
+    private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?, expanded: Bool) -> some View {
         let json = ["json", "jsonb"].contains(column.type.lowercased())
         let type = metadata?.type ?? ""
         let time = DataCellPresentation.time(cell, type: type)
@@ -486,11 +529,29 @@ struct DataCellInspector: View {
                 .textSelection(.enabled).accessibilityIdentifier("data.cell.time")
                 Text("Original").foregroundStyle(DataLook.mute)
             }
+            if json, let source = model.documentSource {
+                DataJSONShapeView(model: model, source: source).id(source.visit)
+            }
+            if !json, metadata != nil,
+               model.page == .rows, model.rows?.hasError == false,
+               model.currentNavigation(grid: model.gridID, revision: model.structureID) {
+                DataImageButton(source: .cell(cell, column, expanded: expanded))
+                    .id(model.gridID).id(model.structureID).id(model.selectedRows)
+            }
             Group {
                 if cell.isNull {
                     Text("NULL").italic().foregroundStyle(DataLook.faint)
+                } else if json, !cell.cut {
+                    if metadata != nil, model.page == .rows, model.rows?.hasError == false,
+                       model.currentNavigation(grid: model.gridID, revision: model.structureID) {
+                        DataJSONCell(cell: cell)
+                            .id(model.gridID)
+                            .id(model.structureID)
+                    } else {
+                        Text("Reopen the table to inspect this JSON value.").foregroundStyle(DataLook.mute)
+                    }
                 } else {
-                    Text(verbatim: json && !cell.cut && !cell.text.isEmpty ? formatted(cell.text) : cell.text + (cell.cut ? "…" : ""))
+                    Text(verbatim: cell.text + (cell.cut ? "…" : ""))
                         .font(json ? DataLook.mono() : DataLook.ui(13)).textSelection(.enabled)
                 }
             }
@@ -498,16 +559,5 @@ struct DataCellInspector: View {
             .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
         }
         .padding(.horizontal, 16).padding(.vertical, 24)
-    }
-
-    private func formatted(_ raw: String) -> String {
-        do {
-            let value = try JSONSerialization.jsonObject(with: Data(raw.utf8), options: .fragmentsAllowed)
-            let data = try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .withoutEscapingSlashes, .fragmentsAllowed])
-            return String(decoding: data, as: UTF8.self)
-        } catch {
-            // SQLite permits plain text even in a column declared JSON.
-            return raw + "\n\n" + error.localizedDescription
-        }
     }
 }

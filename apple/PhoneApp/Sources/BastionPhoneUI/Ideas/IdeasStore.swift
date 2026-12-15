@@ -35,6 +35,7 @@ struct IdeasHost: Sendable {
     var work: @MainActor @Sendable () -> WorkState = { WorkState() }
     var deletionMachine: @MainActor @Sendable () -> PhoneMachineLink.ID? = { nil }
     var retryMachine: (@MainActor @Sendable () -> PhoneMachineLink.ID?)?
+    var runVoiceSettings: (@MainActor @Sendable (PhoneMachineLink.ID, BNCommand.OneOf_Body) async throws -> BNCommandResult)?
     var newChatModel: @MainActor @Sendable () -> NewChatModel? = { nil }
 }
 
@@ -49,6 +50,15 @@ extension TalkLink {
 }
 
 extension IdeasHost {
+    @MainActor static func firstLink(_ model: PhoneModel) -> PhoneMachineLink? {
+        guard let host = model.hosts.first, let paired = host.record.firstHostID, BastionID.isValid(paired),
+              let connection = model.connection(ofRecord: host.id),
+              let link = PhoneMachineLink(host.id, hosts: model.hosts, connection: connection,
+                                          generation: model.modelListsConnection[host.id, default: 0]),
+              link.id.source.generation > 0, link.id.commandGeneration > 0 else { return nil }
+        return link
+    }
+
     /// The first record of `model`.
     @MainActor static func firstRecord(of model: PhoneModel) -> IdeasHost {
         IdeasHost(
@@ -71,12 +81,15 @@ extension IdeasHost {
             work: { model.hosts.first?.work ?? WorkState() },
             deletionMachine: { PhoneIdeaDelete.machine(model)?.id },
             retryMachine: {
-                guard let host = model.hosts.first, let paired = host.record.firstHostID, BastionID.isValid(paired),
-                      let connection = model.connection(ofRecord: host.id),
-                      let link = PhoneMachineLink(host.id, hosts: model.hosts, connection: connection,
-                                                  generation: model.modelListsConnection[host.id, default: 0]),
-                      link.id.source.generation > 0, link.id.commandGeneration > 0, link.id.epoch != nil else { return nil }
+                guard let link = firstLink(model), link.id.epoch != nil else { return nil }
                 return link.id
+            },
+            runVoiceSettings: { target, command in
+                guard let link = firstLink(model), target.epoch != nil, link.id == target else { throw ConnectionError.stopped }
+                let result = try await link.connection.runVoiceSettings(
+                    command, generation: target.commandGeneration, expectedHostID: target.source.hostID)
+                guard firstLink(model)?.id == target else { throw ConnectionError.stopped }
+                return result
             },
             newChatModel: { model.defaultNewChatModel })
     }

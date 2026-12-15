@@ -68,6 +68,7 @@ struct AgentsToolCalls: View {
     let calls: [AgentsToolCall]
     var clock: AgentsToolClock?
     var recorded = false
+    var activityDescription: String?
     let back: () -> Void
     @State private var visibleRuns = Set<String>()
     @State private var reading: AgentsToolClock.Reading?
@@ -113,6 +114,12 @@ struct AgentsToolCalls: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: "\(name), \(count), \(scope)"))
                 .accessibilityIdentifier("dashboard.agents.calls.heading")
+            }
+            if let activityDescription {
+                Text(verbatim: activityDescription)
+                    .foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.agents.calls.activity")
             }
             if let call {
                 list(selected: call.id)

@@ -121,6 +121,23 @@ extension PhoneHomeUsageAccount {
     }
 }
 
+/// The summary and the account rows expire on the same host clock, without polling.
+struct PhoneAccountTimeline<Content: View>: View {
+    let accounts: [PhoneHomeUsageAccount]
+    let now: Date
+    @ViewBuilder let content: (Date) -> Content
+
+    var body: some View {
+        let local = Date()
+        let offset = now.timeIntervalSince(local)
+        let resets = accounts.flatMap(\.windows).compactMap(\.reset)
+            .filter { $0 > now }.map { $0.addingTimeInterval(-offset) }.sorted()
+        TimelineView(.explicit([local] + resets)) { time in
+            content(time.date.addingTimeInterval(offset))
+        }
+    }
+}
+
 struct PhoneAccountWindows: View {
     let accounts: [PhoneHomeUsageAccount]
     let host: PhoneUsageSource
@@ -146,9 +163,6 @@ struct PhoneAccountWindows: View {
 
     var body: some View {
         let (rows, highlighted) = display
-        let local = Date()
-        let offset = host.now.timeIntervalSince(local)
-        let resets = accounts.flatMap(\.windows).compactMap(\.reset).filter { $0 > host.now }.map { $0.addingTimeInterval(-offset) }.sorted()
         VStack(alignment: .leading, spacing: H.gap) {
             if accounts.contains(where: { $0.windows.contains { PhoneAccountWindow(rawValue: $0.id.name) != nil } }) {
                 selector
@@ -157,29 +171,12 @@ struct PhoneAccountWindows: View {
                 Text(verbatim: message).phoneFont(H.rowSize).foregroundStyle(C.text)
                     .accessibilityIdentifier(scope + ".message")
             }
-            // Expire the displayed readings at the reported reset times, without polling.
-            TimelineView(.explicit([local] + resets)) { time in
-                let now = time.date.addingTimeInterval(offset)
+            PhoneAccountTimeline(accounts: accounts, now: host.now) { now in
                 VStack(alignment: .leading, spacing: H.gap) {
-                    if showAllowances {
-                        Text(verbatim: PhoneUsageWarning.summary(accounts, now: now))
-                            .phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("usage.accounts.summary")
-                        if let week = PhoneUsageWarning.weekly(accounts, now: now) {
-                            Text(verbatim: week)
-                                .phoneFont(H.detailSize).foregroundStyle(C.body)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("usage.accounts.week")
-                        }
-                    }
                     ForEach(rows) { account in
+                        let openSettings = accountAction(account, highlighted: highlighted, now: now)
                         PhoneHairline()
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: H.gap) { title(account) }
-                            VStack(alignment: .leading) { title(account) }
-                        }
-                        .accessibilityElement(children: .combine)
+                        heading(account, openSettings: openSettings)
                         if let note = account.usageNote {
                             Text(verbatim: note).phoneFont(H.detailSize).foregroundStyle(C.soft)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -196,7 +193,7 @@ struct PhoneAccountWindows: View {
                             PhoneHomeUsageMeter(
                                 limit: limit, now: now,
                                 prominent: limit.id.name == choice.rawValue, scope: scope,
-                                settings: highlighted == limit.id ? settings : nil,
+                                settings: openSettings,
                                 allowance: showAllowances ? PhoneUsageWarning(limit, now: now)
                                     : settings == nil ? nil : account.matchedAllowance(for: limit.id.name, now: now))
                             if let revision = splitRevision, let source = host.split,
@@ -232,6 +229,40 @@ struct PhoneAccountWindows: View {
             confirmation = nil
             action?.cancel()
             priority?.picker.cancel()
+        }
+    }
+
+    private func accountAction(
+        _ account: PhoneHomeUsageAccount, highlighted: PhoneUsageReport.Window?, now: Date
+    ) -> (@MainActor () -> Void)? {
+        guard let highlighted, highlighted.kind == account.id.kind,
+              highlighted.account.utf8.elementsEqual(account.id.name.utf8),
+              account.matchedAllowance(for: highlighted.name, now: now) != nil else { return nil }
+        return settings
+    }
+
+    @ViewBuilder private func heading(_ account: PhoneHomeUsageAccount, openSettings: (@MainActor () -> Void)?) -> some View {
+        let name = ViewThatFits(in: .horizontal) {
+            HStack(spacing: H.gap) { title(account) }
+            VStack(alignment: .leading) { title(account) }
+        }
+        .accessibilityElement(children: .combine)
+        if let openSettings {
+            Button(action: openSettings) {
+                HStack(spacing: H.gap) {
+                    name
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").phoneFont(H.detailSize, .medium)
+                        .foregroundStyle(C.soft).accessibilityHidden(true)
+                }
+                .frame(minHeight: M.tap)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Opens Settings on this Mac’s accounts")
+            .accessibilityIdentifier(scope + ".account")
+        } else {
+            name
         }
     }
 

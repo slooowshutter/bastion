@@ -39,16 +39,22 @@ struct FeedDayHeading: View {
 
     var body: some View {
         let title = Self.title(day.id, now: now, calendar: calendar)
+        let events = day.events.count == 1 ? "1 event" : "\(day.events.count) events"
+        let facts = FeedHeadingFacts.day(day)
         HStack(spacing: 8) {
             Text(verbatim: title).font(look.ui(12, .semibold)).layoutPriority(1)
             Rectangle().fill(look.line).frame(height: 1)
-            Text("\(day.events.count)").font(look.mono(11))
+            if let facts {
+                Text(verbatim: facts).font(look.ui(11)).monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("\(day.events.count)").font(look.mono(11)).fixedSize()
         }
         .foregroundStyle(look.soft).padding(.vertical, 4)
         .help(day.id.map { Self.fullDate($0, calendar: calendar) } ?? title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: day.id.map { Self.fullDate($0, calendar: calendar) } ?? title))
-        .accessibilityValue(Text(day.events.count == 1 ? "1 event" : "\(day.events.count) events"))
+        .accessibilityValue(Text(verbatim: [events, facts].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("feed.day.heading")
     }

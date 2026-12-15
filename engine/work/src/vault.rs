@@ -17,7 +17,7 @@ pub(crate) use pools::provider::save_provider;
 
 pub(crate) use pools::{
     check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys,
-    ordered_keys_locked,
+    ordered_keys_locked, retire_labels,
 };
 
 use std::path::{Path, PathBuf};
@@ -176,6 +176,8 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
     }
     let _one = lock();
     let mut vault = read(paths)?;
+    let current = pools::Primaries::read(paths, &mut vault);
+    vault.check_input(&current, if set.key_id == X { "" } else { set.name.trim() }, value)?;
     let mut signs_out = false;
     match set.key_id.as_str() {
         X => {
@@ -203,7 +205,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
         }
     }
     write(paths, &vault)?;
-    Ok((answer(paths, &vault)?, signs_out))
+    Ok((answer(paths, &mut vault)?, signs_out))
 }
 
 /// `remove_vault_key` (2.2): the Vault after the change, and true when X is
@@ -219,10 +221,11 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
     }
     let _one = lock();
     let mut vault = read(paths)?;
+    pools::Primaries::read(paths, &mut vault);
     let Some(index) = vault.keys.iter().position(|key| key.key_id == key_id) else {
         // A built-in row that is not set: nothing changes.
         if key_id == X {
-            return Ok((answer(paths, &vault)?, false));
+            return Ok((answer(paths, &mut vault)?, false));
         }
         return Err(EngineError::not_found(NOT_IN_VAULT));
     };
@@ -236,7 +239,7 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
     vault.keys.remove(index);
     vault.pools.retain(|pool| pool.provider_id != key_id);
     write(paths, &vault)?;
-    Ok((answer(paths, &vault)?, key_id == X))
+    Ok((answer(paths, &mut vault)?, key_id == X))
 }
 
 /// The name of a key of the owner's, trimmed: 1 to `VAULT_NAME_MAX_BYTES`
@@ -297,15 +300,15 @@ fn is_owners(key: &StoredKey) -> bool {
 /// `list_vault`: the Vault as it is on the disk.
 fn listed(paths: &Paths) -> Result<pb::Vault, EngineError> {
     let _one = lock();
-    answer(paths, &read(paths)?)
+    answer(paths, &mut read(paths)?)
 }
 
 /// The Vault as every command answers it (2.2): the built-in rows first,
 /// set or not (X, then ElevenLabs), then the keys of the owner's in the
 /// order they were added.
-fn answer(paths: &Paths, vault: &VaultFile) -> Result<pb::Vault, EngineError> {
-    let x = vault.keys.iter().find(|key| key.key_id == X).map(|key| (&key.value, key.set_ms));
+fn answer(paths: &Paths, vault: &mut VaultFile) -> Result<pb::Vault, EngineError> {
     let current = pools::Primaries::read(paths, vault);
+    let x = vault.keys.iter().find(|key| key.key_id == X).map(|key| (&key.value, key.set_ms));
     let voice = current.original(ELEVENLABS, "").map(|key| (&key.value, key.set_ms));
     let mut keys = vec![
         row(X, X_NAME, "Bookmarks from X", x, true),

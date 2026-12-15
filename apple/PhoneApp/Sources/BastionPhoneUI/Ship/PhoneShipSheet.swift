@@ -72,12 +72,14 @@ struct PhoneShipSheet: View {
     @State private var method: BNMergeMethod = .squash
     @State private var showingMethods = false
     @State private var confirmingMerge = false
-    @State private var merging = false
-    @State private var mergeFailure: String?
+    @State private var merge = PhoneShipMerge()
     @State private var pushing = false
     @State private var pushFailure: String?
-    /// The last push was refused because origin moved (5.2): "Push with force" shows.
-    @State private var canForce = false
+    @State private var writeVisit = UUID()
+    @State private var formTarget: PhoneShipWriteTarget?
+    @State private var formVisit = UUID()
+    @State private var refusal: PhoneShipWriteTarget?
+    @State private var confirmation: UUID?
     @State private var confirmingForce = false
     /// The form of a new PR shows, with its draft. Not an optional draft: the form's task still reads it after a
     /// Create closed it.
@@ -109,7 +111,19 @@ struct PhoneShipSheet: View {
     private var pullRequest: BNPullRequest? { PhoneShip.pullRequest(git: values.git, details: shown) }
     private var step: PhoneShip.Step { PhoneShip.step(pullRequest, git: values.git, base: values.base) }
     private var git: BNGitState? { values.git }
-    private var busy: Bool { merging || pushing || reviewSend.busy }
+    private var busy: Bool { merge.busy || pushing || reviewSend.busy }
+
+    private var writeTarget: PhoneShipWriteTarget? {
+        guard visible, scenePhase == .active, let source = reviewSource, reviewRoute?.showing(source.key) == true else { return nil }
+        return PhoneShipWriteTarget(source, values: values)
+    }
+
+    private var mergeOffer: PhoneShipMergeOffer? {
+        guard visible, scenePhase == .active, !reading, !pushing, !reviewSend.busy, readFailure == nil,
+              !formOpen, shownChanges == nil, !showingMethods, !confirmingForce, reviewChoice == nil, choosingChat == nil,
+              let source = reviewSource, reviewRoute?.showing(source.key) == true else { return nil }
+        return PhoneShipMergeOffer(source, values: values, details: shown, readOn: readOn, method: method)
+    }
 
     /// Passing checks start collapsed; failed or running checks start expanded inline (GitHub iOS).
     private func isChecksOpen(_ pullRequest: BNPullRequest) -> Bool {
@@ -117,12 +131,30 @@ struct PhoneShipSheet: View {
     }
 
     var body: some View {
+        let offer = mergeOffer
+        let reviewed = formTarget
+        let opened = formVisit
+        let visit = writeVisit
+        let selected = confirmation
         VStack(spacing: 0) {
             if formOpen {
                 PhoneShipForm(
-                    draft: $draft, values: values, back: { formOpen = false },
-                    create: { title, body, isDraft in
-                        _ = try await actions.create(title, body, isDraft)
+                    draft: $draft, values: values,
+                    stale: reviewSource != nil && (reviewed == nil || reviewed != writeTarget),
+                    back: {
+                        formOpen = false
+                        formTarget = nil
+                        formVisit = UUID()
+                    },
+                    create: { submitted in
+                        guard let reviewed, let source = reviewSource else { throw PhoneShipWriteTarget.changed }
+                        let request = submitted.request(for: reviewed.workspace.id.workspaceID)
+                        try await reviewed.send(.createPullRequest(request), on: source) {
+                            opened == formVisit && visit == writeVisit && formOpen && formTarget == reviewed && writeTarget == reviewed && !busy
+                        }
+                        guard visible, formOpen, opened == formVisit,
+                              let current = writeTarget, reviewed.sameBranch(as: current) else { return }
+                        formTarget = nil
                         formOpen = false
                         await reload()
                     })
@@ -136,7 +168,7 @@ struct PhoneShipSheet: View {
                 }
                 .scrollIndicators(.hidden)
                 .refreshable { await reload() }
-                foot
+                foot(offer)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -151,12 +183,18 @@ struct PhoneShipSheet: View {
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            formVisit = UUID()
+            retireWrites()
+            merge.dismiss()
             choosingChat = nil
             reviewTask?.cancel()
         }
         // 5.7.3: the app comes to the front, GitHub is asked now.
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
+                formVisit = UUID()
+                retireWrites(keepDraftTarget: phase == .inactive)
+                merge.dismiss()
                 choosingChat = nil
                 reviewChoice = nil
                 reviewTask?.cancel()
@@ -176,22 +214,46 @@ struct PhoneShipSheet: View {
                 showingMethods = false
             }
         }
+        .onChange(of: writeTarget) { _, current in
+            // A brief interruption retires captured taps. Only the exact same draft can resume.
+            retireWrites(keepDraftTarget: scenePhase == .inactive || current == formTarget)
+        }
+        .onChange(of: confirmingForce) { _, open in
+            if !open { confirmation = nil }
+        }
+        .onChange(of: offer) { _, _ in
+            if !merge.attempted { merge.dismiss() }
+        }
+        .onChange(of: merge.review?.id) { _, id in confirmingMerge = id != nil }
+        .onChange(of: confirmingMerge) { _, open in
+            if !open, merge.review != nil { merge.dismiss() }
+        }
         .confirmationDialog(
-            pullRequest.map { PhoneShip.mergeQuestion(method, number: $0.number, base: values.base) } ?? "",
-            isPresented: $confirmingMerge, titleVisibility: .visible
-        ) {
-            Button(PhoneShip.mergeLabel(method)) { merge() }
-                .accessibilityIdentifier("ship.merge.confirm")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("\(PhoneShip.methodDetail(method, base: values.base)) GitHub merges it now; the app cannot undo it.")
+            merge.review?.question ?? "", isPresented: $confirmingMerge, titleVisibility: .visible, presenting: merge.review
+        ) { selected in
+            Button(PhoneShip.mergeLabel(selected.offer.method)) {
+                guard let source = reviewSource else { return }
+                merge.confirm(selected, source: source, current: { mergeOffer }, visible: {
+                    visible && scenePhase == .active && reviewRoute?.showing(source.key) == true
+                }, refresh: { await reload() })
+            }
+            .accessibilityIdentifier("ship.merge.confirm")
+            Button("Cancel", role: .cancel) { merge.dismiss() }
+        } message: { selected in
+            Text(verbatim: selected.message)
         }
         .confirmationDialog("Push with force?", isPresented: $confirmingForce, titleVisibility: .visible) {
-            Button("Push with force", role: .destructive) { push(force: true) }
+            Button("Push with force", role: .destructive) {
+                guard let selected, selected == confirmation, let refusal, refusal == writeTarget else { return }
+                confirmation = nil
+                push(refusal, visit: visit, force: true)
+            }
                 .accessibilityIdentifier("ship.push.force.confirm")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The commits of origin that this branch does not have are replaced. Only a commit this branch saw is replaced.")
+            if let refusal {
+                Text(verbatim: "\(refusal.repository) · \(refusal.workspace.branch)\n\nThe commits of origin that this branch does not have are replaced. Only a commit this branch saw is replaced.")
+            }
         }
     }
 
@@ -214,7 +276,7 @@ struct PhoneShipSheet: View {
             }
             .padding(.horizontal, 52)
             HStack {
-                circleButton("xmark", label: "Close", id: "ship.close", color: C.soft) { dismiss() }
+                circleButton("xmark", label: "Close", id: "ship.close", color: C.soft) { merge.dismiss(); dismiss() }
                 Spacer(minLength: 0)
                 if showsGitHub {
                     circleButton("arrow.up.right", label: "Open on GitHub", id: "ship.github", color: C.text) { open(url) }
@@ -265,7 +327,7 @@ struct PhoneShipSheet: View {
             if let ended = values.gitEnded { failureLine(ended, id: "ship.gitEnded") }
             if readFailure == nil, let prError = git?.prError, !prError.isEmpty { failureLine(prError, id: "ship.prError") }
             if let pushFailure { failureLine(pushFailure, id: "ship.push.error") }
-            if let mergeFailure { failureLine(mergeFailure, id: "ship.merge.error") }
+            if let message = merge.message { failureLine(message, id: "ship.merge.error") }
             words
         }
     }
@@ -544,8 +606,18 @@ struct PhoneShipSheet: View {
                         row(icon: "arrow.up.circle", iconColor: C.soft, title: "Not pushed") {
                             HStack(spacing: 8) {
                                 detail(git.unpushed == 1 ? "1 commit" : "\(git.unpushed) commits")
-                                smallButton(pushing ? "Pushing…" : canForce ? "Push with force…" : "Push", id: "ship.push", off: busy || !values.connected) {
-                                    if canForce { confirmingForce = true } else { push(force: false) }
+                                let target = writeTarget
+                                let visit = writeVisit
+                                let canForce = target != nil && refusal == target
+                                smallButton(pushing ? "Pushing…" : canForce ? "Push with force…" : "Push", id: "ship.push",
+                                            off: busy || !values.connected || (reviewSource != nil && target == nil)) {
+                                    guard let target, target == writeTarget, visit == writeVisit, !busy else { return }
+                                    if canForce, refusal == target {
+                                        confirmation = UUID()
+                                        confirmingForce = true
+                                    } else if !canForce, refusal == nil {
+                                        push(target, visit: visit, force: false)
+                                    }
                                 }
                             }
                         }))
@@ -559,6 +631,21 @@ struct PhoneShipSheet: View {
             }
         }
         return items
+    }
+
+    // Only the watched snapshot pairs checks with timings. The details
+    // response can describe an older run of the same check.
+    private func timedGit(for pull: BNPullRequest, number: UInt32?) -> BNGitState? {
+        guard let git, git.hasPullRequest, !git.checkTimings.isEmpty, git.pullRequest == pull,
+              !reading, !busy, readFailure == nil, PhoneShipTrack(values, details: shown) != nil
+        else { return nil }
+        // The live sheet gets its number only after verifying the Mac and read generation.
+        if reviewSource != nil { return number == pull.number ? git : nil }
+        if let shown {
+            guard shown.hasPullRequest, shown.pullRequest.number == pull.number, shown.pullRequest.state == pull.state,
+                  shown.pullRequest.url.utf8.elementsEqual(pull.url.utf8) else { return nil }
+        }
+        return git
     }
 
     @ViewBuilder private func checksGroup(_ pullRequest: BNPullRequest, number: UInt32?) -> some View {
@@ -611,9 +698,13 @@ struct PhoneShipSheet: View {
             .accessibilityIdentifier("ship.checks.toggle")
 
             if open && !pullRequest.checks.isEmpty {
-                ForEach(Array(pullRequest.checks.enumerated()), id: \.offset) { _, check in
+                let source = timedGit(for: pullRequest, number: number)
+                let measuredAt = now ?? Date()
+                ForEach(Array(pullRequest.checks.enumerated()), id: \.offset) { index, check in
                     hairline
-                    PhoneShipCheckRow(check: check) { openURLIfSafe(check.url) }
+                    PhoneShipCheckRow(check: check, duration: source?.checkDuration(at: index, now: measuredAt)) {
+                        openURLIfSafe(check.url)
+                    }
                 }
             }
         }
@@ -726,7 +817,7 @@ struct PhoneShipSheet: View {
                         guard !reviewSend.busy, !reviewSend.attempted, scenePhase == .active else { return }
                         reviewTask = Task {
                             await reviewSend.send(chat, offer: selected.offer, details: selected.details, source: source,
-                                active: { scenePhase == .active && !merging && !pushing && !reading && route.showing(source.key) },
+                                active: { scenePhase == .active && !merge.busy && !pushing && !reading && route.showing(source.key) },
                                 open: route.open)
                         }
                     } label: { Text(verbatim: "Send to " + PhoneReviewOffer.chatName(chat)) }
@@ -768,19 +859,30 @@ struct PhoneShipSheet: View {
 
     // MARK: Pinned bottom action bar (GitHub iOS merge button + quiet options trigger)
 
-    @ViewBuilder private var foot: some View {
+    @ViewBuilder private func foot(_ offer: PhoneShipMergeOffer?) -> some View {
         if values.gitHub {
             switch step {
             case .create:
                 footerBar {
-                    bigButton("Create pull request", icon: "arrow.triangle.pull", fill: C.text, ink: C.onText, id: "ship.create", off: !values.connected || busy) {
-                        openForm()
+                    let target = writeTarget
+                    let visit = writeVisit
+                    bigButton("Create pull request", icon: "arrow.triangle.pull", fill: C.text, ink: C.onText, id: "ship.create",
+                              off: !values.connected || busy || (reviewSource != nil && target == nil)) {
+                        guard !busy, visit == writeVisit, target == writeTarget,
+                              reviewSource == nil || target != nil else { return }
+                        formVisit = UUID()
+                        formTarget = target
+                        draft = PhoneShipSheet.draft(values)
+                        formOpen = true
                     }
                 }
             case .merge(let off):
+                let visit = merge.visit
+                let checking = merge.attempted ? "Merging…" : "Checking…"
+                let unavailable = reviewSource != nil && offer == nil && !busy && !reading && !merge.attempted && !showingMethods
                 footerBar {
                     VStack(alignment: .leading, spacing: 8) {
-                        if let off {
+                        if let off = off ?? (unavailable ? "Refresh Ship to check the branch, review and Mac connection." : nil) {
                             Text(off)
                                 .phoneFont(S.captionSize, .medium, lineHeight: 17)
                                 .foregroundStyle(C.amber)
@@ -789,11 +891,12 @@ struct PhoneShipSheet: View {
                         }
                         HStack(spacing: 8) {
                             bigButton(
-                                merging ? "Merging…" : PhoneShip.mergeLabel(method), icon: "arrow.triangle.merge", fill: C.accent, ink: .white,
-                                id: "ship.merge", off: off != nil || !values.connected || busy, busy: merging
+                                merge.busy ? checking : PhoneShip.mergeLabel(method), icon: "arrow.triangle.merge", fill: C.accent, ink: .white,
+                                id: "ship.merge", off: off != nil || !values.connected || busy || merge.attempted
+                                    || (reviewSource != nil && offer == nil), busy: merge.busy
                             ) {
-                                mergeFailure = nil
-                                confirmingMerge = true
+                                guard let source = reviewSource, let offer else { return }
+                                merge.prepare(offer, visit: visit, source: source, current: { mergeOffer })
                             }
                             Button { showingMethods = true } label: {
                                 Image(systemName: "slider.horizontal.3")
@@ -804,8 +907,8 @@ struct PhoneShipSheet: View {
                                     .overlay(RoundedRectangle(cornerRadius: S.buttonRadius, style: .continuous).stroke(C.lineStrong))
                             }
                             .buttonStyle(PhonePlainStyle())
-                            .disabled(merging)
-                            .opacity(merging ? 0.5 : 1)
+                            .disabled(merge.busy || merge.attempted)
+                            .opacity(merge.busy || merge.attempted ? 0.5 : 1)
                             .accessibilityLabel("Merge options")
                             .accessibilityHint("Choose Squash, Merge or Rebase")
                             .accessibilityIdentifier("ship.method.options")
@@ -871,46 +974,37 @@ struct PhoneShipSheet: View {
         }
     }
 
-    private func merge() {
-        guard !merging else { return }
-        merging = true
-        mergeFailure = nil
-        let way = method
-        Task {
-            do {
-                _ = try await actions.merge(way)
-            } catch {
-                mergeFailure = "Not merged: \(PhoneCreateError.of(error).message)."
-            }
-            merging = false
-            await reload()
-        }
+    private func retireWrites(keepDraftTarget: Bool = false) {
+        writeVisit = UUID()
+        confirmation = nil
+        confirmingForce = false
+        refusal = nil
+        pushFailure = nil
+        if !keepDraftTarget { formTarget = nil }
     }
 
-    private func push(force: Bool) {
-        guard !pushing else { return }
+    private func push(_ target: PhoneShipWriteTarget, visit: UUID, force: Bool) {
+        guard let source = reviewSource, visit == writeVisit, target == writeTarget, !busy, !formOpen,
+              force ? refusal == target : refusal == nil else { return }
+        refusal = nil
         pushing = true
         pushFailure = nil
         Task {
-            var pushed = false
+            defer { pushing = false }
             do {
-                try await actions.push(force)
-                canForce = false
-                pushed = true
+                var request = BNPushBranch()
+                request.workspaceID = target.workspace.id.workspaceID
+                request.force = force
+                try await target.send(.pushBranch(request), on: source) {
+                    visit == writeVisit && writeTarget == target && !formOpen
+                }
+                if visit == writeVisit, writeTarget == target { await reload() }
             } catch {
-                // 5.2: origin moved. The code alone offers the force, its words say why.
-                let refusal = error as? CommandError
-                canForce = refusal?.code == .failedPrecondition && !force
-                pushFailure = "Not pushed: \(PhoneCreateError.of(error).message)."
+                guard visit == writeVisit, writeTarget == target else { return }
+                if !force, (error as? CommandError) == Connection.shipOriginMoved { refusal = target }
+                pushFailure = "Push not confirmed. Check this branch on GitHub."
             }
-            pushing = false
-            if pushed { await reload() }
         }
-    }
-
-    private func openForm() {
-        draft = PhoneShipSheet.draft(values)
-        formOpen = true
     }
 
     private func open(_ url: String) { openURLIfSafe(url) }
@@ -1007,6 +1101,7 @@ private struct PhoneShipMethodsSheet: View {
 
 struct PhoneShipCheckRow: View {
     var check: BNCheck
+    var duration: String?
     var open: () -> Void
 
     static func look(for state: BNCheckState) -> (icon: String, color: Color, word: String) {
@@ -1035,7 +1130,14 @@ struct PhoneShipCheckRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
-                Text(look.word).phoneFont(S.captionSize).foregroundStyle(look.color)
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(look.word)
+                    if let duration { Text(verbatim: duration).monospacedDigit() }
+                }
+                .phoneFont(S.captionSize)
+                .foregroundStyle(look.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, duration == nil ? 0 : S.gap / 2)
                 if opens {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -1049,7 +1151,7 @@ struct PhoneShipCheckRow: View {
         .buttonStyle(PhonePlainStyle())
         .disabled(!opens)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(check.name), \(look.word)"))
+        .accessibilityLabel(Text(verbatim: "\(check.name), \(look.word)" + (duration.map { ", " + $0 } ?? "")))
         .accessibilityAddTraits(opens ? .isLink : [])
         .accessibilityIdentifier("ship.check")
     }
@@ -1173,6 +1275,15 @@ struct PhoneShipDraft: Equatable, Sendable {
     var title: String
     var body: String
     var draft = false
+
+    func request(for workspace: String) -> BNCreatePullRequest {
+        var request = BNCreatePullRequest()
+        request.workspaceID = workspace
+        request.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        request.body = body
+        request.draft = draft
+        return request
+    }
 }
 
 /// The form of 5.3: the title of the newest chat and "Made with Bastion.", both to edit, and how many files are not
@@ -1180,13 +1291,16 @@ struct PhoneShipDraft: Equatable, Sendable {
 private struct PhoneShipForm: View {
     @Binding var draft: PhoneShipDraft
     var values: PhoneShipValues
+    var stale: Bool
     var back: () -> Void
-    var create: @MainActor (String, String, Bool) async throws -> Void
+    var create: @MainActor (PhoneShipDraft) async throws -> Void
 
     @State private var creating = false
     @State private var failure: String?
 
-    private var off: String? { PhoneShip.createOff(title: draft.title, body: draft.body) }
+    private var off: String? {
+        stale ? PhoneShipWriteTarget.changed.message : PhoneShip.createOff(title: draft.title, body: draft.body)
+    }
     private var createDisabled: Bool { off != nil || creating || !values.connected }
 
     var body: some View {
@@ -1234,6 +1348,13 @@ private struct PhoneShipForm: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if stale && !creating {
+                        Text(PhoneShipWriteTarget.changed.message)
+                            .phoneFont(S.detailSize, lineHeight: 18)
+                            .foregroundStyle(C.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("ship.form.stale")
+                    }
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
                         Text(values.workspace.branch).lineLimit(1).truncationMode(.middle)
@@ -1320,15 +1441,15 @@ private struct PhoneShipForm: View {
     }
 
     private func submit() {
-        guard off == nil, !creating else { return }
+        guard !createDisabled else { return }
+        let submitted = draft
         creating = true
         failure = nil
-        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             do {
-                try await create(title, draft.body, draft.draft)
+                try await create(submitted)
             } catch {
-                failure = "No pull request was made: \(PhoneCreateError.of(error).message)."
+                failure = (error as? PhoneCreateError)?.message ?? "Creation not confirmed. Check this branch on GitHub before trying again."
             }
             creating = false
         }

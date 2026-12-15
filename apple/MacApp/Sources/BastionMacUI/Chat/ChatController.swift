@@ -621,7 +621,12 @@ public final class ChatController {
             slot.nested = nested
             let rows = ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale, agents: agents(onHost: shown.hostID),
                                      fileReferences: true)
-            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown)
+            let artifacts = ChatArtifactReference.groups(rows, state: state, slot: slot, in: self)
+            list.onArtifact = { [weak self, weak slot] reference, path in
+                guard let self, let slot, !slot.rowsAreStale else { return }
+                reference.open(path, from: slot, in: self)
+            }
+            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts)
         }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the

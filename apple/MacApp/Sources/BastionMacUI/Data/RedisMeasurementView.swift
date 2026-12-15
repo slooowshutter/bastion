@@ -30,11 +30,14 @@ struct RedisMeasurementView: View {
         return "\(title) · \(counts[kind, default: 0].formatted()) measured"
     }
 
+    static func title(_ kind: String) -> String {
+        RedisBrowserModel.kinds.contains(kind) ? RedisBrowserView.typeTitle(kind) : "Other"
+    }
+
     static func note(_ row: BNRedisMeasurement) -> String {
         guard row.kind != "none" else { return "Missing at last read" }
-        let title = RedisBrowserModel.kinds.contains(row.kind) ? RedisBrowserView.typeTitle(row.kind) : "Other"
         let size = row.hasMemoryBytes ? "\(row.memoryBytes.formatted()) B" : "Size unknown"
         let expiry = row.ttlMs == -1 ? "Persistent" : "\(row.ttlMs.formatted()) ms TTL"
-        return "\(title) · \(size) · \(expiry) at read"
+        return "\(title(row.kind)) · \(size) · \(expiry) at read"
     }
 }

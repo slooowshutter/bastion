@@ -42,15 +42,18 @@ struct PhoneMachineDetails: View {
     let name: String
     let recordID: String
     let activity: [Activity]
+    let terminals: [Terminal]
     let storage: String?
     let home: PhoneHomeValues
     var inspect: (@MainActor (Activity) -> Void)?
+    var artifacts: (@MainActor () -> Void)?
 
     init?(_ mac: PhoneMachineRow, selection: Selection, store: PhoneMachineHealth, controls: PhoneAgentControls? = nil) {
         guard let live = store.detailsLink(mac), selection.link == live.id,
               mac.machine == selection.machine, mac.address == selection.address else { return nil }
         name = mac.machine.name
         recordID = mac.id
+        terminals = Terminal.running(on: live)
         // Working turns and approvals come from the selected host, independent of local read history.
         let rows = PhoneRoot.drawerRows(hosts: [live.host], facts: [:], now: store.clock())
         let available = Set(live.host.work.workspaces.filter {
@@ -126,6 +129,33 @@ struct PhoneMachineDetails: View {
                         .accessibilityLabel(label)
                         .accessibilityIdentifier(id)
                 }
+            }
+            ForEach(terminals) { terminal in
+                Label {
+                    Text(verbatim: terminal.line).foregroundStyle(C.body)
+                } icon: {
+                    Image(systemName: "terminal").foregroundStyle(C.soft)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: terminal.line))
+                .accessibilityIdentifier("machines.details.\(recordID).terminal.\(terminal.id)")
+            }
+            if let artifacts {
+                Button(action: artifacts) {
+                    HStack {
+                        Label("Artifacts", systemImage: "doc.richtext")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }
+                    .foregroundStyle(C.accent)
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePlainStyle())
+                .accessibilityLabel(Text(verbatim: "Artifacts on " + name))
+                .accessibilityHint("Browse saved copies and archived pages")
+                .accessibilityIdentifier("machines.details.\(recordID).artifacts")
             }
             if let storage {
                 Text(verbatim: storage)

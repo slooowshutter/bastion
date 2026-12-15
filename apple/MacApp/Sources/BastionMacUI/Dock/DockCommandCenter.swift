@@ -7,6 +7,8 @@ import BastionKit
 final class DockCommandCenter: NSButton {
     private let style: StyleModel
     private let keys = ["⌘P"]
+    private(set) var linkVisit = UUID()
+    private(set) var linkHighlight: DockCommandCenterLink?
     private var hovered = false {
         didSet { if hovered != oldValue { needsDisplay = true } }
     }
@@ -27,6 +29,52 @@ final class DockCommandCenter: NSButton {
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+
+    func canShowLink(in owner: DockWindowController) -> Bool {
+        guard let window, window === owner.window, window.contentView === owner.root,
+              superview === owner.root, owner.root.commandCenter === self, target === owner, action != nil,
+              !window.isMiniaturized, !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              isEnabled, !isHiddenOrHasHiddenAncestor, alphaValue > 0, !bounds.isEmpty, owner.root.bounds.contains(frame)
+        else { return false }
+        return !PageCover.isCovered(self)
+    }
+
+    func lightLink() {
+        let link = DockCommandCenterLink(frame: bounds, accent: style.tokens.accent)
+        linkHighlight = link
+        addSubview(link)
+        DispatchQueue.main.asyncAfter(deadline: .now() + link.ring.duration / .seconds(1)) { [weak self, weak link] in
+            guard let self, let link, self.linkHighlight === link else { return }
+            self.endLink()
+        }
+    }
+
+    func endLink() {
+        linkVisit = UUID()
+        linkHighlight?.removeFromSuperview()
+        linkHighlight = nil
+    }
+
+    override var isEnabled: Bool {
+        didSet { if oldValue && !isEnabled { endLink() } }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        endLink()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        endLink()
+        let center = NotificationCenter.default
+        for name in [NSWindow.willCloseNotification, NSWindow.willBeginSheetNotification, NSWindow.didMiniaturizeNotification] {
+            if let window { center.removeObserver(self, name: name, object: window) }
+            if let newWindow { center.addObserver(self, selector: #selector(windowUnavailable(_:)), name: name, object: newWindow) }
+        }
+    }
+
+    @objc private func windowUnavailable(_ note: Notification) { endLink() }
 
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled, !isHidden else { return false }

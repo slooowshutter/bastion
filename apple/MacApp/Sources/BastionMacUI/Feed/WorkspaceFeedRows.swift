@@ -139,14 +139,22 @@ struct FeedOutline: View {
             }
             .padding(.top, 8)
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: group.id == nil ? "folder" : "bubble.left").foregroundStyle(look.soft)
-                Text(group.title).font(look.ui(13, .semibold)).lineLimit(2).help(group.title)
-                Spacer(minLength: 0)
-                if let status = group.status {
-                    Text(status.word).font(look.ui(11)).foregroundStyle(look.tone(status).text).fixedSize()
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Image(systemName: group.id == nil ? "folder" : "bubble.left").foregroundStyle(look.soft)
+                        .accessibilityHidden(true)
+                    Text(group.title).font(look.ui(13, .semibold)).lineLimit(2).help(group.title)
+                    Spacer(minLength: 0)
+                    if let status = group.status {
+                        Text(status.word).font(look.ui(11)).foregroundStyle(look.tone(status).text).fixedSize()
+                    }
+                }
+                if let facts = FeedHeadingFacts.group(group) {
+                    Text(verbatim: facts).font(look.ui(11)).foregroundStyle(look.soft).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .accessibilityElement(children: .combine)
         }
         .padding(11)
         .background(look.well, in: RoundedRectangle(cornerRadius: look.innerRadius))

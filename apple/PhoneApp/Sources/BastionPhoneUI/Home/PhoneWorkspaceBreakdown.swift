@@ -127,7 +127,8 @@ struct PhoneWorkspaceBreakdown: View {
                 .frame(minHeight: M.tap)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(Text(verbatim: (names[row.id] ?? "Unknown workspace") + ", " + value))
+            .accessibilityLabel(Text(verbatim: [names[row.id] ?? "Unknown workspace", value, model(row)]
+                .compactMap { $0 }.joined(separator: ", ")))
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("usage.workspace.row.\(index)")
             .accessibilityFocused($focused, equals: row.id)
@@ -155,18 +156,29 @@ struct PhoneWorkspaceBreakdown: View {
         .padding(.vertical, H.gap)
     }
 
+    private func model(_ row: WorkspaceBreakdown.Row) -> String? {
+        verified && names[row.id] != nil ? row.modelSummary : nil
+    }
+
     private func amount(_ row: WorkspaceBreakdown.Row, value: String) -> some View {
-        HStack(spacing: H.gap) {
-            Text(verbatim: names[row.id] ?? "Unknown workspace")
-                .foregroundStyle(C.text).multilineTextAlignment(.leading)
-            Spacer(minLength: 0)
-            Text(verbatim: value)
-                .monospacedDigit().foregroundStyle(C.soft).multilineTextAlignment(.trailing)
-            if expanded {
-                Image(systemName: selected?.id == row.id ? "chevron.up" : "chevron.down").foregroundStyle(C.accent)
+        VStack(alignment: .leading, spacing: H.gap) {
+            HStack(spacing: H.gap) {
+                Text(verbatim: names[row.id] ?? "Unknown workspace")
+                    .foregroundStyle(C.text).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Text(verbatim: value)
+                    .monospacedDigit().foregroundStyle(C.soft).multilineTextAlignment(.trailing)
+                if expanded {
+                    Image(systemName: selected?.id == row.id ? "chevron.up" : "chevron.down").foregroundStyle(C.accent)
+                }
+            }
+            .phoneFont(H.rowSize)
+            if let summary = model(row) {
+                Text(verbatim: summary)
+                    .phoneFont(H.detailSize).foregroundStyle(C.soft)
+                    .multilineTextAlignment(.leading)
             }
         }
-        .phoneFont(H.rowSize)
         .fixedSize(horizontal: false, vertical: true)
     }
 

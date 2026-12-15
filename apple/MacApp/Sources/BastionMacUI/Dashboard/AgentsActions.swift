@@ -155,7 +155,7 @@ extension AgentsLink {
     }
 
     func inboxRetry(for agent: DashboardAgent, in model: DashboardModel) -> AgentsAction? {
-        guard model.page == .overview, model.layout() == .classic, model.titleProject == nil,
+        guard model.page == .overview, model.layout() == .classic, !model.showingProjects,
               model.filter.matches(.failed), !model.isFixture, !agent.isChief,
               let chat, let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID),
               held.sessionState == .exited, let prompt = held.queue.first,

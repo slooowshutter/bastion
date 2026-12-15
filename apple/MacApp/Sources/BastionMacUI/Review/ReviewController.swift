@@ -557,6 +557,29 @@ public final class ReviewController {
 
     // MARK: - The drawers
 
+    // A confirmed merge and the header's agent prompt share the same busy state.
+    private var confirmingMerge: Key?
+
+    func beginMerge(_ selection: WorkSelection) -> Bool {
+        guard confirmingMerge == nil, let key, ready == selection, sendingAction.insert(key).inserted else { return false }
+        confirmingMerge = key
+        renderHeader()
+        return true
+    }
+
+    func finishMerge() {
+        guard let key = confirmingMerge else { return }
+        confirmingMerge = nil
+        sendingAction.remove(key)
+        renderHeader()
+    }
+
+    func mergeObservation(for selection: WorkSelection) -> FeedReview? {
+        guard let key, !sendingAction.contains(key) || confirmingMerge == key,
+              let observed = feedReview(for: selection, visit: editorVisit), observed.checks != nil else { return nil }
+        return observed
+    }
+
     func activityTarget(_ view: ReviewActivityView) -> ReviewActivityTarget? {
         guard checksView?.activity === view, gitEnded.isEmpty, shell.shownDrawers.contains(.checks) else { return nil }
         return ReviewActivityTarget.current(self)
@@ -865,7 +888,18 @@ public final class ReviewController {
             model.emptyText = gitEnded.isEmpty ? "Loading…" : "The state of the branch was not read: \(gitEnded)"
             return model
         }
-        return ChecksDrawerModel.make(pullRequest: git.hasPullRequest ? PullRequestInfo(git.pullRequest) : nil, error: git.prError)
+        var model = ChecksDrawerModel.make(pullRequest: git.hasPullRequest ? PullRequestInfo(git.pullRequest) : nil, error: git.prError)
+        // The list can outlive a disconnected stream. Only time the current branch and observation.
+        guard !git.checkTimings.isEmpty, gitEnded.isEmpty, let key, let selection = ready,
+              selection.hostID == key.hostID, selection.workspace.workspaceID == key.workspaceID,
+              !git.branch.isEmpty, git.branch.utf8.elementsEqual(selection.workspace.branch.utf8),
+              isReady(key.hostID), movedReason(key) == nil,
+              sample != nil || (pageGitSource != nil && fileSource(key) == pageGitSource) else { return model }
+        let instant = now()
+        for index in model.checks.indices {
+            model.checks[index].duration = git.checkDuration(at: index, now: instant)
+        }
+        return model
     }
 
     // MARK: - Files

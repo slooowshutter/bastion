@@ -19,6 +19,14 @@ struct DataSQLSuggestion: Identifiable {
 
         var isColumn: Bool { kind == .column }
 
+        var explanation: String {
+            switch kind {
+            case .alias: "Did you mean \(name), the alias for \(namespace), instead of \(old)?"
+            case .column: "Did you mean \(name) instead of \(old) in \(namespace)?"
+            case .table: "\(old) isn’t in the loaded schema. Did you mean \(namespace).\(name)?"
+            }
+        }
+
         func matches(error: NSRange?) -> Bool {
             error == nil || (kind == .table && error == range)
         }

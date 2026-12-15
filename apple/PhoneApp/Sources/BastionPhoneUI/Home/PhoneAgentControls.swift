@@ -76,6 +76,18 @@ struct PhoneAgentTurn: Equatable {
 final class PhoneAgentControls {
     private let model: PhoneModel
     private var calls: [PhoneChatRef: Call] = [:]
+    struct Acknowledgement {
+        let id: PhoneAgentSetAside.ID
+        var message: String
+        var rejected: BNChat?
+
+        func status(for failure: PhoneAgentSetAside) -> String? {
+            guard id == failure.id, rejected == nil || rejected == failure.expected else { return nil }
+            return message
+        }
+    }
+
+    private var acknowledgements: [PhoneChatRef: Acknowledgement] = [:]
 
     private struct Call {
         let id = UUID()
@@ -224,6 +236,38 @@ final class PhoneAgentControls {
         return label
     }
 
+    /// Only search labels we can show. A detail's fallback for a missing list is not a verified model.
+    func treeModels(in home: PhoneHomeValues, details: PhoneAgentDetails) -> [PhoneAgentsTreeRow.ID: String] {
+        guard model.presence.active else { return [:] }
+        var labels: [PhoneAgentsTreeRow.ID: String] = [:]
+        for (record, rows) in Dictionary(grouping: home.rows, by: \.recordID) {
+            guard let (host, source, generation) = model.agentSource(on: record) else { continue }
+            let chats = Dictionary(grouping: host.work.chats, by: \.chatID)
+            let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            for row in rows {
+                guard let group = spaces[row.workspace.id], group.count == 1, let space = group.first,
+                      space.state == .ready, space.archivedMs == 0, space.movedMs == 0, space.moveID.isEmpty,
+                      space.movedToHostID.isEmpty, space.projectID.utf8.elementsEqual(row.projectID.utf8) else { continue }
+                for agent in details.agents(row) {
+                    let target = agent.target
+                    guard target.generation == generation, target.connection == source.connectionID,
+                          target.pairing == source.hostID, target.epoch == source.epoch,
+                          target.workspaceCreated == space.createdMs, target.branch.utf8.elementsEqual(space.branch.utf8),
+                          let matches = chats[agent.id.chatID], matches.count == 1, let chat = matches.first,
+                          chat.chatID.utf8.elementsEqual(agent.id.chatID.utf8),
+                          chat.parentChatID.utf8.elementsEqual(target.chat.parent.utf8),
+                          chat.nativeSessionID.utf8.elementsEqual(target.chat.native.utf8),
+                          chat.workspaceID.utf8.elementsEqual(agent.id.workspaceID.utf8), chat.createdMs == target.chat.created,
+                          chat.agent.utf8.elementsEqual(target.chat.agent.utf8), chat.model.utf8.elementsEqual(agent.modelID.utf8),
+                          PhoneRoot.pickerLabel(chat.model),
+                          PhoneRoot.agentWithListedModel(chat, on: host, lists: model.modelLists) != nil else { continue }
+                    labels[agent.id] = modelLabel(agent)
+                }
+            }
+        }
+        return labels
+    }
+
     func action(_ agent: PhoneAgentDetails.Agent) -> (item: PhoneAgentsTreeRow, turn: PhoneAgentTurn)? {
         let identity = agent.target
         guard let item = PhoneAgentsTreeRow.tree(in: agent.row, matches: [agent.chat], folded: [:]).first,
@@ -266,6 +310,36 @@ final class PhoneAgentControls {
         guard let call = calls[turn.ref], call.turn == turn, published(turn),
               turn.retry == nil || retry(for: turn.ref) == turn.retry else { return nil }
         return call.message
+    }
+
+    func status(_ failure: PhoneAgentSetAside) -> String? {
+        acknowledgements[failure.ref]?.status(for: failure)
+    }
+
+    func canSetAside(_ failure: PhoneAgentSetAside, access: PhoneToolAccess.Source, route: PhoneAgentApproval.Route) -> Bool {
+        failure.current(in: model, access: access, route: route)
+    }
+
+    func setAside(_ failure: PhoneAgentSetAside, access: PhoneToolAccess.Source, route: PhoneAgentApproval.Route) async -> Bool {
+        guard !Task.isCancelled, status(failure) == nil,
+              canSetAside(failure, access: access, route: route) else { return false }
+        let ref = failure.ref
+        var call = Acknowledgement(id: failure.id, message: "Sending request…")
+        acknowledgements[ref] = call
+        do {
+            try await access.connection.setFailureAside(failure.expected, generation: failure.source.commandGeneration,
+                                                        expectedHostID: failure.target.pairing)
+            call.message = "Waiting for the Mac to confirm."
+        } catch {
+            if let rejection = error as? CommandError,
+               [.failedPrecondition, .staleEpoch, .notFound].contains(rejection.code) {
+                call.rejected = failure.expected
+            }
+            call.message = PhoneAgentSetAside.failure(error)
+        }
+        // A receipt can arrive after a later turn's request. Never overwrite it.
+        if acknowledgements[ref]?.id == failure.id { acknowledgements[ref] = call }
+        return true
     }
 
     func prepare(_ turn: PhoneAgentTurn, item: PhoneAgentsTreeRow) async -> Confirmation? {

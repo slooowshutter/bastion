@@ -23,11 +23,19 @@ struct RedisJSONTree {
 
     init(_ key: BNRedisKey) {
         guard key.kind == "ReJSON-RL", key.unknownFields.data.isEmpty, key.hasTtlMs, key.ttlMs >= -1,
-              key.hasValue, !key.cut, key.value.count <= Limits.dataCellFullMaxBytes else { return }
+              key.hasValue, !key.cut else {
+            self.init(bytes: Data())
+            return
+        }
+        self.init(bytes: key.value)
+    }
+
+    init(bytes: Data) {
+        guard !bytes.isEmpty, bytes.count <= Limits.dataCellFullMaxBytes else { return }
         var parents: [Int] = []
         var field: String?
         var full = false
-        let valid = BNRedisKey.validateJSON(key.value) { token, bytes in
+        let valid = BNRedisKey.validateJSON(bytes) { token, bytes in
             guard !full else { return }
             switch token {
             case .open, .value:
@@ -66,7 +74,6 @@ struct RedisJSONTree {
 struct RedisJSONView: View {
     private let key: BNRedisKey
     private let tree: RedisJSONTree
-    @State private var expanded: Set<Int> = [0]
 
     init(key: BNRedisKey) {
         self.key = key
@@ -90,24 +97,36 @@ struct RedisJSONView: View {
                         .accessibilityIdentifier("data.redis.json.limit")
                     RedisStringInspector(preview: RedisStringPreview(key), prefix: "data.redis.json")
                 } else {
-                    if (tree.rows.first?.children ?? 0) > 0 {
-                        HStack {
-                            Button("Open all") { expanded = Set(tree.rows.lazy.filter { $0.children > 0 }.map(\.id)) }
-                                .accessibilityIdentifier("data.redis.json.open")
-                            Button("Fold all") { expanded.removeAll() }
-                                .accessibilityIdentifier("data.redis.json.fold")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(tree.visible(expanded: expanded)) { row in
-                            line(row)
-                        }
-                    }
+                    DataJSONFields(tree: tree, prefix: "data.redis.json")
                 }
             }
         }
         .privacySensitive()
+    }
+}
+
+struct DataJSONFields: View {
+    let tree: RedisJSONTree
+    let prefix: String
+    @State private var expanded: Set<Int> = [0]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if (tree.rows.first?.children ?? 0) > 0 {
+                HStack {
+                    Button("Open all") { expanded = Set(tree.rows.lazy.filter { $0.children > 0 }.map(\.id)) }
+                        .accessibilityIdentifier(prefix + ".open")
+                    Button("Fold all") { expanded.removeAll() }
+                        .accessibilityIdentifier(prefix + ".fold")
+                }
+                .buttonStyle(.bordered)
+            }
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(tree.visible(expanded: expanded)) { row in
+                    line(row)
+                }
+            }
+        }
     }
 
     private func line(_ row: RedisJSONTree.Row) -> some View {
@@ -125,7 +144,7 @@ struct RedisJSONView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(open ? "Collapse children" : "Expand children")
                 .accessibilityValue("Level \(row.depth + 1)")
-                .accessibilityIdentifier("data.redis.json.toggle.\(row.id)")
+                .accessibilityIdentifier(prefix + ".toggle.\(row.id)")
             }
             VStack(alignment: .leading, spacing: 3) {
                 if let name = row.name {
@@ -142,14 +161,14 @@ struct RedisJSONView: View {
     }
 
     @ViewBuilder private func token(_ value: String, id: String) -> some View {
-        let prefix = "data.redis.json." + id
+        let identifier = prefix + "." + id
         if value.utf8.count > Limits.dataCellMaxBytes {
-            RedisStringInspector(preview: RedisStringPreview(bytes: Data(value.utf8)), prefix: prefix)
+            RedisStringInspector(preview: RedisStringPreview(bytes: Data(value.utf8)), prefix: identifier)
         } else {
             Text(verbatim: RedisStringPreview.escaped(value, key: false))
                 .font(DataLook.mono())
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier(prefix)
+                .accessibilityIdentifier(identifier)
         }
     }
 }

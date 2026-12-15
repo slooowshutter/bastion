@@ -116,7 +116,7 @@ final class FeedFigures: ObservableObject {
         guard target != next || layout != panel.layout else {
             // A re-created or newly ambiguous chat may still have the same title in the Feed.
             if let next, let display, let report = display.report, let generation = reportGeneration,
-               !display.chats.isEmpty, layout == .log || layout == .cards || layout == .byChat {
+               !display.chats.isEmpty, layout == .log || layout == .cards || layout == .byChat || layout == .lanes {
                 let current = destinations(in: next)
                 let retained = display.chats.filter { current[$0.key] == $0.value }
                 if retained.count != display.chats.count { present(generation, report: report, chats: retained) }

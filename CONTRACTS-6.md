@@ -145,6 +145,7 @@ The app's sheet fills the title with the title of the newest chat of the workspa
 5. **The PR**: `number`, `url`, `state` (`OPEN`, `DRAFT` for an open PR with `isDraft`, `MERGED`, `CLOSED`), `checks` sorted by name and cut at `CHECKS_MAX`, and `checks_passed`, `checks_failed`, `checks_pending`, counted before the cut (`SKIPPED` and `CANCELLED` are in no count).
 6. **URLs**: a URL that does not start with `https://` is replaced by an empty one. The app opens only `https://` URLs.
 7. A failed ask keeps the old state and sets `pr_error` to one of the fixed texts `GitHub did not answer`, `the GitHub login of this organization is not logged in`, `gh failed`.
+8. On protocol 2, `GitState.check_timings` holds one `CheckTiming` per visible check from the same observation, after picking the newest runs, sorting and cutting. Omit the list when no run has a time. Use the `CheckRun` values `startedAt` and `completedAt` for a passed or failed run with both dates, `startedAt` alone for `IN_PROGRESS`, and an empty record otherwise. A retained read with `pr_error` retains its times. A replacement replaces both lists. Clients show time only for a current, error-free pull with aligned lists and valid, ordered UTC dates no later than their clock. Do not send timings on protocol 1 or in command replies.
 
 ### 5.5 In the app (card A28)
 
@@ -214,6 +215,14 @@ Reads only.
 #### 5.7.3 `refresh_pull_request { workspace_id }`
 
 An app that comes to the front sends it for the workspace on its screen, so it does not wait up to `PR_INTERVAL` for the next round. The PR of the branch as 5.7.2 rule 1, viewed as a round views it (`statusCheckRollup,mergeable,reviewDecision,mergeStateStatus`). The answer is that `pull_request`, or `done` when the branch has none, and the `git:` streams show it at once.
+
+#### 5.7.4 Review a specific commit before merging (E4199, A4200)
+
+This is a separate app action. The button and prompts of 5.6 and the commands of 5.7.1 to 5.7.3 stay as they are. Both commands require an app on protocol 2. They run beside other work and are bound to the displayed host and connection. An older host that does not know the commands cannot offer this action.
+
+1. On a click to review the merge, `prepare_pull_merge` (283, read only) takes the workspace ID, its creation time and the selected number. It answers `pull_merge_target` (241). Require the same ready, active workspace, project, organization and GitHub login. Resolve the repository from the origin. Require the exact open number, its GitHub URL and the branch in that repository. Refuse forks, drafts, conflicts, failed or pending checks, missing or incomplete verification, required reviews, changes requested and all refusals of 5.7.1. Read the actual base branch and verify the full head commit against the local branch.
+2. The target carries the workspace and project IDs and creation times, organization and GitHub login IDs, repository, branch, number, actual base branch and head commit. Show the owner what will merge and where. Ask for the method and an explicit, separate confirmation.
+3. `confirm_pull_merge` (284, stored) takes that target and the method of 5.7.1. Repeat the checks, require every field still matches and send the merge once for that repository and number with `--match-head-commit` bound to the reviewed head. Return `pull_request` only from a matching readback. An open request is still open. If the result cannot be established, show an uncertain outcome and ask the owner to check GitHub. Never retry automatically, including on reconnect or by using the earlier command.
 
 ## 6. Behind, and the rebase button (card A29)
 
@@ -334,7 +343,7 @@ Not in this version: the setting "Longest wait" of TODO.md 23.3 (the owner asked
 
 ### 10.1 `usage_query { from_ms, to_ms, group_by, filter, utc_offset_minutes }`
 
-Gives `usage_report { rows, cut, price_coverage }`, from the three tables only (CONTRACTS-3.md section 9), for rows with `from_ms <= ts_ms < to_ms`.
+Gives `usage_report { rows, cut, price_coverage, workspace_models }`, from the three tables only (CONTRACTS-3.md section 9), for rows with `from_ms <= ts_ms < to_ms`.
 
 - **Two families of keys.** Turn keys: `DAY`, `DAY_HOUR`, `HOUR`, `WEEKDAY`, `AGENT`, `ACCOUNT`, `MODEL`, `ORGANIZATION`, `WORKSPACE`, `CHAT`, `TURN`, read from `usage_turn`. Tool keys: `DAY`, `DAY_HOUR`, `HOUR`, `WEEKDAY`, `TOOL`, `SOURCE`, `WORKSPACE`, `CHAT`, read from `tool_call` (its workspace comes from the `chat` row; a chat that was deleted gives `unknown`). **The family of a query** is tools when a group or filter key is `TOOL`, `SOURCE` or one of the tool-only keys below. Otherwise it is turns. A tools query with a turn-only key: `INVALID_ARGUMENT`.
 - **Reported facts** (E3764). Three more turn-only keys work as groups or filters over `usage_turn`. `TURN_STATUS` is one of `completed`, `failed`, `interrupted`, `max_turns` or `unknown` for any other stored word. `COST_REPORTED` and `DURATION_REPORTED` are each `reported` for a non-NULL value (including zero), else `missing`. These group model rows. A turn can appear under more than one key value, so a client counts the same turn once and must never add up a repeated duration. A missing model price is never a claim of free usage. This is historical usage, not the current chat status. Turns without usage rows are absent. An older host can reject these added keys as invalid. No automatic replay.
@@ -344,6 +353,7 @@ Gives `usage_report { rows, cut, price_coverage }`, from the three tables only (
 - **Filters**: a list of `{ key, values }`; a row passes when, for each filter, its value is one of the values (AND between filters, OR inside one).
 - **Sums**: `turns` counts distinct `(chat_id, turn_id)`; `duration_ms` sums the duration of each distinct turn once; the token buckets sum the non-NULL values and `reported` counts the rows with a value (the app shows "not reported" for 0); `cost_reported_usd`. Tool rows: `calls`, `failures` (status `failed`), `duration_ms`, `output_bytes`.
 - **Price coverage** (E4050). When the only group is MODEL or WORKSPACE and the family is turns, `price_coverage` has one record per returned row, in the same order. `key` repeats the exact group name. `rows` counts contributing usage_turn rows after filters. `reported` counts those with a non-NULL price, including explicit zero. One turn can involve several models. A missing price contributes nothing to the reported sum and the amount is partial. If the coverage would put the encoded report over USAGE_REPORT_BYTES, leave all of it out. Keep the same rows and cut flag. Empty coverage on a nonempty report means unknown, including older engines. Clients must check the keys and counts before relying on coverage. Never infer a price from tokens.
+- **Models by workspace** (E4214). Only a turn query grouped by WORKSPACE alone can include `workspace_models`. Each entry names an exact `workspace_id`, a reported `model` and how many matching turns used that model, in byte order by workspace then model. A turn may use several models. Each counts once for that turn. For each workspace the sum of those counts equals `price_coverage.rows`. Never sum them as a count of distinct turns. Omit the entire list on cut, absent price coverage, more than USAGE_ROWS_MAX entries or an encoded report larger than USAGE_REPORT_BYTES. Preserve the workspace rows, prices and cut flag. Empty means unavailable. Clients verify the complete list against workspace and price rows. Only a unique leader among fully identified models may be named as most frequent. Do not infer the current model from past use.
 - **Shared** (CONTRACTS-3.md decision 29): `shared_turns` counts the turns of the row that overlapped a turn of another chat on the same account (`[ts_ms - duration_ms, ts_ms]` intersect).
 - As many rows as fit in `USAGE_REPORT_BYTES`, at most `USAGE_ROWS_MAX`, in the order of the keys; `cut` when more.
 

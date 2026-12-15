@@ -1361,6 +1361,8 @@ impl Engine {
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
             // CONTRACTS-6.md 5.7, card E44d: `review.rs`.
             Body::MergePullRequest(merge) => self.merge_pull_request(merge).await.map(Outcome::PullRequest),
+            Body::PreparePullMerge(ask) => self.prepare_pull_merge(ask).await.map(Outcome::PullMergeTarget),
+            Body::ConfirmPullMerge(ask) => self.confirm_pull_merge(ask).await.map(Outcome::PullRequest),
             Body::ReadPullRequest(read) => self.read_pull_request(read).await.map(Outcome::PullRequestDetails),
             Body::RefreshPullRequest(refresh) => self.refresh_pull_request(refresh).await,
             Body::UsageQuery(query) => self
@@ -2199,6 +2201,7 @@ impl Engine {
                 | Body::ReadRecentTools(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
+                | Body::PreparePullMerge(_)
                 | Body::ListSavedArtifacts(_)
                 | Body::ReadSavedArtifact(_)
                 | Body::ChangeSavedArtifact(_)

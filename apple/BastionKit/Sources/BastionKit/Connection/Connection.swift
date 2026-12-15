@@ -710,6 +710,26 @@ public actor Connection {
         return .mcpServer(server)
     }
 
+    /// One owner-selected branch, with all of its chat IDs in the same usage query.
+    public func agentBranch(
+        _ request: AgentBranchReport.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentBranchReport {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let query = request.query else { throw ConnectionError.stopped }
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac could not read usage for the selected agents.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let value = AgentBranchReport(report, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The agent usage report was incomplete.")
+        }
+        return value
+    }
+
     /// One verified chat, bounded to this connection even across a disconnect.
     public func agentTurns(
         _ request: AgentTurnReport.Request, generation: Int, expectedHostID: String
@@ -1244,6 +1264,106 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// Voice choices belong to one host. Never replay a selection after a reconnect.
+    public func runVoiceSettings(
+        _ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String
+    ) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        switch command {
+        case .readVoiceSettings, .listVoices, .setVoiceSettings, .readVoiceAgent, .setVoiceAgent: break
+        default: throw CommandError(code: .invalidArgument, message: "This command is not a voice setting.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        return reply
+    }
+
+    /// CONTRACTS-6 correction 34. Missing GitHub access also returns failedPrecondition.
+    public static let shipOriginMoved = CommandError(
+        code: .failedPrecondition, message: "origin has commits that this branch does not have")
+
+    static func shipRefusal(_ error: BNError, for command: BNCommand.OneOf_Body) -> CommandError {
+        if case .pushBranch(let push) = command, !push.force, error.code == shipOriginMoved.code,
+           error.message.utf8.elementsEqual(shipOriginMoved.message.utf8) { return shipOriginMoved }
+        return CommandError(code: error.code, message: "Check the branch on GitHub before trying again.")
+    }
+
+    /// A push or creation reviewed on this connection must never be resent on another one.
+    public func runShipWrite(_ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        guard connectionVersion == Limits.protocolVersion else { throw ConnectionError.stopped }
+        try checkTarget(generation, expectedHostID)
+        switch command {
+        case .pushBranch, .createPullRequest: break
+        default: throw CommandError(code: .invalidArgument, message: "Choose Push or Create in Ship.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        switch reply.result {
+        case .pullRequest, .done: return
+        case .error(let error):
+            throw Self.shipRefusal(error, for: command)
+        default: throw Self.otherKind
+        }
+    }
+
+    /// Review one open request. The caller also matches this target against the visible project and login.
+    public func preparePullMerge(
+        _ request: BNPreparePullMerge, generation: Int, expectedHostID: String
+    ) async throws -> BNPullMergeTarget {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard request.unknownFields.data.isEmpty, BastionID.isValid(request.workspaceID),
+              BranchHistory.validTime(request.workspaceCreatedMs), request.number > 0 else {
+            throw CommandError(code: .invalidArgument, message: "Review the current pull request first.")
+        }
+        let reply = try await enqueue(.preparePullMerge(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac couldn’t verify the pull request. Check its status and host version.")
+        }
+        guard case .pullMergeTarget(let target) = reply.result, Self.validMergeTarget(target),
+              target.workspaceID == request.workspaceID, target.workspaceCreatedMs == request.workspaceCreatedMs,
+              target.number == request.number else { throw Self.otherKind }
+        return target
+    }
+
+    private static func validMergeTarget(_ target: BNPullMergeTarget) -> Bool {
+        target.unknownFields.data.isEmpty && target.number > 0
+            && BastionID.isValid(target.workspaceID) && BranchHistory.validTime(target.workspaceCreatedMs)
+            && BastionID.isValid(target.projectID) && BranchHistory.validTime(target.projectCreatedMs)
+            && BastionID.isValid(target.organizationID) && BastionID.isValid(target.gitLoginID)
+            && GitHubOrigin.repository("https://github.com/" + target.repo) == target.repo
+            && BranchHistory.Request.validRef(target.branch) && BranchHistory.Request.validRef(target.base)
+            && target.branch != target.base && BranchHistory.objectID(target.head)
+    }
+
+    /// Submit only the exact target shown to the owner, on the connection that prepared it.
+    public func confirmPullMerge(
+        _ target: BNPullMergeTarget, method: BNMergeMethod, generation: Int, expectedHostID: String
+    ) async throws -> BNPullRequest {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard Self.validMergeTarget(target), method == .merge || method == .squash || method == .rebase else {
+            throw CommandError(code: .invalidArgument, message: "Review the commit and merge method again.")
+        }
+        let command = BNConfirmPullMerge.with { $0.target = target; $0.method = method }
+        let reply = try await enqueue(.confirmPullMerge(command), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The merge couldn’t be confirmed. Check GitHub before trying again.")
+        }
+        guard case .pullRequest(let pull) = reply.result, pull.number == target.number,
+              pull.state == .merged || pull.state == .open || pull.state == .closed,
+              pull.url == "https://github.com/\(target.repo)/pull/\(target.number)" else { throw Self.otherKind }
+        return pull
+    }
+
     private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if let expectedHostID {
@@ -1717,6 +1837,19 @@ public actor Connection {
               workspace.state == .ready, !workspace.hasError, workspace.archivedMs == 0,
               workspace.movedToHostID.isEmpty, workspace.movedMs == 0, workspace.moveID.isEmpty else { throw Self.otherKind }
         return workspace
+    }
+
+    /// Acknowledge only the recorded failure that was visible at the time of the press.
+    public func setFailureAside(_ expected: BNChat, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard expected.canSetFailureAside else {
+            throw CommandError(code: .failedPrecondition, message: "This failure can no longer be set aside.")
+        }
+        var action = BNCheckedChatAction()
+        action.expected = expected
+        action.setFailureAside = true
+        try await checkedChatAction(action, generation: generation)
     }
 
     /// The host compares the displayed chat under its lock. An older host must never get an unchecked action.

@@ -62,6 +62,7 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     public var catchingUp: Bool
     // Two machines can list identical chat IDs. A manual read belongs only to this record.
     var drawerReads: [String: PhoneWorkspaceRead] = [:]
+    var sessionTurns: [String: PhoneLastTurn] = [:]
 
     public var id: String { record.id }
 
@@ -356,8 +357,7 @@ public final class PhoneModel {
     public private(set) var chatFacts: [String: PhoneChatFacts] = [:]
     // A verified failed start can still be offered after leaving that chat for Agents.
     private(set) var previousStarts: [PhoneChatRef: PhoneAgentRetry] = [:]
-    /// Two Macs may report the same chat ID. Only a turn seen on this record
-    /// can put a failed chat on its Dashboard.
+    /// Failures observed on a session stream for hosts without recorded outcomes.
     private(set) var dashboardFailures: [PhoneChatRef: PhoneWorkspaceRead] = [:]
 
     /// The answers of approvals that are on their way (card A716,
@@ -728,7 +728,8 @@ extension PhoneModel {
             },
             Task { [weak self] in
                 for await event in connection.gitEvents {
-                    self?.received(event, recordID: recordID)
+                    guard let self, self.current(connection, recordID) else { return }
+                    self.received(event, recordID: recordID)
                 }
             },
         ]
@@ -760,6 +761,7 @@ extension PhoneModel {
     /// Ends the link of a record: its queue is finished at once, its readers
     /// end, and its connection stops.
     private func drop(_ recordID: String) {
+        invalidateWatchedGit(of: recordID)
         if machineTerminal?.mac.recordID == recordID { machineTerminal?.end() }
         dashboardFailures = dashboardFailures.filter { $0.key.recordID != recordID }
         guard let link = links.removeValue(forKey: recordID) else { return }
@@ -789,6 +791,7 @@ extension PhoneModel {
         }
         for stop in stops { await stop.value }
         for index in hosts.indices {
+            invalidateWatchedGit(of: hosts[index].id)
             hosts[index].runningServers = nil
             switch hosts[index].state {
             case .rejected, .keyMissing: break
@@ -1037,7 +1040,10 @@ extension PhoneModel {
         case (.rejected, .disconnected), (.keyMissing, .disconnected): return
         default: break
         }
+        // Git and connection events arrive on separate streams. Do not clear a fresh reset at ready.
+        if hosts[index].state == .ready, state != .ready { invalidateWatchedGit(of: recordID) }
         hosts[index].state = state
+        if state != .ready { hosts[index].host.clearTerminalActivity() }
         hosts[index].row = row
         hosts[index].runningServers = nil
         hosts[index].machineTerminalAvailable = false
@@ -1075,6 +1081,7 @@ extension PhoneModel {
             break
         case .welcome(let welcome):
             if let index = hosts.firstIndex(where: { $0.id == recordID }) {
+                hosts[index].host.clearTerminalActivity()
                 let pinned = hosts[index].record.firstHostID
                 hosts[index].machineTerminalAvailable = welcome.protocol == Limits.protocolVersion &&
                     welcome.features.contains("terminals") && pinned?.utf8.elementsEqual(welcome.hostID.utf8) == true
@@ -1122,6 +1129,7 @@ extension PhoneModel {
         let effect = HostStore.reduce(&host.host, message)
         host.receiveTools(message, previousSequence: previousSequence, effect: effect)
         if effect == .subscribeAgain {
+            host.host.clearTerminalActivity()
             // The connection subscribes again by itself after a gap.
             notifyReviewReset?(recordID, nil)
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
@@ -1140,9 +1148,10 @@ extension PhoneModel {
                                 generation: modelListsConnection[recordID, default: 0])
         }
         if case .hostEvent(let event)? = message.body, case .chatRemoved? = event.event { gone = true }
-        if gone, !host.drawerReads.isEmpty {
+        if gone, !host.drawerReads.isEmpty || !host.sessionTurns.isEmpty {
             let known = Set(host.work.chats.map(\.chatID))
             host.drawerReads = host.drawerReads.filter { known.contains($0.key) }
+            host.sessionTurns = host.sessionTurns.filter { known.contains($0.key) }
         }
         hosts[index] = host
         if chatRecordID == recordID, let chat {
@@ -1301,6 +1310,11 @@ extension PhoneModel {
     private func chatApplied(_ chat: ChatModel, _ event: BNAgentEvent, stored: Bool) {
         if stored, let recordID = chatRecordID {
             let key = PhoneChatRef(recordID: recordID, chatID: chat.chatID)
+            if let index = hosts.firstIndex(where: { $0.id == recordID }),
+               let link = connection(ofRecord: recordID), chat.holdsCurrentTranscript(on: link),
+               let boundary = PhoneLastTurn(event, chat: chat.state.chat, on: hosts[index]) {
+                hosts[index].sessionTurns[chat.chatID] = boundary
+            }
             switch event.body {
             case .turnCompleted(let turn) where turn.status == .failed:
                 var latest = chat.state.chat

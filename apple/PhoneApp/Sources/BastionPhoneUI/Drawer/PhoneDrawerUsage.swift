@@ -1,8 +1,8 @@
 import BastionKit
 import SwiftUI
 
-/// The full drawer uses the first account on the first Mac. The rail follows
-/// the project the owner is looking at, even on a different Mac.
+/// The drawer follows the first Mac’s verified login. The rail follows
+/// the selected project, even on a different Mac.
 struct PhoneDrawerUsage: Identifiable {
     struct ID: Hashable {
         let project: PhoneRailProject.ID?
@@ -31,6 +31,20 @@ struct PhoneDrawerUsage: Identifiable {
                   project: nil, now: now, source: source)
     }
 
+    @MainActor init?(shown: Bool, model: PhoneModel) {
+        let hosts = model.hosts
+        guard shown, let host = hosts.first,
+              let live = PhoneUsageSource.live(recordID: host.id, model: model, home: true) else { return nil }
+        guard let active = live.activeClaude else {
+            self.init(shown: shown, hosts: hosts) { _ in live }
+            return
+        }
+        guard let owner = live.organizations.first(where: { org in
+            org.accounts.contains { $0.agent == AgentKinds.claude.id && $0.name.utf8.elementsEqual(active.utf8) }
+        }) else { return nil }
+        self.init(model: model, host: host, owner: owner, live: live, project: nil)
+    }
+
     @MainActor init?(project: PhoneRailProject, model: PhoneModel) {
         let record = project.id.record
         let hosts = model.hosts
@@ -38,12 +52,20 @@ struct PhoneDrawerUsage: Identifiable {
               let host = hosts.first(where: { $0.id == record }),
               let owner = host.work.organizations.first(where: { $0.organizationID == project.id.organization }),
               owner.organizationID.utf8.elementsEqual(project.id.organization.utf8),
-              OrganizationAccounts.display(owner.name) == owner.name,
-              var live = PhoneUsageSource.live(recordID: record, model: model, home: true),
+              let live = PhoneUsageSource.live(recordID: record, model: model, home: true),
               let limit = live.homeLimits, limit.id.machine.connection == project.id.connection,
               limit.id.machine.hostID == project.id.host, limit.id.epoch == project.id.epoch
         else { return nil }
-        let active = project.selected ? live.activeClaude : nil
+        self.init(model: model, host: host, owner: owner, live: live, project: project)
+    }
+
+    @MainActor private init?(
+        model: PhoneModel, host: PhoneHost, owner: BNOrganization, live: PhoneUsageSource, project: PhoneRailProject?
+    ) {
+        var live = live
+        let record = host.id
+        guard let limit = live.homeLimits, OrganizationAccounts.display(owner.name) == owner.name else { return nil }
+        let active = project?.selected == false ? nil : live.activeClaude
         let account: BNAgentAccount
         if let active {
             guard let match = owner.accounts.first(where: {
@@ -59,8 +81,9 @@ struct PhoneDrawerUsage: Identifiable {
         else { return nil }
         let organizations = live.organizations
         live.homeLimits = (limit.id, { [weak model] in
-            guard let model, limit.current(), project.current(model),
-                  model.hosts.count(where: { $0.record.firstHostID == project.id.host }) == 1,
+            guard let model, limit.current(), project?.current(model) != false,
+                  project != nil || model.hosts.first?.id == record,
+                  model.hosts.count(where: { $0.record.firstHostID == limit.id.machine.hostID }) == 1,
                   let latest = model.hosts.first(where: { $0.id == record }) else { return false }
             if let active {
                 guard model.chatRecordID == record, !model.chatCatchingUp, let chat = model.chat?.chatID,
@@ -69,8 +92,8 @@ struct PhoneDrawerUsage: Identifiable {
             }
             return latest.work.organizations == organizations
         })
-        self.init(hosts: hosts, host: host, organization: owner, account: account,
-                  project: project.id, now: Date(), source: { _ in live })
+        self.init(hosts: model.hosts, host: host, organization: owner, account: account,
+                  project: project?.id, now: Date(), source: { _ in live })
     }
 
     @MainActor private init?(

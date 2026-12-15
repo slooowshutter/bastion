@@ -22,6 +22,7 @@ struct PhoneShipTrack {
     struct Checks {
         let state: BNCheckState
         let summary: String
+        let permitsMerge: Bool
 
         init(_ pull: BNPullRequest) {
             let rows = pull.checks
@@ -30,6 +31,7 @@ struct PhoneShipTrack {
             let passed = rows.count { $0.state == .passed }
             let complete = failed == pull.checksFailed && running == pull.checksPending && passed == pull.checksPassed
                 && !rows.contains(where: { $0.name.isEmpty }) && Set(rows.map(\.name)).count == rows.count
+            permitsMerge = complete && rows.allSatisfy { $0.state == .passed || $0.state == .skipped }
             if failed > 0 || pull.checksFailed > 0 { state = .failed }
             else if running > 0 || pull.checksPending > 0 { state = .pending }
             else if complete && passed > 0 && passed == rows.count { state = .passed }
@@ -43,17 +45,10 @@ struct PhoneShipTrack {
                 }
             } else if rows.isEmpty {
                 summary = "No checks reported"
-            } else if failed + running + passed == rows.count {
-                summary = PhoneShip.checksSummary(pull) ?? "Check status unknown"
+            } else if passed == rows.count {
+                summary = passed == 1 ? "1 check passed" : "All \(passed) passed"
             } else {
-                var parts: [String] = []
-                if failed + running + passed > 0, let totals = PhoneShip.checksLine(pull) { parts.append(totals) }
-                let skipped = rows.count { $0.state == .skipped }
-                let cancelled = rows.count { $0.state == .cancelled }
-                if skipped > 0 { parts.append("\(skipped) skipped") }
-                if cancelled > 0 { parts.append("\(cancelled) cancelled") }
-                if failed + running + passed + skipped + cancelled != rows.count { parts.append("Status unknown") }
-                summary = parts.joined(separator: " · ")
+                summary = PhoneShip.checksLine(pull) ?? "Check status unknown"
             }
         }
     }

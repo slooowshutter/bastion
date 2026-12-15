@@ -15,12 +15,21 @@ struct PhoneArtifacts {
     struct Visit: Identifiable {
         let id = UUID()
         let source: PhoneArtifacts
+        var reply: PhoneReplyArtifact?
+
+        @MainActor func current(_ latest: PhoneArtifacts?) -> Bool {
+            guard let latest, latest.target == source.target else { return false }
+            guard let reply else { return true }
+            guard let shown = latest.replyContext() else { return false }
+            return reply.matches(shown.blocks)
+        }
     }
 
     let target: Target
     let workspace: BNWorkspace
     private let connection: Connection
     private let work: WorkState
+    private let replyContext: @MainActor () -> (blocks: [PhoneChatEntry], state: ChatState)?
 
     @MainActor init?(_ model: PhoneModel, calls: PhoneAgentCalls) {
         let chat = calls.id
@@ -44,11 +53,28 @@ struct PhoneArtifacts {
         work = link.host.work
         target = Target(chat: chat, machine: link.id, name: Data(space.name.utf8), branch: Data(chat.branch.utf8),
                         session: Data(chat.session.utf8))
+        replyContext = { [weak model, weak watch] in
+            guard let model, let watch, model.chat === watch, model.presence.active, !model.chatCatchingUp,
+                  let values = PhoneRoot.chatValues(of: model, recordID: record, workspaceID: chat.workspace),
+                  values.chatID.utf8.elementsEqual(chat.ref.chatID.utf8),
+                  let calls = PhoneAgentCalls(model, values: values), calls.id == chat else { return nil }
+            return (values.blocks, watch.state)
+        }
+    }
+
+    @MainActor func open(_ page: PhoneReplyArtifact, from displayed: Target) -> Visit? {
+        guard target == displayed, let shown = replyContext(), page.matches(shown.blocks),
+              page.matchesTurn(in: shown.state) else { return nil }
+        return Visit(source: self, reply: page)
     }
 
     func ready() async -> Bool {
+        await Self.ready(connection, on: target.machine)
+    }
+
+    static func ready(_ connection: Connection, on machine: PhoneMachineLink.ID) async -> Bool {
         guard await connection.connectionVersion == Limits.protocolVersion,
-              await connection.chatActionGeneration == target.machine.commandGeneration else { return false }
+              await connection.chatActionGeneration == machine.commandGeneration else { return false }
         return !Task.isCancelled
     }
 
@@ -67,6 +93,12 @@ struct PhoneArtifacts {
             }
             return target.machine.commandGeneration
         })
+    }
+
+    @MainActor static func window(in environment: EnvironmentValues) -> RGB {
+        let color = PhoneTheme.Color.bg.resolve(in: environment)
+        func byte(_ value: Float) -> UInt8 { UInt8(clamping: Int((value * Float(UInt8.max)).rounded())) }
+        return RGB(red: byte(color.red), green: byte(color.green), blue: byte(color.blue))
     }
 
     static func savedWorkspace(_ id: String, in work: WorkState) -> BNWorkspace? {
@@ -106,17 +138,12 @@ struct PhoneArtifactsSheet: View {
     @State private var confirmed = false
 
     private var current: Bool {
-        environment.scenePhase != .background && selection?.id == visit.id && latest()?.target == visit.source.target
+        environment.scenePhase != .background && (visit.reply == nil || environment.scenePhase == .active)
+            && selection?.id == visit.id && visit.current(latest())
     }
 
     private func close() {
         if selection?.id == visit.id { selection = nil }
-    }
-
-    private var window: RGB {
-        let color = PhoneTheme.Color.bg.resolve(in: environment)
-        func byte(_ value: Float) -> UInt8 { UInt8(clamping: Int((value * Float(UInt8.max)).rounded())) }
-        return RGB(red: byte(color.red), green: byte(color.green), blue: byte(color.blue))
     }
 
     var body: some View {
@@ -124,14 +151,15 @@ struct PhoneArtifactsSheet: View {
         Group {
             if valid && confirmed {
                 WorkspaceArtifactsView(
-                    workspaceName: visit.source.workspace.name, window: window,
+                    workspaceName: visit.source.workspace.name, window: PhoneArtifacts.window(in: environment),
                     saved: visit.source.saved {
-                        environment.scenePhase == .active && selection?.id == visit.id ? latest() : nil
+                        environment.scenePhase == .active && current ? latest() : nil
                     },
                     list: { try await visit.source.list { current } },
                     read: { path in try await visit.source.read(path) { current } },
                     current: { current }, close: close
                 )
+                .openFromChat(visit.reply?.path)
                 .id(visit.id)
             } else {
                 ProgressView()

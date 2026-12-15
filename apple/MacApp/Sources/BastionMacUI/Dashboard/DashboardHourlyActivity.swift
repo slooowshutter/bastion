@@ -17,7 +17,7 @@ import SwiftUI
         var name: String { target.record.name }
 
         @MainActor static func available(_ model: DashboardModel) -> [Self] {
-            guard model.page == .overview, model.titleProject == nil, !model.isFixture,
+            guard model.page == .overview, !model.showingProjects, !model.isFixture,
                   let app = model.registeredApp(), let controller = (app.host as? DockAppHost)?.controller,
                   let board = controller.dashboard, board.model === model, board.allowsPresentationAction,
                   board.isInHome || board.isInFront else { return [] }

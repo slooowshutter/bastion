@@ -14,6 +14,7 @@ extension PhoneRoot {
             let projects = Dictionary(grouping: host.work.projects.filter { !$0.projectID.isEmpty }, by: \.projectID)
             let organizations = Dictionary(grouping: host.work.organizations.filter { !$0.organizationID.isEmpty }, by: \.organizationID)
             let workspaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            let outcomes = host.displayTurns()
             let synced = PhoneMachineRow.link(of: host) == .connected && !host.catchingUp
             let terminals = Dictionary(grouping: host.host.terminals, by: \.workspaceID)
             for space in host.work.workspaces where isListed(space) && !host.work.isChiefWorkspace(space.workspaceID) {
@@ -36,18 +37,25 @@ extension PhoneRoot {
                                 age: PhoneFormat.age(seconds: Int((nowMs > chat.activeMs ? nowMs - chat.activeMs : 0) / 1000)),
                                 agent: AgentKinds.name(ofAgent: chat.agent, in: host.work.agents), parentID: chat.parentChatID,
                                 activeMs: chat.activeMs, unread: state == .unread ? PhoneWorkspaceRead(chat) : nil,
-                                createdMs: chat.createdMs, agentID: chat.agent, replySequence: chat.lastSeq)
+                                createdMs: chat.createdMs, agentID: chat.agent, replySequence: chat.lastSeq,
+                                outcome: outcomes[chat.chatID],
+                                failureSetAside: chat.failureFlag(for: outcomes[chat.chatID], in: space))
                         }, archive: space.state == .ready ? PhoneArchiveTarget(space, on: host) : nil, groupID: space.groupID,
                         menu: menu, face: ProjectFace.of(project), fromSyncedHost: synced,
-                        review: valid ? PhoneDrawerReview(progress, menu: menu, project: project, epoch: host.host.epoch) : nil))
+                        review: valid ? PhoneDrawerReview(progress, menu: menu, project: project, epoch: host.host.epoch) : nil,
+                        hasNextStep: progress?.next.isEmpty == false))
             }
         }
         rows.sort { before(($0.recordID, $0.workspace), ($1.recordID, $1.workspace)) }
         return rows
     }
 
-    /// The account line of the drawer's foot: the organization, and its first account.
-    static func drawerAccount(hosts: [PhoneHost]) -> (name: String, detail: String) {
+    /// Derive the caption from the same verified account as the meter.
+    static func drawerAccount(hosts: [PhoneHost], usage: PhoneDrawerUsage? = nil) -> (name: String, detail: String) {
+        if let usage, usage.id.project == nil, usage.id.recordID == hosts.first?.id,
+           usage.source.currentLimits(on: usage.id.recordID) {
+            return (usage.organizationName, usage.id.window.account)
+        }
         let organization = hosts.first?.work.organizations.first
         return (organization?.name ?? hosts.first?.record.name ?? "", organization?.accounts.first?.name ?? "")
     }

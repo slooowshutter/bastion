@@ -20,6 +20,22 @@ enum FixtureHost {
 
     /// The ID of the one record of fixture mode.
     static let recordID = "fixture"
+
+    // Keep the sample's readable navigation IDs. Only the checked Git commands
+    // use their UUID counterparts, shared by this in-memory client and host.
+    private static let shipIDs = (space: BastionID.make(), project: BastionID.make(),
+                                  organization: BastionID.make(), login: BastionID.make())
+
+    static func checkedShipIDs(_ target: inout BNPullMergeTarget, ownerCreated: inout UInt64) {
+        guard target.workspaceID == PhoneShipSample.readyID, target.projectID == "proj-fixture",
+              target.organizationID == "org-fixture", target.gitLoginID == "login-fixture" else { return }
+        target.workspaceID = shipIDs.space
+        target.projectID = shipIDs.project
+        target.organizationID = shipIDs.organization
+        target.gitLoginID = shipIDs.login
+        if target.projectCreatedMs == 0 { target.projectCreatedMs = FixtureContent.firstTurnMs }
+        if ownerCreated == 0 { ownerCreated = FixtureContent.firstTurnMs }
+    }
     /// The `host_id` of the pair `host` of `tests/fixtures/keys/vectors.json`.
     static let hostID = "3f2b8c1e-5d4a-4e6f-9b7c-2a1d0e9f8c7b"
     /// The public key of that pair (65 bytes, SEC1 uncompressed), as hex: the
@@ -439,6 +455,13 @@ actor FixtureWorld {
                 pullWords[space.workspaceID] = PhoneShipSample.details(of: space.workspaceID, now: now)
             }
             ideas = FixtureContent.ideas(now: now)
+            if ProcessInfo.processInfo.arguments.contains("--fixture-ask-source"),
+               let source = ideas[PhoneIdeasSample.leaguesID],
+               let index = asks.firstIndex(where: { $0.sourceID == source.ideaID }) {
+                base.supportsIdeaDeletion = true
+                // The independent picture samples otherwise date the build before the idea.
+                asks[index].createdMs = source.createdMs
+            }
             photos = FixtureContent.photos()
             talks = FixtureContent.talks(now: now)
             if chief {
@@ -1174,6 +1197,38 @@ actor FixtureWorld {
         var details = pullWords[workspaceID] ?? BNPullRequestDetails()
         details.pullRequest = git.pullRequest
         return details
+    }
+
+    func mergeTarget() -> BNPullMergeTarget? {
+        let id = PhoneShipSample.readyID
+        guard let space = base.workspaces.first(where: { $0.workspaceID == id }), space.state == .ready,
+              let project = base.projects.first(where: { $0.projectID == space.projectID }),
+              let owner = base.organizations.first(where: { $0.organizationID == project.organizationID }),
+              let repo = GitHubOrigin.repository(project.originURL),
+              let git = gits[id], git.branch == space.branch, git.pullRequest.state == .open,
+              PhoneShip.mergeOff(git.pullRequest, git: git, base: "main") == nil else { return nil }
+        var target = BNPullMergeTarget()
+        target.workspaceID = id
+        target.workspaceCreatedMs = space.createdMs
+        target.projectID = project.projectID
+        target.projectCreatedMs = project.createdMs
+        target.organizationID = owner.organizationID
+        target.gitLoginID = owner.gitLoginID
+        var created = owner.createdMs
+        FixtureHost.checkedShipIDs(&target, ownerCreated: &created)
+        target.repo = repo
+        target.branch = git.branch
+        target.number = git.pullRequest.number
+        target.base = "main"
+        target.head = "1234567890abcdef1234567890abcdef12345678"
+        return target
+    }
+
+    func confirmMerge(_ request: BNConfirmPullMerge) -> Result<BNPullRequest, FixtureRefusal> {
+        guard mergeTarget() == request.target else {
+            return .failure(FixtureRefusal(code: .failedPrecondition, message: "Review this request again."))
+        }
+        return merge(PhoneShipSample.readyID, method: request.method)
     }
 
     /// `merge_pull_request` with the checks of 5.7.1 rules 1 to 5, in their order and words.
@@ -2588,10 +2643,18 @@ actor FixtureTransport: Transport {
             let calls = query.groupBy.contains(.toolItem)
             let keys: [BNUsageKey] = calls ? [.workspace, .chat, .toolTurn] : [.workspace, .chat]
             guard query.filter.map(\.key) == keys, query.fromMs < query.toMs,
-                  let chat = snapshot.chats.first(where: { query.filter[1].values == [$0.chatID] }),
+                  let rootID = query.filter[1].values.first,
+                  let chat = snapshot.chats.first(where: { rootID == $0.chatID }),
                   query.filter[0].values == [chat.workspaceID], query.fromMs >= chat.createdMs,
                   BastionID.isValid(chat.chatID), BastionID.isValid(chat.workspaceID) else {
                 return failed(command, .invalidArgument, "Missing agent turn scope.")
+            }
+            let family = query.filter[1].values
+            if family.count > 1 {
+                let children = snapshot.chats.filter { $0.parentChatID == rootID && $0.workspaceID == chat.workspaceID }
+                guard !calls, chat.parentChatID.isEmpty, family == [rootID] + children.map(\.chatID).sorted() else {
+                    return failed(command, .invalidArgument, "Unknown agent branch.")
+                }
             }
             if calls {
                 guard query.filter[2].values == ["t1"] else { return failed(command, .invalidArgument, "Unknown turn.") }
@@ -2630,8 +2693,16 @@ actor FixtureTransport: Transport {
             target.turnID = turn.turnID
             target.usageMs = turn.tsMs
             target.outcome = lead ? .completed : .interrupted
-            recordedTurn = target
+            if family.count == 1 { recordedTurn = target }
             reply.commandResult.usageReport.rows = [turn]
+            for id in family.dropFirst() {
+                var helper = turn
+                helper.chatID = id
+                helper.keys = [chat.workspaceID, id + "/" + turn.turnID, "interrupted", "missing", "reported"]
+                helper.costReportedUsd = 0
+                helper.durationMs = 0
+                reply.commandResult.usageReport.rows.append(helper)
+            }
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
             && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily"):
@@ -2915,6 +2986,19 @@ actor FixtureTransport: Transport {
             guard let git = await world.git(refresh.workspaceID) else { return failed(command, .notFound, "The fixture host holds no such workspace.") }
             if git.state.hasPullRequest { reply.commandResult.pullRequest = git.state.pullRequest } else { reply.commandResult.done = BNDone() }
             return [.message(reply)] + (await gitTold(refresh.workspaceID))
+        case .preparePullMerge(let request):
+            guard let target = await world.mergeTarget(), request.workspaceID == target.workspaceID,
+                  request.workspaceCreatedMs == target.workspaceCreatedMs, request.number == target.number else {
+                return failed(command, .failedPrecondition, "Review this request again.")
+            }
+            reply.commandResult.pullMergeTarget = target
+            return [.message(reply)]
+        case .confirmPullMerge(let request):
+            switch await world.confirmMerge(request) {
+            case .success(let pull): reply.commandResult.pullRequest = pull
+            case .failure(let refusal): return failed(command, refusal.code, refusal.message)
+            }
+            return [.message(reply)] + (await gitTold(PhoneShipSample.readyID))
         case .mergePullRequest(let merge):
             switch await world.merge(merge.workspaceID, method: merge.method) {
             case .success(let pullRequest): reply.commandResult.pullRequest = pullRequest
