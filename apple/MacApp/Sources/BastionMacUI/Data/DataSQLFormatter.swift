@@ -388,6 +388,13 @@ struct DataSQLFormatter {
         return Advice(correction: edit, choices: choices, signature: signature)
     }
 
+    // A bare name following a relation can introduce an alias's column list.
+    private static let callPrefixes: Set<String> = [
+        "SELECT", "VALUES", "ALL", "DISTINCT", "FROM", "JOIN", "LATERAL", "ON", "WHERE", "BY", "HAVING",
+        "AND", "OR", "NOT", "WHEN", "THEN", "ELSE", "CASE", "BETWEEN", "LIKE", "ILIKE", "LIMIT", "OFFSET",
+        "(", "[", ",", "=", ">", "<", "+", "-", "*", "/", "%", "^", "|", "&", "~", "#"
+    ]
+
     private func signature(_ tokens: [Token], caret: Int) -> DataSQLSignature? {
         guard let first = tokens.first, ["SELECT", "VALUES", "WITH"].contains(first.key),
               caret <= (terminator ?? text.count) else { return nil }
@@ -407,7 +414,7 @@ struct DataSQLFormatter {
             case "SELECT", "VALUES":
                 if readDepth == nil { readDepth = stack.count }
             case "(":
-                let bare = readDepth != nil && index >= 2 && ![".", "::", "AS"].contains(tokens[index - 2].key)
+                let bare = readDepth != nil && index >= 2 && Self.callPrefixes.contains(tokens[index - 2].key)
                 stack.append((")", bare ? tokens[index - 1].key : "", 0))
             case "[":
                 stack.append(("]", "", 0))
