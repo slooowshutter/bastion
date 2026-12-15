@@ -564,7 +564,8 @@ final class VaultFeed: ObservableObject {
         let agent = Self.trimmed(draft(Self.voiceAgent))
         let key = Self.trimmed(draft(Self.voiceKey))
         clearVoiceDrafts()
-        if let reason = Self.refusal(value: key) ?? VaultVoiceSetup.refusal(agent: agent, key: key) {
+        if let reason = Self.nameRefusal(value: key, names: [facts.row(id)?.name ?? ""], pool: setup.inactive)
+            ?? Self.refusal(value: key) ?? VaultVoiceSetup.refusal(agent: agent, key: key) {
             rowErrors[id] = reason
             publish()
             return
@@ -686,7 +687,8 @@ final class VaultFeed: ObservableObject {
         let value = Self.trimmed(draft(row))
         guard !value.isEmpty else { return }
         drafts[row] = nil
-        if let refusal = Self.refusal(value: value) {
+        if let refusal = Self.nameRefusal(value: value, names: [shown.name], pool: originals[row]?.pool)
+            ?? Self.refusal(value: value) {
             rowErrors[row] = refusal
             publish()
             return
@@ -851,6 +853,22 @@ final class VaultFeed: ObservableObject {
         value.utf8.count > Limits.vaultValueMaxBytes ? "This key is too long." : nil
     }
 
+    static func nameMatchesValue(_ name: String, _ value: String) -> Bool {
+        !value.isEmpty && trimmed(name).lowercased() == value.lowercased()
+    }
+
+    /// Checked writes send the reviewed labels back to the host, even on a value-only replacement.
+    static func nameRefusal(value: String, names: [String], pool: BNVaultPool? = nil, inactive: [BNVaultPool] = []) -> String? {
+        guard !value.isEmpty else { return nil }
+        func matches(_ list: BNVaultPool) -> Bool {
+            nameMatchesValue(list.name, value) || list.keys.contains { nameMatchesValue($0.name, value) }
+        }
+        guard names.contains(where: { nameMatchesValue($0, value) }) || pool.map({ matches($0) }) == true
+            || inactive.contains(where: { matches($0) })
+        else { return nil }
+        return "A public name can’t match the key. Choose a different name or key."
+    }
+
     // MARK: API key priority
 
     func canCheckKey(on hostID: String) -> Bool {
@@ -952,18 +970,20 @@ final class VaultFeed: ObservableObject {
             changePool(edit.mode == .remove ? .removeID(edit.keyID) : .removeInactiveID(edit.keyID), pool: edit.pool, hostID: edit.hostID)
             return
         }
-        var set = BNSetVaultKey()
-        set.keyID = edit.keyID
-        set.name = edit.needsName ? Self.trimmed(draft(Self.poolName)) : edit.name
-        if edit.needsValue {
-            set.value = Self.trimmed(draft(Self.poolValue))
-            drafts[Self.poolValue] = nil
-        }
-        if let reason = set.name.utf8.count > Limits.vaultNameMaxBytes ? "This name is too long." : Self.refusal(value: set.value) {
+        let name = edit.needsName ? Self.trimmed(draft(Self.poolName)) : edit.name
+        let value = edit.needsValue ? Self.trimmed(draft(Self.poolValue)) : ""
+        if edit.needsName && Self.nameMatchesValue(name, value) { drafts[Self.poolName] = nil }
+        if edit.needsValue { drafts[Self.poolValue] = nil }
+        if let reason = Self.nameRefusal(value: value, names: [name], pool: edit.pool)
+            ?? (name.utf8.count > Limits.vaultNameMaxBytes ? "This name is too long." : Self.refusal(value: value)) {
             poolErrors[edit.pool.statusID] = reason
             publish()
             return
         }
+        var set = BNSetVaultKey()
+        set.keyID = edit.keyID
+        set.name = name
+        set.value = value
         changePool(.save(set), pool: edit.pool, hostID: edit.hostID)
     }
 
@@ -1070,8 +1090,10 @@ final class VaultFeed: ObservableObject {
         let name = Self.trimmed(draft(Self.newName))
         let value = Self.trimmed(draft(Self.newValue))
         guard !name.isEmpty, !value.isEmpty else { return }
+        if Self.nameMatchesValue(name, value) { drafts[Self.newName] = nil }
         drafts[Self.newValue] = nil
-        if let refusal = name.utf8.count > Limits.vaultNameMaxBytes ? "Give the key a name." : Self.refusal(value: value) {
+        if let refusal = Self.nameRefusal(value: value, names: [name])
+            ?? (name.utf8.count > Limits.vaultNameMaxBytes ? "Give the key a name." : Self.refusal(value: value)) {
             addError = refusal
             publish()
             return

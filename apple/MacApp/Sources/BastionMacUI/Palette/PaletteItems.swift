@@ -434,22 +434,27 @@ extension PaletteController {
             if let action = newIdeaAction() {
                 list.append(PaletteCommand(id: "idea.new", title: "New idea", keepOpen: true, run: action))
             }
-            list.append(PaletteCommand(id: "artifacts.open", title: "Artifacts: Browse saved and archived pages") { [weak owner] in
-                guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
-                      let window = owner.window, window.attachedSheet == nil else { return }
-                DashboardPageFocus.artifacts.open(in: dashboard.model) { id in
-                    owner.chief.leave()
-                    if owner.home.isOn { owner.home.show(page: id) } else { owner.openDashboard(page: id) }
-                }
-            })
-            list.append(PaletteCommand(id: "bookmarks.open", title: "Bookmarks: Open saved posts from X") { [weak owner] in
-                guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
-                      let window = owner.window, window.attachedSheet == nil else { return }
-                DashboardPageFocus.bookmarks.open(in: dashboard.model) { id in
-                    owner.chief.leave()
-                    if owner.home.isOn { owner.home.show(page: id) } else { owner.openDashboard(page: id) }
-                }
-            })
+            let destinations: [(String, String, DashboardPageFocus)] = [
+                ("artifacts.open", "Artifacts: Browse saved and archived pages", .artifacts),
+                ("bookmarks.open", "Bookmarks: Open saved posts from X", .bookmarks),
+                ("projects.open", "Projects: Open in Dashboard", .projects),
+            ]
+            for (id, title, focus) in destinations {
+                list.append(PaletteCommand(id: id, title: title) { [weak owner] in
+                    guard let owner, let dashboard = owner.dashboard, !owner.root.hasSheet,
+                          let window = owner.window, window.attachedSheet == nil else { return }
+                    // Projects lives on Overview. A hidden tab can already be on that page.
+                    if focus == .projects, dashboard.model.page == .overview {
+                        guard DashboardIdeas.existing(dashboard.model)?.newIdea == nil else { return }
+                        owner.chief.leave()
+                        if !owner.home.isOn { owner.openDashboard() }
+                    }
+                    focus.open(in: dashboard.model) { page in
+                        owner.chief.leave()
+                        if owner.home.isOn { owner.home.show(page: page) } else { owner.openDashboard(page: page) }
+                    }
+                })
+            }
             for page in DashboardPage.shown {
                 list.append(
                     PaletteCommand(id: "dashboard.\(page.id.rawValue)", title: "Dashboard: \(page.title)") { [weak owner] in

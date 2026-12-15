@@ -16,6 +16,9 @@ import Testing
         default: return nil
         }
     }) { app, dock in
+        try await a35Until("the artifact library’s connected Mac has a host snapshot") {
+            app.hosts["rec-box"]?.state.epoch != nil
+        }
         let board = try #require(dock.controller.dashboard)
         let model = board.model
         model.registeredApp = { [weak app] in app }

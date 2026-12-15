@@ -98,16 +98,17 @@ extension PaletteController {
         if target.hasPrefix("dashboard:"), let dashboard = owner.dashboard {
             let name = target.dropFirst("dashboard:".count)
             let id: String
-            if name == "bookmarks" {
-                id = "bookmarks.open"
+            if name == "bookmarks" || name == "projects" || name == "artifacts" {
+                id = name + ".open"
             } else if let page = DashboardPage.shown.first(where: { $0.isBuilt && $0.id.rawValue == name }) {
                 id = "dashboard." + page.id.rawValue
             } else {
                 return unsupported
             }
             guard let command = commands().first(where: { $0.id == id }) else { return unsupported }
+            let placement = dashboard.placement
             return row(command.title) { [weak dashboard] bar, window in
-                guard let dashboard, window.dashboard === dashboard else { return }
+                guard let dashboard, window.dashboard === dashboard, dashboard.placement == placement else { return }
                 bar.close()
                 command.run()
             }
