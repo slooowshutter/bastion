@@ -280,16 +280,42 @@ enum AgentsData {
         return best
     }
 
+    private static func familyUrgency(_ agent: DashboardAgent) -> Int {
+        let own = urgency(agent.status)
+        guard !agent.children.isEmpty, agent.status != .needsYou else { return own }
+        let children = Dictionary(grouping: agent.children) { $0.parentID ?? agent.id }
+        return min(own, descendantUrgency(of: agent, in: children))
+    }
+
+    enum FamilyGroup: String, CaseIterable {
+        case attention = "Needs you", running = "Running", quiet = "Done or idle"
+
+        init(_ lead: DashboardAgent) {
+            let rank = familyUrgency(lead)
+            if rank <= urgency(.failed) { self = .attention }
+            else if rank == urgency(.running) { self = .running }
+            else { self = .quiet }
+        }
+
+        // A menu can stay open while the workspace moves or a helper finishes.
+        func current(_ lead: DashboardAgent, in state: DashboardState) -> DashboardAgent? {
+            let matches = state.leads.filter { $0.id == lead.id }
+            guard matches.count == 1, let live = matches.first, !live.isChief,
+                  live.id.utf8.elementsEqual(lead.id.utf8), live.hostID.utf8.elementsEqual(lead.hostID.utf8),
+                  live.workspaceID.utf8.elementsEqual(lead.workspaceID.utf8), live.project?.id == lead.project?.id,
+                  live.name == lead.name, live.project?.title == lead.project?.title,
+                  Self(live) == self else { return nil }
+            return live
+        }
+    }
+
     /// Cards already on screen keep their places while answers arrive. New arrivals
     /// start at the end in urgency order, retaining the rail order within a tier.
     static func forTree(_ state: DashboardState, keeping order: [DashboardRowKey]) -> DashboardState {
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         func position(_ agent: DashboardAgent) -> (Int, Int) {
             if let slot = rank[leadKey(agent)] { return (slot, 0) }
-            let own = urgency(agent.status)
-            guard !agent.children.isEmpty, agent.status != .needsYou else { return (order.count, own) }
-            let children = Dictionary(grouping: agent.children) { $0.parentID ?? agent.id }
-            return (order.count, min(own, descendantUrgency(of: agent, in: children)))
+            return (order.count, familyUrgency(agent))
         }
         var result = state
         result.leads = state.leads.map { (agent: $0, position: position($0)) }

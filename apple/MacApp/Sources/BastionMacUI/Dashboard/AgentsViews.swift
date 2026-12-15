@@ -50,7 +50,24 @@ struct AgentsHead: View {
 
     @ViewBuilder
     private func counts(_ all: [DashboardAgent], look: DashboardLook) -> some View {
-        Text(all.count == 1 ? "1 agent" : "\(all.count) agents").foregroundStyle(look.muted)
+        let total = all.count == 1 ? "1 agent" : "\(all.count) agents"
+        if model.layout() == .notion, state.leads.contains(where: { !$0.isChief }) {
+            Menu {
+                AgentsFamilyChoices(state: state) { lead, group in
+                    guard model.layout() == .notion,
+                          let current = group.current(lead, in: model.state) else { return }
+                    select(current)
+                }
+            } label: {
+                Text(total).foregroundStyle(look.muted)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("\(total), show leads by status")
+            .accessibilityIdentifier("agents.families")
+        } else {
+            Text(total).foregroundStyle(look.muted)
+        }
         Text("\(all.filter { $0.status == .running }.count) running").foregroundStyle(look.body)
         let waiting = all.filter { $0.status == .needsYou }
         chip(waiting, word: waiting.count == 1 ? "needs you" : "need you", status: .needsYou, look: look)
@@ -82,6 +99,29 @@ struct AgentsHead: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel("\(agents.count) \(word)")
+        }
+    }
+}
+
+struct AgentsFamilyChoices: View {
+    let state: DashboardState
+    let select: @MainActor (DashboardAgent, AgentsData.FamilyGroup) -> Void
+
+    var body: some View {
+        let groups = Dictionary(grouping: AgentsChief.ordinary(state).leads, by: AgentsData.FamilyGroup.init)
+        ForEach(AgentsData.FamilyGroup.allCases, id: \.self) { group in
+            if let leads = groups[group] {
+                Section("\(group.rawValue) · \(leads.count) \(leads.count == 1 ? "lead" : "leads")") {
+                    ForEach(leads) { lead in
+                        Button {
+                            select(lead, group)
+                        } label: {
+                            Text(verbatim: [lead.name, lead.project?.title].compactMap { $0 }.joined(separator: " · "))
+                        }
+                        .accessibilityIdentifier("agents.family." + lead.id)
+                    }
+                }
+            }
         }
     }
 }
