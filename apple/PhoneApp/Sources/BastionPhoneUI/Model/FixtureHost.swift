@@ -439,6 +439,13 @@ actor FixtureWorld {
                 pullWords[space.workspaceID] = PhoneShipSample.details(of: space.workspaceID, now: now)
             }
             ideas = FixtureContent.ideas(now: now)
+            if ProcessInfo.processInfo.arguments.contains("--fixture-ask-source"),
+               let source = ideas[PhoneIdeasSample.leaguesID],
+               let index = asks.firstIndex(where: { $0.sourceID == source.ideaID }) {
+                base.supportsIdeaDeletion = true
+                // The independent picture samples otherwise date the build before the idea.
+                asks[index].createdMs = source.createdMs
+            }
             photos = FixtureContent.photos()
             talks = FixtureContent.talks(now: now)
             if chief {

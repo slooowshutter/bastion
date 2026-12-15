@@ -312,6 +312,7 @@ struct IdeasScreen: View {
     @State private var search = ""
     @State private var building: IdeaBuildPresentation?
     @State private var retrying: AskRetryDraft?
+    @State private var refreshingAsks: UUID?
     /// "Started in <project>", for a while after a Build it.
     @State private var started: BuildStartedNote?
     /// One row open at a time across both ideas and posts.
@@ -379,6 +380,7 @@ struct IdeasScreen: View {
                             refresh: actions.refresh, retries: values.askRetries,
                             review: { retrying = actions.retryDraft($0) }, resend: actions.resendRetry
                         )
+                        .environment(\.phoneBuildReceipt, refreshingAsks == nil ? receipt : nil)
                         .padding(.top, I.listTop - W.groupTopFirst / 2)
                     }
                 }
@@ -413,7 +415,15 @@ struct IdeasScreen: View {
         .onChange(of: page) { _, shown in
             started = nil
             clearSwipe()
-            if shown == .asks { Task { await actions.refreshAsks() } }
+            // The previous list can still be on screen before the entry refresh starts.
+            // Keep chat and retry available, but wait for the new source identities.
+            guard shown == .asks else { refreshingAsks = nil; return }
+            let visit = UUID()
+            refreshingAsks = visit
+            Task {
+                await actions.refreshAsks()
+                if refreshingAsks == visit { refreshingAsks = nil }
+            }
         }
         .onChange(of: values.asksRequest) { _, _ in page = .asks }
         .onChange(of: values.xHostVersion) { _, _ in

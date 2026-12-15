@@ -22,7 +22,12 @@ struct AsksScreen: View {
     var review: (@MainActor @Sendable (String) -> Void)?
     var resend: @MainActor @Sendable (String) async -> Void = { _ in }
 
+    @Environment(\.phoneBuildReceipt) private var owner
+    @State private var selected: PhoneAskSource?
+
     var body: some View {
+        let owner = self.owner
+        let sources = PhoneAskSource.available(owner)
         VStack(alignment: .leading, spacing: 0) {
             if olderHost {
                 line(Self.olderHost)
@@ -36,15 +41,45 @@ struct AsksScreen: View {
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                 WorkspaceGroupHead(title: section.title, count: section.rows.count, first: index == 0)
                 ForEach(Array(section.rows.enumerated()), id: \.element.id) { place, row in
+                    let source = sources[row.id].flatMap { $0.matches(row) ? $0 : nil }
+                    let last = place == section.rows.count - 1
                     ask(row)
-                        .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == section.rows.count - 1, inset: X.askBadge + X.avatarGap))
-                        .accessibilityLabel(Self.spoken(row))
+                        .buttonStyle(PhoneCardRowStyle(first: place == 0, last: last && source == nil, inset: X.askBadge + X.avatarGap))
+                        .accessibilityLabel(Text(verbatim: [Self.spoken(row), row.device].filter { !$0.isEmpty }.joined(separator: ", ")))
                         .accessibilityIdentifier("ask.\(row.id)")
+                    if let source {
+                        Button { [$selected] in
+                            guard $selected.wrappedValue == nil else { return }
+                            guard source.current(owner) else { return }
+                            $selected.wrappedValue = source
+                        } label: {
+                            Label("Open source", systemImage: row.fromPost ? "bookmark" : "lightbulb")
+                                .phoneFont(W.detailSize, .medium)
+                                .foregroundStyle(C.accent)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PhoneCardRowStyle(first: false, last: last, inset: X.askBadge + X.avatarGap))
+                        .accessibilityLabel(Text(verbatim: "Open source, " + row.title))
+                        .accessibilityIdentifier("ask.source." + row.id)
+                    }
                 }
             }
+            // Opening Asks refreshes the list. Even identical rows need new
+            // actions when their visit or list snapshot changes.
+            .id(sources.first?.value.revision)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ideas.asks")
+        .sheet(item: $selected) { source in
+            if selected == source, source.current(owner) {
+                PhoneAskSourceSheet(source: source) { selected = nil }
+            }
+        }
+        .onChange(of: selected.map { sources[$0.id] != $0 }) { _, expired in
+            if expired == true { selected = nil }
+        }
     }
 
     @ViewBuilder private func ask(_ row: AskRow) -> some View {
@@ -119,8 +154,7 @@ struct AskRowView: View {
                     + Text(verbatim: row.device.isEmpty ? "" : "  ·  ").foregroundColor(C.faint)
                     + Text(verbatim: row.device).foregroundColor(C.mute))
                     .phoneFont(W.detailSize)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !row.note.isEmpty {
                     Text(verbatim: "“\(row.note.split(whereSeparator: \.isNewline).joined(separator: " "))”")
                         .phoneFont(W.detailSize)
