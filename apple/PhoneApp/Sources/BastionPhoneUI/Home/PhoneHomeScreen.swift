@@ -267,6 +267,9 @@ struct PhoneHomeScreen: View {
                                 }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
                         }
                     }
+                    if available, let machineHealth {
+                        PhoneHomeRunning(machines: values.machines, link: machineHealth.detailsLink)
+                    }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
                     let listed = Set(values.shipping.map(\.id))
