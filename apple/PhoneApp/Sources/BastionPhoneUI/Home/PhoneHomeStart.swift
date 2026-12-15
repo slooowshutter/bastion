@@ -18,19 +18,37 @@ struct PhoneHomeStart: View {
         return "Connect a Mac to start"
     }
 
+    var draftDestination: String? {
+        guard start.phase == .editing, !start.draft.isEmpty, let target = start.target else { return nil }
+        let projects = start.projects
+        guard projects.contains(target) else { return nil }
+        return start.projectLabel(target, in: projects)
+    }
+
     var body: some View {
         let hasDraft = !start.draft.isEmpty
-        let reason = unavailable
+        let destination = draftDestination
+        let reason = destination == nil ? unavailable : nil
         let title = hasDraft ? "Continue workspace draft" : reason ?? "What should we build?"
         Button(action: compose) {
             HStack(spacing: H.gap) {
                 Image(systemName: "square.and.pencil")
                     .foregroundStyle(C.accent)
                     .accessibilityHidden(true)
-                Text(verbatim: title)
-                    .phoneFont(H.rowSize, .medium)
-                    .foregroundStyle(hasDraft ? C.text : C.soft)
-                    .multilineTextAlignment(.leading)
+                VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                    Text(verbatim: title)
+                        .phoneFont(H.rowSize, .medium)
+                        .foregroundStyle(hasDraft ? C.text : C.soft)
+                    if let destination {
+                        Text(verbatim: destination)
+                            .phoneFont(H.detailSize)
+                            .foregroundStyle(C.soft)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.up")
                     .foregroundStyle(C.mute)
@@ -43,6 +61,8 @@ struct PhoneHomeStart: View {
         }
         .buttonStyle(PhonePlainStyle())
         .disabled(start.busy || (reason != nil && !hasDraft))
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: destination ?? ""))
         .accessibilityHint(reason ?? "Choose a project and Mac, then review your first message.")
         .accessibilityIdentifier("home.start")
     }

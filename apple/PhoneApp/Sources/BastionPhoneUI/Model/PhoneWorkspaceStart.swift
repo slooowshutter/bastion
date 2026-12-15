@@ -70,6 +70,17 @@ final class PhoneWorkspaceStart {
         PhoneRoot.projects(of: model.hosts).compactMap { PhoneWorkspaceProject($0, model: model) }
     }
 
+    func projectLabel(_ target: PhoneWorkspaceProject, in projects: [PhoneWorkspaceProject]) -> String {
+        let project = target.choice
+        let machine = PhoneArchiveActions.live(model).machine(project.recordID, named: project.machine.name)
+        let peers = projects.filter { $0.choice.recordID == project.recordID && $0.choice.name == project.name }
+            .sorted { $0.id.projectID < $1.id.projectID }
+        if peers.count > 1, let index = peers.firstIndex(of: target) {
+            return "\(project.name) (\(index + 1)) · \(machine)"
+        }
+        return "\(project.name) · \(machine)"
+    }
+
     var busy: Bool { phase != .editing && phase != .stopped && phase != .sent }
 
     var destination: PhoneGitKey? {
