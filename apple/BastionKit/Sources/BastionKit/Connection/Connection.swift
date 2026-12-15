@@ -1264,6 +1264,16 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// CONTRACTS-6 correction 34. Missing GitHub access also returns failedPrecondition.
+    public static let shipOriginMoved = CommandError(
+        code: .failedPrecondition, message: "origin has commits that this branch does not have")
+
+    static func shipRefusal(_ error: BNError, for command: BNCommand.OneOf_Body) -> CommandError {
+        if case .pushBranch(let push) = command, !push.force, error.code == shipOriginMoved.code,
+           error.message.utf8.elementsEqual(shipOriginMoved.message.utf8) { return shipOriginMoved }
+        return CommandError(code: error.code, message: "Check the branch on GitHub before trying again.")
+    }
+
     /// A push or creation reviewed on this connection must never be resent on another one.
     public func runShipWrite(_ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String) async throws {
         try Task.checkCancellation()
@@ -1279,7 +1289,7 @@ public actor Connection {
         switch reply.result {
         case .pullRequest, .done: return
         case .error(let error):
-            throw CommandError(code: error.code, message: "Check the branch on GitHub before trying again.")
+            throw Self.shipRefusal(error, for: command)
         default: throw Self.otherKind
         }
     }

@@ -40,9 +40,28 @@ extension PhoneRoot {
     static func shipActions(of model: PhoneModel, _ key: PhoneGitKey) -> PhoneShipActions {
         PhoneShipActions(
             read: { try await model.readPullRequest(key) },
-            refresh: { try await model.refreshPullRequest(key) },
-            push: { try await model.pushBranch(key, force: $0) },
-            create: { try await model.createPullRequest(key, title: $0, body: $1, draft: $2) })
+            refresh: { try await model.refreshPullRequest(key) })
+    }
+
+    /// A closed watch leaves a cached branch. Only a current watch may override the host's stage.
+    private static func shipSummary(_ model: PhoneModel, _ key: PhoneGitKey, host: PhoneHost, space: BNWorkspace) -> PhoneShip.Summary {
+        let unknown = PhoneShip.summary(git: nil, stage: nil)
+        guard PhoneShip.target(on: model.hosts, key) != nil, model.connection(ofRecord: key.recordID) != nil else { return unknown }
+        let progress = host.work.progress[key.workspaceID].flatMap { $0.workspaceID == key.workspaceID ? $0 : nil }
+        guard model.gitWatchers[key] != nil, let watch = model.gits[key], watch.ended == nil, let git = watch.state
+        else { return PhoneShip.summary(git: nil, stage: progress?.stage) }
+        guard !git.branch.isEmpty, git.branch.utf8.elementsEqual(space.branch.utf8) else { return unknown }
+        if git.hasPullRequest {
+            let pull = git.pullRequest
+            guard let project = host.work.projects.first(where: { $0.projectID == space.projectID }),
+                  let repo = GitHubOrigin.repository(project.originURL), pull.number > 0,
+                  pull.url == "https://github.com/\(repo)/pull/\(pull.number)" else { return unknown }
+            if let progress, progress.stage == .readyToMerge {
+                guard PhoneDrawerReview.verified(pull.number, in: progress, project: project) != nil,
+                      checkedStage(progress, branch: space.branch, running: false, git: nil) != nil else { return unknown }
+            }
+        }
+        return PhoneShip.summary(git: git, stage: progress?.stage)
     }
 
     /// The row of the Chats sheet; nil when the workspace cannot have a pull request (no GitHub, a plain folder).
@@ -51,7 +70,7 @@ extension PhoneRoot {
             let space = host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
             hasGitHub(host.work.projects.first { $0.projectID == space.projectID }, in: host.work)
         else { return nil }
-        let summary = PhoneShip.summary(git: model.gits[key]?.state, stage: host.work.progress[key.workspaceID]?.stage)
+        let summary = shipSummary(model, key, host: host, space: space)
         return PhoneShipEntry(
             summary: summary, sheet: { AnyView(PhoneShipLive(model: model, key: key)) },
             watch: { $0 ? model.watchGit(key) : model.unwatchGit(key) },

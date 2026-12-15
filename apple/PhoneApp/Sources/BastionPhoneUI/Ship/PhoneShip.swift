@@ -31,10 +31,6 @@ struct PhoneShipActions {
     var read: @MainActor () async throws -> BNPullRequestDetails = { BNPullRequestDetails() }
     /// `refresh_pull_request` (5.7.3): GitHub is asked now; the `git:` stream shows the answer.
     var refresh: @MainActor () async throws -> Void = {}
-    /// `push_branch` (5.2); `force` only after the owner confirmed it.
-    var push: @MainActor (_ force: Bool) async throws -> Void = { _ in }
-    /// `create_pull_request` (5.3).
-    var create: @MainActor (_ title: String, _ body: String, _ draft: Bool) async throws -> BNPullRequest? = { _, _, _ in nil }
 }
 
 enum PhoneShip {
@@ -89,16 +85,23 @@ enum PhoneShip {
         if pullRequest.checksPassed > 0 { parts.append("\(pullRequest.checksPassed) passed") }
         if pullRequest.checksFailed > 0 { parts.append("\(pullRequest.checksFailed) failed") }
         if pullRequest.checksPending > 0 { parts.append("\(pullRequest.checksPending) running") }
-        if parts.isEmpty { return pullRequest.checks.isEmpty ? nil : "\(pullRequest.checks.count) skipped" }
-        return parts.joined(separator: " · ")
+        // The three host counters omit cancelled and skipped checks.
+        let rows = pullRequest.checks
+        let skipped = rows.count { $0.state == .skipped }
+        let cancelled = rows.count { $0.state == .cancelled }
+        if skipped > 0 { parts.append("\(skipped) skipped") }
+        if cancelled > 0 { parts.append("\(cancelled) cancelled") }
+        if rows.contains(where: { ![BNCheckState.passed, .failed, .pending, .skipped, .cancelled].contains($0.state) }) {
+            parts.append("Status unknown")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Concise summary for the collapsible Checks row: "All 3 passed" when clean, else `checksLine`.
     static func checksSummary(_ pullRequest: BNPullRequest) -> String? {
-        if pullRequest.checksFailed == 0 && pullRequest.checksPending == 0 && pullRequest.checksPassed > 0 {
-            return pullRequest.checksPassed == 1 ? "1 check passed" : "All \(pullRequest.checksPassed) passed"
-        }
-        return checksLine(pullRequest)
+        guard !pullRequest.checks.isEmpty || pullRequest.checksFailed > 0 || pullRequest.checksPending > 0
+                || pullRequest.checksPassed > 0 else { return nil }
+        return PhoneShipTrack.Checks(pullRequest).summary
     }
 
     /// Mobbin GitHub iOS pattern: passing checks start collapsed; failed or running checks open inline at once.
@@ -237,7 +240,19 @@ enum PhoneShip {
         var tone: Tone
     }
 
+    /// Only describes the review. The live sheet still checks the exact commit before a merge.
+    static func readyToMerge(_ git: BNGitState) -> Bool {
+        let pull = git.pullRequest
+        return git.hasPullRequest && !git.noOrigin && git.fetchError.isEmpty && git.prError.isEmpty && git.uncommitted == 0
+            && pull.state == .open && reference(pull.url) == pull.number && !pull.mergeState.isEmpty
+            && (pull.reviewDecision.isEmpty || pull.reviewDecision == "APPROVED")
+            && mergeOff(pull, git: git, base: "") == nil && PhoneShipTrack.Checks(pull).permitsMerge
+    }
+
     static func summary(git: BNGitState?, stage: BNWorkspaceStage?) -> Summary {
+        if let git, git.noOrigin || !git.fetchError.isEmpty || !git.prError.isEmpty {
+            return Summary(title: "Pull request", detail: "Status unavailable", tone: .plain)
+        }
         if let git, git.hasPullRequest {
             let pullRequest = git.pullRequest
             let title = "Pull request #\(pullRequest.number)"
@@ -246,10 +261,19 @@ enum PhoneShip {
             case .closed: return Summary(title: title, detail: "Closed", tone: .plain)
             default: break
             }
-            if pullRequest.conflicts { return Summary(title: title, detail: "Conflicts with the base branch", tone: .failed) }
-            if pullRequest.checksFailed > 0 { return Summary(title: title, detail: checksLine(pullRequest) ?? "A check failed", tone: .failed) }
-            if pullRequest.checksPending > 0 { return Summary(title: title, detail: checksLine(pullRequest) ?? "Checks running", tone: .working) }
+            if pullRequest.conflicts || pullRequest.mergeState == "DIRTY" {
+                return Summary(title: title, detail: "Conflicts with the base branch", tone: .failed)
+            }
+            let report = PhoneShipTrack.Checks(pullRequest)
+            if report.state == .failed { return Summary(title: title, detail: report.summary, tone: .failed) }
+            if report.state == .pending { return Summary(title: title, detail: report.summary, tone: .working) }
             if pullRequest.state == .draft { return Summary(title: title, detail: "Draft", tone: .plain) }
+            if !report.permitsMerge { return Summary(title: title, detail: report.summary, tone: .plain) }
+            guard (stage == nil || stage == .readyToMerge) && readyToMerge(git) else {
+                let review = pullRequest.reviewDecision
+                let detail = review == "APPROVED" ? nil : reviewWord(review)
+                return Summary(title: title, detail: detail ?? "In review", tone: .working)
+            }
             let checks = checksLine(pullRequest).map { $0 + " · " } ?? ""
             return Summary(title: title, detail: checks + "ready to merge", tone: .ready)
         }
@@ -259,7 +283,7 @@ enum PhoneShip {
         switch stage {
         case .readyForPr?: return Summary(title: "Pull request", detail: "Ready for a pull request", tone: .ready)
         case .inReview?: return Summary(title: "Pull request", detail: "In review", tone: .working)
-        case .readyToMerge?: return Summary(title: "Pull request", detail: "Ready to merge", tone: .ready)
+        case .readyToMerge? where git == nil: return Summary(title: "Pull request", detail: "Ready to merge", tone: .ready)
         case .merged?: return Summary(title: "Pull request", detail: "Merged", tone: .merged)
         default: return Summary(title: "Pull request", detail: "Checks, review and merge", tone: .plain)
         }

@@ -75,8 +75,11 @@ struct PhoneShipSheet: View {
     @State private var merge = PhoneShipMerge()
     @State private var pushing = false
     @State private var pushFailure: String?
-    /// The last push was refused because origin moved (5.2): "Push with force" shows.
-    @State private var canForce = false
+    @State private var writeVisit = UUID()
+    @State private var formTarget: PhoneShipWriteTarget?
+    @State private var formVisit = UUID()
+    @State private var refusal: PhoneShipWriteTarget?
+    @State private var confirmation: UUID?
     @State private var confirmingForce = false
     /// The form of a new PR shows, with its draft. Not an optional draft: the form's task still reads it after a
     /// Create closed it.
@@ -110,6 +113,11 @@ struct PhoneShipSheet: View {
     private var git: BNGitState? { values.git }
     private var busy: Bool { merge.busy || pushing || reviewSend.busy }
 
+    private var writeTarget: PhoneShipWriteTarget? {
+        guard visible, scenePhase == .active, let source = reviewSource, reviewRoute?.showing(source.key) == true else { return nil }
+        return PhoneShipWriteTarget(source, values: values)
+    }
+
     private var mergeOffer: PhoneShipMergeOffer? {
         guard visible, scenePhase == .active, !reading, !pushing, !reviewSend.busy, readFailure == nil,
               !formOpen, shownChanges == nil, !showingMethods, !confirmingForce, reviewChoice == nil, choosingChat == nil,
@@ -124,12 +132,32 @@ struct PhoneShipSheet: View {
 
     var body: some View {
         let offer = mergeOffer
+        let reviewed = formTarget
+        let opened = formVisit
+        let visit = writeVisit
+        let selected = confirmation
         VStack(spacing: 0) {
             if formOpen {
                 PhoneShipForm(
-                    draft: $draft, values: values, back: { formOpen = false },
+                    draft: $draft, values: values, back: {
+                        formOpen = false
+                        formTarget = nil
+                        formVisit = UUID()
+                    },
                     create: { title, body, isDraft in
-                        _ = try await actions.create(title, body, isDraft)
+                        guard let reviewed, let source = reviewSource else { throw PhoneShipWriteTarget.changed }
+                        let request = BNCreatePullRequest.with {
+                            $0.workspaceID = reviewed.workspace.id.workspaceID
+                            $0.title = title
+                            $0.body = body
+                            $0.draft = isDraft
+                        }
+                        try await reviewed.send(.createPullRequest(request), on: source) {
+                            opened == formVisit && visit == writeVisit && formOpen && formTarget == reviewed && writeTarget == reviewed && !busy
+                        }
+                        guard visible, formOpen, opened == formVisit,
+                              let current = writeTarget, reviewed.sameBranch(as: current) else { return }
+                        formTarget = nil
                         formOpen = false
                         await reload()
                     })
@@ -158,6 +186,8 @@ struct PhoneShipSheet: View {
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            formVisit = UUID()
+            retireWrites()
             merge.dismiss()
             choosingChat = nil
             reviewTask?.cancel()
@@ -165,6 +195,8 @@ struct PhoneShipSheet: View {
         // 5.7.3: the app comes to the front, GitHub is asked now.
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
+                formVisit = UUID()
+                retireWrites()
                 merge.dismiss()
                 choosingChat = nil
                 reviewChoice = nil
@@ -184,6 +216,10 @@ struct PhoneShipSheet: View {
                 method = picked
                 showingMethods = false
             }
+        }
+        .onChange(of: writeTarget) { _, _ in retireWrites() }
+        .onChange(of: confirmingForce) { _, open in
+            if !open { confirmation = nil }
         }
         .onChange(of: offer) { _, _ in
             if !merge.attempted { merge.dismiss() }
@@ -207,11 +243,17 @@ struct PhoneShipSheet: View {
             Text(verbatim: selected.message)
         }
         .confirmationDialog("Push with force?", isPresented: $confirmingForce, titleVisibility: .visible) {
-            Button("Push with force", role: .destructive) { push(force: true) }
+            Button("Push with force", role: .destructive) {
+                guard let selected, selected == confirmation, let refusal, refusal == writeTarget else { return }
+                confirmation = nil
+                push(refusal, visit: visit, force: true)
+            }
                 .accessibilityIdentifier("ship.push.force.confirm")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The commits of origin that this branch does not have are replaced. Only a commit this branch saw is replaced.")
+            if let refusal {
+                Text(verbatim: "\(refusal.repository) · \(refusal.workspace.branch)\n\nThe commits of origin that this branch does not have are replaced. Only a commit this branch saw is replaced.")
+            }
         }
     }
 
@@ -564,8 +606,18 @@ struct PhoneShipSheet: View {
                         row(icon: "arrow.up.circle", iconColor: C.soft, title: "Not pushed") {
                             HStack(spacing: 8) {
                                 detail(git.unpushed == 1 ? "1 commit" : "\(git.unpushed) commits")
-                                smallButton(pushing ? "Pushing…" : canForce ? "Push with force…" : "Push", id: "ship.push", off: busy || !values.connected) {
-                                    if canForce { confirmingForce = true } else { push(force: false) }
+                                let target = writeTarget
+                                let visit = writeVisit
+                                let canForce = target != nil && refusal == target
+                                smallButton(pushing ? "Pushing…" : canForce ? "Push with force…" : "Push", id: "ship.push",
+                                            off: busy || !values.connected || (reviewSource != nil && target == nil)) {
+                                    guard let target, target == writeTarget, visit == writeVisit, !busy else { return }
+                                    if canForce, refusal == target {
+                                        confirmation = UUID()
+                                        confirmingForce = true
+                                    } else if !canForce, refusal == nil {
+                                        push(target, visit: visit, force: false)
+                                    }
                                 }
                             }
                         }))
@@ -812,8 +864,16 @@ struct PhoneShipSheet: View {
             switch step {
             case .create:
                 footerBar {
-                    bigButton("Create pull request", icon: "arrow.triangle.pull", fill: C.text, ink: C.onText, id: "ship.create", off: !values.connected || busy) {
-                        openForm()
+                    let target = writeTarget
+                    let visit = writeVisit
+                    bigButton("Create pull request", icon: "arrow.triangle.pull", fill: C.text, ink: C.onText, id: "ship.create",
+                              off: !values.connected || busy || (reviewSource != nil && target == nil)) {
+                        guard !busy, visit == writeVisit, target == writeTarget,
+                              reviewSource == nil || target != nil else { return }
+                        formVisit = UUID()
+                        formTarget = target
+                        draft = PhoneShipSheet.draft(values)
+                        formOpen = true
                     }
                 }
             case .merge(let off):
@@ -914,30 +974,35 @@ struct PhoneShipSheet: View {
         }
     }
 
-    private func push(force: Bool) {
-        guard !pushing else { return }
+    private func retireWrites() {
+        writeVisit = UUID()
+        confirmation = nil
+        confirmingForce = false
+        refusal = nil
+        pushFailure = nil
+        formTarget = nil
+    }
+
+    private func push(_ target: PhoneShipWriteTarget, visit: UUID, force: Bool) {
+        guard let source = reviewSource, visit == writeVisit, target == writeTarget, !busy, !formOpen,
+              force ? refusal == target : refusal == nil else { return }
+        refusal = nil
         pushing = true
         pushFailure = nil
         Task {
-            var pushed = false
+            defer { pushing = false }
             do {
-                try await actions.push(force)
-                canForce = false
-                pushed = true
+                let request = BNPushBranch.with { $0.workspaceID = target.workspace.id.workspaceID; $0.force = force }
+                try await target.send(.pushBranch(request), on: source) {
+                    visit == writeVisit && writeTarget == target && !formOpen
+                }
+                if visit == writeVisit, writeTarget == target { await reload() }
             } catch {
-                // 5.2: origin moved. The code alone offers the force, its words say why.
-                let refusal = error as? CommandError
-                canForce = refusal?.code == .failedPrecondition && !force
-                pushFailure = "Not pushed: \(PhoneCreateError.of(error).message)."
+                guard visit == writeVisit, writeTarget == target else { return }
+                if !force, (error as? CommandError) == Connection.shipOriginMoved { refusal = target }
+                pushFailure = "Push not confirmed. Check this branch on GitHub."
             }
-            pushing = false
-            if pushed { await reload() }
         }
-    }
-
-    private func openForm() {
-        draft = PhoneShipSheet.draft(values)
-        formOpen = true
     }
 
     private func open(_ url: String) { openURLIfSafe(url) }

@@ -103,10 +103,7 @@ struct PhoneShipBar: View {
             } else {
                 guard let number = PhoneDrawerReview(progress, menu: menu, project: project, epoch: host.host.epoch)?.number
                 else { return nil }
-                if let pull = git?.pullRequest {
-                    guard pull.url == "https://github.com/\(repository)/pull/\(number)", !pull.mergeState.isEmpty,
-                          pull.checks.allSatisfy({ $0.state == .passed || $0.state == .skipped }) else { return nil }
-                }
+                if let pull = git?.pullRequest, pull.url != "https://github.com/\(repository)/pull/\(number)" { return nil }
             }
             return action
         }
@@ -129,8 +126,10 @@ struct PhoneShipBar: View {
             let number = progress.stage == .readyForPr ? nil : reported ?? pull.flatMap { pr in
                 PhoneShip.reference(pr.url) == pr.number ? pr.number : nil
             }
+            let action = suggestion(on: host, hosts: hosts, values: values, progress: progress, git: git)
+            let stage: BNWorkspaceStage = progress.stage == .readyToMerge && git != nil && action == nil ? .inReview : progress.stage
             let title: String
-            switch progress.stage {
+            switch stage {
             case .readyForPr: title = "Ready for a pull request"
             case .inReview: title = "In review"
             case .readyToMerge: title = "Ready to merge"
@@ -147,9 +146,9 @@ struct PhoneShipBar: View {
             var spoken: String?
             if let checks = pull.flatMap(PhoneShip.checksSummary) {
                 detail = checks
-            } else if progress.stage != .readyForPr, let ci = progress.left.first(where: { $0.id == "ci" }) {
+            } else if pull == nil, progress.stage != .readyForPr, let ci = progress.left.first(where: { $0.id == "ci" }) {
                 switch ci.state {
-                case .done: detail = "Checks passed"
+                case .done: detail = "Checks complete"
                 case .notDone: detail = ci.text
                 default: detail = "Checks unavailable"
                 }
@@ -165,11 +164,11 @@ struct PhoneShipBar: View {
                 [number.map { "PR #\($0)" } ?? "", text].filter { !$0.isEmpty }.joined(separator: " · ")
             }
             return Self(
-                target: target, stage: progress.stage, number: number, title: title,
+                target: target, stage: stage, number: number, title: title,
                 detail: note(detail), spokenDetail: note(spoken ?? detail),
-                progress: PhoneCompactProgress(progress.stage, number: number, waiting: progress.waitsOn == .you,
+                progress: PhoneCompactProgress(stage, number: number, waiting: progress.waitsOn == .you,
                                                checksRunning: (pull?.checksPending ?? 0) > 0),
-                proposedStep: suggestion(on: host, hosts: hosts, values: values, progress: progress, git: git))
+                proposedStep: action)
         }
     }
 
