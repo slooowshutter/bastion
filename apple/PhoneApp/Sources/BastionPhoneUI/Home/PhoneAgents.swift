@@ -206,6 +206,8 @@ struct PhoneAgentsScreen: View {
     var selection: Binding<PhoneAgentDetails.Target?>?
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
+    var toolsModel: PhoneModel?
+    @State private var tools: PhoneProjectTools?
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State var filter = PhoneAgentsFilter()
@@ -298,6 +300,7 @@ struct PhoneAgentsScreen: View {
                             }
                             .disabled(agents == 0)
                             .accessibilityIdentifier("project.agents." + group.id)
+                            toolsButton(group.project)
                             if !group.rows.isEmpty {
                                 PhoneProjectRows(
                                     layout: drill?.layout ?? layout, rows: group.rows, details: details, displayedMonth: displayedMonth, now: now,
@@ -384,6 +387,18 @@ struct PhoneAgentsScreen: View {
         }
         // The stack restores the previous search on pop. A project jump starts a new visit.
         .id(projectVisit)
+        .sheet(item: $tools) { target in
+            if let toolsModel, tools == target, target == toolTarget(target.project) {
+                target.sheet(in: home, model: toolsModel) {
+                    tools == target && projectVisit == target.visit && page == .projects && phase == .active
+                }
+            }
+        }
+        .onChange(of: tools.map { target in
+            toolTarget(target.project) != target || !groups.contains { $0.project == target.project }
+        }) { _, expired in
+            if expired == true { tools = nil }
+        }
         .onChange(of: inspecting.map { current($0, details: details) == nil }) {
             if let inspecting, current(inspecting, details: details) == nil {
                 self.inspecting = nil
@@ -398,6 +413,26 @@ struct PhoneAgentsScreen: View {
                 inspecting = target
             }
         }
+    }
+
+    @ViewBuilder private func toolsButton(_ project: PhoneProject) -> some View {
+        if let target = toolTarget(project) {
+            Button {
+                guard tools == nil, toolTarget(project) == target else { return }
+                tools = target
+            } label: {
+                Label("Tools on \(project.machine.name)", systemImage: "wrench.and.screwdriver")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityHint("Shows this Mac’s server status without changing access")
+            .accessibilityIdentifier("project.tools." + project.id)
+        }
+    }
+
+    private func toolTarget(_ project: PhoneProject) -> PhoneProjectTools? {
+        guard page == .projects, phase == .active, !unavailable, inspecting == nil,
+              filter.includes(project, in: home.organizations), let toolsModel else { return nil }
+        return PhoneProjectTools(project, in: home, model: toolsModel, visit: projectVisit)
     }
 
     private func current(_ target: PhoneAgentDetails.Target, details: PhoneAgentDetails) -> PhoneAgentDetails.Agent? {

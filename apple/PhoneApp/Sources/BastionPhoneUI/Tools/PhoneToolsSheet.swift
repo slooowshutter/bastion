@@ -11,6 +11,7 @@ struct PhoneToolsSheet: View {
     var retry: PhoneHubRetry?
     var model: PhoneModel?
     @State var selectedID: String?
+    var pinnedProject: PhoneProject?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -28,7 +29,25 @@ struct PhoneToolsSheet: View {
             .padding(.top, M.side)
             ScrollView {
                 VStack(alignment: .leading, spacing: H.gap) {
-                    if machines.isEmpty {
+                    if let project = pinnedProject {
+                        if machines.count == 1, let machine, machine.link == .connected,
+                           machine.id == project.recordID, machine.machine == project.machine,
+                           let status = source(machine.id) {
+                            Text(verbatim: "\(project.name) · \(machine.machine.name)")
+                                .phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+                                .accessibilityIdentifier("project.tools.scope")
+                            Text("These servers are on this Mac. Organizations using the same server share its login. A workspace can override organization access.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            switch status {
+                            case .waiting:
+                                Text("This Mac hasn’t reported its tools yet.")
+                            case .connected(let accounts, let servers):
+                                PhoneToolsContent(accounts: accounts, servers: servers).serverCards(showOrigins: false)
+                            }
+                        } else {
+                            Text("This project or Mac is no longer available.")
+                        }
+                    } else if machines.isEmpty {
                         Text("Pair a Mac to see its tools.")
                     } else {
                         if let model { PhoneToolsComparison(model: model, machines: machines) }
@@ -94,12 +113,20 @@ struct PhoneToolsContent: View {
         if !accounts.unresolved.isEmpty {
             Text("Couldn’t identify the login for \(accounts.unresolved.formatted(.list(type: .and))).")
         }
+        serverCards(showOrigins: true)
+    }
+
+    @ViewBuilder fileprivate func serverCards(showOrigins: Bool) -> some View {
         heading("MCP servers").padding(.top, H.gap)
-        Text("Only names, origins and status are shown. Manage access on your Mac.")
+        if showOrigins {
+            Text("Only names, origins and status are shown. Manage access on your Mac.")
+        } else {
+            Text("Check a chat’s tools for its actual access.")
+        }
         if servers.isEmpty { Text("No servers listed.") }
         ForEach(servers) { server in
             card(name: server.name, hub: true) {
-                Text(verbatim: server.origin)
+                if showOrigins { Text(verbatim: server.origin) }
                 HStack {
                     Image(systemName: "circle.fill")
                         .phoneFont(PhoneTheme.Drawer.machineDot)

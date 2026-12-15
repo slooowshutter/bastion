@@ -232,6 +232,12 @@ struct PhoneHomeScreen: View {
                                     inspect(agent, workingOnly: false)
                                 }
                             }
+                            if let source = actions.usageSource {
+                                PhoneHomeUsage(
+                                    machines: values.machines, shown: available,
+                                    source: source, settings: actions.openSettings, spending: spending)
+                                .padding(.top, H.sectionTop)
+                            }
                             PhoneHomeWorkspaces(
                                 cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
                                 openWorkspace: { workspace in
@@ -245,12 +251,6 @@ struct PhoneHomeScreen: View {
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
-                    if let source = actions.usageSource {
-                        PhoneHomeUsage(
-                            machines: values.machines, shown: available,
-                            source: source, settings: actions.openSettings, spending: spending)
-                        .padding(.top, H.sectionTop)
-                    }
                     let listed = Set(values.shipping.map(\.id))
                     let working = values.working.filter { !listed.contains($0.id) }
                     if !working.isEmpty { section("Working now", rows: working, details: details) }
@@ -324,6 +324,7 @@ struct PhoneHomeScreen: View {
             // The count opens the list without replacing the inspector remembered by Agents.
             PhoneAgentsScreen(home: values, page: visit.page, selection: visit.workingOnly ? nil : $selectedAgent,
                               open: actions.openAgent, openChief: shown ? actions.openChief : nil,
+                              toolsModel: shown ? memoryModel : nil,
                               filter: PhoneAgentsFilter(state: visit.workingOnly ? .working : nil))
         }
         .sheet(isPresented: $showingActivity) {
