@@ -5587,11 +5587,23 @@ public nonisolated struct BNTerminalInfo: Sendable {
   /// A name that the engine gave, for example "Setup". Empty: the tab shows `title`.
   public var name: String = String()
 
+  /// Protocol 2. At last check the foreground group differed from the
+  /// shell's group. Absent when unknown. CONTRACTS-8.md section 19.4.
+  public var foregroundCommand: Bool {
+    get {_foregroundCommand ?? false}
+    set {_foregroundCommand = newValue}
+  }
+  /// Returns true if `foregroundCommand` has been explicitly set.
+  public var hasForegroundCommand: Bool {self._foregroundCommand != nil}
+  /// Clears the value of `foregroundCommand`. Subsequent reads from it will return its default value.
+  public mutating func clearForegroundCommand() {self._foregroundCommand = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _exit: BNExitStatus? = nil
+  fileprivate var _foregroundCommand: Bool? = nil
 }
 
 public nonisolated struct BNExitStatus: Sendable {
@@ -24529,7 +24541,7 @@ nonisolated extension BNTerminalRemoved: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension BNTerminalInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".TerminalInfo"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}terminal_id\0\u{1}title\0\u{1}folder\0\u{1}state\0\u{1}epoch\0\u{1}cols\0\u{1}rows\0\u{3}created_ms\0\u{1}exit\0\u{1}restarts\0\u{3}workspace_id\0\u{1}name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}terminal_id\0\u{1}title\0\u{1}folder\0\u{1}state\0\u{1}epoch\0\u{1}cols\0\u{1}rows\0\u{3}created_ms\0\u{1}exit\0\u{1}restarts\0\u{3}workspace_id\0\u{1}name\0\u{3}foreground_command\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -24549,6 +24561,7 @@ nonisolated extension BNTerminalInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 10: try { try decoder.decodeSingularUInt32Field(value: &self.restarts) }()
       case 11: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
       case 12: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 13: try { try decoder.decodeSingularBoolField(value: &self._foregroundCommand) }()
       default: break
       }
     }
@@ -24595,6 +24608,9 @@ nonisolated extension BNTerminalInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.name.isEmpty {
       try visitor.visitSingularStringField(value: self.name, fieldNumber: 12)
     }
+    try { if let v = self._foregroundCommand {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 13)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -24611,6 +24627,7 @@ nonisolated extension BNTerminalInfo: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.restarts != rhs.restarts {return false}
     if lhs.workspaceID != rhs.workspaceID {return false}
     if lhs.name != rhs.name {return false}
+    if lhs._foregroundCommand != rhs._foregroundCommand {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

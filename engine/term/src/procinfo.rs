@@ -20,6 +20,41 @@ pub fn start_time(pid: u32) -> io::Result<u64> {
     stat_field(pid, 22, "start time")
 }
 
+/// The group and the start time must come from the same observation.
+/// A shell's PID can have been assigned to a different process since exit.
+pub(crate) fn foreground_command(shell: crate::pty::ProcessIdentity) -> io::Result<Option<bool>> {
+    if shell.pid == 0 || shell.start_time == 0 {
+        return Ok(None);
+    }
+    #[cfg(target_os = "macos")]
+    let (start, group, foreground) = {
+        let info = bsd_info(shell.pid)?;
+        (
+            info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            info.pbi_pgid,
+            i64::from(info.e_tpgid),
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let (start, group, foreground) = stat_groups(&std::fs::read_to_string(format!("/proc/{}/stat", shell.pid))?)?;
+    Ok(observed_command(shell.start_time, start, group, foreground))
+}
+
+fn observed_command(expected: u64, start: u64, group: u32, foreground: i64) -> Option<bool> {
+    (start != 0 && start == expected && group != 0 && foreground > 0 && foreground <= i64::from(i32::MAX))
+        .then_some(foreground != i64::from(group))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn stat_groups(stat: &str) -> io::Result<(u64, u32, i64)> {
+    // Fields 22, 5 and 8 of the same /proc/<pid>/stat.
+    Ok((
+        stat_value(stat, 22, "start time")?,
+        stat_value(stat, 5, "process group")?,
+        stat_value(stat, 8, "foreground group")?,
+    ))
+}
+
 /// The parent of the process `pid` (CONTRACTS-30.md 4.3). An error when no
 /// such process exists.
 #[cfg(target_os = "macos")]
@@ -55,6 +90,11 @@ fn bsd_info(pid: u32) -> io::Result<libc::proc_bsdinfo> {
 #[cfg(target_os = "linux")]
 fn stat_field<T: std::str::FromStr>(pid: u32, number: usize, what: &str) -> io::Result<T> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    stat_value(&stat, number, what)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn stat_value<T: std::str::FromStr>(stat: &str, number: usize, what: &str) -> io::Result<T> {
     // The process name can hold spaces and brackets. The fields after the last ")" are plain:
     // the first of them is field 3.
     let after_name = stat.rsplit_once(')').map(|(_, rest)| rest).unwrap_or("");
@@ -62,7 +102,7 @@ fn stat_field<T: std::str::FromStr>(pid: u32, number: usize, what: &str) -> io::
         .split_whitespace()
         .nth(number - 3)
         .and_then(|field| field.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no {what} in /proc/{pid}/stat")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no {what} in the process stat record")))
 }
 
 #[cfg(test)]
@@ -91,5 +131,30 @@ mod tests {
         assert!(first > 0);
         // PID 0x7fff_fff0 is over the highest process ID of macOS and Linux.
         assert!(start_time(0x7fff_fff0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::{observed_command, stat_groups};
+
+    #[test]
+    fn e4229_only_the_same_live_shell_and_a_known_foreground_group_give_an_answer() {
+        assert_eq!(observed_command(99, 99, 7, 9), Some(true));
+        assert_eq!(observed_command(99, 99, 7, 7), Some(false));
+        assert_eq!(observed_command(99, 100, 7, 9), None);
+        assert_eq!(observed_command(0, 0, 7, 9), None);
+        assert_eq!(observed_command(99, 99, 0, 9), None);
+        for unknown in [-1, 0, i64::from(u32::MAX)] {
+            assert_eq!(observed_command(99, 99, 7, unknown), None);
+        }
+    }
+
+    #[test]
+    fn e4229_linux_reads_one_sample_even_with_parentheses_in_the_name() -> std::io::Result<()> {
+        let stat = "27 (shell ) example) S 4 27 6 7 28 9 10 11 12 13 14 15 16 17 18 19 20 21 1717 23";
+        assert_eq!(stat_groups(stat)?, (1717, 27, 28));
+        assert!(stat_groups("27 (shell) S 4 27 6 7 28").is_err());
+        Ok(())
     }
 }

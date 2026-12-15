@@ -453,6 +453,9 @@ message TerminalInfo {
   string workspace_id = 11;
   // A name that the engine gave, for example "Setup". Empty: the tab shows `title`.
   string name = 12;
+  // Protocol 2. At last check the foreground group differed from the
+  // shell's group. Absent when unknown. CONTRACTS-8.md section 19.4.
+  optional bool foreground_command = 13;
 }
 
 message ExitStatus {

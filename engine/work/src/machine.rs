@@ -133,6 +133,15 @@ async fn watch(engine: Weak<Inner>) {
         let Some(inner) = engine.upgrade() else { return };
         let engine = Engine { inner };
         engine.apply_keep_awake().await;
+        let registry = engine.registry().clone();
+        if let Err(error) = crate::helpers::blocking(move || {
+            registry.sample_foreground_commands();
+            Ok(())
+        })
+        .await
+        {
+            tracing::warn!(%error, "terminal activity could not be sampled");
+        }
         if sampled.elapsed() >= HOT_SAMPLE_EVERY {
             sampled = tokio::time::Instant::now();
             engine.sample_processes().await;

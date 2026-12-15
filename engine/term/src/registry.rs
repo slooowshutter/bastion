@@ -388,6 +388,8 @@ struct Terminal {
     session: TerminalSession,
     /// The last status that was put on the `host` stream.
     status: Status,
+    /// Only for this shell and epoch. Never part of the restart record.
+    foreground_command: Option<bool>,
     /// Part 2: the workspace, the name, and what a new shell needs to know.
     workspace_id: String,
     name: String,
@@ -830,6 +832,7 @@ impl Registry {
             restarts: 0,
             session: session.clone(),
             status: status.clone(),
+            foreground_command: None,
             workspace_id: spec.workspace_id,
             name: spec.name,
             folder_private: spec.folder_private,
@@ -843,9 +846,7 @@ impl Registry {
                 true
             } else {
                 state.terminals.insert(id.clone(), terminal);
-                push_host_terminal(&mut state, info.clone());
-                state.host_seq = state.host_seq.saturating_add(1);
-                let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info.clone())));
+                publish_terminal(&mut state, info.clone());
                 false
             }
         };
@@ -888,6 +889,54 @@ impl Registry {
             .filter(|terminal| terminal.workspace_id == workspace_id)
             .map(|terminal| terminal.id.clone())
             .collect()
+    }
+
+    /// Called by the machine watch on a blocking worker. No kernel reads
+    /// under the lock and no sessions kept alive while sampling.
+    pub fn sample_foreground_commands(&self) {
+        let shells: Vec<_> = {
+            let state = self.lock_state();
+            if state.shutting_down {
+                return;
+            }
+            state
+                .terminals
+                .values()
+                .filter(|terminal| terminal.status.state == SessionState::Running)
+                .map(|terminal| (terminal.id.clone(), terminal.status.epoch, terminal.session.process()))
+                .collect()
+        };
+        for (id, epoch, shell) in shells {
+            let foreground = procinfo::foreground_command(shell).unwrap_or_else(|error| {
+                tracing::debug!(cause = ?error.kind(), "terminal foreground group unavailable");
+                None
+            });
+            self.apply_foreground_command(&id, epoch, shell, foreground);
+        }
+    }
+
+    fn apply_foreground_command(&self, id: &str, epoch: u32, shell: ProcessIdentity, foreground: Option<bool>) {
+        let mut state = self.lock_state();
+        if state.shutting_down {
+            return;
+        }
+        let Some(terminal) = state.terminals.get_mut(id) else { return };
+        if terminal.foreground_command == foreground
+            || terminal.session.process() != shell
+            || terminal.status.state != SessionState::Running
+            || terminal.status.epoch != epoch
+        {
+            return;
+        }
+        // The status watcher may not have published a recent exit yet.
+        let status = terminal.session.status();
+        let live = status.borrow();
+        if live.state != SessionState::Running || live.epoch != epoch {
+            return;
+        }
+        terminal.foreground_command = foreground;
+        let info = terminal.info(&terminal.status);
+        publish_terminal(&mut state, info);
     }
 
     /// The shell of each terminal that belongs to a workspace, with the ID
@@ -973,6 +1022,7 @@ impl Registry {
             restarts: record.restarts,
             session: session.clone(),
             status: status.clone(),
+            foreground_command: None,
             workspace_id: record.workspace_id.clone(),
             name: record.name.clone(),
             folder_private: record.folder_private,
@@ -1032,6 +1082,7 @@ impl Registry {
             restarts: record.restarts.saturating_add(1),
             session: session.clone(),
             status: status.clone(),
+            foreground_command: None,
             workspace_id: record.workspace_id.clone(),
             name: record.name.clone(),
             folder_private: record.folder_private,
@@ -1149,11 +1200,12 @@ impl Registry {
             if ended {
                 terminal.kept = false;
             }
+            if now.state != SessionState::Running || terminal.status.epoch != now.epoch {
+                terminal.foreground_command = None;
+            }
             terminal.status = now.clone();
             let info = terminal.info(&now);
-            push_host_terminal(&mut state, info.clone());
-            state.host_seq = state.host_seq.saturating_add(1);
-            let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info)));
+            publish_terminal(&mut state, info);
             (persisted && !state.shutting_down, ended)
         };
         let (write, ended) = write;
@@ -1549,6 +1601,12 @@ async fn watch_terminal(registry: Registry, id: String, mut status: WatchReceive
     }
 }
 
+fn publish_terminal(state: &mut State, info: pb::TerminalInfo) {
+    push_host_terminal(state, info.clone());
+    state.host_seq = state.host_seq.saturating_add(1);
+    let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info)));
+}
+
 /// Adds or replaces the terminal of the `host` snapshot and keeps its order.
 fn push_host_terminal(state: &mut State, info: pb::TerminalInfo) {
     match state
@@ -1593,6 +1651,11 @@ impl Terminal {
             restarts: self.restarts,
             workspace_id: self.workspace_id.clone(),
             name: self.name.clone(),
+            foreground_command: if status.state == SessionState::Running && self.status.epoch == status.epoch {
+                self.foreground_command
+            } else {
+                None
+            },
         }
     }
 }
@@ -1979,6 +2042,130 @@ mod tests {
         options.shell = vec!["/bin/sh".to_string()];
         options.session.step_wait = Duration::from_millis(200);
         options
+    }
+
+    #[tokio::test]
+    async fn e4229_a_real_terminal_reports_the_foreground_job_without_its_text() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let registry = Registry::load(options(dir.path())).await?;
+        let info = registry
+            .open(OpenSpec {
+                cwd: dir.path().to_owned(),
+                ..OpenSpec::default()
+            })
+            .await?;
+        let session = registry.session(&info.terminal_id).ok_or("missing session")?;
+        let wait_for = |expected| {
+            let registry = registry.clone();
+            tokio::time::timeout(bastion_core::limits::KEEP_AWAKE_CHECK_EVERY, async move {
+                loop {
+                    let sample = registry.clone();
+                    tokio::task::spawn_blocking(move || sample.sample_foreground_commands()).await?;
+                    if registry.host_snapshot().terminals.first().and_then(|row| row.foreground_command) == Some(expected) {
+                        return Ok::<(), tokio::task::JoinError>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+        };
+        let result = async {
+            wait_for(false).await??;
+            session.input(info.epoch, b"cat\n").await?;
+            wait_for(true).await??;
+            session.input(info.epoch, b"\x04").await?;
+            wait_for(false).await??;
+            Ok(())
+        }
+        .await;
+        registry.shutdown().await;
+        result
+    }
+
+    #[tokio::test]
+    async fn e4229_only_foreground_changes_are_sent_and_the_open_result_stays_original() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let registry = Registry::load(options(dir.path())).await?;
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(Body::OpenTerminal(pb::OpenTerminal {
+                folder: dir.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            })),
+        };
+        let opened = registry.execute(command.clone()).await;
+        let Some(Outcome::Terminal(info)) = &opened.result else {
+            panic!("terminal did not open")
+        };
+        assert_eq!(info.foreground_command, None);
+        let id = &info.terminal_id;
+        let shell = registry.session(id).ok_or("missing session")?.process();
+        let mut host = registry.subscribe_host();
+        for (seq, observed) in (host.seq + 1..).zip([Some(false), Some(true), None]) {
+            registry.apply_foreground_command(id, info.epoch, shell, observed);
+            registry.apply_foreground_command(id, info.epoch, shell, observed);
+            let mut expected = info.clone();
+            expected.foreground_command = observed;
+            assert_eq!(host.events.try_recv()?, (seq, Event::TerminalUpserted(expected.clone())));
+            assert!(matches!(host.events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+            assert_eq!(registry.host_snapshot().terminals, std::slice::from_ref(&expected));
+            let Some(Outcome::Terminals(list)) = registry.list_terminals(new_id()).result else {
+                panic!("no terminal list")
+            };
+            assert_eq!(list.terminals, [expected]);
+            assert_eq!(registry.execute(command.clone()).await, opened);
+        }
+        registry.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4229_a_sample_preserves_resize_and_cannot_follow_a_different_shell_or_epoch() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let registry = Registry::load(options(dir.path())).await?;
+        let info = registry
+            .open(OpenSpec {
+                cwd: dir.path().to_owned(),
+                ..OpenSpec::default()
+            })
+            .await?;
+        let id = &info.terminal_id;
+        let session = registry.session(id).ok_or("missing session")?;
+        let shell = session.process();
+        let mut resize = pb::ResizeTerminal {
+            terminal_id: id.clone(),
+            cols: info.cols + 1,
+            rows: info.rows,
+        };
+        let resized = registry.resize_terminal(new_id(), resize.clone()).await;
+        assert!(matches!(resized.result, Some(Outcome::Terminal(_))));
+        registry.apply_foreground_command(id, info.epoch, shell, Some(true));
+        let mut host = registry.subscribe_host();
+        let row = &host.snapshot.terminals[0];
+        assert_eq!((row.cols, row.foreground_command), (resize.cols, Some(true)));
+        let mut reused = shell;
+        reused.start_time += 1;
+        registry.apply_foreground_command(id, info.epoch, reused, None);
+        let mut other = shell;
+        other.pid += 1;
+        registry.apply_foreground_command(id, info.epoch, other, Some(false));
+        registry.apply_foreground_command(id, info.epoch + 1, shell, Some(false));
+        assert!(matches!(host.events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+        resize.cols = info.cols;
+        let Some(Outcome::Terminal(back)) = registry.resize_terminal(new_id(), resize).await.result else {
+            panic!("resize failed")
+        };
+        assert_eq!(back.foreground_command, Some(true));
+        session.stop().await;
+        let exited = session.status().borrow().clone();
+        registry.apply_status(id, exited).await;
+        registry.apply_foreground_command(id, info.epoch, shell, Some(true));
+        let ended = &registry.host_snapshot().terminals[0];
+        assert_eq!((ended.state(), ended.foreground_command), (pb::TerminalState::Exited, None));
+        registry.close(id).await;
+        registry.apply_foreground_command(id, info.epoch, shell, Some(true));
+        assert!(registry.host_snapshot().terminals.is_empty());
+        registry.shutdown().await;
+        Ok(())
     }
 
     #[test]
