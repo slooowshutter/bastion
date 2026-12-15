@@ -2812,6 +2812,9 @@ extension PhoneRoot {
             },
             defaultModel: { [model] in model.defaultNewChatModel },
             saveDefaultModel: { [model] in model.saveDefaultModel($0) },
+            defaultEffort: { [model] in model.defaultNewChatEffort },
+            effortChoices: { [model] in model.efforts(for: $0, from: $1) },
+            saveDefaultEffort: { [model] in model.saveDefaultEffort($0, for: $1, from: $2) },
             dictation: dictation,
             dictationHost: { [model] in
                 guard let record = recordID ?? model.chatRecordID else { return nil }

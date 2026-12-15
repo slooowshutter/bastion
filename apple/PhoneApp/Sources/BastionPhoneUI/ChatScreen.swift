@@ -1788,8 +1788,17 @@ private struct Composer: View {
         }
         .onChange(of: strip.map(\.id)) { _, ids in composer.stripChanged(Set(ids)) }
         .sheet(isPresented: $showingSettings) {
+            let source = choices?.source
             PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
-                              save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false })
+                              save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false },
+                              effort: live?.actions.defaultEffort() ?? "",
+                              efforts: { model in
+                                  guard let source else { return [] }
+                                  return live?.actions.effortChoices(model, source) ?? []
+                              }, saveEffort: { value, model in
+                                  guard let source else { return }
+                                  live?.actions.saveDefaultEffort(value, model, source)
+                              })
         }
     }
 

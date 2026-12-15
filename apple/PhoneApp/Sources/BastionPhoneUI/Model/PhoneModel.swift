@@ -266,6 +266,19 @@ public final class PhoneModel {
     /// Only the live app supplies persistent preferences; fixtures stay in memory.
     var modelPreferences: UserDefaults?
     var defaultNewChatModel: NewChatModel?
+    private var savedDefaultEffort: [String: String] = [:]
+    var defaultNewChatEffort: String {
+        guard !savedDefaultEffort.isEmpty, let choice = defaultNewChatModel, let source = newChatEfforts?.source,
+              let list = supportedEfforts(for: choice, from: source),
+              let saved = savedDefaultEffort[list.scope(for: choice, on: source.machine)],
+              list.options.contains(where: { $0.id.utf8.elementsEqual(saved.utf8) })
+        else { return "" }
+        return saved
+    }
+    /// Only the last picker can establish support. Its answers never go into preferences.
+    var newChatEfforts: (source: PhoneChoices.Source, lists: [PhoneChoices.EffortList])?
+    /// A chat list can replace an entry list in the shared cache of names.
+    @ObservationIgnored var chatModelLists: Set<String> = []
     /// The last model list of each agent on each host, by record: a chat
     /// names its model ("Opus 5.5" for `opus`) without a request.
     var modelLists = ModelLists()
@@ -279,20 +292,38 @@ public final class PhoneModel {
     @ObservationIgnored var modelListsConnection: [String: Int] = [:]
 
     func saveDefaultModel(_ choice: NewChatModel) {
+        if !choice.sameModel(as: defaultNewChatModel) {
+            savedDefaultEffort = [:]
+            modelPreferences?.removeObject(forKey: "chat.defaultEffort")
+        }
         defaultNewChatModel = choice
         modelPreferences?.set(choice.id, forKey: "chat.defaultModel")
         modelPreferences?.set(choice.name, forKey: "chat.defaultModelName")
         modelPreferences?.set(choice.agentName, forKey: "chat.defaultAgentName")
     }
 
+    func saveDefaultEffort(_ effort: String, for choice: NewChatModel, from source: PhoneChoices.Source) {
+        guard choice.sameModel(as: defaultNewChatModel), newChatEfforts?.source == source else { return }
+        if effort.isEmpty {
+            savedDefaultEffort = [:]
+            modelPreferences?.removeObject(forKey: "chat.defaultEffort")
+        } else if let list = supportedEfforts(for: choice, from: source),
+                  list.options.contains(where: { $0.id.utf8.elementsEqual(effort.utf8) }) {
+            savedDefaultEffort = [list.scope(for: choice, on: source.machine): effort]
+            modelPreferences?.set(savedDefaultEffort, forKey: "chat.defaultEffort")
+        }
+    }
+
     func loadModelPreferences(_ preferences: UserDefaults) {
         modelPreferences = preferences
+        savedDefaultEffort = [:]
         guard let value = preferences.string(forKey: "chat.defaultModel") else { return }
         let selection = NewChatModel.selection(value)
         defaultNewChatModel = NewChatModel(
             agent: selection.agent, model: selection.model,
             name: preferences.string(forKey: "chat.defaultModelName") ?? selection.model,
             agentName: preferences.string(forKey: "chat.defaultAgentName") ?? selection.agent)
+        savedDefaultEffort = preferences.dictionary(forKey: "chat.defaultEffort") as? [String: String] ?? [:]
     }
 
     /// One for each record of `records`, in the order of the file, after
@@ -1061,6 +1092,7 @@ extension PhoneModel {
             // Its engine may list other models now: they are asked again, and
             // the old names stay until the answers replace them.
             modelLists.markStale(host: recordID)
+            chatModelLists = chatModelLists.filter { !$0.hasPrefix("\(recordID)/") }
             modelListsAsked = modelListsAsked.filter { !$0.hasPrefix("\(recordID)/") }
             modelListsAsking = modelListsAsking.filter { !$0.key.hasPrefix("\(recordID)/") }
             previousStarts = previousStarts.filter { $0.key.recordID != recordID }
@@ -1136,7 +1168,10 @@ extension PhoneModel {
         }
         WorkStore.reduce(&host.work, message)
         // An entry added, edited or removed: its list is asked again.
-        if let agent = modelLists.apply(message, host: recordID) { modelListsAsked.remove("\(recordID)/\(agent)") }
+        if let agent = modelLists.apply(message, host: recordID) {
+            modelListsAsked.remove("\(recordID)/\(agent)")
+            if newChatEfforts?.source.route.recordID == recordID { newChatEfforts = nil }
+        }
         var gone = false
         if case .resumeReset(let reset)? = message.body, case .host(let initial)? = reset.state {
             notifyReviewReset?(recordID, initial.snapshot.workspaceProgress)
@@ -1481,6 +1516,7 @@ extension PhoneModel {
     /// `chatRecordID` are nil. A chat that the notifications still watch
     /// stays subscribed (card A710).
     public func unwatchChat() {
+        newChatEfforts = nil
         if let retry = watchedRetry() {
             previousStarts[PhoneChatRef(recordID: retry.source.recordID, chatID: retry.published.chatID)] = retry
         }

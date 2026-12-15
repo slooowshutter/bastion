@@ -549,6 +549,9 @@ struct ChatActions: Sendable {
     var startModelChat: @MainActor @Sendable (NewChatModel) async throws -> Void = { _ in }
     var defaultModel: @MainActor @Sendable () -> NewChatModel? = { nil }
     var saveDefaultModel: @MainActor @Sendable (NewChatModel) -> Void = { _ in }
+    var defaultEffort: @MainActor @Sendable () -> String = { "" }
+    var effortChoices: @MainActor @Sendable (NewChatModel, PhoneChoices.Source) -> [AgentChoice] = { _, _ in [] }
+    var saveDefaultEffort: @MainActor @Sendable (String, NewChatModel, PhoneChoices.Source) -> Void = { _, _, _ in }
     /// Card A2803 (CONTRACTS-28.md 4.1): the one dictation of the app, which
     /// the mic of the composer starts. Nil: the mic only shows.
     var dictation: Dictation? = nil
