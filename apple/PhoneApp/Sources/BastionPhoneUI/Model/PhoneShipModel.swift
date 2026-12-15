@@ -28,7 +28,8 @@ extension PhoneModel {
     func watchGit(_ key: PhoneGitKey) {
         gitWatchers[key, default: 0] += 1
         guard gitWatchers[key] == 1 else { return }
-        gits[key]?.ended = nil
+        // A new subscription must wait for its own reset, even on the same connection.
+        gits[key] = nil
         queue(ofRecord: key.recordID)?.send(.watchGit(key.workspaceID))
     }
 
@@ -47,6 +48,13 @@ extension PhoneModel {
         gitWatchers.keys.filter { $0.recordID == recordID }.map(\.workspaceID)
     }
 
+    /// Keep the subscribers. A reconnect gives each of them a new whole branch.
+    func invalidateWatchedGit(of recordID: String) {
+        for key in gitWatchers.keys where key.recordID == recordID {
+            gits[key] = nil
+        }
+    }
+
     /// One event of the `git:` streams of a record. A workspace that no screen watches any more is dropped.
     func received(_ event: GitStreamEvent, recordID: String) {
         switch event {
@@ -57,6 +65,7 @@ extension PhoneModel {
         case .ended(let workspaceID, let code, let message):
             let key = PhoneGitKey(recordID: recordID, workspaceID: workspaceID)
             shipLog.error("the git stream of a workspace ended: \(String(describing: code), privacy: .public) \(message, privacy: .public)")
+            guard gitWatchers[key] != nil else { return }
             gitWatchers[key] = nil
             gits[key, default: PhoneGit()].ended = message.isEmpty ? "The host stopped telling the state of this branch." : message
         }

@@ -728,7 +728,8 @@ extension PhoneModel {
             },
             Task { [weak self] in
                 for await event in connection.gitEvents {
-                    self?.received(event, recordID: recordID)
+                    guard let self, self.current(connection, recordID) else { return }
+                    self.received(event, recordID: recordID)
                 }
             },
         ]
@@ -760,6 +761,7 @@ extension PhoneModel {
     /// Ends the link of a record: its queue is finished at once, its readers
     /// end, and its connection stops.
     private func drop(_ recordID: String) {
+        invalidateWatchedGit(of: recordID)
         if machineTerminal?.mac.recordID == recordID { machineTerminal?.end() }
         dashboardFailures = dashboardFailures.filter { $0.key.recordID != recordID }
         guard let link = links.removeValue(forKey: recordID) else { return }
@@ -789,6 +791,7 @@ extension PhoneModel {
         }
         for stop in stops { await stop.value }
         for index in hosts.indices {
+            invalidateWatchedGit(of: hosts[index].id)
             hosts[index].runningServers = nil
             switch hosts[index].state {
             case .rejected, .keyMissing: break
@@ -1037,6 +1040,8 @@ extension PhoneModel {
         case (.rejected, .disconnected), (.keyMissing, .disconnected): return
         default: break
         }
+        // Git and connection events arrive on separate streams. Do not clear a fresh reset at ready.
+        if hosts[index].state == .ready, state != .ready { invalidateWatchedGit(of: recordID) }
         hosts[index].state = state
         if state != .ready { hosts[index].host.clearTerminalActivity() }
         hosts[index].row = row

@@ -139,19 +139,16 @@ struct PhoneShipSheet: View {
         VStack(spacing: 0) {
             if formOpen {
                 PhoneShipForm(
-                    draft: $draft, values: values, back: {
+                    draft: $draft, values: values,
+                    stale: reviewSource != nil && (reviewed == nil || reviewed != writeTarget),
+                    back: {
                         formOpen = false
                         formTarget = nil
                         formVisit = UUID()
                     },
-                    create: { title, body, isDraft in
+                    create: { submitted in
                         guard let reviewed, let source = reviewSource else { throw PhoneShipWriteTarget.changed }
-                        let request = BNCreatePullRequest.with {
-                            $0.workspaceID = reviewed.workspace.id.workspaceID
-                            $0.title = title
-                            $0.body = body
-                            $0.draft = isDraft
-                        }
+                        let request = submitted.request(for: reviewed.workspace.id.workspaceID)
                         try await reviewed.send(.createPullRequest(request), on: source) {
                             opened == formVisit && visit == writeVisit && formOpen && formTarget == reviewed && writeTarget == reviewed && !busy
                         }
@@ -196,7 +193,7 @@ struct PhoneShipSheet: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 formVisit = UUID()
-                retireWrites()
+                retireWrites(keepDraftTarget: phase == .inactive)
                 merge.dismiss()
                 choosingChat = nil
                 reviewChoice = nil
@@ -217,7 +214,10 @@ struct PhoneShipSheet: View {
                 showingMethods = false
             }
         }
-        .onChange(of: writeTarget) { _, _ in retireWrites() }
+        .onChange(of: writeTarget) { _, current in
+            // A brief interruption retires captured taps. Only the exact same draft can resume.
+            retireWrites(keepDraftTarget: scenePhase == .inactive || current == formTarget)
+        }
         .onChange(of: confirmingForce) { _, open in
             if !open { confirmation = nil }
         }
@@ -974,13 +974,13 @@ struct PhoneShipSheet: View {
         }
     }
 
-    private func retireWrites() {
+    private func retireWrites(keepDraftTarget: Bool = false) {
         writeVisit = UUID()
         confirmation = nil
         confirmingForce = false
         refusal = nil
         pushFailure = nil
-        formTarget = nil
+        if !keepDraftTarget { formTarget = nil }
     }
 
     private func push(_ target: PhoneShipWriteTarget, visit: UUID, force: Bool) {
@@ -1273,6 +1273,15 @@ struct PhoneShipDraft: Equatable, Sendable {
     var title: String
     var body: String
     var draft = false
+
+    func request(for workspace: String) -> BNCreatePullRequest {
+        .with {
+            $0.workspaceID = workspace
+            $0.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            $0.body = body
+            $0.draft = draft
+        }
+    }
 }
 
 /// The form of 5.3: the title of the newest chat and "Made with Bastion.", both to edit, and how many files are not
@@ -1280,13 +1289,16 @@ struct PhoneShipDraft: Equatable, Sendable {
 private struct PhoneShipForm: View {
     @Binding var draft: PhoneShipDraft
     var values: PhoneShipValues
+    var stale: Bool
     var back: () -> Void
-    var create: @MainActor (String, String, Bool) async throws -> Void
+    var create: @MainActor (PhoneShipDraft) async throws -> Void
 
     @State private var creating = false
     @State private var failure: String?
 
-    private var off: String? { PhoneShip.createOff(title: draft.title, body: draft.body) }
+    private var off: String? {
+        stale ? PhoneShipWriteTarget.changed.message : PhoneShip.createOff(title: draft.title, body: draft.body)
+    }
     private var createDisabled: Bool { off != nil || creating || !values.connected }
 
     var body: some View {
@@ -1334,6 +1346,13 @@ private struct PhoneShipForm: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if stale && !creating {
+                        Text(PhoneShipWriteTarget.changed.message)
+                            .phoneFont(S.detailSize, lineHeight: 18)
+                            .foregroundStyle(C.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("ship.form.stale")
+                    }
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
                         Text(values.workspace.branch).lineLimit(1).truncationMode(.middle)
@@ -1420,15 +1439,15 @@ private struct PhoneShipForm: View {
     }
 
     private func submit() {
-        guard off == nil, !creating else { return }
+        guard !createDisabled else { return }
+        let submitted = draft
         creating = true
         failure = nil
-        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             do {
-                try await create(title, draft.body, draft.draft)
+                try await create(submitted)
             } catch {
-                failure = "No pull request was made: \(PhoneCreateError.of(error).message)."
+                failure = (error as? PhoneCreateError)?.message ?? "Creation not confirmed. Check this branch on GitHub before trying again."
             }
             creating = false
         }
