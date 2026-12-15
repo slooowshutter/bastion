@@ -132,6 +132,45 @@ struct DashboardLastTurn: Equatable, Sendable {
         guard let line = outcome.outcomeLine else { return nil }
         return setAside ? "\(line) · Set aside" : line
     }
+
+    // Display only. A progress update must not change a failure or retry identity.
+    struct WorkspaceSource {
+        let branch: String
+        let generation: Int
+        let epoch: UInt32
+    }
+
+    @MainActor func workspaceCounts(
+        for agent: DashboardAgent, in model: DashboardModel, link: AgentsLink, work: WorkController, source: WorkspaceSource
+    ) -> (added: UInt64, removed: UInt64)? {
+        guard outcome.status == .completed, agent.status == .done || agent.status == .idle,
+              !model.isFixture, !agent.isChief, !link.showsChief, model.titleProject == nil,
+              !model.needsYou.cover.covered, !model.needsYou.windowHidden,
+              let board = model.owner?.dashboard, board.allowsPresentationAction, board.presentationWindow != nil,
+              !board.view.isHiddenOrHasHiddenAncestor, board.isInHome || board.isInFront,
+              let app = model.registeredApp(), app.work === work, model.owner?.work === work,
+              link.chat === app.chat, app.chat.sampleState(agent.id) == nil,
+              let machine = LiveMachineTarget.resolve(agent.hostID, in: app),
+              let host = app.hosts[agent.hostID], host.state.epoch == source.epoch,
+              app.dashboardGeneration(agent.hostID) == source.generation,
+              let access = AgentsAccessTarget(agent, in: model, link: link), access.identity == target,
+              access.displayedConnection(in: model, link: link) === machine.connection,
+              line(for: agent, in: model, link: link) != nil else { return nil }
+        let state = host.work
+        let id = agent.workspaceID
+        guard !state.isChiefWorkspace(id),
+              let space = state.workspaces.first(where: { $0.workspaceID.utf8.elementsEqual(id.utf8) }),
+              !space.hasError, space.createdMs == target.workspaceCreated, space.createdMs > 0,
+              !source.branch.isEmpty, source.branch.utf8.elementsEqual(space.branch.utf8),
+              !agent.taskIsCode || agent.task.utf8.elementsEqual(space.branch.utf8),
+              let project = state.projects.first(where: { $0.projectID.utf8.elementsEqual(space.projectID.utf8) }),
+              project.kind == .git, !project.chief, project.createdMs == target.projectCreated,
+              let progress = WorkspaceStages.progress(ofWorkspace: id, in: state),
+              progress.workspaceID.utf8.elementsEqual(id.utf8), progress.updatedMs >= space.createdMs,
+              progress.updatedMs >= outcome.completedMs, progress.updatedMs <= app.chat.hostNowMs(agent.hostID),
+              progress.hasLinesAdded, progress.hasLinesRemoved else { return nil }
+        return (UInt64(progress.linesAdded), UInt64(progress.linesRemoved))
+    }
 }
 
 extension DashboardModel {

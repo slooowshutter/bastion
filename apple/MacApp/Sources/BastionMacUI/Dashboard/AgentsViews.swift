@@ -306,6 +306,7 @@ struct AgentsDetailFacts {
     let harness: String
     let workspace: String
     let parent: String?
+    let changes: DashboardLastTurn.WorkspaceSource?
 
     @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) {
         guard !agent.isChief, agent.status != .needsYou, !link.showsChief,
@@ -345,6 +346,11 @@ struct AgentsDetailFacts {
             harness = builtIn.name
         }
         workspace = space.label
+        if owner.kind == .git, let generation = app.dashboardGeneration(agent.hostID), let epoch = host.state.epoch {
+            changes = .init(branch: space.branch, generation: generation, epoch: epoch)
+        } else {
+            changes = nil
+        }
         if let id = agent.parentID {
             guard id != agent.id, let starter = AgentsData.agent(id, in: model.state),
                   starter.hostID == agent.hostID, starter.workspaceID == agent.workspaceID,
@@ -366,6 +372,29 @@ struct AgentsDetailFacts {
             && !label.unicodeScalars.contains {
                 $0.properties.generalCategory == .control || $0.properties.isBidiControl
             }
+    }
+}
+
+private struct AgentsWorkspaceCounts: View {
+    let model: DashboardModel
+    let link: AgentsLink
+    let agent: DashboardAgent
+    @ObservedObject var work: WorkController
+    // Progress can change while the pinned turn stays the same. Keep its original branch.
+    @State var source: DashboardLastTurn.WorkspaceSource
+
+    var body: some View {
+        if let counts = agent.lastTurn?.workspaceCounts(for: agent, in: model, link: link, work: work, source: source) {
+            let look = model.look
+            let added = Text(verbatim: DiffCount.addedText(counts.added)).foregroundStyle(look.green)
+            let removed = Text(verbatim: DiffCount.removedText(counts.removed)).foregroundStyle(look.red)
+            Text("Current workspace changes  \(added) \(removed)")
+                .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
+                .foregroundStyle(look.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(Text(verbatim: "Current workspace changes, \(counts.added) lines added, \(counts.removed) lines removed"))
+                .accessibilityIdentifier("agents.turn.workspaceChanges")
+        }
     }
 }
 
@@ -456,6 +485,11 @@ struct AgentsMonitor: View {
                     .foregroundStyle(agent.status == .failed ? look.red : look.body)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("agents.turn.outcome")
+                if let source = facts?.changes, let outcome = agent.lastTurn?.outcome, outcome.status == .completed,
+                   let work = model.owner?.work {
+                    AgentsWorkspaceCounts(model: model, link: link, agent: agent, work: work, source: source)
+                        .id(link.accessVisit).id(outcome.seq)
+                }
             } else if agent.status.needsOwner {
                 Text(agent.ask)
                     .font(look.ui(DashboardMetrics.bodyFont))
@@ -868,6 +902,10 @@ struct AgentsTools: View {
                 Text("No verified tool history is loaded.").font(look.ui(12.5)).foregroundStyle(look.muted)
             }
             AgentsToolAccess(model: model, link: link, agent: front)
+            if !model.isFixture, detail.request == nil, front.status != .needsYou,
+               let work = model.registeredApp()?.work, model.owner?.work === work {
+                AgentsProjectTools(model: model, link: link, work: work, agent: front)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.tools)

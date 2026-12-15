@@ -53,6 +53,14 @@ struct AgentsProjectAction {
 
     @discardableResult
     func open(visible: Bool) -> Bool {
+        withCurrentProject(visible: visible) { owner in
+            link.disappeared()
+            owner.showProjectInHome(summary.id)
+        }
+    }
+
+    @discardableResult
+    func withCurrentProject(visible: Bool, _ action: (DockWindowController) -> Void) -> Bool {
         guard visible, let target = keys.target, link.projectVisit == visit, link.isPinned(target.shown),
               let owner = model.owner, let dashboard = owner.dashboard, dashboard.canOpenWindow,
               owner.root.chiefHost == nil, (dashboard.presentationWindow?.firstResponder as? NSTextView)?.isFieldEditor != true,
@@ -66,10 +74,46 @@ struct AgentsProjectAction {
            panel.sidebar.renamer.field != nil || panel.list.renamer.field != nil { return false }
 
         // Recheck the exact Agents visit, placement, cover and live records at activation.
-        return keys.press(visible: visible) { _ in
-            link.disappeared()
-            owner.showProjectInHome(summary.id)
+        return keys.press(visible: visible) { _ in action(owner) }
+    }
+
+    struct ToolVisit: Equatable {
+        let access: AgentsAccessTarget
+        let project: AgentsProject
+        let organization: String
+        let visit: UUID
+        let placement: UUID
+        let layout: PageLayout
+        let machine: LiveMachineTarget
+        let generation: Int
+        let epoch: UInt32
+    }
+
+    /// The page cover watcher is safe while drawing. Activation repeats the actual
+    /// hit test in withCurrentProject, before changing the local disclosure.
+    func toolReport(_ agent: DashboardAgent, work: WorkController) -> (visit: ToolVisit, rows: [DashboardHub.Server])? {
+        guard !model.isFixture, agent.status != .needsYou, !agent.isChief, !link.showsChief, link.projectVisit == visit,
+              model.titleProject == nil, !model.needsYou.cover.covered,
+              let board = model.owner?.dashboard, board.canOpenWindow, board.allowsPresentationAction,
+              board.presentationWindow != nil, !board.view.isHiddenOrHasHiddenAncestor,
+              let app = model.registeredApp(), app.work === work, ObjectIdentifier(app) == appID,
+              let host = app.hosts[agent.hostID], host.state.epoch == epoch, app.dashboardGeneration(agent.hostID) == generation,
+              LiveMachineTarget.resolve(agent.hostID, in: app) == machine,
+              let access = AgentsAccessTarget(agent, in: model, link: link), access.identity == keys.target,
+              Self.available(access.identity, in: app), access.displayedConnection(in: model, link: link) === machine.connection,
+              app.chat.sampleState(agent.id) == nil,
+              let record = host.work.chats.first(where: { $0.chatID == agent.id }), access.identity.matches(record),
+              record.pendingApprovals == 0, record.state != .requiresAction else { return nil }
+        if let held = app.chat.heldState(ofChat: agent.id, onHost: agent.hostID) {
+            guard held.approvals.isEmpty, held.chat.pendingApprovals == 0, held.sessionState != .requiresAction else { return nil }
         }
+        guard let rows = DashboardHub.projectServers(host.tools.servers),
+              rows.allSatisfy({ !ToolCallText.sensitive($0.name) && $0.name != agent.hostID && $0.name != machine.welcome })
+        else { return nil }
+        let source = ToolVisit(access: access, project: summary.project, organization: summary.organizationID,
+                               visit: visit, placement: board.placement, layout: model.layout(), machine: machine,
+                               generation: generation, epoch: epoch)
+        return (source, rows)
     }
 }
 

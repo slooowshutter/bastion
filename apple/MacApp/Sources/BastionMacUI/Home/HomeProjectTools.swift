@@ -41,8 +41,8 @@ struct HomeProjectTools: View {
                         DashboardFlow(spacing: M.lineGap, lineSpacing: M.sideGap) {
                             Text(verbatim: row.name).font(look.ui(M.quietFont, .medium))
                                 .foregroundStyle(look.strong)
-                            let status = DashboardToolsWords.state(row.state)
-                            Text(verbatim: row.expired ? "Login expired" : status.word)
+                            let status = row.status
+                            Text(verbatim: status.word)
                                 .foregroundStyle(status.tone.color(look))
                                 .accessibilityIdentifier("home.project.tools.status." + row.name)
                             if let review = row.review {

@@ -91,6 +91,11 @@ final class DashboardHub {
         let state: BNMcpServerState
         let expired: Bool
         let review: (@MainActor () -> Void)?
+
+        var status: (word: String, tone: DashboardToolsTone) {
+            let label = DashboardToolsWords.state(state)
+            return (expired ? "Login expired" : label.word, label.tone)
+        }
     }
 
     func watchProject(_ id: AgentsProject.ID?, visit: UUID) {
@@ -120,19 +125,25 @@ final class DashboardHub {
 
     func report(_ key: AgentsProject.ID, visit: UUID) -> [Server]? {
         guard project?.key == key, let captured, captured.visit == visit, captured == projectMac(),
-              servers == app?.hosts[key.hostID]?.tools.servers else { return nil }
+              servers == app?.hosts[key.hostID]?.tools.servers,
+              servers.allSatisfy({ matching($0, on: key.hostID) == $0 }) else { return nil }
+        return Self.projectServers(servers) { name in
+            guard eligible(name, on: key.hostID) != nil else { return nil }
+            return { [weak self, version] in self?.review(name, key: key, visit: visit, version: version) }
+        }
+    }
+
+    /// The agent detail needs only the public status. Only Projects can supply a recovery route.
+    static func projectServers(_ servers: [BNMcpServer], review: (String) -> (@MainActor () -> Void)? = { _ in nil }) -> [Server]? {
+        var ids = Set<String>(), names = Set<String>()
         var rows: [Server] = []
         for server in servers {
             let name = server.name
             guard BastionID.isValid(server.serverID), McpServerForm.isServerName(name),
-                  matching(server, on: key.hostID) == server else { return nil }
-            var review: (@MainActor () -> Void)?
-            if eligible(name, on: key.hostID) != nil {
-                review = { [weak self, version] in self?.review(name, key: key, visit: visit, version: version) }
-            }
+                  ids.insert(server.serverID).inserted, names.insert(name).inserted else { return nil }
             rows.append(Server(id: server.serverID, name: name, state: server.state,
                                expired: server.state == .needsLogin && server.error == "The login expired. Log in again.",
-                               review: review))
+                               review: review(name)))
         }
         return rows.sorted { $0.name < $1.name }
     }
