@@ -15,7 +15,7 @@ import SwiftUI
         connection = link.connection
     }
 
-    private static func link(_ selection: PhoneMachineDetails.Selection, model: PhoneModel) -> PhoneMachineLink? {
+    static func link(_ selection: PhoneMachineDetails.Selection, model: PhoneModel) -> PhoneMachineLink? {
         let record = selection.link.source.recordID
         guard model.presence.active, let connection = model.connection(ofRecord: record),
               let generation = model.modelListsConnection[record],

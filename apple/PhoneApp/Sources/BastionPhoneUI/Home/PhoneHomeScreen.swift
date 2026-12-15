@@ -183,7 +183,7 @@ struct PhoneHomeScreen: View {
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
     private enum Library: Identifiable {
-        case memory, habits
+        case memory, habits, artifacts
         var id: Self { self }
     }
     @State private var library: Library?
@@ -320,6 +320,7 @@ struct PhoneHomeScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
         .onChange(of: shown) { if !shown { library = nil } }
+        .onChange(of: phase) { if phase != .active && library == .artifacts { library = nil } }
         .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
         .onDisappear { leaveTests() }
         .sheet(item: $library) { page in
@@ -330,6 +331,10 @@ struct PhoneHomeScreen: View {
                 case .habits:
                     PhoneHabitSheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue) {
                         shown && library == .habits
+                    }
+                case .artifacts:
+                    PhoneHomeArtifacts(model: memoryModel, machines: values.machines, store: machineHealth) {
+                        shown && library == .artifacts && browser == nil && !showingActivity
                     }
                 }
             }
@@ -407,13 +412,16 @@ struct PhoneHomeScreen: View {
         if memoryModel != nil {
             let memory = libraryButton(.memory, "Memory", "book.closed", "home.memory")
             let habits = libraryButton(.habits, "Habits", "calendar", "home.habits")
+            let artifacts = libraryButton(.artifacts, "Artifacts", "square.stack.3d.up", "home.artifacts")
+            let links = HStack(spacing: H.gap) { memory.fixedSize(); habits.fixedSize(); artifacts.fixedSize() }
             ViewThatFits(in: .horizontal) {
-                HStack { title.fixedSize(); Spacer(); memory.fixedSize(); habits.fixedSize() }
-                VStack(alignment: .leading) {
+                HStack { title.fixedSize(); Spacer(); links }
+                VStack(alignment: .leading, spacing: 0) {
                     title
                     ViewThatFits(in: .horizontal) {
-                        HStack { memory.fixedSize(); habits.fixedSize() }
-                        VStack(alignment: .leading) { memory; habits }
+                        links
+                        links.labelStyle(.titleOnly)
+                        VStack(alignment: .leading, spacing: 0) { memory; habits; artifacts }
                     }
                 }
             }
