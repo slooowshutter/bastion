@@ -254,7 +254,8 @@ struct PhoneUsageSheet: View {
         .accessibilityIdentifier("usage.period")
         let current = report.models?.matches(host, recordID: selected?.id, period: period) == true && host.models?.current() == true
         if current, let request = report.models, let source = host.models {
-            PhoneModelSpend(source: source, request: request, expanded: $modelsExpanded)
+            PhoneModelSpend(source: source, request: request, expanded: $modelsExpanded,
+                            footer: modelFooter(report, request: request, source: source))
                 .id(request.attempt)
             if report.tokensError == nil, let target = report.daily, let daily = host.daily {
                 PhoneUsageDaily(source: daily, target: target, request: request) {
@@ -316,6 +317,27 @@ struct PhoneUsageSheet: View {
             }
             .id(order)
             .id(revision)
+        }
+    }
+
+    private func modelFooter(
+        _ report: PhoneUsageReport, request: PhoneModelSpendSource.Request, source: PhoneModelSpendSource
+    ) -> SpendFooter? {
+        guard request.period == .today, request.id.epoch != nil, let read = source.toolCalls,
+              report.tokensError == nil, let data = report.breakdown else { return nil }
+        let current: @MainActor () -> Bool = {
+            modelsExpanded && phase == .active && changes?.visible() != false && period == request.period
+                && zone == request.zone && selected?.id == request.id.machine.recordID
+                && loader.request?.refresh == refresh && loader.report?.historyRevision == request.attempt
+                && loader.report?.models?.attempt == request.attempt && loader.report?.limitSource == request.id
+                && source.current()
+        }
+        guard current() else { return nil }
+        return SpendFooter(data) {
+            guard !Task.isCancelled, current() else { throw CancellationError() }
+            let count = try await read(request)
+            guard !Task.isCancelled, current() else { throw CancellationError() }
+            return count
         }
     }
 
