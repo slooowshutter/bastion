@@ -6,6 +6,10 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
     private typealias Reader = WorkspaceUsageTurnsReader<Visit>
     private let scope: Reader.Scope
     private let rows: [WorkspaceUsageTask]
+    private let branches: WorkspaceUsageBranches
+    @State private var folds: Set<String>?
+    @FocusState private var focusedTask: String?
+    private var folded: Set<String> { folds ?? branches.initiallyFolded }
     private let observed = ContinuousClock.now
     private let current: @MainActor (AgentTurnReport.Request) -> Bool
     private let readTurns: @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport
@@ -27,6 +31,7 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
         let rows = WorkspaceUsageTask.rows(workspaceID: workspaceID, interval: interval, chats: chats, running: running, hostNow: hostNow)
         guard !rows.isEmpty else { return nil }
         self.rows = rows
+        branches = WorkspaceUsageBranches(rows: rows, chats: chats)
         scope = Reader.Scope(visit: visit, host: Data(hostID.utf8), interval: interval, workspace: workspaceID)
         self.current = current
         self.readTurns = readTurns
@@ -39,9 +44,10 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
             Text("Current chats").font(.subheadline.weight(.semibold))
             Text("Each chat shows its own recorded turns for this period.")
                 .foregroundStyle(.secondary)
-            ForEach(rows) { row in
+            ForEach(branches.visible(folded: folded)) { member in
+                let row = member.task
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: "Task · \(row.title)").fontWeight(.medium)
+                    heading(member)
                     if row.running {
                         WorkspaceRunningLabel(row: row, observed: observed)
                             .accessibilityIdentifier("usage.turns.running." + row.id)
@@ -51,21 +57,63 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
                     if let shown { details(shown, row: row) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, member.parentTitle == nil ? 0 : 8)
                 .accessibilityElement(children: .contain)
             }
         }
         .font(.subheadline)
         .fixedSize(horizontal: false, vertical: true)
         .privacySensitive()
-        .onChange(of: scope) { reader.close() }
+        .onChange(of: scope) { reset() }
+        .onChange(of: branches.links) { reset() }
         .onChange(of: rows) {
             if let shown = reader.selection, !rows.contains(where: shown.matches) { reader.close() }
         }
-        .onDisappear { reader.close() }
+        .onDisappear { reset() }
         .onKeyPress(.escape) {
             guard reader.selection != nil else { return .ignored }
             reader.close()
             return .handled
+        }
+    }
+
+    private func reset() {
+        reader.close()
+        focusedTask = nil
+        folds = nil
+    }
+
+    private func fold(_ id: String, _ close: Bool) {
+        var next = folded
+        if close { next.insert(id) } else { next.remove(id) }
+        folds = next
+        let visible = branches.visible(folded: next)
+        reader.retainSelection(in: visible)
+        if let focusedTask, !visible.contains(where: { $0.id == focusedTask }) { self.focusedTask = id }
+    }
+
+    @ViewBuilder private func heading(_ member: WorkspaceUsageBranches.Member) -> some View {
+        if let parent = member.parentTitle {
+            Label {
+                Text(verbatim: "Sub-agent · \(member.task.title)").fontWeight(.medium)
+            } icon: { Image(systemName: "arrow.turn.down.right") }
+            Text(verbatim: "Started by \(parent)").foregroundStyle(.secondary)
+        } else {
+            Text(verbatim: "Task · \(member.task.title)").fontWeight(.medium)
+        }
+        if let model = member.model {
+            Text(verbatim: "Current model · \(model)").foregroundStyle(.secondary)
+        }
+        if member.descendants > 0 {
+            let closed = folded.contains(member.id)
+            let count = member.descendants.formatted()
+            let name = member.descendants == 1 ? "sub-agent" : "sub-agents"
+            let title = closed ? "Show +\(count) \(name)" : "Hide \(count) \(name)"
+            Button { fold(member.id, !closed) } label: {
+                Label(title, systemImage: closed ? "chevron.right" : "chevron.down")
+            }
+            .accessibilityLabel(Text(verbatim: "\(title) for \(member.task.title)"))
+            .accessibilityIdentifier("usage.turns.branch." + member.id)
         }
     }
 
@@ -78,6 +126,16 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
         }
         .accessibilityLabel(Text(verbatim: "\(title) for \(row.title)"))
         .accessibilityIdentifier(turns ? "usage.turns.hide" : "usage.turns.read." + row.id)
+        .focused($focusedTask, equals: row.id)
+        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow], phases: .down) { event in
+            guard event.modifiers.isEmpty, focusedTask == row.id,
+                  let move = branches.move(event.key, from: row.id, folded: folded) else { return .ignored }
+            switch move {
+            case .focus(let id): focusedTask = id
+            case .fold(let id, let close): fold(id, close)
+            }
+            return .handled
+        }
         if row.resultSequence != nil {
             let label = result ? "Hide result" : "Latest result"
             let toggle = {

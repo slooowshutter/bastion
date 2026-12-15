@@ -65,6 +65,12 @@ public struct UsageRowValue: Equatable, Sendable {
         return rows
     }
 
+    static func displayableModel(_ name: String) -> Bool {
+        name.utf8.count <= Limits.titleMaxBytes && name.lowercased() != "unknown"
+            && name.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_.+:-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.+:-]*)*/) != nil
+            && !ToolCallText.sensitive(name)
+    }
+
     /// Each model contributes at most once to a turn. A turn can still
     /// contribute to several models, so compare their sum to the row count.
     private static func modelSummaries(in report: BNUsageReport) -> [String?]? {
@@ -90,11 +96,7 @@ public struct UsageRowValue: Equatable, Sendable {
                 remaining -= item.turns
                 cursor += 1
                 let name = item.model
-                if name.utf8.count > Limits.titleMaxBytes || name.lowercased() == "unknown"
-                    || name.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_.+:-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.+:-]*)*/) == nil
-                    || ToolCallText.sensitive(name) {
-                    identified = false
-                }
+                if !displayableModel(name) { identified = false }
                 if item.turns > best {
                     leader = name
                     best = item.turns
