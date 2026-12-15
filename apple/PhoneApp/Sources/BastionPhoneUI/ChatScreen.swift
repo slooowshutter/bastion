@@ -155,7 +155,12 @@ struct ChatScreen: View {
             Composer(
                 model: model, effort: effort, live: live, draft: draft, focusRequests: madeChats, picture: dictationPicture,
                 strip: live?.values.strip ?? strip, stripNow: stripNow, height: height, editing: editing, changes: changes,
-                creating: making, openChats: { showingChats = true })
+                creating: making, holdHost: {
+                    // The account-wait route supplies the visible chat and its live model.
+                    guard !railCovered, !showingChats, !showingLevel, step == nil, pendingArchive == nil, dock == nil,
+                          let accountWait, accountWait.active() else { return nil }
+                    return accountWait.model
+                }, openChats: { showingChats = true })
                 .id(PhoneGitKey(recordID: live?.values.recordID ?? "", workspaceID: workspace.id))
                 .background {
                     if !thread, live != nil {
@@ -499,10 +504,21 @@ struct ChatComposer {
     func showsError(chat: String) -> Bool { failed.contains(chat) }
     func refusal(chat: String) -> String? { refusals[chat] }
     func isSending(chat: String) -> Bool { sending.contains(chat) }
+    private func ordinary(chat: String, hasFiles: Bool) -> Bool {
+        !hasFiles && !isSending(chat: chat) && !showsError(chat: chat)
+            && editingDraft(chat: chat) == nil && !chiefText.contains(chat)
+    }
+
     func ordinaryText(chat: String, hasFiles: Bool) -> String? {
-        guard !hasFiles, !isSending(chat: chat), !showsError(chat: chat), dictationFailure(chat: chat) == nil,
-              editingDraft(chat: chat) == nil, !chiefText.contains(chat) else { return nil }
+        guard ordinary(chat: chat, hasFiles: hasFiles), dictationFailure(chat: chat) == nil else { return nil }
         return text(of: chat)
+    }
+
+    mutating func restore(_ saved: String, chat: String, hasFiles: Bool) {
+        // A tab can receive the dictation error while its text is with the
+        // draft owner. Restore the words without clearing that error.
+        guard ordinary(chat: chat, hasFiles: hasFiles), text(of: chat).isEmpty else { return }
+        drafts[chat] = saved
     }
 
     mutating func draftPrompt(_ choice: ChatDraftStarter, in live: ChatLive, hasFiles: Bool, blocked: Bool) -> Bool {
@@ -1352,6 +1368,11 @@ private struct Composer: View {
     @Environment(\.phoneDrawerVisible) private var drawerVisible
     @Environment(\.phoneDrawerHold) private var holdDrawer
     let creating: Bool
+    let holdHost: @MainActor () -> PhoneModel?
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var hold = PhoneHoldDictation()
     let openChats: () -> Void
     @Environment(\.phoneShipRoute) private var shipRoute
     @State private var slashDismissed = false
@@ -1391,7 +1412,7 @@ private struct Composer: View {
         model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool), focusRequests: Int = 0,
         picture: DictationPicture? = nil, strip: [ChiefStripRow] = [], stripNow: @escaping @Sendable () -> Date = { Date() },
         height: CGFloat = 0, editing: ChiefStripRow? = nil, changes: PhoneChangesEntry? = nil,
-        creating: Bool, openChats: @escaping () -> Void
+        creating: Bool, holdHost: @escaping @MainActor () -> PhoneModel?, openChats: @escaping () -> Void
     ) {
         self.model = model
         self.effort = effort
@@ -1403,6 +1424,7 @@ private struct Composer: View {
         self.height = height
         self.changes = changes
         self.creating = creating
+        self.holdHost = holdHost
         self.openChats = openChats
         var composer = ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed)
         // A picture of a draft in the field.
@@ -1423,6 +1445,12 @@ private struct Composer: View {
         let id = visit.files.route.chatID
         let hasFiles = !attachments.chips(for: visit.files).isEmpty
         let value = composer.ordinaryText(chat: id, hasFiles: hasFiles)
+        if let value, savedDrafts?.handOff(visit, text: value) == true {
+            // A surviving tab must restore the final words, not this partial copy.
+            composer.edit("", chat: id)
+            draftOrigins[id] = nil
+            return
+        }
         draftOrigins[id] = composer.text(of: id).isEmpty ? nil : visit.target
         savedDrafts?.leave(visit, text: value)
     }
@@ -1436,9 +1464,9 @@ private struct Composer: View {
         if let origin = draftOrigins[chat], origin != next, !text.isEmpty { return }
         let visit = PhoneChatDrafts.Visit(target: next, files: target)
         draftVisit = visit
-        guard let saved = savedDrafts.open(visit),
-              composer.ordinaryText(chat: chat, hasFiles: !attachments.chips(for: target).isEmpty) == "" else { return }
-        composer.edit(saved, chat: chat)
+        if let saved = savedDrafts.open(visit) {
+            composer.restore(saved, chat: chat, hasFiles: !attachments.chips(for: target).isEmpty)
+        }
     }
     private var files: [BNAttachment]? { attachments.ready(for: target) }
     private var text: String { composer.text(of: chat) }
@@ -1479,9 +1507,23 @@ private struct Composer: View {
 
     /// The mic: the words go into the draft of the chat on screen.
     private func dictate() {
-        guard let live, micOff == nil else { return }
-        composer.dictationStarted(chat: chat)
-        ChatScreen.dictate(values: live.values, actions: live.actions, target: ChatComposer.dictationTarget(chat: chat, in: $composer))
+        _ = pressMic(nil, held: false)
+    }
+
+    private func pressMic(_ shown: PhoneHoldDictation.Target?, held: Bool) -> UUID? {
+        guard let live, micOff == nil, !held || editorIsEmpty else { return nil }
+        if let draftVisit, draftVisit.target != draftTarget { return nil }
+        return hold.start(shown, current: { held ? holdVisit : nil }, live: live, composer: $composer,
+                          held: held, drafts: savedDrafts, visit: draftVisit)
+    }
+
+    private var holdVisit: PhoneHoldDictation.Target? {
+        guard let live, picture == nil, !voiceOver, enabled, phase == .active,
+              holdDrawer == nil || !drawerVisible, let draftVisit, draftVisit.target == draftTarget else { return nil }
+        let blocked = creating || startingChat || editing != nil || pickedModel != nil || pickedEffort != nil
+            || slashSheet != nil || showingSettings
+        return PhoneHoldDictation.Target(live, editor: draftVisit.id, model: holdHost(), blocked: blocked,
+                                          hasFiles: !attachments.chips(for: target).isEmpty)
     }
 
     /// The field of the chat on screen: what is typed belongs to that chat.
@@ -1699,7 +1741,7 @@ private struct Composer: View {
             pickFailure = nil
             composer.endEdit(chat: old, clear: true)
             // Another chat on screen: done, and the words go to the chat of the tap.
-            if dictation?.key == old { dictation?.finish() }
+            hold.finish(chat: old)
         }
         // A dictation that failed says why under the text of its chat.
         .onChange(of: dictation?.phase) { _, phase in
@@ -1708,7 +1750,7 @@ private struct Composer: View {
         // The composer gone (the terminal over it, or the way back): done.
         .onDisappear {
             leaveEditor()
-            if dictation?.key == chat { dictation?.finish() }
+            hold.finish(chat: chat)
         }
         .onChange(of: strip.map(\.id)) { _, ids in composer.stripChanged(Set(ids)) }
         .sheet(isPresented: $showingSettings) {
@@ -1928,17 +1970,40 @@ private struct Composer: View {
 
     /// The menus, attach, the mic and Send; while the mic of this chat
     /// dictates, the row of the dictation.
-    @ViewBuilder private func controls(_ menu: PhoneSlashMenu?) -> some View {
-        if dictationPhase != .idle {
-            DictationBar(
-                phase: dictationPhase, level: { [dictation] in dictation?.level ?? 0 }, startedAt: dictation?.startedAt, picture: picture,
-                cancel: { [dictation] in dictation?.cancel() }, done: { [dictation] in dictation?.finish() }
-            )
-            .padding(.horizontal, Z.rowSide)
-            .frame(minHeight: Z.rowHeight)
-        } else {
-            row(menu)
+    private func controls(_ menu: PhoneSlashMenu?) -> some View {
+        ZStack {
+            if dictationPhase != .idle {
+                DictationBar(
+                    phase: dictationPhase, level: { [dictation] in dictation?.level ?? 0 }, startedAt: dictation?.startedAt,
+                    picture: picture, feedback: hold.feedback,
+                    cancel: { [dictation] in dictation?.cancel() }, done: { [dictation] in dictation?.finish() }
+                )
+                .padding(.horizontal, Z.rowSide)
+                .frame(minHeight: Z.rowHeight)
+            } else {
+                row(menu)
+            }
         }
+        #if os(iOS)
+        .overlay(alignment: .trailing) {
+            if let live, !voiceOver, enabled, phase == .active, picture == nil,
+               hold.target != nil || micOff == nil {
+                // Even an ineligible long press must win over the tap recognizer.
+                let shown = hold.target != nil || hold.available(live, composer: composer) ? holdVisit : nil
+                if hold.target == nil || hold.target == shown {
+                    PhoneHoldMic(hold: hold) { held in
+                        pressMic(held ? shown : nil, held: held)
+                    }
+                    .id(shown)
+                    .id(draftVisit?.id)
+                    .id(chat)
+                    .frame(width: PhoneTheme.Metric.tap, height: Z.rowHeight)
+                    .padding(.trailing, Z.rowSide + Z.send * factor)
+                    .accessibilityHidden(true)
+                }
+            }
+        }
+        #endif
     }
 
     private func row(_ commands: PhoneSlashMenu?) -> some View {
