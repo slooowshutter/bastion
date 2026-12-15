@@ -222,6 +222,12 @@ final class PhoneAgentControls {
             try await connection.recentToolHistory(chat, generation: link.commandGeneration, expectedHostID: link.source.hostID)
         }, replyQuery: { chat in
             try await connection.chatPreview(chat, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, turnQuery: { chat in
+            try await connection.recentTurnHistory(chat, generation: link.commandGeneration, expectedHostID: link.source.hostID)
+        }, turnClock: { [weak model] in
+            var source = link.source
+            source.epoch = link.epoch
+            return model?.turnClock(on: source)?.host
         }, historyHeld: { [weak model] in
             guard let model else { return true }
             return model.chatRecordID == recordID && model.chat?.chatID == target.id.chatID
