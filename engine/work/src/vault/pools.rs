@@ -135,11 +135,22 @@ impl VaultFile {
     }
 
     fn is_secret(&self, current: &Primaries, label: &str) -> bool {
+        // Only legacy Speech sends part of a stored value as a credential.
+        let matches_speech = |entry: &StoredKey| speech_parts(entry.value.expose()).is_some_and(|(_, key)| matches_value(label, key));
         self.keys
             .iter()
             .chain(self.pools.iter().flat_map(|pool| &pool.backups))
             .chain(current.rows.iter().map(|row| &row.key))
             .any(|key| matches_value(label, key.value.expose()))
+            || self.keys.iter().filter(|owner| speech_owner(owner)).any(|owner| {
+                matches_speech(owner)
+                    || self
+                        .pools
+                        .iter()
+                        .filter(|pool| pool.provider_id == owner.key_id)
+                        .flat_map(|pool| &pool.backups)
+                        .any(matches_speech)
+            })
     }
 
     fn check_public_names(&self, value: &str) -> Result<(), EngineError> {
@@ -152,8 +163,18 @@ impl VaultFile {
     // Compare both submitted fields with the old list too. A combined rename and
     // replacement must not turn a retired credential into the new public name.
     pub(super) fn check_input(&self, current: &Primaries, name: &str, value: &str) -> Result<(), EngineError> {
+        self.check_fields(current, name, value, name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY))
+    }
+
+    fn check_fields(&self, current: &Primaries, name: &str, value: &str, speech: bool) -> Result<(), EngineError> {
         if matches_value(name, value) || (!name.is_empty() && self.is_secret(current, name)) {
             return Err(invalid_entry());
+        }
+        if speech && let Some((_, key)) = speech_parts(value) {
+            if matches_value(name, key) {
+                return Err(invalid_entry());
+            }
+            self.check_public_names(key)?;
         }
         self.check_public_names(value)
     }
@@ -245,25 +266,37 @@ pub(super) fn check_primary(vault: &VaultFile, provider: &str, endpoint: &str, v
     Ok(())
 }
 
-fn speech_region(value: &str) -> Option<&str> {
+fn speech_owner(owner: &StoredKey) -> bool {
+    is_owners(owner) && owner.name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY)
+}
+
+fn speech_parts(value: &str) -> Option<(&str, &str)> {
     let (region, key) = value.split_once(':')?;
-    (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric()) && voice::is_token(key)).then_some(region)
+    (!region.is_empty() && region.chars().all(|c| c.is_ascii_alphanumeric()) && voice::is_token(key)).then_some((region, key))
 }
 
 pub(super) fn check_owner_primary(vault: &VaultFile, id: &str, name: &str, value: &str) -> Result<(), EngineError> {
     check_primary(vault, id, "", value)?;
     if name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY) {
         // Check the remaining alternatives, not the old original. This also permits repairing a mismatched original.
-        let region = speech_region(value);
-        let mut backups = vault
+        let original = speech_parts(value);
+        if let Some((_, key)) = original {
+            vault.check_public_names(key)?;
+        }
+        let region = original.map(|(region, _)| region);
+        let backups = vault
             .pools
             .iter()
             .filter(|pool| pool.provider_id == id)
             .flat_map(|pool| &pool.backups);
-        if backups.any(|key| region.is_none() || speech_region(key.value.expose()) != region) {
-            return Err(EngineError::invalid(
-                "Use region:key for the same Azure Speech region as every alternative, or remove incompatible alternatives first.",
-            ));
+        for backup in backups {
+            let Some((_, key)) = speech_parts(backup.value.expose()).filter(|(target, _)| Some(*target) == region) else {
+                return Err(EngineError::invalid(
+                    "Use region:key for the same Azure Speech region as every alternative, or remove incompatible alternatives first.",
+                ));
+            };
+            // Renaming another owner group to Azure Speech also activates its alternatives.
+            vault.check_public_names(key)?;
         }
     }
     Ok(())
@@ -400,11 +433,10 @@ impl Pool {
                 {
                     return Err(EngineError::invalid(BAD_CHARACTER));
                 }
-                if is_owners(primary)
-                    && primary.name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY)
+                if speech_owner(primary)
                     && !value.is_empty()
-                    && !speech_region(value)
-                        .is_some_and(|region| primary.value.expose().split_once(':').is_some_and(|(target, _)| target == region))
+                    && !speech_parts(value)
+                        .is_some_and(|(region, _)| primary.value.expose().split_once(':').is_some_and(|(target, _)| target == region))
                 {
                     return Err(EngineError::invalid("Use region:key with the original Azure Speech region."));
                 }
@@ -623,20 +655,21 @@ fn change_observed(
         None
     };
     let current = Primaries::read(paths, &mut vault);
+    let active = current.original(&update.provider_id, &update.endpoint);
     if let Action::Save(save)
     | Action::Checked(pb::CheckedVaultEdit {
         action: Some(Edit::Save(save)),
         ..
     }) = &action
     {
-        vault.check_input(&current, save.name.trim(), save.value.trim())?;
+        vault.check_fields(&current, save.name.trim(), save.value.trim(), active.is_some_and(speech_owner))?;
     }
     let index = vault
         .pools
         .iter()
         .position(|p| p.provider_id == update.provider_id && p.endpoint == update.endpoint);
     let changed = || EngineError::not_found("This provider changed. Refresh the Vault and try again.");
-    if let Some(primary) = current.original(&update.provider_id, &update.endpoint) {
+    if let Some(primary) = active {
         let full = stored_count(&vault) >= VAULT_KEYS_MAX;
         let mut pool = match index {
             Some(i) => vault.pools.remove(i),
@@ -870,11 +903,7 @@ pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> 
     let owner = vault
         .keys
         .iter()
-        .find(|k| {
-            is_owners(k)
-                && k.name.eq_ignore_ascii_case(voice_providers::LEGACY_AZURE_KEY)
-                && k.value.expose().split_once(':') == Some((region, primary))
-        })
+        .find(|k| speech_owner(k) && k.value.expose().split_once(':') == Some((region, primary)))
         .ok_or_else(|| EngineError::invalid("The Azure Speech key changed. Start again."))?;
     let Some(pool) = selected(&vault, &owner.key_id, "") else {
         return Ok(vec![Secret::new(primary.to_owned())]);
@@ -954,6 +983,48 @@ mod e3851_tests {
             name: name.into(),
             value: value.into(),
         }
+    }
+
+    #[test]
+    fn e4236_speech_credentials_and_public_names_cannot_collide_in_either_direction() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let label = new_id();
+        let original = new_id();
+        let backup = new_id();
+        let speech = voice_providers::LEGACY_AZURE_KEY;
+        // A colon in an unrelated custom value has no special meaning.
+        let (custom, _) = set_key(&paths, &save("", &label, &format!("other:{label}")))?;
+        assert!(custom.keys[2].name == label);
+        assert!(set_key(&paths, &save("", speech, &format!("area1:{label}"))).is_err());
+        let (shown, _) = set_key(&paths, &save("", speech, &format!("area1:{original}")))?;
+        let id = &shown.keys[3].key_id;
+        let edit = |fields| pb::ChangeVaultPool {
+            provider_id: id.clone(),
+            action: Some(Action::Save(fields)),
+            ..Default::default()
+        };
+        let before = std::fs::read(paths.vault_file())?;
+        assert!(set_key(&paths, &save(id, "", &format!("area1:{label}"))).is_err());
+        assert!(set_key(&paths, &save("", &original, &new_id())).is_err());
+        for fields in [
+            save("", &backup.to_uppercase(), &format!("area1:{backup}")),
+            save("", "Second", &format!("area1:{label}")),
+            save(PRIMARY, &original, ""),
+        ] {
+            let command = edit(fields);
+            let Err(cause) = change(&paths, command.clone(), true) else {
+                return Err("accepted a conflicting Speech label".into());
+            };
+            assert_eq!(cause.message, invalid_entry().message);
+            let debug = format!("{command:?} {cause:?}").to_lowercase();
+            assert!(!debug.contains(&original) && !debug.contains(&backup) && !debug.contains(&label));
+        }
+        assert!(std::fs::read(paths.vault_file())? == before);
+        change(&paths, edit(save("", "Second", &format!("area1:{backup}"))), true)?;
+        assert!(set_key(&paths, &save("", &backup, &new_id())).is_err());
+        assert!(change(&paths, edit(save(PRIMARY, &backup, "")), true).is_err());
+        Ok(())
     }
 
     #[test]
@@ -1101,6 +1172,55 @@ mod e3152_tests {
             expected: Some(shown.clone()),
             order: Some(pb::VaultKeyOrder { previous_ids, key_ids }),
         }
+    }
+
+    #[tokio::test]
+    async fn e4236_legacy_speech_labels_stay_private_through_verification_and_ordering() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let first = new_id();
+        let second = new_id();
+        let owner = stored(&id, voice_providers::LEGACY_AZURE_KEY, &format!("area1:{first}"));
+        let backup = stored(&new_id(), &first, &format!("area1:{second}"));
+        let mut group = Pool::new(id.clone(), String::new());
+        group.primary_name = second.clone();
+        group.order.push(backup.key_id.clone());
+        group.backups.push(backup);
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![owner, stored(&new_id(), &first, &new_id())],
+                pools: vec![group],
+            },
+        )?;
+        let before = std::fs::read(paths.vault_file())?;
+        let provider = new_id();
+        azure(&paths, RESOURCE, &provider)?;
+        let shown = listed(&paths)?;
+        let checked = verify_saved(&paths, shown.pools[0].clone(), PRIMARY.into(), async |_, _, key| {
+            assert!(key == provider);
+            Ok(())
+        })
+        .await?;
+        assert!(checked == shown);
+        assert!(std::fs::read(paths.vault_file())? == before);
+        let speech = &checked.pools[1];
+        assert_eq!(speech.name, voice_providers::LEGACY_AZURE_KEY);
+        assert_eq!(speech.keys[0].masked, masked_text(&format!("area1:{first}")));
+        assert_eq!(speech.keys[1].masked, masked_text(&format!("area1:{second}")));
+        for row in &speech.keys {
+            assert!(row.name.starts_with("Private key "));
+        }
+        assert!(checked.keys[3].name == speech.keys[1].name && checked.pools[2].name == checked.keys[3].name);
+        assert_ne!(speech.keys[0].name, speech.keys[1].name);
+        let moved = change(&paths, request(&id, "", Action::CheckedOrder(priority(speech))), true)?;
+        let mut expected = speech.clone();
+        expected.keys.reverse();
+        assert!(moved.pools[1] == expected);
+        let debug = format!("{checked:?} {moved:?}");
+        assert!(!debug.contains(&first) && !debug.contains(&second));
+        Ok(())
     }
 
     #[test]

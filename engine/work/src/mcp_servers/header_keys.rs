@@ -6,7 +6,7 @@ use bastion_core::limits::{SECRET_MAX_BYTES, VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTE
 use bastion_protocol::ids::{is_valid_id, new_id};
 use pb::mcp_header_keys::Action;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const PREFIX: &str = "\0bastion:header:1:";
 const PRIMARY: &str = "primary";
@@ -48,6 +48,20 @@ fn valid_name(name: &str) -> bool {
         && !name.chars().any(|c| {
             c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
+}
+
+fn credential<'a>(header: &str, value: &'a str) -> Option<(&'a str, &'a str)> {
+    let (scheme, rest) = value.split_once(' ')?;
+    // Authorization accepts extension schemes. Keep arbitrary text in custom
+    // headers opaque unless it starts with a known authentication scheme.
+    let auth = header.eq_ignore_ascii_case("Authorization") || header.eq_ignore_ascii_case("Proxy-Authorization");
+    let known = ["Bearer", "Basic", "Token", "ApiKey", "Api-Key", "Key"];
+    let recognized = if auth {
+        !scheme.is_empty() && scheme.chars().all(super::is_token_char)
+    } else {
+        known.iter().any(|s| s.eq_ignore_ascii_case(scheme))
+    };
+    recognized.then(|| (scheme, rest.trim_start_matches(' ')))
 }
 
 fn validate(keys: &[Entry]) -> Result<(), EngineError> {
@@ -126,7 +140,41 @@ impl Envelope {
         Ok(Some(Secret::new(format!("{PREFIX}{encoded}"))))
     }
 
+    // Old lists allowed a label equal to the credential after the scheme.
+    // Derive stable aliases from public IDs without rewriting stored labels.
+    fn aliases(&self) -> HashMap<String, String> {
+        let mut aliases = HashMap::new();
+        let credentials: Vec<_> = self
+            .keys
+            .iter()
+            .filter_map(|key| credential(&self.header_name, &key.value))
+            .collect();
+        if credentials.is_empty() {
+            return aliases;
+        }
+        let private = |name: &str| {
+            let part = credential(&self.header_name, name);
+            credentials.iter().any(|(scheme, secret)| {
+                name.eq_ignore_ascii_case(secret)
+                    || part.is_some_and(|(prefix, rest)| prefix.eq_ignore_ascii_case(scheme) && rest.eq_ignore_ascii_case(secret))
+            })
+        };
+        let mut names: HashSet<_> = self.keys.iter().map(|key| key.name.to_ascii_lowercase()).collect();
+        for key in self.keys.iter().filter(|key| private(&key.name)) {
+            let id = key.key_id.split_once('-').map_or(key.key_id.as_str(), |(part, _)| part);
+            let mut label = format!("Private key ({id})");
+            let mut next = 1;
+            while private(&label) || self.keys.iter().any(|entry| entry.value == label) || !names.insert(label.to_ascii_lowercase()) {
+                next += 1;
+                label = format!("Private key ({id}) {next}");
+            }
+            aliases.insert(key.key_id.clone(), label);
+        }
+        aliases
+    }
+
     fn reply(&self, target: pb::McpHeaderTarget, revision: String) -> pb::McpHeaderList {
+        let mut aliases = self.aliases();
         pb::McpHeaderList {
             target: Some(target),
             revision,
@@ -135,13 +183,14 @@ impl Envelope {
                 .iter()
                 .map(|key| pb::McpHeaderKey {
                     key_id: key.key_id.clone(),
-                    name: key.name.clone(),
+                    name: aliases.remove(&key.key_id).unwrap_or_else(|| key.name.clone()),
                 })
                 .collect(),
         }
     }
 
     fn edit(&mut self, action: Action) -> Result<(), EngineError> {
+        let mut aliases = self.aliases();
         let find = |id: &str| self.keys.iter().position(|key| key.key_id == id).ok_or_else(stale);
         match action {
             Action::Add(input) if input.key_id.is_empty() => {
@@ -157,10 +206,12 @@ impl Envelope {
             }
             Action::Rename(input) => {
                 let i = find(&input.key_id)?;
+                aliases.remove(&input.key_id);
                 self.keys[i].name = input.name;
             }
             Action::RemoveId(id) => {
                 let i = find(&id)?;
+                aliases.remove(&id);
                 self.keys.remove(i);
             }
             Action::Order(order) if self.keys.len() == order.key_ids.len() => {
@@ -173,7 +224,13 @@ impl Envelope {
             }
             _ => return Err(invalid()),
         }
-        validate(&self.keys)
+        validate(&self.keys)?;
+        // Never introduce a collision, nor expose a retired credential on an
+        // untouched row. Its old label must be renamed or removed first.
+        if self.aliases() != aliases {
+            return Err(invalid());
+        }
+        Ok(())
     }
 }
 
@@ -221,5 +278,115 @@ impl Engine {
         drop(trust);
         self.publish_server(&row.server_id, true).await?;
         Ok(list.reply(target, next))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server() -> McpServerRow {
+        McpServerRow {
+            server_id: new_id(),
+            created_ms: 1,
+            name: "test".into(),
+            transport: "http".into(),
+            auth: "header".into(),
+            url: "https://example.invalid/tools".into(),
+            header_name: "Authorization".into(),
+            enabled: false,
+            command: vec![],
+            env_names: vec![],
+            oauth_issuer: String::new(),
+            oauth_redirect_uri: String::new(),
+        }
+    }
+
+    fn add(name: &str, value: &str) -> Action {
+        Action::Add(pb::McpHeaderValue {
+            name: name.into(),
+            value: value.into(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn e4241_checks_each_scheme_credential_against_all_names_in_both_orders() -> Result<(), EngineError> {
+        let marker = new_id();
+        let alias = marker.to_ascii_uppercase();
+        let mut row = server();
+        for (header, scheme) in [
+            ("X-Api-Key", "bEaReR"),
+            ("Authorization", "Basic"),
+            ("AUTHORIZATION", "Custom-Scheme"),
+        ] {
+            row.header_name = header.into();
+            let value = format!("{scheme}   {marker}");
+            let error = Envelope::new(&row)
+                .edit(add(&alias, &value))
+                .expect_err("accepted a credential as its own label");
+            assert_eq!(error.message, invalid().message);
+            assert!(!format!("{error:?}").to_ascii_lowercase().contains(&marker));
+            assert!(Envelope::new(&row).edit(add(&format!("{scheme} {marker}"), &value)).is_err());
+            let mut list = Envelope::new(&row);
+            list.edit(add("Work", &value))?;
+            assert!(list.edit(add(&alias, &new_id())).is_err());
+            let mut list = Envelope::new(&row);
+            list.edit(add(&alias, &new_id()))?;
+            assert!(list.edit(add("Work", &value)).is_err());
+        }
+        row.header_name = "X-Api-Key".into();
+        for opaque in [format!("ordinary {marker}"), format!("Bearer:{marker}"), format!("part/{marker}")] {
+            Envelope::new(&row).edit(add(&marker, &opaque))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4241_loaded_collisions_can_be_corrected_without_exposing_or_changing_header_values() -> Result<(), Box<dyn std::error::Error>> {
+        let row = server();
+        let marker = new_id();
+        let value = format!("Bearer {marker}");
+        let mut old = Envelope::load(&row, Some(Secret::new(value.clone())))?;
+        let reply = |list: &Envelope| list.reply(pb::McpHeaderTarget::default(), new_id());
+        assert_eq!(reply(&old).keys[0].name, "Original");
+        let id = new_id();
+        let visible = format!("Private key ({})", id.split_once('-').ok_or("missing ID segment")?.0);
+        old.keys[0].name = visible.clone();
+        old.keys.push(Entry {
+            key_id: id.clone(),
+            name: marker.clone(),
+            value: new_id(),
+        });
+        let slot = old.stored()?.ok_or("missing list")?;
+        let ordered = values(&row, slot.clone())?;
+        assert!(ordered[0].expose() == value && ordered[1].expose() == old.keys[1].value);
+        let load = || Envelope::load(&row, Some(slot.clone()));
+        let mut loaded = load()?;
+        let shown = reply(&loaded);
+        assert_eq!(shown.keys[0].name, visible);
+        assert!(shown.keys[1].name.starts_with("Private key"));
+        assert_ne!(shown.keys[1].name, visible);
+        assert_eq!(shown.keys[1].key_id, id);
+        assert!(!format!("{shown:?}").contains(&marker));
+        assert!(loaded.stored()?.ok_or("missing list")?.expose() == slot.expose());
+        assert!(load()?.edit(Action::RemoveId(PRIMARY.into())).is_err());
+        assert!(
+            load()?
+                .edit(Action::Replace(pb::McpHeaderValue {
+                    key_id: PRIMARY.into(),
+                    value: new_id(),
+                    ..Default::default()
+                }))
+                .is_err()
+        );
+        assert!(load()?.edit(Action::RemoveId(id.clone())).is_ok());
+        loaded.edit(Action::Rename(pb::McpHeaderKey {
+            key_id: id,
+            name: "Weekend".into(),
+        }))?;
+        assert_eq!(reply(&loaded).keys[1].name, "Weekend");
+        assert!(values(&row, loaded.stored()?.ok_or("missing list")?)? == ordered);
+        Ok(())
     }
 }
