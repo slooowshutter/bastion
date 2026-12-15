@@ -180,11 +180,15 @@ struct PhoneMachineDetails: View {
     @ViewBuilder private func line(_ item: Activity) -> some View {
         let reading = item.target.flatMap { readings[$0] }
         let content = HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
-            PhoneDot(color: item.state.color, size: W.machineDot)
+            AgentMark.machine(item.id)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
             VStack(alignment: .leading, spacing: W.rowLineGap) {
                 Text(verbatim: item.title).foregroundStyle(C.body)
-                Text(verbatim: item.line).foregroundStyle(C.soft)
+                HStack(spacing: W.machineGap) {
+                    PhoneDot(color: item.state.color, size: W.machineDot)
+                        .accessibilityHidden(true)
+                    Text(verbatim: item.line).foregroundStyle(C.soft)
+                }
                 if let model = reading?.model {
                     Text(verbatim: "Selected model · " + model).foregroundStyle(C.soft)
                 }

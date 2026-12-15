@@ -230,8 +230,8 @@ enum DashboardMachinesMetrics {
     static let glyph: CGFloat = 16
     static let dot: CGFloat = 7
     static let workHeight: CGFloat = 44
-    static let mark: CGFloat = 20
-    static let marks = 5
+    static let mark = AgentMark.machineSize
+    static let marks = AgentMark.machineLimit
     /// A card narrower than this shows three marks and the rest as a number (the web's `@[300px]`).
     static let narrowCard: CGFloat = 300
     static let loadLabel: CGFloat = 62
