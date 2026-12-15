@@ -42,12 +42,14 @@ struct DashboardWorkspaceBreakdown: View {
             .foregroundStyle(look.accent)
             .accessibilityIdentifier("usage.workspace.explore")
             if let measure {
+                let titles = usage.workspaceModelTitles(in: request)
                 heading(measure)
                 totals
                 LazyVStack(spacing: 6) {
                     ForEach(report.rows(by: measure)) { row in
                         if let label = labels[row.id] {
-                            step(row, label: label, measure: measure)
+                            let verified = label.opens && label.hostID == request.host && titles[row.id] == label.title
+                            step(row, label: label, measure: measure, model: verified ? row.modelSummary : nil)
                                 .id("usage.workspace.step.\(row.id)")
                         }
                     }
@@ -100,7 +102,8 @@ struct DashboardWorkspaceBreakdown: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func step(_ row: WorkspaceBreakdown.Row, label: DashboardUsageShare, measure: WorkspaceBreakdown.Measure) -> some View {
+    private func step(_ row: WorkspaceBreakdown.Row, label: DashboardUsageShare, measure: WorkspaceBreakdown.Measure,
+                      model: String?) -> some View {
         let open = expanded == row.id
         return VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -121,6 +124,9 @@ struct DashboardWorkspaceBreakdown: View {
                         Image(systemName: open ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                     }
                     .foregroundStyle(look.strong)
+                    if let model {
+                        Text(verbatim: model).multilineTextAlignment(.leading)
+                    }
                     Text(verbatim: "Cost \(cost(row.cost)) · Tokens \(UsageBoard.tokensText(row.tokens)) · \(ChatRows.duration(row.durationMs))")
                         .monospacedDigit().multilineTextAlignment(.leading)
                     split(input: row.input, output: row.output)

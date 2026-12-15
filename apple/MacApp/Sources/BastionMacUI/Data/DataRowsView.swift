@@ -445,7 +445,7 @@ struct DataCellInspector: View {
                let rows = model.rows, rows.rows.indices.contains(i), rows.columns.indices.contains(j) {
                 let row = rows.rows[i]
                 VStack(alignment: .leading, spacing: 0) {
-                    value(cell, column: rows.columns[j], metadata: model.rowColumns?[j])
+                    value(cell, column: rows.columns[j], metadata: model.rowColumns?[j], expanded: row.cells[j].cut)
                     DataLook.line.frame(height: 1).padding(.horizontal, 16)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: title(row, columns: rows.columns, index: i))
@@ -494,7 +494,7 @@ struct DataCellInspector: View {
         return "Row \(index + 1)"
     }
 
-    private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?) -> some View {
+    private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?, expanded: Bool) -> some View {
         let json = ["json", "jsonb"].contains(column.type.lowercased())
         let type = metadata?.type ?? ""
         let time = DataCellPresentation.time(cell, type: type)
@@ -531,6 +531,12 @@ struct DataCellInspector: View {
             }
             if json, let source = model.documentSource {
                 DataJSONShapeView(model: model, source: source).id(source.visit)
+            }
+            if !json, metadata != nil,
+               model.page == .rows, model.rows?.hasError == false,
+               model.currentNavigation(grid: model.gridID, revision: model.structureID) {
+                DataImageButton(source: .cell(cell, column, expanded: expanded))
+                    .id(model.gridID).id(model.structureID).id(model.selectedRows)
             }
             Group {
                 if cell.isNull {

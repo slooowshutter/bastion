@@ -38,8 +38,7 @@ struct RedisMemorySummary {
             groups[prefix, default: Prefix(id: prefix)].bytes += Decimal(row.memoryBytes)
         }
         sized.sort {
-            if $0.reading.memoryBytes != $1.reading.memoryBytes { return $0.reading.memoryBytes > $1.reading.memoryBytes }
-            return $0.id.lexicographicallyPrecedes($1.id)
+            RedisKeyGrid.precedes($0.id, $1.id, by: $0.reading.memoryBytes, $1.reading.memoryBytes, descending: true)
         }
         var rank = 0
         for i in sized.indices {

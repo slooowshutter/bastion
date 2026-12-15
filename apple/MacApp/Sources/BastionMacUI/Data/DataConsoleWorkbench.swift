@@ -7,7 +7,21 @@ struct DataWorkbenchSchema {
     let revision: UUID
     struct Table {
         let name: String
-        let columns: [String]
+        fileprivate(set) var columns: [String]
+        fileprivate let fields: DataSQLCompletion.Choices?
+        fileprivate let kind: BNDataObjectKind
+        fileprivate let estimate: UInt64?
+
+        func detail(column: String? = nil) -> String? {
+            if let column {
+                guard columns.contains(column) else { return nil }
+                return fields?.items.first { $0.scope == name && $0.name == column }?.summary
+            }
+            // The completion's table summary counts every field, including hidden ones.
+            let title = kind == .foreignTable ? "Foreign table" : "Table"
+            guard let estimate else { return title }
+            return "\(title) · About \(estimate.formatted()) \(estimate == 1 ? "row" : "rows")"
+        }
     }
 
     private(set) var tables: [Table] = []
@@ -28,6 +42,7 @@ struct DataWorkbenchSchema {
             let visible = Set(space.objects.map(\.name))
             guard let matches = index.choices(namespace: space.name, relation: nil, prefix: "", range: start) else { continue }
             for item in matches.items where visible.contains(item.name) && Self.visible(item.name) {
+                guard let object = item.table else { continue }
                 let name = "\(space.name).\(item.name)"
                 let key = name.lowercased()
                 let fields = index.choices(namespace: nil, relation: key, prefix: "", range: start)
@@ -37,7 +52,10 @@ struct DataWorkbenchSchema {
                     return field.name
                 } ?? []
                 names.insert(key)
-                tables.append(Table(name: name, columns: columns))
+                // Postgres reports a signed catalog estimate. SQLite never reports one.
+                let reported = catalog.kind == .postgres && object.hasEstimate_p && Int64(exactly: object.rowEstimate) != nil
+                tables.append(Table(name: name, columns: columns, fields: fields, kind: object.kind,
+                                    estimate: reported ? object.rowEstimate : nil))
             }
         }
     }
@@ -62,16 +80,20 @@ struct DataWorkbenchSchema {
         guard !text.isEmpty else { return tables }
         return tables.compactMap { table in
             if table.name.localizedCaseInsensitiveContains(text) { return table }
-            let columns = table.columns.filter { $0.localizedCaseInsensitiveContains(text) }
-            return columns.isEmpty ? nil : Table(name: table.name, columns: columns)
+            var match = table
+            match.columns = table.columns.filter { $0.localizedCaseInsensitiveContains(text) }
+            return match.columns.isEmpty ? nil : match
         }
     }
 }
 
 struct DataConsoleWorkbench: View {
     let schema: DataWorkbenchSchema
+    let current: @MainActor () -> Bool
     @State private var search = ""
     @State private var expanded = Set<String>()
+    @State private var selected: String?
+    @State private var visible = false
 
     var body: some View {
         let matches = schema.matching(search)
@@ -85,33 +107,65 @@ struct DataConsoleWorkbench: View {
                         Text(search.isEmpty ? "No visible tables" : "No matching names")
                             .foregroundStyle(DataLook.mute)
                     }
-                    ForEach(matches, id: \.name) { table in
-                        let open = !search.isEmpty || expanded.contains(table.name)
-                        Button {
-                            if !expanded.insert(table.name).inserted { expanded.remove(table.name) }
-                        } label: {
-                            HStack {
-                                Image(systemName: open ? "chevron.down" : "chevron.right")
-                                Text(verbatim: table.name).font(DataLook.mono())
-                            }
-                            .frame(maxWidth: .infinity, minHeight: DataLook.row, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .disabled(!search.isEmpty || table.columns.isEmpty)
-                        .accessibilityLabel(Text(verbatim: table.name))
-                        .accessibilityValue(open ? "Expanded" : "Collapsed")
-                        .accessibilityIdentifier("data.console.workbench.table")
-                        if open {
-                            ForEach(table.columns, id: \.self) { name in
-                                Text(verbatim: name).font(DataLook.mono()).foregroundStyle(DataLook.soft)
-                                    .padding(.leading, 16).frame(minHeight: DataLook.row)
-                                    .accessibilityIdentifier("data.console.workbench.column")
-                            }
-                        }
-                    }
+                    ForEach(matches, id: \.name) { table in row(table, filter: search) }
                 }
             }
         }
         .padding(8)
+        .onAppear { visible = true }
+        .onDisappear { visible = false; selected = nil }
+        .onChange(of: search) { selected = nil }
+    }
+
+    @ViewBuilder private func row(_ table: DataWorkbenchSchema.Table, filter: String) -> some View {
+        let open = !filter.isEmpty || expanded.contains(table.name)
+        Button {
+            guard visible, current(), search == filter else { return }
+            if filter.isEmpty, !table.columns.isEmpty, !expanded.insert(table.name).inserted {
+                expanded.remove(table.name)
+                selected = nil
+            } else {
+                selected = selected == table.name ? nil : table.name
+            }
+        } label: {
+            HStack {
+                if filter.isEmpty, !table.columns.isEmpty {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                }
+                Text(verbatim: table.name).font(DataLook.mono())
+            }
+            .frame(maxWidth: .infinity, minHeight: DataLook.row, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(verbatim: table.name))
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(selected == table.name ? .isSelected : [])
+        .accessibilityIdentifier("data.console.workbench.table")
+        if selected == table.name, let summary = table.detail() { detail(summary) }
+        if open {
+            ForEach(table.columns, id: \.self) { name in
+                let key = "\(table.name).\(name)"
+                Button {
+                    guard visible, current(), filter == search, !search.isEmpty || expanded.contains(table.name) else { return }
+                    selected = selected == key ? nil : key
+                } label: {
+                    Text(verbatim: name).font(DataLook.mono()).foregroundStyle(DataLook.soft)
+                        .padding(.leading, 16)
+                        .frame(maxWidth: .infinity, minHeight: DataLook.row, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(selected == key ? .isSelected : [])
+                .accessibilityIdentifier("data.console.workbench.column")
+                if selected == key, let summary = table.detail(column: name) { detail(summary) }
+            }
+        }
+    }
+
+    private func detail(_ summary: String) -> some View {
+        Text(verbatim: summary).foregroundStyle(DataLook.soft)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DataLook.selected, in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityIdentifier("data.console.workbench.detail")
     }
 }

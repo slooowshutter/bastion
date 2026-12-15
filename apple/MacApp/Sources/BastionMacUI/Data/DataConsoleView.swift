@@ -812,8 +812,12 @@ struct DataConsoleView: View {
     }
 
     @ViewBuilder private func names(_ schema: DataWorkbenchSchema?) -> some View {
-        if let schema {
-            DataConsoleWorkbench(schema: schema).id(schema.revision)
+        if let schema, let visit = editor.workbench {
+            DataConsoleWorkbench(schema: schema) { [grid = model.gridID] in
+                editor.model === model && editor.workbench == visit && model.gridID == grid
+                    && model.structureID == schema.revision && DataWorkbenchSchema.current(model)
+            }
+            .id([visit, model.gridID, schema.revision])
         } else {
             Text(model.cut || model.schema?.cut == true ? "The schema is incomplete." : "No verified schema is available.")
                 .foregroundStyle(DataLook.mute).padding(12)
@@ -1257,7 +1261,8 @@ struct DataConsoleView: View {
                 } else if showingPlan, let plan = model.consolePlan {
                     DataExplainView(plan: plan, result: result).id(plan.id)
                 } else if !result.columns.isEmpty {
-                    DataResultGrid(result: result)
+                    DataResultGrid(result: result, imageRevision: model.consolePlan == nil ? model.exportID : nil)
+                        .id(model.structureID)
                     if model.consolePlan == nil { DataAgentBar(model: model, result: result) }
                     else { DataExportBar(model: model, result: result) }
                 }
