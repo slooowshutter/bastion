@@ -13,6 +13,7 @@ struct DataResultGrid: View {
     private let revision: UUID?
     private let selectedRows: IndexSet
     private let revealed: [Int]
+    private let foreignKeyHints: [Int: String]
     private let inspecting: Binding<Bool>?
     private let imageRevision: UUID?
     @State private var preview: (revision: UUID, row: Int, column: Int)?
@@ -33,6 +34,11 @@ struct DataResultGrid: View {
         revision = model?.gridID
         selectedRows = model?.selectedRows ?? []
         revealed = columns == nil ? [] : model?.columnReveal?.indices ?? []
+        if let model, columns != nil, !result.hasError {
+            foreignKeyHints = DataColumnReveal.foreignKeyHints(in: model)
+        } else {
+            foreignKeyHints = [:]
+        }
         self.inspecting = inspecting
     }
 
@@ -123,17 +129,18 @@ struct DataResultGrid: View {
                     let resetting = model.sortColumn == column.name && model.descending
                     let action = resetting ? "Restore default order" : "Sort by \(column.name)"
                     let reference = revealed.firstIndex(of: i).map { "Referenced column \($0 + 1) of \(revealed.count)" }
+                    let foreign = foreignKeyHints[i]
                     Button {
                         guard revision == model.gridID else { return }
                         model.sort(column.name)
                     } label: {
-                        title(column, primary: (columns?[i].keyPosition ?? 0) > 0)
+                        title(column, primary: (columns?[i].keyPosition ?? 0) > 0, foreign: foreign != nil)
                             .background(reference == nil ? Color.clear : DataLook.selected)
                             .overlay(alignment: .bottom) {
                                 if reference != nil { Color(Theme.style.accent).frame(height: 3) }
                             }
                     }
-                    .help([reference, comment.isEmpty ? nil : comment, action].compactMap { $0 }.joined(separator: "\n"))
+                    .help([reference, comment.isEmpty ? nil : comment, foreign, action].compactMap { $0 }.joined(separator: "\n"))
                     .accessibilityHint(Text(verbatim: reference ?? ""))
                     .accessibilityIdentifier("data.sort.\(i)")
                 } else {
@@ -145,12 +152,16 @@ struct DataResultGrid: View {
         .overlay(alignment: .bottom) { DataLook.line.frame(height: 1) }
     }
 
-    private func title(_ column: BNDataResultColumn, primary: Bool = false) -> some View {
+    private func title(_ column: BNDataResultColumn, primary: Bool = false, foreign: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 if primary {
                     Image(systemName: "key").font(.system(size: 10)).foregroundStyle(DataLook.amber)
                         .accessibilityLabel("Primary key")
+                }
+                if foreign {
+                    Image(systemName: "arrow.up.right").font(.system(size: 10)).foregroundStyle(DataLook.mute)
+                        .accessibilityLabel("Foreign key")
                 }
                 Text(verbatim: column.name).font(DataLook.ui(12.5, .medium))
                 if let model, model.sortColumn == column.name {
