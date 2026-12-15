@@ -836,6 +836,8 @@ struct PhoneDrawer: View {
         let next = showAction && source?.connectionID != nil ? row.stageAction : nil
         let subtitle = next?.subtitle(pending: pending) ?? ""
         if !status && !subtitle.isEmpty && spoken.state != .failed { spoken.detail = subtitle }
+        let menuPreview = PhoneWorkspacePreview(
+            row: row, machine: source?.machine ?? spoken.machine.name, review: review, displayed: spoken)
         let chip = stage.flatMap(PhoneStageChip.word).map { PhoneStageChip(word: $0, tone: .plain) }
         let below = next != nil && (status || project != nil || textSize >= .xLarge || row.chats.count > 1 || preview != nil)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
@@ -952,12 +954,15 @@ struct PhoneDrawer: View {
             .contextMenu {
                 workspaceMenu(row, pinned: pinned, source: source)
             } preview: {
-                PhoneWorkspacePreview(row: row, machine: source?.machine ?? row.workspace.machine.name, review: review)
-                    .onAppear { reply = nil }
+                menuPreview.onAppear { reply = nil }
             }
             .workspaceSwipes(row, source: source, pinned: pinned, pin: values.pinTargets[row.id],
                              open: $swiped, perform: actions.workspaceAction) {
-                workspaceMenu(row, pinned: pinned, source: source)
+                Section {
+                    workspaceMenu(row, pinned: pinned, source: source)
+                } header: {
+                    menuPreview.heading
+                }
             }
             if expanded {
                 chats(of: row, source: replies)
@@ -1006,12 +1011,13 @@ struct PhoneDrawer: View {
             .disabled(mover.pending != nil)
         }
         if let source, row.archive != nil {
-            Button {
+            Button(role: .destructive) {
                 swiped = nil
                 actions.workspaceAction(.archive, row, source)
             } label: {
                 Label("Archive…", systemImage: "archivebox")
             }
+            .accessibilityIdentifier("drawer.workspace.archive")
             .disabled(source.connectionID == nil)
         }
     }
