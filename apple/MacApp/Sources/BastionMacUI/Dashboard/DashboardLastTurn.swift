@@ -1,5 +1,5 @@
+import AppKit
 import BastionKit
-import Foundation
 
 /// A passive summary alone cannot authorize an acknowledgement.
 struct DashboardLastTurn: Equatable, Sendable {
@@ -86,9 +86,27 @@ struct DashboardLastTurn: Equatable, Sendable {
         _ agents: [DashboardAgent], in model: DashboardModel, link: AgentsLink
     ) -> Set<String> {
         guard model.page == .agents, link.arming.onScreen, link.accessCover?.covered == false,
-              let owner = model.owner, let board = owner.dashboard, board.model === model, board.belongs(to: owner),
+              let chat = link.chat else { return [] }
+        return verifiedStops(agents, in: model, chat: chat, project: link.projectID)
+    }
+
+    /// The Overview has its own visibility and filters, independent of the Agents tree.
+    @MainActor static func stoppedOnOverview(in model: DashboardModel, visit: UUID) -> Set<String> {
+        guard model.page == .overview, model.layout() == .classic, !model.showingProjects,
+              model.overviewVisit == visit, !model.needsYou.windowHidden, !model.needsYou.cover.covered,
+              model.activeAtWorkMenu == nil, let owner = model.owner, let chat = owner.chat,
+              let board = owner.dashboard, board.canOpenWindow, board.allowsPresentationAction,
+              !board.view.isHiddenOrHasHiddenAncestor else { return [] }
+        let children = model.openLead.map { model.subAgents(of: $0) } ?? []
+        return verifiedStops(model.shownLeads + children, in: model, chat: chat, project: nil)
+    }
+
+    @MainActor private static func verifiedStops(
+        _ agents: [DashboardAgent], in model: DashboardModel, chat: ChatController, project: AgentsProject.ID?
+    ) -> Set<String> {
+        guard let owner = model.owner, let board = owner.dashboard, board.model === model, board.belongs(to: owner),
               board.presentationWindow != nil, board.isInHome || board.isInFront,
-              let chat = link.chat, owner.chat === chat, let work = owner.work,
+              owner.chat === chat, let work = owner.work,
               let app = model.registeredApp(), app.chat === chat, app.work === work else { return [] }
         let candidates = agents.filter {
             ($0.status == .idle || $0.status == .done) && $0.lastTurn?.outcome.status == .interrupted
@@ -98,7 +116,7 @@ struct DashboardLastTurn: Equatable, Sendable {
         let reports = read(work.hosts(), chat: chat)
         let hosts = Set(candidates.map(\.hostID)).filter { LiveMachineTarget.resolve($0, in: app) != nil }
         return Set(candidates.compactMap { agent in
-            guard hosts.contains(agent.hostID), link.projectID == nil || link.projectID == agent.project?.id,
+            guard hosts.contains(agent.hostID), project == nil || project == agent.project?.id,
                   let rows = drawn[agent.id], rows.count == 1, rows.first == agent,
                   let turn = agent.lastTurn, model.destination(for: agent) == turn.target,
                   reports[agent.id] == turn else { return nil }

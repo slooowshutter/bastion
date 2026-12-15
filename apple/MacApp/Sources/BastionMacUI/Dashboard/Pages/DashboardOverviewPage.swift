@@ -69,11 +69,11 @@ struct DashboardOverviewPage: View {
                     SinceYouLooked(model: model)
                     if inner >= DashboardMetrics.rowFrom {
                         HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                            Fleet(model: model, width: inner - DashboardMetrics.inboxWidth - DashboardMetrics.gap)
+                            Fleet(model: model, visit: model.overviewVisit, width: inner - DashboardMetrics.inboxWidth - DashboardMetrics.gap)
                             Inbox(model: model).frame(width: DashboardMetrics.inboxWidth)
                         }
                     } else {
-                        Fleet(model: model, width: inner)
+                        Fleet(model: model, visit: model.overviewVisit, width: inner)
                         Inbox(model: model)
                     }
                     if model.filter == .all, !model.isFixture, let controller = model.owner?.work,
@@ -398,6 +398,7 @@ private struct CardFrames: PreferenceKey {
 
 private struct Fleet: View {
     @ObservedObject var model: DashboardModel
+    let visit: UUID
     /// The width of the block: narrower than `treeFrom`, sub-agents go under their lead.
     let width: CGFloat
 
@@ -405,6 +406,7 @@ private struct Fleet: View {
         let look = model.look
         let leads = model.shownLeads
         let open = model.openLead
+        let stopped = DashboardLastTurn.stoppedOnOverview(in: model, visit: visit)
         let subs = leads.flatMap { model.subAgents(of: $0) }
         // Card A955c. One kind of count: the agents this view shows.
         let shown = leads + subs
@@ -443,14 +445,14 @@ private struct Fleet: View {
             } else if side, !leads.contains(where: { !model.subAgents(of: $0).isEmpty }) {
                 // No lead here started a sub-agent: the leads fill both columns, none of them dimmed.
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top), GridItem(.flexible(), spacing: 8, alignment: .top)], spacing: 8) {
-                    ForEach(leads) { lead in LeadCard(model: model, agent: lead, isOpen: true) }
+                    ForEach(leads) { lead in LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), isOpen: true) }
                 }
                 .padding(16)
             } else if side {
                 HStack(alignment: .top, spacing: DashboardMetrics.treeGap) {
                     VStack(spacing: 8) {
                         ForEach(leads) { lead in
-                            LeadCard(model: model, agent: lead, isOpen: lead.id == open?.id)
+                            LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), isOpen: lead.id == open?.id)
                                 .anchorPreference(key: CardFrames.self, value: .bounds) { ["lead:\(lead.id)": $0] }
                         }
                     }
@@ -464,7 +466,7 @@ private struct Fleet: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 24)
                         } else {
                             ForEach(kids) { kid in
-                                SubCard(model: model, agent: kid)
+                                SubCard(model: model, agent: kid, stopped: stopped.contains(kid.id))
                                     .anchorPreference(key: CardFrames.self, value: .bounds) { ["sub:\(kid.id)": $0] }
                             }
                         }
@@ -484,11 +486,11 @@ private struct Fleet: View {
             } else {
                 VStack(spacing: 8) {
                     ForEach(leads) { lead in
-                        LeadCard(model: model, agent: lead, isOpen: lead.id == open?.id)
+                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), isOpen: lead.id == open?.id)
                         let kids = model.subAgents(of: lead)
                         if lead.id == open?.id, !kids.isEmpty {
                             VStack(spacing: 8) {
-                                ForEach(kids) { SubCard(model: model, agent: $0) }
+                                ForEach(kids) { SubCard(model: model, agent: $0, stopped: stopped.contains($0.id)) }
                             }
                             .padding(.leading, 20)
                             .overlay(alignment: .leading) { Rectangle().fill(look.accent).frame(width: 1.5) }
@@ -544,6 +546,9 @@ private struct Links: View {
 struct DashboardAgentBody: View {
     let agent: DashboardAgent
     let look: DashboardLook
+    var stopped = false
+
+    var statusWord: String { stopped ? "Stopped" : agent.status.word }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -551,12 +556,23 @@ struct DashboardAgentBody: View {
             // truncating down to `nameRoom`; only a card too narrow for that shows a dot of the state's color, with
             // the word as its tooltip and its label.
             ViewThatFits(in: .horizontal) {
-                head(room: Self.nameRoom) { DashboardBadge(status: agent.status, look: look).accessibilityIdentifier(DashboardOverviewID.badgeWord) }
+                head(room: Self.nameRoom) {
+                    if stopped {
+                        Text(verbatim: statusWord)
+                            .font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.body)
+                            .padding(.horizontal, DashboardAgentsMetrics.cardGap)
+                            .frame(height: DashboardMetrics.badgeHeight)
+                            .background(look.wash, in: RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous))
+                            .accessibilityIdentifier(DashboardOverviewID.badgeWord)
+                    } else {
+                        DashboardBadge(status: agent.status, look: look).accessibilityIdentifier(DashboardOverviewID.badgeWord)
+                    }
+                }
                 head(room: 0) {
-                    Circle().fill(look.tone(agent.status).text).frame(width: 7, height: 7).padding(.horizontal, 4)
-                        .help(agent.status.word)
+                    Circle().fill(stopped ? look.body : look.tone(agent.status).text).frame(width: 7, height: 7).padding(.horizontal, 4)
+                        .help(statusWord)
                         .accessibilityElement()
-                        .accessibilityLabel(agent.status.word)
+                        .accessibilityLabel(statusWord)
                         .accessibilityIdentifier(DashboardOverviewID.badgeDot)
                 }
             }
@@ -646,6 +662,7 @@ struct OverviewLeadKeys {
 private struct LeadCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
+    let stopped: Bool
     let isOpen: Bool
     @State private var hovering = false
     @State private var visible = false
@@ -654,10 +671,11 @@ private struct LeadCard: View {
     var body: some View {
         let look = model.look
         let keys = OverviewLeadKeys(agent, in: model)
+        let header = DashboardAgentBody(agent: agent, look: look, stopped: stopped)
         let viewport = NeedsYouScroll<EmptyView>.viewport
         let kids = agent.children
         VStack(alignment: .leading, spacing: 0) {
-            DashboardAgentBody(agent: agent, look: look)
+            header
             HStack(spacing: 8) {
                 note(kids, look)
                 Spacer(minLength: 0)
@@ -708,7 +726,7 @@ private struct LeadCard: View {
             focus = nil
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: "\(agent.name), \(agent.status.word)"))
+        .accessibilityLabel(Text(verbatim: "\(agent.name), \(header.statusWord)"))
         .accessibilityAddTraits(model.chosenLead == agent.id ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default) { keys.press(visible: visible) }
         .accessibilityIdentifier("dashboard.lead.\(agent.id)")
@@ -743,11 +761,12 @@ private struct LeadCard: View {
 private struct SubCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
+    let stopped: Bool
 
     var body: some View {
         let look = model.look
         VStack(alignment: .leading, spacing: 0) {
-            DashboardAgentBody(agent: agent, look: look)
+            DashboardAgentBody(agent: agent, look: look, stopped: stopped)
             HStack(spacing: 8) {
                 if let at = agent.changedMs {
                     Text(model.ago(at)).font(look.ui(DashboardMetrics.bodyFont)).monospacedDigit().foregroundStyle(look.muted).lineLimit(1)
