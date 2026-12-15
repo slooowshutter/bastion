@@ -37,9 +37,25 @@ struct PhoneRailHome: View {
     var spending: [String: PhoneToday.Spend] = [:]
     let pick: @MainActor (PhoneRail.Pick) -> Void
     @Environment(\.timeZone) private var zone
+    @Environment(\.phoneDrawerVisible) private var visible
+    @Environment(\.scenePhase) private var phase
 
-    private var working: [PhoneAgentDetails.Agent] {
-        values.machines.flatMap { details.working[$0.id] ?? [] }
+    var working: [PhoneAgentDetails.Agent] {
+        let rows = Dictionary(grouping: values.rows, by: \.id)
+        let machines = Dictionary(grouping: values.machines, by: \.id)
+        return values.machines.flatMap { mac -> [PhoneAgentDetails.Agent] in
+            guard mac.link == .connected, machines[mac.id]?.count == 1, values.syncedRecordIDs?.contains(mac.id) == true
+            else { return [] }
+            return (details.working[mac.id] ?? []).filter { agent in
+                let target = agent.target
+                let key = PhoneGitKey(recordID: mac.id, workspaceID: agent.id.workspaceID)
+                guard agent.id.recordID.utf8.elementsEqual(mac.id.utf8), agent.chat.state == .working,
+                      agent.approvals == 0, rows[agent.row.id] == [agent.row],
+                      let source = details.activeWorkspaces[key]?.source else { return false }
+                return source.hostID == target.pairing && source.connection == target.connection
+                    && source.generation == target.generation && source.epoch == target.epoch
+            }
+        }
     }
 
     func status(_ machine: PhoneMachineRow) -> String {
@@ -102,9 +118,18 @@ struct PhoneRailHome: View {
                     if agents.isEmpty { note("No agents working on connected Macs") }
                     ForEach(agents) { agent in
                         let workspace = agent.row.workspace.name
+                        let location = workspace == agent.chat.title ? agent.machine : "\(workspace) · \(agent.machine)"
+                        let status = "\(agent.chat.agent) · \(agent.state)"
+                        let running = visible && phase == .active ? agent.turnStarted : nil
                         entry(agent.row, name: agent.chat.title) {
-                            note("\(workspace == agent.chat.title ? agent.state : workspace) · \(agent.machine)")
+                            note(location)
+                            note(status)
+                            if let start = running {
+                                PhoneAgentElapsed(start: start).phoneFont(D.detailSize).foregroundStyle(C.soft)
+                            }
                         }
+                        .accessibilityLabel(Text(verbatim: "\(agent.chat.title), \(location), \(status)"))
+                        .accessibilityValue(running.map { Text("Current turn \(Text($0, style: .timer)) · Includes waits") } ?? Text(""))
                         .accessibilityIdentifier("rail.home.agent.\(agent.row.recordID).\(agent.chat.id)")
                     }
                     heading("Machines")
