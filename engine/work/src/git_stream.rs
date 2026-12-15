@@ -45,6 +45,8 @@ struct Asked {
     running: bool,
     /// The pull request of each branch, as the last ask that worked gave it.
     by_branch: HashMap<String, pb::PullRequest>,
+    /// Written under the same lock as the matching check list.
+    timings: HashMap<String, Vec<pb::CheckTiming>>,
     /// Why the last ask failed. Empty: it worked.
     error: String,
 }
@@ -159,12 +161,13 @@ impl GitWatch {
 
     /// The pull request of a branch of a project, and why the last round
     /// failed, as the rounds and the commands left them.
-    fn pulls_of(&self, project_id: &str, branch: &str) -> Result<(Option<pb::PullRequest>, String), EngineError> {
+    fn fill_pulls(&self, project_id: &str, state: &mut pb::GitState) -> Result<(), EngineError> {
         let asks = self.pulls.lock().map_err(poisoned)?;
-        Ok(asks
-            .get(project_id)
-            .map(|asked| (asked.by_branch.get(branch).cloned(), asked.error.clone()))
-            .unwrap_or_default())
+        let asked = asks.get(project_id);
+        state.pull_request = asked.and_then(|ask| ask.by_branch.get(&state.branch)).cloned();
+        state.check_timings = asked.and_then(|ask| ask.timings.get(&state.branch)).cloned().unwrap_or_default();
+        state.pr_error = asked.map(|ask| ask.error.clone()).unwrap_or_default();
+        Ok(())
     }
 
     /// Logs why the git state of a workspace could not be read, once for
@@ -275,10 +278,7 @@ impl Engine {
             None => self.inner.git.looked(workspace_id),
         }
         let (lines_added, lines_removed) = lines.ok().unzip();
-        let (pull_request, pr_error) = self.inner.git.pulls_of(&project.project_id, &workspace.branch)?;
-        Ok(pb::GitState {
-            pull_request,
-            pr_error,
+        let mut state = pb::GitState {
             unpushed,
             uncommitted: uncommitted.unwrap_or(0),
             lines_added,
@@ -289,7 +289,10 @@ impl Engine {
             fetched_ms: fetched.ms,
             fetch_error: fetched.error,
             no_origin,
-        })
+            ..Default::default()
+        };
+        self.inner.git.fill_pulls(&project.project_id, &mut state)?;
+        Ok(state)
     }
 
     /// `git fetch origin` in the project of the workspace, when the last
@@ -358,7 +361,7 @@ impl Engine {
         if self.login_of(&project.organization_id)?.is_empty() {
             return Ok(());
         }
-        let known = {
+        let (known, mut timings) = {
             let mut asks = self.inner.git.pulls.lock().map_err(poisoned)?;
             let asked = asks.entry(project.project_id.clone()).or_default();
             if asked.running || asked.started.is_some_and(|at| at.elapsed() < PR_INTERVAL) {
@@ -367,8 +370,8 @@ impl Engine {
             asked.started = Some(Instant::now());
             asked.running = true;
             // The views of the last round: a merged or closed pull request
-            // keeps its own (`pulls::round_with_reviews`).
-            asked.by_branch.clone()
+            // keeps its own (`pulls::round_with_timings`).
+            (asked.by_branch.clone(), asked.timings.clone())
         };
         let engine = self.clone();
         // Beside the loop: `gh` can take its whole time limit, and the
@@ -387,9 +390,8 @@ impl Engine {
                     .map(|workspace| workspace.branch)
                     .collect();
                 let env = engine.project_env(&project)?;
-                let tmp = engine.tmp_folder()?;
                 let main = std::path::Path::new(&project.main_path);
-                pulls::round_with_reviews(engine.tools()?, main, &env, &repo, &branches, &known, &tmp).await
+                pulls::round_with_timings(engine.tools()?, main, &env, &repo, &branches, &known, &mut timings).await
             };
             let result = round.await;
             match engine.inner.git.pulls.lock() {
@@ -400,6 +402,7 @@ impl Engine {
                     match result {
                         Ok(by_branch) => {
                             asked.by_branch = by_branch;
+                            asked.timings = timings;
                             asked.error.clear();
                         }
                         // A failed ask keeps the old state (5.4 rule 7).
@@ -425,23 +428,48 @@ impl Engine {
     /// pull request: the `git:` streams show it at once, and not only
     /// after the next round. `None` changes no pull request.
     pub(crate) fn pushed(&self, project_id: &str, branch: &str, pull_request: Option<&pb::PullRequest>) {
-        if let Some(pull_request) = pull_request
-            && let Ok(mut asks) = self.inner.git.pulls.lock()
-        {
-            let by_branch = &mut asks.entry(project_id.to_string()).or_default().by_branch;
+        if pull_request.is_some() {
+            self.observed_pull(project_id, branch, pull_request, Vec::new());
+        } else {
+            self.inner.git.wake(project_id);
+        }
+    }
+
+    // A successful explicit read may also confirm the branch has no pull request.
+    pub(crate) fn observed_pull(
+        &self,
+        project_id: &str,
+        branch: &str,
+        pull_request: Option<&pb::PullRequest>,
+        timings: Vec<pb::CheckTiming>,
+    ) {
+        let Ok(mut asks) = self.inner.git.pulls.lock() else {
+            tracing::warn!(project = %project_id, "the pull request could not be saved: its lock is poisoned");
+            self.inner.git.wake(project_id);
+            return;
+        };
+        let asked = asks.entry(project_id.to_string()).or_default();
+        asked.timings.remove(branch);
+        if let Some(pull_request) = pull_request {
             let mut pull_request = pull_request.clone();
             // A command reads no review (`pulls::view_pull_request`): the
             // one of the last round stays until the next, for the same pull
             // request, so it does not blink away. Not `merge_state`: a push
             // changes it.
-            if let Some(old) = by_branch.get(branch)
+            if let Some(old) = asked.by_branch.get(branch)
                 && old.number == pull_request.number
                 && pull_request.review_decision.is_empty()
             {
                 pull_request.review_decision.clone_from(&old.review_decision);
             }
-            by_branch.insert(branch.to_string(), pull_request);
+            asked.by_branch.insert(branch.to_string(), pull_request);
+            if !timings.is_empty() {
+                asked.timings.insert(branch.to_string(), timings);
+            }
+        } else {
+            asked.by_branch.remove(branch);
         }
+        drop(asks);
         self.inner.git.wake(project_id);
     }
 
@@ -514,12 +542,8 @@ impl Engine {
                     () = &mut pulls_woken => {
                         pulls_woken.set(wakes.pulls.notified());
                         let mut state = sender.borrow().clone();
-                        match self.inner.git.pulls_of(&project_id, &state.branch) {
-                            Ok((pull_request, pr_error)) => {
-                                state.pull_request = pull_request;
-                                state.pr_error = pr_error;
-                                self.send_state(&workspace_id, &sender, state);
-                            }
+                        match self.inner.git.fill_pulls(&project_id, &mut state) {
+                            Ok(()) => self.send_state(&workspace_id, &sender, state),
                             Err(error) => tracing::warn!(%error, workspace = %workspace_id, "the pull request could not be read"),
                         }
                     }
@@ -997,6 +1021,92 @@ esac"#;
                 .get(project_id)
                 .cloned()
                 .unwrap_or_default()
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn e4173_git_observations_keep_or_replace_checks_and_times_together() {
+            let w = EngineWorld::new(GH).await;
+            let gh = gh_folder(&w.top);
+            let project = w.project("alpha", "").await;
+            let workspace = w.workspace(&project.project_id).await;
+            let id = &workspace.workspace_id;
+            let list = gh.join("list.json");
+            let view = gh.join("view.json");
+            write(&list, &serde_json::json!([listed(12, &workspace.branch, "OPEN")]).to_string());
+            write(
+                &view,
+                r#"{"statusCheckRollup":[{"__typename":"CheckRun","name":"test","status":"IN_PROGRESS","startedAt":"2026-12-05T10:00:00Z"}]}"#,
+            );
+            on_github(&w, &project);
+            let _stream = w.engine.watch_git(id).await.expect("watch");
+            let first = latest_where(&w.engine, id, |state| state.is_some_and(|s| !s.check_timings.is_empty()))
+                .await
+                .expect("first round");
+            assert_eq!(first.check_timings[0].started_at, "2026-12-05T10:00:00Z");
+            assert!(first.check_timings[0].completed_at.is_empty());
+
+            let round = || {
+                let mut asks = w.engine.inner.git.pulls.lock().expect("lock");
+                asks.entry(project.project_id.clone()).or_default().started = None;
+                drop(asks);
+                w.engine.pulls_if_old(id).expect("round");
+            };
+            write(&view, "invalid");
+            round();
+            let failed = latest_where(&w.engine, id, |state| state.is_some_and(|s| s.pr_error == pulls::GH_FAILED))
+                .await
+                .expect("failed round");
+            assert_eq!(failed.pull_request, first.pull_request);
+            assert_eq!(failed.check_timings, first.check_timings);
+
+            write(&view, REVIEWED);
+            round();
+            let current = latest_where(&w.engine, id, |state| {
+                state.is_some_and(|s| s.pr_error.is_empty() && s.check_timings.is_empty())
+            })
+            .await
+            .expect("new round");
+            assert_eq!(current.pull_request.as_ref().map(|pr| pr.checks[0].name.as_str()), Some("ci"));
+
+            write(
+                &view,
+                r#"{"statusCheckRollup":[{"name":"new","status":"IN_PROGRESS","startedAt":"2026-12-05T10:04:00Z"}]}"#,
+            );
+            w.engine
+                .refresh_pull_request(pb::RefreshPullRequest { workspace_id: id.clone() })
+                .await
+                .expect("refresh");
+            let refreshed = w.engine.git_state(id).await.expect("git state");
+            assert_eq!(refreshed.check_timings[0].started_at, "2026-12-05T10:04:00Z");
+            write(
+                &view,
+                r#"{"statusCheckRollup":[{"name":"new","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-05T10:04:00Z","completedAt":"2026-12-05T10:05:00Z"}]}"#,
+            );
+            let details = w
+                .engine
+                .read_pull_request(pb::ReadPullRequest { workspace_id: id.clone() })
+                .await
+                .expect("details");
+            let completed = w.engine.git_state(id).await.expect("git state");
+            assert_eq!(completed.check_timings[0].completed_at, "2026-12-05T10:05:00Z");
+            assert_eq!(
+                details.pull_request.as_ref().map(|pr| &pr.checks),
+                completed.pull_request.as_ref().map(|pr| &pr.checks)
+            );
+
+            // Even an identical command result cannot claim timing from an earlier read.
+            w.engine
+                .pushed(&project.project_id, &workspace.branch, details.pull_request.as_ref());
+            let pushed = w.engine.git_state(id).await.expect("after command");
+            assert!(pushed.check_timings.is_empty());
+            write(&list, "[]");
+            w.engine
+                .refresh_pull_request(pb::RefreshPullRequest { workspace_id: id.clone() })
+                .await
+                .expect("no pull request");
+            let empty = w.engine.git_state(id).await.expect("empty");
+            assert!(empty.pull_request.is_none() && empty.check_timings.is_empty());
+            w.registry.shutdown().await;
         }
 
         /// Finding of the check: no round starts beside one that runs, also

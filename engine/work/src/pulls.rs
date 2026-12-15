@@ -28,7 +28,7 @@
 //! CONTRACTS-6.md 5.7 (5 Dec 2026), card E44d: `merge_pull_request`,
 //! `read_pull_request` and `refresh_pull_request`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 
@@ -365,6 +365,11 @@ fn state_of(state: Option<&str>, is_draft: bool) -> i32 {
 ///   the first `CHECKS_MAX`; and the counts of all of them, before the cut:
 ///   `PASSED` in `passed`, `FAILED` in `failed`, `PENDING` in `pending`.
 pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineError> {
+    let (checks, counts, _) = checks_with_timings(json)?;
+    Ok((checks, counts))
+}
+
+fn checks_with_timings(json: &str) -> Result<(Vec<pb::Check>, CheckCounts, Vec<pb::CheckTiming>), EngineError> {
     let value: Value = serde_json::from_str(json).map_err(|_| failed(GH_FAILED))?;
     let object = value.as_object().ok_or_else(|| failed(GH_FAILED))?;
     let entries = match object.get("statusCheckRollup") {
@@ -372,8 +377,8 @@ pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineErro
         Some(Value::Array(entries)) => entries.as_slice(),
         Some(_) => return Err(failed(GH_FAILED)),
     };
-    // The newest entry of each name.
-    let mut by_name: HashMap<String, (String, pb::Check)> = HashMap::new();
+    // Keep each winning observation together and visit it in byte order.
+    let mut by_name = BTreeMap::new();
     for entry in entries {
         let Some(entry) = entry.as_object() else {
             continue;
@@ -390,7 +395,7 @@ pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineErro
             }
             Some(_) => continue,
         };
-        let (name, state, url) = match kind {
+        let (name, state, url, timing) = match kind {
             Kind::Run => {
                 let name = text_field(entry, "name");
                 let workflow = text_field(entry, "workflowName");
@@ -410,7 +415,8 @@ pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineErro
                         _ => CheckState::Failed,
                     }
                 };
-                (name, state, safe_url(entry.get("detailsUrl")))
+                let timing = check_timing(entry, &status, state);
+                (name, state, safe_url(entry.get("detailsUrl")), timing)
             }
             Kind::Status => {
                 let name = text_field(entry, "context");
@@ -419,37 +425,90 @@ pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineErro
                     "PENDING" | "EXPECTED" => CheckState::Pending,
                     _ => CheckState::Failed,
                 };
-                (name, state, safe_url(entry.get("targetUrl")))
+                (name, state, safe_url(entry.get("targetUrl")), pb::CheckTiming::default())
             }
         };
-        let started = text_field(entry, "startedAt");
-        let check = pb::Check {
-            name: name.clone(),
-            state: state as i32,
-            url,
-        };
-        let replace = match by_name.get(&name) {
-            Some((old, _)) => old.as_str() <= started.as_str(),
-            None => true,
-        };
-        if replace {
-            by_name.insert(name, (started, check));
+        let started = entry.get("startedAt").and_then(Value::as_str).unwrap_or_default();
+        if by_name.get(&name).is_none_or(|(old, _, _, _)| *old <= started) {
+            by_name.insert(name, (started, state, url, timing));
         }
     }
     let mut counts = CheckCounts::default();
-    let mut checks: Vec<pb::Check> = Vec::with_capacity(by_name.len());
-    for (_, check) in by_name.into_values() {
-        match CheckState::try_from(check.state).unwrap_or(CheckState::Unspecified) {
+    let mut checks = Vec::new();
+    let mut timings = Vec::new();
+    for (name, (_, state, url, timing)) in by_name {
+        match state {
             CheckState::Passed => counts.passed += 1,
             CheckState::Failed => counts.failed += 1,
             CheckState::Pending => counts.pending += 1,
             CheckState::Skipped | CheckState::Cancelled | CheckState::Unspecified => {}
         }
-        checks.push(check);
+        if checks.len() < CHECKS_MAX {
+            checks.push(pb::Check {
+                name,
+                state: state as i32,
+                url,
+            });
+            timings.push(timing);
+        }
     }
-    checks.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
-    checks.truncate(CHECKS_MAX);
-    Ok((checks, counts))
+    if timings.iter().all(|timing| timing.started_at.is_empty()) {
+        timings.clear();
+    }
+    Ok((checks, counts, timings))
+}
+
+fn check_timing(entry: &serde_json::Map<String, Value>, status: &str, state: CheckState) -> pb::CheckTiming {
+    let completed_at = match state {
+        CheckState::Pending if status == "IN_PROGRESS" => String::new(),
+        CheckState::Passed | CheckState::Failed => {
+            let end = check_time(entry, "completedAt");
+            if end.is_empty() {
+                return pb::CheckTiming::default();
+            }
+            end
+        }
+        _ => return pb::CheckTiming::default(),
+    };
+    let started_at = check_time(entry, "startedAt");
+    if started_at.is_empty() {
+        return pb::CheckTiming::default();
+    }
+    pb::CheckTiming { started_at, completed_at }
+}
+
+// Accept the bounded timestamp shape from GitHub. Calendar validity and clock skew belong to the client.
+fn check_time(entry: &serde_json::Map<String, Value>, key: &str) -> String {
+    let time = time_of(entry, key);
+    let fits = |text: &str, pattern: &str| {
+        text.len() == pattern.len()
+            && text.bytes().zip(pattern.bytes()).all(|(byte, expected)| {
+                if expected == b'0' {
+                    byte.is_ascii_digit()
+                } else {
+                    byte == expected
+                }
+            })
+    };
+    let local = if let Some(local) = time.strip_suffix('Z') {
+        local
+    } else if let Some((local, offset)) = time.rsplit_once(['+', '-'])
+        && fits(offset, "00:00")
+    {
+        local
+    } else {
+        return String::new();
+    };
+    let base = match local.split_once('.') {
+        None => local,
+        Some((base, rest)) if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) => base,
+        Some(_) => return String::new(),
+    };
+    if fits(base, "0000-00-00T00:00:00") && !base.starts_with("0001") {
+        time
+    } else {
+        String::new()
+    }
 }
 
 /// The kind of an entry of `statusCheckRollup`.
@@ -1060,6 +1119,19 @@ const ROUND_VIEW: &str = "statusCheckRollup,mergeable";
 /// no run more for it.
 const REVIEW_VIEW: &str = "statusCheckRollup,mergeable,reviewDecision,mergeStateStatus";
 
+#[cfg(test)]
+pub(crate) async fn round_with_reviews(
+    tools: &Tools,
+    main: &Path,
+    env: &Env,
+    repo: &str,
+    branches: &[String],
+    known: &HashMap<String, pb::PullRequest>,
+    _tmp: &Path,
+) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
+    round_with_timings(tools, main, env, repo, branches, known, &mut HashMap::new()).await
+}
+
 /// Part 17 (CONTRACTS-17.md 8.2), card E1711: the round of the `git:`
 /// loops of the engine. `round` stays as CONTRACTS-6.md 5.4 says it, word
 /// for word, as its acceptance test holds. Here, in the same steps:
@@ -1076,14 +1148,14 @@ const REVIEW_VIEW: &str = "statusCheckRollup,mergeable,reviewDecision,mergeState
 /// - The answer holds only the branches of `branches`, each one viewed: a
 ///   pull request whose checks were never read is left out rather than
 ///   shown with no check.
-pub(crate) async fn round_with_reviews(
+pub(crate) async fn round_with_timings(
     tools: &Tools,
     main: &Path,
     env: &Env,
     repo: &str,
     branches: &[String],
     known: &HashMap<String, pb::PullRequest>,
-    _tmp: &Path,
+    timings: &mut HashMap<String, Vec<pb::CheckTiming>>,
 ) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
     let listed = listed(tools, main, env, repo).await?;
     let mut by_branch = HashMap::new();
@@ -1105,11 +1177,12 @@ pub(crate) async fn round_with_reviews(
             }
             _ => {
                 let json = viewed(tools, main, env, repo, pull_request.number, REVIEW_VIEW).await?;
-                fill(&mut pull_request, &json)?;
+                timings.insert(branch.clone(), fill(&mut pull_request, &json)?);
             }
         }
         by_branch.insert(branch.clone(), pull_request);
     }
+    timings.retain(|branch, times| !times.is_empty() && by_branch.contains_key(branch));
     Ok(by_branch)
 }
 
@@ -1151,15 +1224,15 @@ async fn viewed(tools: &Tools, main: &Path, env: &Env, repo: &str, number: u32, 
 
 /// Step 2 of `round`: the checks, `conflicts` and the review of a pull
 /// request, from what its view printed.
-fn fill(pull_request: &mut pb::PullRequest, json: &str) -> Result<(), EngineError> {
-    let (checks, counts) = checks_of(json)?;
+fn fill(pull_request: &mut pb::PullRequest, json: &str) -> Result<Vec<pb::CheckTiming>, EngineError> {
+    let (checks, counts, timings) = checks_with_timings(json)?;
     pull_request.checks = checks;
     pull_request.checks_passed = counts.passed;
     pull_request.checks_failed = counts.failed;
     pull_request.checks_pending = counts.pending;
     pull_request.conflicts = conflicts_of(json, pull_request.state);
     (pull_request.review_decision, pull_request.merge_state) = review_of(json);
-    Ok(())
+    Ok(timings)
 }
 
 // ------------------------------------------- merge and details (5.7)
@@ -1326,12 +1399,16 @@ async fn branch_listed(place: Place<'_>) -> Result<Option<pb::PullRequest>, Engi
 /// (`branch_listed`, then the view of `REVIEW_VIEW`); `None` when the
 /// branch has none.
 pub async fn refresh_pull_request(place: Place<'_>) -> Result<Option<pb::PullRequest>, EngineError> {
+    Ok(refresh_with_timings(place).await?.0)
+}
+
+pub(crate) async fn refresh_with_timings(place: Place<'_>) -> Result<(Option<pb::PullRequest>, Vec<pb::CheckTiming>), EngineError> {
     let Some(mut pull_request) = branch_listed(place).await? else {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     };
     let json = viewed(place.tools, place.worktree, place.env, place.repo, pull_request.number, REVIEW_VIEW).await?;
-    fill(&mut pull_request, &json)?;
-    Ok(Some(pull_request))
+    let timings = fill(&mut pull_request, &json)?;
+    Ok((Some(pull_request), timings))
 }
 
 /// `read_pull_request` (5.7.2): the pull request of the branch of `place`
@@ -1339,8 +1416,12 @@ pub async fn refresh_pull_request(place: Place<'_>) -> Result<Option<pb::PullReq
 /// from `gh pr view <number> --repo <repo> --json DETAILS_VIEW` and
 /// `details_of`. A branch with none: an empty answer. Reads only.
 pub async fn read_pull_request(place: Place<'_>) -> Result<pb::PullRequestDetails, EngineError> {
+    Ok(read_with_timings(place).await?.0)
+}
+
+pub(crate) async fn read_with_timings(place: Place<'_>) -> Result<(pb::PullRequestDetails, Vec<pb::CheckTiming>), EngineError> {
     let Some(mut pull_request) = branch_listed(place).await? else {
-        return Ok(pb::PullRequestDetails::default());
+        return Ok((pb::PullRequestDetails::default(), Vec::new()));
     };
     let json = viewed(
         place.tools,
@@ -1351,8 +1432,8 @@ pub async fn read_pull_request(place: Place<'_>) -> Result<pb::PullRequestDetail
         DETAILS_VIEW,
     )
     .await?;
-    fill(&mut pull_request, &json)?;
-    details_of(&json, pull_request)
+    let timings = fill(&mut pull_request, &json)?;
+    Ok((details_of(&json, pull_request)?, timings))
 }
 
 /// The details of 5.7.2 rule 3 from the object that `gh pr view … --json
@@ -1443,6 +1524,69 @@ fn time_of(entry: &serde_json::Map<String, Value>, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e4173_times_follow_the_exact_winner_in_name_order() {
+        let view = serde_json::json!({"statusCheckRollup":[
+            {"name":"z", "status":"in_progress", "startedAt":"2026-12-05T11:00:00Z", "completedAt":"0001-01-01T00:00:00Z"},
+            {"name":"a", "status":"COMPLETED", "conclusion":"SUCCESS", "startedAt":"2026-12-05T09:00:00Z", "completedAt":"2026-12-05T09:01:00Z"},
+            {"name":"b", "status":"COMPLETED", "conclusion":"NEUTRAL", "startedAt":"2026-12-05T10:00:00.123+01:00", "completedAt":"2026-12-05T10:00:30.654+01:00"},
+            {"name":"a", "status":"COMPLETED", "conclusion":"FAILURE", "startedAt":"2026-12-05T10:00:00Z", "completedAt":"2026-12-05T10:03:00Z"},
+            {"name":"c", "status":"IN_PROGRESS", "startedAt":"2026-12-05T10:00:00Z"},
+            {"context":"c", "state":"PENDING", "startedAt":"2026-12-05T10:00:00Z"}
+        ]});
+        let (checks, counts, times) = checks_with_timings(&view.to_string()).expect("fixture");
+        assert_eq!(
+            checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c", "z"]
+        );
+        assert_eq!((counts.failed, counts.passed, counts.pending), (1, 1, 2));
+        assert_eq!(times.len(), checks.len());
+        assert_eq!(checks[0].state(), CheckState::Failed);
+        assert_eq!(times[0].started_at, "2026-12-05T10:00:00Z");
+        assert_eq!(times[0].completed_at, "2026-12-05T10:03:00Z");
+        assert_eq!(times[1].started_at, "2026-12-05T10:00:00.123+01:00");
+        assert_eq!(times[1].completed_at, "2026-12-05T10:00:30.654+01:00");
+        assert_eq!(times[2], pb::CheckTiming::default());
+        assert_eq!(times[3].started_at, "2026-12-05T11:00:00Z");
+        assert!(times[3].completed_at.is_empty());
+    }
+
+    #[test]
+    fn e4173_no_times_inferred_for_incomplete_invalid_or_ineligible_checks() {
+        let start = "2026-12-05T10:00:00Z";
+        let end = "2026-12-05T10:03:00Z";
+        let view = serde_json::json!({"statusCheckRollup":[
+            {"name":"a", "status":"QUEUED", "startedAt":start},
+            {"name":"b", "status":"COMPLETED", "conclusion":"SUCCESS", "startedAt":start},
+            {"name":"c", "status":"COMPLETED", "conclusion":"FAILURE", "completedAt":end},
+            {"name":"d", "status":"COMPLETED", "conclusion":"SKIPPED", "startedAt":start, "completedAt":end},
+            {"name":"e", "status":"COMPLETED", "conclusion":"CANCELLED", "startedAt":start, "completedAt":end},
+            {"name":"f", "status":"IN_PROGRESS", "startedAt":"0001-01-01T00:00:00Z"},
+            {"name":"g", "status":"IN_PROGRESS", "startedAt":"2026-0000000000000000000000Z"},
+            {"name":"h", "status":"IN_PROGRESS", "startedAt":"2026-12-05T10:00:00.12345678901234567Z"},
+            {"name":"i", "status":"COMPLETED", "conclusion":"SUCCESS", "startedAt":start, "completedAt":"0001-01-01T00:00:00Z"},
+            {"__typename":"StatusContext", "context":"j", "state":"SUCCESS", "startedAt":start, "completedAt":end}
+        ]});
+        let (checks, _, times) = checks_with_timings(&view.to_string()).expect("fixture");
+        assert!(!checks.is_empty() && times.is_empty());
+    }
+
+    #[test]
+    fn e4173_timing_cut_keeps_full_counts_and_omits_all_empty_rows() {
+        let mut rows: Vec<_> = (0..CHECKS_MAX)
+            .map(|i| serde_json::json!({"name":i.to_string(), "status":"QUEUED"}))
+            .collect();
+        rows.insert(
+            0,
+            serde_json::json!({"name":"last", "status":"IN_PROGRESS", "startedAt":"2026-12-05T10:00:00Z"}),
+        );
+        let view = serde_json::json!({"statusCheckRollup":rows});
+        let (checks, counts, times) = checks_with_timings(&view.to_string()).expect("fixture");
+        assert_eq!(checks.len(), CHECKS_MAX);
+        assert_eq!(counts.pending as usize, CHECKS_MAX + 1);
+        assert!(times.is_empty());
+    }
 
     #[test]
     fn e44c_conflicts_only_for_an_open_pr_that_github_calls_conflicting() {

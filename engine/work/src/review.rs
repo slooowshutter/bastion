@@ -371,23 +371,29 @@ impl Engine {
     /// 5.7.2. What it read goes to the `git:` streams too: it is fresh.
     pub(crate) async fn read_pull_request(&self, read: pb::ReadPullRequest) -> Result<pb::PullRequestDetails, EngineError> {
         let on = self.on_github(&read.workspace_id)?;
-        let details = pulls::read_pull_request(on.place(self.tools()?)).await?;
-        self.pushed(
+        let (details, timings) = pulls::read_with_timings(on.place(self.tools()?)).await?;
+        self.observed_pull(
             &on.ready.project.project_id,
             &on.ready.workspace.branch,
             details.pull_request.as_ref(),
+            timings,
         );
         Ok(details)
     }
 
     /// 5.7.3. Gives `pull_request`, or `done` when the branch has none.
-    // ponytail: `pushed` keeps the last round's review when this read gives
+    // ponytail: `observed_pull` keeps the last round's review when this read gives
     // none; a review that GitHub dropped shows until the next round, at
     // most `PR_INTERVAL` later.
     pub(crate) async fn refresh_pull_request(&self, refresh: pb::RefreshPullRequest) -> Result<Outcome, EngineError> {
         let on = self.on_github(&refresh.workspace_id)?;
-        let pull_request = pulls::refresh_pull_request(on.place(self.tools()?)).await?;
-        self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, pull_request.as_ref());
+        let (pull_request, timings) = pulls::refresh_with_timings(on.place(self.tools()?)).await?;
+        self.observed_pull(
+            &on.ready.project.project_id,
+            &on.ready.workspace.branch,
+            pull_request.as_ref(),
+            timings,
+        );
         Ok(match pull_request {
             Some(pull_request) => Outcome::PullRequest(pull_request),
             None => Outcome::Done(pb::Done {}),

@@ -230,6 +230,7 @@ pub fn rewrite_git_state(version: u32, state: &mut pb::GitState) {
         state.uncommitted = 0;
         state.lines_added = None;
         state.lines_removed = None;
+        state.check_timings.clear();
         if let Some(pull_request) = &mut state.pull_request {
             old_pull_request(pull_request);
         }
@@ -352,6 +353,31 @@ fn old_kind(kind: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e4173_only_protocol_two_reports_check_timings() {
+        let state = pb::GitState {
+            pull_request: Some(pb::PullRequest {
+                checks: vec![pb::Check {
+                    name: "test".into(),
+                    state: pb::CheckState::Pending as i32,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            check_timings: vec![pb::CheckTiming {
+                started_at: "2026-12-05T10:00:00Z".into(),
+                completed_at: String::new(),
+            }],
+            ..Default::default()
+        };
+        let mut current = state.clone();
+        rewrite_git_state(2, &mut current);
+        assert_eq!(current, state);
+        rewrite_git_state(1, &mut current);
+        assert!(current.check_timings.is_empty());
+        assert_eq!(current.pull_request, state.pull_request);
+    }
 
     #[test]
     fn t23_version_1_gets_no_continue_at_a_reset() {

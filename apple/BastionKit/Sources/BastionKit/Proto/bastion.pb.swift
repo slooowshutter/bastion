@@ -10770,11 +10770,33 @@ public nonisolated struct BNGitState: @unchecked Sendable {
   /// Clears the value of `linesRemoved`. Subsequent reads from it will return its default value.
   public mutating func clearLinesRemoved() {_uniqueStorage()._linesRemoved = nil}
 
+  /// Protocol 2. Empty or one record per pull_request.checks entry, in the same order.
+  public var checkTimings: [BNCheckTiming] {
+    get {_storage._checkTimings}
+    set {_uniqueStorage()._checkTimings = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// GitHub CheckRun timestamps. Empty fields for an unmeasured check, only
+/// started_at for an in-progress run. See CONTRACTS-6.md section 5.4.
+public nonisolated struct BNCheckTiming: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var startedAt: String = String()
+
+  public var completedAt: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 /// The next `git_event` has `seq + 1`.
@@ -33204,7 +33226,7 @@ nonisolated extension BNCopyAgain: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GitState"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0\u{1}uncommitted\0\u{3}lines_added\0\u{3}lines_removed\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0\u{1}uncommitted\0\u{3}lines_added\0\u{3}lines_removed\0\u{3}check_timings\0")
 
   fileprivate class _StorageClass {
     var _branch: String = String()
@@ -33219,6 +33241,7 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     var _uncommitted: UInt32 = 0
     var _linesAdded: UInt32? = nil
     var _linesRemoved: UInt32? = nil
+    var _checkTimings: [BNCheckTiming] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -33241,6 +33264,7 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       _uncommitted = source._uncommitted
       _linesAdded = source._linesAdded
       _linesRemoved = source._linesRemoved
+      _checkTimings = source._checkTimings
     }
   }
 
@@ -33271,6 +33295,7 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         case 10: try { try decoder.decodeSingularUInt32Field(value: &_storage._uncommitted) }()
         case 11: try { try decoder.decodeSingularUInt32Field(value: &_storage._linesAdded) }()
         case 12: try { try decoder.decodeSingularUInt32Field(value: &_storage._linesRemoved) }()
+        case 13: try { try decoder.decodeRepeatedMessageField(value: &_storage._checkTimings) }()
         default: break
         }
       }
@@ -33319,6 +33344,9 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       try { if let v = _storage._linesRemoved {
         try visitor.visitSingularUInt32Field(value: v, fieldNumber: 12)
       } }()
+      if !_storage._checkTimings.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._checkTimings, fieldNumber: 13)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -33340,10 +33368,46 @@ nonisolated extension BNGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         if _storage._uncommitted != rhs_storage._uncommitted {return false}
         if _storage._linesAdded != rhs_storage._linesAdded {return false}
         if _storage._linesRemoved != rhs_storage._linesRemoved {return false}
+        if _storage._checkTimings != rhs_storage._checkTimings {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension BNCheckTiming: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CheckTiming"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}started_at\0\u{3}completed_at\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.startedAt) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.completedAt) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.startedAt.isEmpty {
+      try visitor.visitSingularStringField(value: self.startedAt, fieldNumber: 1)
+    }
+    if !self.completedAt.isEmpty {
+      try visitor.visitSingularStringField(value: self.completedAt, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNCheckTiming, rhs: BNCheckTiming) -> Bool {
+    if lhs.startedAt != rhs.startedAt {return false}
+    if lhs.completedAt != rhs.completedAt {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

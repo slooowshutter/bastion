@@ -1731,6 +1731,15 @@ message GitState {
   // protocol 1.
   optional uint32 lines_added = 11;
   optional uint32 lines_removed = 12;
+  // Protocol 2. Empty or one record per pull_request.checks entry, in the same order.
+  repeated CheckTiming check_timings = 13;
+}
+
+// GitHub CheckRun timestamps. Empty fields for an unmeasured check, only
+// started_at for an in-progress run. See CONTRACTS-6.md section 5.4.
+message CheckTiming {
+  string started_at = 1;
+  string completed_at = 2;
 }
 
 // The next `git_event` has `seq + 1`.

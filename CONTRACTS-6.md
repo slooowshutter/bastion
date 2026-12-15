@@ -145,6 +145,7 @@ The app's sheet fills the title with the title of the newest chat of the workspa
 5. **The PR**: `number`, `url`, `state` (`OPEN`, `DRAFT` for an open PR with `isDraft`, `MERGED`, `CLOSED`), `checks` sorted by name and cut at `CHECKS_MAX`, and `checks_passed`, `checks_failed`, `checks_pending`, counted before the cut (`SKIPPED` and `CANCELLED` are in no count).
 6. **URLs**: a URL that does not start with `https://` is replaced by an empty one. The app opens only `https://` URLs.
 7. A failed ask keeps the old state and sets `pr_error` to one of the fixed texts `GitHub did not answer`, `the GitHub login of this organization is not logged in`, `gh failed`.
+8. On protocol 2, `GitState.check_timings` holds one `CheckTiming` per visible check from the same observation, after picking the newest runs, sorting and cutting. Omit the list when no run has a time. Use the `CheckRun` values `startedAt` and `completedAt` for a passed or failed run with both dates, `startedAt` alone for `IN_PROGRESS`, and an empty record otherwise. A retained read with `pr_error` retains its times. A replacement replaces both lists. Clients show time only for a current, error-free pull with aligned lists and valid, ordered UTC dates no later than their clock. Do not send timings on protocol 1 or in command replies.
 
 ### 5.5 In the app (card A28)
 
