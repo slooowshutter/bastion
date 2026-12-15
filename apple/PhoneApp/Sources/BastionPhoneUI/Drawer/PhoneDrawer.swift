@@ -139,6 +139,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     /// The items of Needs you that stop an agent.
     var needsYou = 0
     var needsDetail: String?
+    var shippingNote: String?
     /// Card A3011: a thread of Chief works on a Mac: the mark of its row twinkles.
     var chiefWorking = false
     /// Ideas this phone keeps until a Mac takes them.
@@ -158,6 +159,7 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var archivedCount: Int?
     var groupHosts: [PhoneDrawerGroups] = []
     var ideasHostVersion = 0
+    var shippingTargets: [PhoneGitKey: NeedsYouShipping] = [:]
 }
 
 struct PhoneDrawerActions {
@@ -648,6 +650,11 @@ struct PhoneDrawer: View {
 
     // MARK: The places
 
+    static func placeLabel(_ title: String, badge: Int, note: String?) -> String {
+        if badge > 0, let note { return "\(title), \(badge) to answer, \(note)" }
+        return badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title
+    }
+
     private var places: some View {
         VStack(spacing: 0) {
             place("Dashboard", symbol: "square.grid.2x2", on: values.place == .dashboard, id: "dashboard", action: actions.openDashboard)
@@ -657,7 +664,7 @@ struct PhoneDrawer: View {
                 id: "chief", note: values.chiefWorking ? "Working" : nil, action: actions.openChief)
             place(
                 "Needs you", symbol: "hand.raised", on: values.place == .needsYou, id: "needsYou",
-                badge: values.needsYou, action: actions.openNeedsYou)
+                badge: values.needsYou, note: values.shippingNote, action: actions.openNeedsYou)
             place(
                 "Talk", symbol: "waveform", on: false, id: "talk", note: values.talking ? "Talking" : nil, hint: "Starts a talk with your voice agent",
                 action: actions.talk)
@@ -714,7 +721,7 @@ struct PhoneDrawer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title)
+        .accessibilityLabel(Self.placeLabel(title, badge: badge, note: note))
         .accessibilityHint(hint)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("drawer.\(id)")
@@ -777,16 +784,19 @@ struct PhoneDrawer: View {
         let pinned = values.pinned.contains(row.id)
         let source = values.groupHosts.first { $0.recordID == row.recordID }
         let stage = row.projectStage(in: project, source: source)
-        let showAction = project == nil ? grouping == .stages : stage != nil
-        let next = showAction && source?.connectionID != nil ? row.stageAction : nil
         let review = row.currentReview(in: values.groupHosts)
         let badge = grouping == .groups && project == nil && values.hasGroups ? review : nil
         let pending = row.pendingChecks(review)
-        let subtitle = next?.subtitle(pending: pending) ?? ""
         var spoken = row.displayWorkspace
-        if !subtitle.isEmpty && spoken.state != .failed { spoken.detail = subtitle }
+        let status = project == nil && grouping == .status
+        let ready = status ? values.statusShipping(row, on: source) : nil
+        let showAction = status ? spoken.state != .failed && (ready != nil || pending)
+            : (project == nil ? grouping == .stages : stage != nil)
+        let next = showAction && source?.connectionID != nil ? row.stageAction : nil
+        let subtitle = next?.subtitle(pending: pending) ?? ""
+        if !status && !subtitle.isEmpty && spoken.state != .failed { spoken.detail = subtitle }
         let chip = stage.flatMap(PhoneStageChip.word).map { PhoneStageChip(word: $0, tone: .plain) }
-        let below = next != nil && (project != nil || textSize >= .xLarge || row.chats.count > 1)
+        let below = next != nil && (status || project != nil || textSize >= .xLarge || row.chats.count > 1)
         let layout = below ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: D.rowInset))
         return VStack(spacing: 0) {
             layout {
@@ -802,7 +812,7 @@ struct PhoneDrawer: View {
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
                                     if let badge { PhoneDrawerReviewMark(review: badge) }
-                                    if project != nil || (!marked && next == nil) {
+                                    if project != nil || (status && next != nil) || (!marked && next == nil) {
                                         Text(row.workspace.age)
                                             .phoneFont(D.ageSize)
                                             .monospacedDigit()
@@ -858,14 +868,38 @@ struct PhoneDrawer: View {
                     }
                 }
                 if let next, let source {
-                    PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) {
+                    let button = PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) {
                         guard visible else { return }
+                        if status {
+                            guard grouping == .status, actions.canOpenPlaces(), let model = actions.searchActions?.model,
+                                  let host = row.currentHost(source, in: model) else { return }
+                            if let ready {
+                                guard ready.sheet(in: model) != nil else { return }
+                            } else {
+                                guard let current = PhoneHomeReview(row, in: PhoneDrawerGroups.live(model)),
+                                      current.source == source, current.checksPending, current.sheet(on: host) != nil else { return }
+                            }
+                        }
                         searching = false
                         swiped = nil
                         actions.workspaceAction(.ship, row, source)
                     }
-                    .fixedSize(horizontal: project == nil, vertical: project != nil)
-                    .padding(.leading, below ? D.project + D.placeGap : 0)
+                    if status {
+                        HStack(spacing: D.placeGap) {
+                            button.fixedSize(horizontal: false, vertical: true)
+                            if !subtitle.isEmpty && subtitle != spoken.detail {
+                                Text(verbatim: subtitle)
+                                    .phoneFont(D.detailSize)
+                                    .foregroundStyle(C.soft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.leading, D.project + D.placeGap)
+                    } else {
+                        button.fixedSize(horizontal: project == nil, vertical: project != nil)
+                            .padding(.leading, below ? D.project + D.placeGap : 0)
+                    }
                 }
             }
             .padding(.leading, D.searchRadius)

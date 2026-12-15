@@ -1050,7 +1050,7 @@ struct PhoneLiveRoot: View {
         }
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
-        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working)
+        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working, shipping: shipping)
         let usage = PhoneDrawerUsage(
             shown: drawer == .menu && scenePhase == .active && showing == nil,
             hosts: model.hosts, source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) })
@@ -1431,17 +1431,18 @@ struct PhoneLiveRoot: View {
     }
 
     /// What the drawer shows, with the place in front.
-    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool) -> PhoneDrawerValues {
+    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool,
+                              shipping: [PhoneGitKey: NeedsYouShipping]) -> PhoneDrawerValues {
         let place = drawerPlace
         let account = PhoneRoot.drawerAccount(hosts: model.hosts)
         var contents = PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs.count,
             needsDetail: needs.stale ? "\(NeedsYouValues.notUpToDate) · \(needs.summary)" : needs.summary,
-            chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
+            shippingNote: needs.shippingNote, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },
-            groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion)
+            groupHosts: PhoneDrawerGroups.live(model), ideasHostVersion: ideas.x.hostVersion, shippingTargets: shipping)
         pins.display(in: &contents, model: model)
         return contents
     }

@@ -274,6 +274,9 @@ struct NeedsYouValues: Equatable, Sendable {
     /// 1) and the items that stop an agent.
     var count: Int { chief.count + asks.count }
     var shippingCount: Int { merges.count + proposals.count }
+    var shippingNote: String? {
+        stale || shippingCount == 0 ? nil : "\(shippingCount) ready to ship"
+    }
     var isEmpty: Bool { chief.isEmpty && asks.isEmpty && tests.isEmpty && setups.isEmpty && shippingCount == 0 && reviews.isEmpty }
 
     /// The line under the title: "2 things from Chief · 1 agent is stopped
