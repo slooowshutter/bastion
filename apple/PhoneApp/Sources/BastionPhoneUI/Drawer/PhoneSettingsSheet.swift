@@ -27,6 +27,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
     @State private var showing: Shown?
     @State private var alertTarget: PhoneAlertSettings.Target?
+    @State private var priorities: PhoneKeyPrioritiesRead?
 
     private enum Shown: Hashable, Identifiable {
         case usage, tools, voice, machines(UUID), network
@@ -36,6 +37,14 @@ struct PhoneSettingsSheet<Voice: View>: View {
     private var selected: PhoneMachineRow? {
         if let selectedID { return machines.first { $0.id == selectedID } }
         return machines.first { $0.link == .connected } ?? machines.first
+    }
+
+    var priorityTarget: PhoneKeyPrioritiesRead.Target? {
+        guard shown, showing == nil, alertTarget == nil, terminalVisible(), let toolsModel, let selected,
+              machines.count(where: { $0.id == selected.id }) == 1,
+              machines.count(where: { $0.machine.name.lowercased() == selected.machine.name.lowercased() }) == 1
+        else { return nil }
+        return PhoneKeyPrioritiesRead.Target(selected, on: toolsModel)
     }
 
     private var machineCount: String { machines.count == 1 ? "1 Mac" : "\(machines.count) Macs" }
@@ -60,7 +69,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     }
 
     private var organization: String? {
-        guard shown, showing == nil, alertTarget == nil, let machine = selected, machine.link == .connected,
+        guard shown, showing == nil, alertTarget == nil, priorities == nil, let machine = selected, machine.link == .connected,
               machines.count(where: { $0.id == machine.id }) == 1, let host = limitsSource(machine.id),
               host.homeLimits != nil, host.currentLimits(on: machine.id), host.organizations.count == 1,
               let owner = host.organizations.first, !owner.organizationID.isEmpty else { return nil }
@@ -90,7 +99,8 @@ struct PhoneSettingsSheet<Voice: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PhoneTheme.Home.sectionTop) {
                     profile
-                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil && alertTarget == nil, source: limitsSource,
+                    PhoneHomeUsage(machines: machines, shown: shown && showing == nil && alertTarget == nil && priorities == nil,
+                                   source: limitsSource,
                                    settings: nil, accountPicker: accountPicker)
                         .environment(\.phoneUsageMachine, $selectedID)
                     VStack(spacing: 0) {
@@ -111,7 +121,17 @@ struct PhoneSettingsSheet<Voice: View>: View {
                                 alertTarget = target
                             }
                         }
-                        row("Notifications", symbol: "bell", id: "notifications", last: true, outside: true) { PhoneRoot.openSettings() }
+                        row("Notifications", symbol: "bell", id: "notifications", last: toolsModel == nil, outside: true) {
+                            PhoneRoot.openSettings()
+                        }
+                        if toolsModel != nil {
+                            let target = priorityTarget
+                            row("API key priorities", symbol: "key", id: "keyPriorities", last: true) {
+                                guard let target, target == priorityTarget, priorities == nil else { return }
+                                priorities = PhoneKeyPrioritiesRead(target)
+                            }
+                            .disabled(target == nil)
+                        }
                     }
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(C.surface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(C.line))
@@ -154,6 +174,19 @@ struct PhoneSettingsSheet<Voice: View>: View {
                         (mac.wrappedValue == nil || mac.wrappedValue == target.machine?.id)
                 }
             }
+        }
+        .sheet(item: $priorities) { reader in
+            if let toolsModel {
+                PhoneKeyPrioritiesSheet(reader: reader, model: toolsModel) { [route = $priorities, mac = $selectedID] in
+                    route.wrappedValue === reader && priorityTarget == reader.target &&
+                        (mac.wrappedValue == nil || mac.wrappedValue == reader.target.link.source.recordID)
+                }
+            }
+        }
+        .onChange(of: priorityTarget) { _, target in
+            guard let priorities, priorities.target != target else { return }
+            priorities.close()
+            self.priorities = nil
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.settings")
