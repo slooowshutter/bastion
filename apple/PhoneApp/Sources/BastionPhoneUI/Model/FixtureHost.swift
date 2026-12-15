@@ -2588,10 +2588,18 @@ actor FixtureTransport: Transport {
             let calls = query.groupBy.contains(.toolItem)
             let keys: [BNUsageKey] = calls ? [.workspace, .chat, .toolTurn] : [.workspace, .chat]
             guard query.filter.map(\.key) == keys, query.fromMs < query.toMs,
-                  let chat = snapshot.chats.first(where: { query.filter[1].values == [$0.chatID] }),
+                  let rootID = query.filter[1].values.first,
+                  let chat = snapshot.chats.first(where: { rootID == $0.chatID }),
                   query.filter[0].values == [chat.workspaceID], query.fromMs >= chat.createdMs,
                   BastionID.isValid(chat.chatID), BastionID.isValid(chat.workspaceID) else {
                 return failed(command, .invalidArgument, "Missing agent turn scope.")
+            }
+            let family = query.filter[1].values
+            if family.count > 1 {
+                let children = snapshot.chats.filter { $0.parentChatID == rootID && $0.workspaceID == chat.workspaceID }
+                guard !calls, chat.parentChatID.isEmpty, family == [rootID] + children.map(\.chatID).sorted() else {
+                    return failed(command, .invalidArgument, "Unknown agent branch.")
+                }
             }
             if calls {
                 guard query.filter[2].values == ["t1"] else { return failed(command, .invalidArgument, "Unknown turn.") }
@@ -2630,8 +2638,16 @@ actor FixtureTransport: Transport {
             target.turnID = turn.turnID
             target.usageMs = turn.tsMs
             target.outcome = lead ? .completed : .interrupted
-            recordedTurn = target
+            if family.count == 1 { recordedTurn = target }
             reply.commandResult.usageReport.rows = [turn]
+            for id in family.dropFirst() {
+                var helper = turn
+                helper.chatID = id
+                helper.keys = [chat.workspaceID, id + "/" + turn.turnID, "interrupted", "missing", "reported"]
+                helper.costReportedUsd = 0
+                helper.durationMs = 0
+                reply.commandResult.usageReport.rows.append(helper)
+            }
             return [.message(reply)]
         case .usageQuery(let query) where query.groupBy == [.day, .organization, .agent, .account]
             && query.filter.isEmpty && ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily"):
