@@ -127,8 +127,25 @@ struct PhoneAgentsFilter {
         let project: PhoneProject
         let rows: [PhoneDrawerRow]
         var agents: [PhoneAgentsTreeRow] = []
+        /// A stage drill carries the count from its verified group, never from raw matches.
+        var unfilteredCount: Int?
         var id: String { project.id }
         var agentCount: Int { rows.reduce(0) { $0 + $1.chats.count } }
+
+        func workspaceCount(partial: Bool) -> String {
+            let total = unfilteredCount ?? rows.count
+            let count = rows.count < total ? "\(rows.count) of \(total)" : "\(total)"
+            let noun = total == 1 ? "workspace" : "workspaces"
+            return count + (partial ? " available " : " ") + noun
+        }
+
+        @MainActor func repositoryHeader(_ detail: PhoneHomeOrganizations.Project, partial: Bool) -> some View {
+            Text(verbatim: detail.online ? detail.label + " · " + workspaceCount(partial: partial) : detail.label)
+                .font(.footnote)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("projects.repository")
+        }
     }
 
     static func uniqueProjects(_ projects: [PhoneProject]) -> [PhoneProject] {
@@ -321,10 +338,7 @@ struct PhoneAgentsScreen: View {
                                     Label("Last known", systemImage: "clock").font(.footnote)
                                 }
                                 if page == .projects, let detail {
-                                    let count = group.rows.count
-                                    Text(verbatim: detail.label + (count == 1 ? " · 1 workspace" : " · \(count) workspaces"))
-                                        .font(.footnote)
-                                        .accessibilityIdentifier("projects.repository")
+                                    group.repositoryHeader(detail, partial: dashboard?.partial == true)
                                     if let account = home.projectAccount(group.project) {
                                         account
                                     }
