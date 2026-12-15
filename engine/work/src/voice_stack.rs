@@ -225,9 +225,9 @@ impl Engine {
     }
 
     /// `read_voice_agent` (CONTRACTS-23.md 1.1), probing installed CLI brains.
-    pub(crate) async fn voice_agent_async(&self) -> pb::VoiceAgent {
+    pub(crate) async fn voice_agent_async(&self) -> Result<pb::VoiceAgent, EngineError> {
         let agents = self.agent_brains().await;
-        self.voice_agent_with(&agents)
+        self.store_blocking(move |engine| Ok(engine.voice_agent_with(&agents))).await
     }
 
     pub(crate) fn voice_agent_with(&self, agents: &AgentBrains) -> pb::VoiceAgent {
@@ -298,7 +298,7 @@ impl Engine {
         } else {
             self.cached_agent_brains()
         };
-        self.set_voice_agent_with(set, &agents)
+        self.store_blocking(move |engine| engine.set_voice_agent_with(set, &agents)).await
     }
 
     fn set_voice_agent_with(&self, set: pb::SetVoiceAgent, agents: &AgentBrains) -> Result<pb::VoiceAgent, EngineError> {
@@ -881,6 +881,32 @@ mod tests {
         assert_eq!(title, "Voice Brain Test");
         assert_eq!(summary, "Rotated cleanly.");
         assert_eq!(engine.host_accounts(AgentKind::Claude), ["b", "a"]);
+    }
+
+    #[tokio::test]
+    async fn e4274_async_voice_choices_keep_the_last_valid_settings_without_a_provider() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        let initial = engine.voice_agent_async().await?;
+        assert!(initial.ears.is_empty() && initial.ears_choices.is_empty());
+        assert_eq!(initial.problem, NO_EARS);
+        let saved = engine
+            .set_voice_agent_async(pb::SetVoiceAgent {
+                prompt: Some("Read the current project name.".into()),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(saved.prompt, "Read the current project name.");
+        assert_eq!(saved.ears_choices, initial.ears_choices);
+        let refused = engine
+            .set_voice_agent_async(pb::SetVoiceAgent {
+                ears: Some("unavailable".into()),
+                prompt: Some("Do not save this.".into()),
+                ..Default::default()
+            })
+            .await;
+        assert!(refused.is_err_and(|error| error.code == ErrorCode::InvalidArgument));
+        assert_eq!(engine.voice_agent_async().await?, saved);
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]

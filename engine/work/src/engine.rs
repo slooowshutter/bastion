@@ -1480,9 +1480,12 @@ impl Engine {
             // Part 11 (CONTRACTS-11.md section 5), card E1101: `talk.rs` and `voice.rs`.
             Body::ListTalks(_) => self.store_blocking(Engine::list_talks).await.map(Outcome::Talks),
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
-            Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
-            Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
-            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent_async().await)),
+            Body::ReadVoiceSettings(_) => self.store_blocking(Engine::voice_settings).await.map(Outcome::VoiceSettings),
+            Body::SetVoiceSettings(set) => self
+                .store_blocking(move |engine| engine.set_voice_settings(set))
+                .await
+                .map(Outcome::VoiceSettings),
+            Body::ReadVoiceAgent(_) => self.voice_agent_async().await.map(Outcome::VoiceAgent),
             Body::SetVoiceAgent(set) => self.set_voice_agent_async(set).await.map(Outcome::VoiceAgent),
             Body::ListVoiceProviders(_) => self.list_voice_providers().await.map(Outcome::VoiceProviders),
             Body::SetVoiceProvider(set) => self.set_voice_provider(set).await.map(Outcome::VoiceProviders),
