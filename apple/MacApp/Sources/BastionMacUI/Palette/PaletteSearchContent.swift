@@ -58,8 +58,8 @@ private struct PaletteContent: Equatable {
 
     enum Target: Equatable {
         case chat(Chat)
-        case idea(created: Int64, edited: Int64)
-        case post(saved: Int64, sequence: Int64)
+        case idea(PaletteWorkspaceSource, created: Int64, edited: Int64)
+        case post(PaletteWorkspaceSource, saved: Int64, sequence: Int64)
         case workspace(PaletteWorkspaceSource, projectCreated: UInt64, workspace: BNWorkspace)
 
         var kind: PaletteContentKind {
@@ -84,6 +84,16 @@ private struct PaletteContent: Equatable {
         let touched: UInt64
     }
     var recent: Recent?
+
+    // Swift String equality folds canonically equivalent spellings. Preserve
+    // the exact ID and display text that were offered without keeping a body.
+    func matches(_ expected: Self) -> Bool {
+        guard self == expected else { return false }
+        guard target.kind == .idea || target.kind == .post else { return true }
+        return id.hostID.utf8.elementsEqual(expected.id.hostID.utf8) && id.id.utf8.elementsEqual(expected.id.id.utf8)
+            && title.utf8.elementsEqual(expected.title.utf8) && detail.utf8.elementsEqual(expected.detail.utf8)
+            && machine.utf8.elementsEqual(expected.machine.utf8)
+    }
 
     func match(_ words: [[String]]) -> PaletteMatch.Match? {
         let name = PaletteMatch.letters(title)
@@ -150,7 +160,9 @@ extension PaletteController {
         let selectedHost = owner.work?.currentHostID
         let selectedSource = selection.flatMap { PaletteWorkspaceSource($0.hostID, in: owner) }
         let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar
-        let sameChatVisit: @MainActor () -> Bool = { [weak self, weak owner, weak work = owner.work, weak chat = owner.chat,
+        let currentSource = selectedHost.flatMap { PaletteWorkspaceSource($0, in: owner) }
+        let placement = owner.dashboard?.placement
+        let sameVisit: @MainActor () -> Bool = { [weak self, weak owner, weak work = owner.work, weak chat = owner.chat,
             weak dashboard = owner.dashboard, weak window = owner.window, weak sidebar, visit = sidebar?.workspaceVisit,
             generation = rowGeneration] in
             guard let self, let owner, let window, owner.window === window, window.contentView === owner.root,
@@ -161,7 +173,9 @@ extension PaletteController {
                   work?.selected == selection, work?.currentHostID == selectedHost, chat?.shown == shown,
                   (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar, sidebar?.workspaceVisit == visit
             else { return false }
-            return suggested?() != false && selection.flatMap { PaletteWorkspaceSource($0.hostID, in: owner) } == selectedSource
+            return suggested?() != false && dashboard?.placement == placement
+                && selection.flatMap { PaletteWorkspaceSource($0.hostID, in: owner) } == selectedSource
+                && selectedHost.flatMap { PaletteWorkspaceSource($0, in: owner) } == currentSource
         }
         for (result, match, _) in matches.prefix(Self.fileLimit - rows.count) {
             let index = rows.count
@@ -179,16 +193,14 @@ extension PaletteController {
                       owner.work?.selected?.workspace.createdMs == created,
                       owner.work?.selected.map({ DashboardRowKey(hostID: $0.hostID, id: $0.workspace.workspaceID) }) == origin,
                       self.items.indices.contains(index), self.items[index].key == key else { return false }
-                if kind == .chat && !sameChatVisit() { return false }
-                if kind == .workspace || kind == .chat {
-                    guard owner.work?.selected?.workspace.projectID == originProject,
-                          owner.work?.selected?.project?.createdMs == projectCreated,
-                          !card.field.isHiddenOrHasHiddenAncestor, !card.scroll.visibleRect.isEmpty, !PageCover.isCovered(card.scroll),
-                          let responder = window.firstResponder,
-                          (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true
-                    else { return false }
-                }
-                return self.loadedContent(in: owner, recent: suggested != nil).contains(result)
+                guard kind == .workspace || sameVisit(),
+                      owner.work?.selected?.workspace.projectID == originProject,
+                      owner.work?.selected?.project?.createdMs == projectCreated,
+                      !card.field.isHiddenOrHasHiddenAncestor, !card.scroll.visibleRect.isEmpty, !PageCover.isCovered(card.scroll),
+                      let responder = window.firstResponder,
+                      (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true
+                else { return false }
+                return self.loadedContent(in: owner, recent: suggested != nil).contains { $0.matches(result) }
             }
             rows.append(PaletteItem(
                 key: key, label: result.title, hits: match.hits.filter { $0 < end },
@@ -202,7 +214,10 @@ extension PaletteController {
                     guard self.selected == index, current(), let rect = list.rect(ofRow: index), list.visibleRect.intersects(rect) else { return }
                     self.close()
                     // Restoring the previous responder can switch chats or reconnect the Mac.
-                    if kind == .chat && (!sameChatVisit() || !self.loadedContent(in: owner, recent: suggested != nil).contains(result)) { return }
+                    if kind != .workspace {
+                        guard sameVisit(), self.loadedContent(in: owner, recent: suggested != nil).contains(where: { $0.matches(result) })
+                        else { return }
+                    }
                     self.openContent(result, in: owner)
                 }, contentAvailable: current))
         }
@@ -309,8 +324,9 @@ extension PaletteController {
                     }
                 }
             }
-            guard let commands, let ideas, ideas.newIdea == nil, commands.isReady(id),
-                  dashboardHosts[id]?.count == 1, dashboardHosts[id]?.first?.chip == host.chip else { continue }
+            guard let source, let commands, let ideas, ideas.newIdea == nil, commands.isReady(id),
+                  let hosts = dashboardHosts[id], hosts.count == 1, let chip = hosts.first?.chip,
+                  chip == host.chip, chip.id.utf8.elementsEqual(id.utf8) else { continue }
             let connection = commands.connectionID(id)
             guard fixture || connection == link.map(ObjectIdentifier.init) else { continue }
             if let listed = ideas.lists.lists[id], ideas.loadedConnections[id] == connection {
@@ -318,20 +334,25 @@ extension PaletteController {
                 for idea in listed where !idea.ideaID.isEmpty && grouped[idea.ideaID]?.count == 1 {
                     let key = DashboardRowKey(hostID: id, id: idea.ideaID)
                     results.append(PaletteContent(
-                        target: .idea(created: idea.createdMs, edited: idea.editedMs), id: key, connection: connection, machine: machine,
+                        target: .idea(source, created: idea.createdMs, edited: idea.editedMs),
+                        id: key, connection: connection, machine: machine,
                         title: DashboardIdeaRow(id: key, idea: idea).title, detail: PairSheetModel.shown(idea.summary)))
                 }
             }
             guard let x = ideas.x, let page = x.hosts[id], page.filter == x.filter else { continue }
             let grouped = Dictionary(grouping: page.rows, by: \.id)
-            for row in DashboardX.inXOrder(page.rows) where grouped[row.id]?.count == 1 && row.content.id == row.id.id {
-                guard row.loadedConnection == connection, cut.map({ row.savedMs >= $0 }) ?? true else { continue }
+            for row in DashboardX.inXOrder(page.rows) where grouped[row.id]?.count == 1 {
+                guard row.loadedConnection == connection, cut.map({ row.savedMs >= $0 }) ?? true,
+                      !row.id.id.isEmpty, row.id.hostID.utf8.elementsEqual(id.utf8),
+                      row.content.id.utf8.elementsEqual(row.id.id.utf8), row.post.postID.utf8.elementsEqual(row.id.id.utf8)
+                else { continue }
                 let first = DashboardXWords.shown(row.content.segments).prefix { !$0.isNewline }
                 let line = first.trimmingCharacters(in: .whitespaces)
                 let author = [row.content.authorName, row.content.username.isEmpty ? "" : "@\(row.content.username)"]
                     .filter { !$0.isEmpty }.joined(separator: " ")
                 results.append(PaletteContent(
-                    target: .post(saved: row.post.savedMs, sequence: row.post.seq), id: row.id, connection: connection, machine: machine,
+                    target: .post(source, saved: row.post.savedMs, sequence: row.post.seq),
+                    id: row.id, connection: connection, machine: machine,
                     title: line.isEmpty ? "Saved post" : PairSheetModel.shown(line), detail: PairSheetModel.shown(author)))
             }
         }
@@ -372,7 +393,7 @@ extension PaletteController {
         } else if let dashboard = owner.dashboard {
             let ideas = DashboardIdeas.of(dashboard.model)
             owner.chief.leave()
-            if case .idea(let created, _) = result.target {
+            if case .idea(_, let created, _) = result.target {
                 if let cut = ideas.x?.cutMs, created < cut { ideas.show(kind: .ideas) }
                 ideas.show(key)
             } else {
