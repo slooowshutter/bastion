@@ -27,6 +27,7 @@ enum DashboardOverviewID {
 struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
     @State private var curve = DashboardCurveHover()
+    @State private var history = OverviewTurnHistory()
 
     /// Explanation for hosts without per-turn reports.
     static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
@@ -99,7 +100,11 @@ struct DashboardOverviewPage: View {
             .scrollIndicators(.automatic)
         }
         .environment(curve)
-        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve] in curve?.clear() }))
+        .environment(history)
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve, weak history] in
+            curve?.clear()
+            history?.clear()
+        }))
         .onChange(of: model.forward) { model.restartNeedsYouDelays() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.page.overview")
@@ -1022,6 +1027,7 @@ private struct InboxItem: View {
 // MARK: - The lanes
 
 private struct Timeline: View {
+    @Environment(OverviewTurnHistory.self) private var history
     @ObservedObject var model: DashboardModel
     let turns: [String: DashboardRunningTurn]
     let width: CGFloat
@@ -1029,7 +1035,9 @@ private struct Timeline: View {
     var body: some View {
         let look = model.look
         let leads = model.shownLeads
-        let moments = OverviewLaneMoment.readings(leads, in: model)
+        let moments = model.overviewMoments
+        let targets = OverviewTurnTarget.targets(leads, in: model)
+        let revision = history.revision
         // Card A955c. The agents this view shows, as the Agents block counts them.
         let shown = leads + leads.flatMap { model.subAgents(of: $0) }
         let running = shown.filter { $0.status == .running }.count
@@ -1101,8 +1109,13 @@ private struct Timeline: View {
 
             VStack(spacing: 0) {
                 ForEach(leads) { agent in
+                    let target = targets[agent.id]
                     LaneRow(model: model, agent: agent, names: names, lane: lane, turn: turns[agent.id],
-                            moment: moments[agent.id] ?? OverviewLaneMoment(agent: agent))
+                            moment: moments[agent.id] ?? OverviewLaneMoment(agent: agent), target: target, revision: revision)
+                    if let target, history.target == target {
+                        OverviewHistoryStrip(model: model, agent: agent, target: target, revision: revision, names: names, lane: lane)
+                            .id(revision)
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -1115,6 +1128,21 @@ private struct Timeline: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(DashboardOverviewID.timeline)
+        .onAppear {
+            let next = OverviewTurnTarget.targets(leads, in: model)
+            if targets != next { history.refresh(next) }
+        }
+        .onChange(of: targets) { _, next in history.refresh(next) }
+        .onReceive(model.owner?.work?.objectWillChange ?? model.objectWillChange) {
+            let next = OverviewTurnTarget.targets(leads, in: model)
+            if targets != next { history.refresh(next) }
+        }
+        .onReceive(model.objectWillChange) {
+            if model.needsYou.windowHidden { history.clear() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in history.setBackground(true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in history.setBackground(false) }
+        .onDisappear { history.clear() }
     }
 
     /// The marks of the hours, as a share of the lane from three hours ago.
@@ -1124,7 +1152,7 @@ private struct Timeline: View {
 }
 
 /// A chat's last activity can be newer than the wait or result it reports.
-struct OverviewLaneMoment {
+struct OverviewLaneMoment: Equatable {
     let date: Date
     let title: String
 
@@ -1202,6 +1230,8 @@ private struct LaneRow: View {
     let lane: CGFloat
     let turn: DashboardRunningTurn?
     let moment: OverviewLaneMoment?
+    let target: OverviewTurnTarget?
+    let revision: UUID
 
     var body: some View {
         let look = model.look
@@ -1219,7 +1249,14 @@ private struct LaneRow: View {
                                 .fixedSize()
                         }
                     }
-                    Text(agent.taskIsCode ? agent.model : "\(agent.task)").font(look.ui(12)).foregroundStyle(look.muted).lineLimit(1).truncationMode(.tail)
+                    HStack(spacing: 0) {
+                        Text(agent.taskIsCode ? agent.model : agent.task)
+                            .font(look.ui(12)).foregroundStyle(look.muted).lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if !model.isFixture {
+                            OverviewHistoryButton(model: model, agent: agent, target: target, revision: revision)
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 DashboardOpenAgent(model: model, agent: agent)
