@@ -74,6 +74,8 @@ public enum Limits {
     /// One attached file, in bytes (32 MiB, `ATTACHMENT_MAX_BYTES` of
     /// CONTRACTS-3.md section 12).
     public static let attachmentMaxBytes = 33_554_432
+    /// Text and attachment blocks together (PROMPT_BLOCKS_MAX, CONTRACTS-3 §12).
+    public static let promptBlocksMax = 50
     /// The text of one prompt, all its text blocks together, in UTF-8
     /// bytes (512 KiB, `PROMPT_TEXT_MAX_BYTES` of CONTRACTS-3.md section 12).
     public static let promptTextMaxBytes = 524_288

@@ -418,7 +418,7 @@ extension ChatScreen {
     /// A ready file also counts. A pending or failed chip holds the entire prompt.
     static func canSend(_ text: String, values: ChatValues, files: [BNAttachment]? = []) -> Bool {
         guard let files, !isWaiting(values), !values.running || values.steers else { return false }
-        return !files.isEmpty || !text.allSatisfy(\.isWhitespace)
+        return files.isEmpty ? !text.allSatisfy(\.isWhitespace) : files.count <= PhoneAttachments.maximumFiles(for: text)
     }
 
     /// The stop button shows in place of Send: the chat runs, and it cannot
@@ -1827,6 +1827,16 @@ private struct Composer: View {
             if editing == nil, let target, !attachments.chips(for: target).isEmpty {
                 PhoneAttachmentChips(files: attachments, target: target)
                     .disabled(composer.isSending(chat: chat))
+                if let problem = attachments.capacityProblem(adding: 0, to: target, text: text) {
+                    Text(verbatim: problem)
+                        .phoneFont(A.detailSize)
+                        .foregroundStyle(C.del)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Z.textSide)
+                        .accessibilityIdentifier("composer.attachment.limit")
+                        .onAppear { AccessibilityNotification.Announcement(problem).post() }
+                }
             }
             field(menu)
                 .padding(.horizontal, Z.textSide)
@@ -2044,7 +2054,8 @@ private struct Composer: View {
             .layoutPriority(-1)
             if let target, let live {
                 PhoneAttachmentButton(
-                    files: attachments, target: target, openTerminal: live.values.thread ? nil : live.actions.openTerminal,
+                    files: attachments, target: target, draft: { composer.text(of: target.route.chatID) },
+                    openTerminal: live.values.thread ? nil : live.actions.openTerminal,
                     changes: changes)
                     .id(target.route)
                     .disabled(editing != nil || composer.isSending(chat: chat) || ChatScreen.isWaiting(live.values))
