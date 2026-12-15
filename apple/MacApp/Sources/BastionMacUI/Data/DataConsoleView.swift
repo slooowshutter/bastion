@@ -98,6 +98,14 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         }
     }
     @Published private(set) var completion: DataSQLCompletion?
+    struct Signature {
+        let id = UUID()
+        let source: DataSQLSuggestion.Source
+        let link: Connection
+        let generation: Int
+        let value: DataSQLSignature
+    }
+    @Published private(set) var signature: Signature?
     private var lookup: UUID?
     private var requested: DataSQLSuggestion.Source?
     private var catalog: DataSQLSuggestion.Catalog?
@@ -208,8 +216,26 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
                                            choices: choices, index: choices.items.startIndex)
         } else if let edit = advice.correction, edit.matches(error: source.error) {
             suggestion = DataSQLSuggestion(source: source, edit: edit, link: link, generation: generation)
+        } else if let value = advice.signature, source.error == nil {
+            signature = Signature(source: source, link: link, generation: generation, value: value)
         }
         restrictAdvice(model)
+    }
+
+    fileprivate func currentSignature(_ source: DataSQLSuggestion.Source?) -> Signature? {
+        guard let signature, signature.source == source, live(signature.source) === signature.link else { return nil }
+        return signature
+    }
+
+    func useExample(_ value: String, from menu: Signature) async {
+        let source = menu.source
+        guard currentSignature(source)?.id == menu.id, menu.value.examples.contains(value),
+              await menu.link.chatActionGeneration == menu.generation, !Task.isCancelled,
+              currentSignature(source)?.id == menu.id, let model, let textView,
+              advice(source, model: model)?.signature == menu.value,
+              textView.string.utf8.count + value.utf8.count <= Limits.dataSqlMaxBytes else { return }
+        dismissAdvice()
+        insert(value, replacing: source.selection, selection: source.selection, in: textView, action: "Insert SQL Argument")
     }
 
     private func dismissAdvice() {
@@ -217,6 +243,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         requested = nil
         if suggestion != nil { suggestion = nil }
         if completion != nil { completion = nil }
+        if signature != nil { signature = nil }
     }
 
     func complete(_ menu: DataSQLCompletion, at index: Int) {
@@ -538,7 +565,10 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     // Plain Escape reaches the responder chain after the editor's Find and Go to Line bars.
     override func cancelOperation(_ sender: Any?) {
         if explanation != nil || checking != nil { cancelExplanation(); return }
-        if completion != nil || suggestion != nil, available, window?.firstResponder === textView { dismissAdvice(); return }
+        if completion != nil || suggestion != nil || signature != nil, available, window?.firstResponder === textView {
+            dismissAdvice()
+            return
+        }
         if !stopFocusedQuery() {
             _ = nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender)
         }
@@ -556,7 +586,8 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         if PairOverlayKeys.isEscape(event), !event.isARepeat, code.handleKey(event) || stopFocusedQuery() {
             return true
         }
-        if PairOverlayKeys.isEscape(event), !event.isARepeat, completion != nil || suggestion != nil || lookup != nil || requested != nil {
+        if PairOverlayKeys.isEscape(event), !event.isARepeat,
+           completion != nil || suggestion != nil || signature != nil || lookup != nil || requested != nil {
             dismissAdvice()
             return true
         }
@@ -891,6 +922,8 @@ struct DataConsoleView: View {
                 completion.detail.id(completion.menu.index).id(completion.menu.id)
             } else if let suggestion = editor.suggestion, suggestion.source == suggestionSource {
                 ScrollView { correction(suggestion).padding(12) }
+            } else if available, let signature = editor.currentSignature(suggestionSource) {
+                ScrollView { argumentHelp(signature).padding(12) }
             } else if available {
                 Text("Type a table name after FROM or JOIN, or use a table alias followed by a dot to see its columns.")
                     .foregroundStyle(DataLook.mute).padding(.horizontal, 12)
@@ -901,10 +934,18 @@ struct DataConsoleView: View {
         .accessibilityIdentifier("data.console.workbench.inspector")
     }
 
+    private func argumentHelp(_ menu: DataSQLEditor.Signature) -> some View {
+        DataSQLSignatureView(signature: menu.value) { value in
+            Task { await editor.useExample(value, from: menu) }
+        }
+    }
+
     private func panes(_ completion: DataSQLCompletionMenu?, docked: Bool) -> some View {
         VStack(spacing: 0) {
             if !docked, let suggestion = editor.suggestion, suggestion.source == suggestionSource, suggestion.source.error == nil {
                 correction(suggestion).padding(.horizontal, 16).padding(.bottom, 8)
+            } else if !docked, let signature = editor.currentSignature(suggestionSource) {
+                argumentHelp(signature).padding(.horizontal, 16).padding(.bottom, 8)
             }
             if let message = editor.formatMessage {
                 Text(message).foregroundStyle(DataLook.soft)
