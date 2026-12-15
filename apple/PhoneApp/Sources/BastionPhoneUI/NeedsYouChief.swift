@@ -47,6 +47,7 @@ struct NeedsYouChief: Identifiable, Equatable, Sendable {
     var sending: String?
     /// Why the last answer was not taken, or nil.
     var failure: String?
+    var receiptSource: PhoneMachineLink.ID?
 
     var key: NeedsYouChiefKey { NeedsYouChiefKey(recordID: recordID, itemID: item.itemID) }
     var id: String { key.id }
@@ -192,11 +193,7 @@ extension NeedsYouAnswers {
     /// Card A3012. `choiceID` (empty: the owner's words alone) and `note`
     /// for `chief`, on the connection of its Mac.
     func answerChief(_ chief: NeedsYouChief, choiceID: String, note: String, model: PhoneModel) {
-        var send: (@Sendable (String, String, String) async throws -> Void)?
-        if let connection = model.connection(ofRecord: chief.recordID) {
-            send = { itemID, choiceID, note in _ = try await connection.answerChiefItem(itemID, choiceID: choiceID, note: note) }
-        }
-        answerChief(chief, choiceID: choiceID, note: note, send: send) { [weak model] in
+        answerChief(chief, choiceID: choiceID, note: note, model: model, send: nil) { [weak model] in
             model?.hosts.first { $0.id == chief.recordID }?.work.chief.item(chief.item.itemID) != nil
         }
     }
@@ -205,17 +202,20 @@ extension NeedsYouAnswers {
     /// A second answer while one is on its way does nothing. `listed` says
     /// whether the Mac still lists the item, once it refused the answer.
     func answerChief(
-        _ chief: NeedsYouChief, choiceID: String, note: String, send: (@Sendable (String, String, String) async throws -> Void)?,
+        _ chief: NeedsYouChief, choiceID: String, note: String, model: PhoneModel? = nil,
+        send: (@Sendable (String, String, String) async throws -> Void)?,
         listed: @escaping @MainActor () -> Bool
     ) {
         let key = chief.key
         guard state.chiefSending[key] == nil, !state.chiefAnswered.contains(key) else { return }
+        dismissChiefReceipt()
         let words = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if NeedsYouChiefWords.needsNote(chief.item, choiceID: choiceID), words.isEmpty {
             state.chiefFailed[key] = NeedsYouChiefWords.noNote(chief.item)
             return
         }
-        guard let send else {
+        let connection = model?.connection(ofRecord: chief.recordID)
+        guard connection != nil || send != nil else {
             chiefLog.error("answer_chief_item not sent: no connection to its Mac")
             state.chiefFailed[key] = Self.notSent(chief.machine.name)
             return
@@ -227,18 +227,30 @@ extension NeedsYouAnswers {
         state.chiefFailed[key] = nil
         let itemID = chief.item.itemID
         let machine = chief.machine.name
+        let receipt = visiting && interruption == nil ? model.flatMap { NeedsYouChiefReceipt(chief, in: $0) } : nil
+        chiefSubmission = receipt
         Task {
             var failure: String?
             do {
-                try await send(itemID, choiceID, words)
+                if let connection, let model {
+                    let reply = try await connection.answerChiefItem(itemID, choiceID: choiceID, note: words)
+                    if let receipt, receipt.accepts(reply, choiceID: choiceID, note: words),
+                       await connection.chatActionGeneration == receipt.machine.commandGeneration,
+                       self.chiefSubmission?.id == receipt.id, self.staleChiefReceipt(in: model) == nil {
+                        self.chiefSubmission?.accepted = true
+                    }
+                } else if let send {
+                    try await send(itemID, choiceID, words)
+                }
             } catch let refused as CommandError {
-                chiefLog.error("answer_chief_item refused: \(refused.message, privacy: .public)")
+                chiefLog.error("answer_chief_item refused: \(refused.code.rawValue, privacy: .public)")
                 // Answered elsewhere: the Mac refused this answer for that alone, and the item is gone.
                 if listed() { failure = refused.message.isEmpty ? Self.notSent(machine) : "Not taken: \(refused.message)" }
             } catch {
-                chiefLog.error("answer_chief_item failed: \(String(describing: error), privacy: .public)")
+                chiefLog.error("answer_chief_item failed: \(String(describing: type(of: error)), privacy: .public)")
                 failure = Self.notSent(machine)
             }
+            if let receipt, self.chiefSubmission?.accepted != true { self.dismissChiefReceipt(receipt.id) }
             self.state.chiefSending[key] = nil
             if let failure {
                 self.state.chiefFailed[key] = failure
@@ -255,10 +267,12 @@ extension NeedsYouValues {
     /// with the answers of this phone: one taken stays out, and one on its
     /// way keeps its card, also once its Mac stopped listing it.
     @MainActor
-    static func chief(of hosts: [PhoneHost], answers: NeedsYouAnswerState, nowMs: UInt64) -> [NeedsYouChief] {
+    static func chief(of hosts: [PhoneHost], answers: NeedsYouAnswerState, nowMs: UInt64, model: PhoneModel? = nil) -> [NeedsYouChief] {
         var made: [(host: Int, chief: NeedsYouChief)] = []
         for (index, host) in hosts.enumerated() {
             let work = host.work
+            guard !work.chief.items.isEmpty else { continue }
+            let source = model.flatMap { NeedsYouChiefReceipt.link(host.id, in: $0)?.id }
             let machine = PhoneRoot.machine(of: host.record)
             for item in work.chief.items where ChiefState.isOpen(item) {
                 let key = NeedsYouChiefKey(recordID: host.id, itemID: item.itemID)
@@ -270,7 +284,7 @@ extension NeedsYouValues {
                     project: space.flatMap { space in work.projects.first { $0.projectID == space.projectID }?.name } ?? "",
                     plan: plan?.title ?? "", lane: plan?.lanes.first { $0.laneID == item.laneID }?.title ?? "", machine: machine,
                     age: PhoneFormat.age(seconds: Int((nowMs > item.createdMs ? nowMs - item.createdMs : 0) / 1000)),
-                    sending: answers.chiefSending[key]?.choiceID, failure: answers.chiefFailed[key])
+                    sending: answers.chiefSending[key]?.choiceID, failure: answers.chiefFailed[key], receiptSource: source)
                 made.append((index, chief))
             }
         }

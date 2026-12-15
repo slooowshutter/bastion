@@ -382,7 +382,7 @@ struct NeedsYouValues: Equatable, Sendable {
         } ?? proposals
         let reviews = shipping?.values.filter { $0.review != nil }.sorted { $0.row.id < $1.row.id } ?? []
         let first = hosts.first
-        let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs)
+        let chief = Self.chief(of: hosts, answers: answers, nowMs: nowMs, model: model)
         let machines = Set(chief.map(\.recordID) + asks.map(\.ask.recordID) + tests.map(\.test.recordID) + setups.map(\.setup.recordID))
             .union(merges.map(\.id.recordID)).union(proposals.map(\.id.recordID))
             .union(reviews.map(\.id.recordID))
@@ -476,12 +476,14 @@ final class NeedsYouAnswers {
         let report: @MainActor (String) -> Void
     }
 
-    private var visiting = false
+    private(set) var visiting = false
     private var submission: TestSubmission?
+    var chiefSubmission: NeedsYouChiefReceipt?
 
     func testVisit(_ visible: Bool) {
         visiting = visible
         submission = nil
+        chiefSubmission = nil
     }
 
     func dismissTestReceipt(_ id: UUID? = nil) {
@@ -524,6 +526,7 @@ final class NeedsYouAnswers {
               let connection = model.connection(ofRecord: test.recordID) else { return }
         let key = test.key
         let sent = TestSubmission(key: key, answer: answer, homeVisit: home?.visit)
+        chiefSubmission = nil
         submission = (visiting || home != nil) && interruption == nil ? sent : nil
         state.targets[key] = target
         state.sending[key] = answer
@@ -616,6 +619,10 @@ struct NeedsYouResponse: View {
         Self(response: Binding(get: { "Test answer sent to the workspace." }, set: { _ in answers.dismissTestReceipt(id) }))
     }
 
+    static func chiefAnswer(_ answers: NeedsYouAnswers, id: UUID) -> Self {
+        Self(response: Binding(get: { "Answer sent to Chief" }, set: { _ in answers.dismissChiefReceipt(id) }))
+    }
+
     var body: some View {
         if let response {
             Button { self.response = nil } label: {
@@ -685,6 +692,8 @@ struct NeedsYouScreen: View {
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             if let answers, response == nil, let model = source?.model, let id = answers.confirmedTest(in: model) {
                 NeedsYouResponse.testAnswer(answers, id: id)
+            } else if let answers, response == nil, let model = source?.model, let id = answers.confirmedChief(in: model) {
+                NeedsYouResponse.chiefAnswer(answers, id: id)
             } else if let answers, response == nil {
                 NeedsYouResponse(response: Binding(get: { answers.interruption }, set: { answers.interruption = $0 }))
             } else {
@@ -737,7 +746,13 @@ struct NeedsYouScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .onChange(of: noting?.id) { _, item in
-            if item != nil { answers?.dismissTestReceipt() }
+            if item != nil {
+                answers?.dismissTestReceipt()
+                answers?.dismissChiefReceipt()
+            }
+        }
+        .onChange(of: approvalSource.flatMap { answers?.staleChiefReceipt(in: $0.model) }) { _, id in
+            if let id { answers?.dismissChiefReceipt(id) }
         }
         .sheet(item: $noting) { noting in
             switch noting {
@@ -787,7 +802,11 @@ struct NeedsYouScreen: View {
                     .accessibilityIdentifier("needsYou.ask.\(ask.recordID).\(ask.chatID)")
                     NeedsYouChatActions(
                         ask: ask, source: phase == .active && noting == nil ? approvalSource : nil,
-                        open: { actions.openChat(ask) }, report: { answers?.dismissTestReceipt(); response = $0 },
+                        open: { actions.openChat(ask) }, report: {
+                            answers?.dismissTestReceipt()
+                            answers?.dismissChiefReceipt()
+                            response = $0
+                        },
                         review: review, inspector: inspector, recent: recent)
                 }
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
