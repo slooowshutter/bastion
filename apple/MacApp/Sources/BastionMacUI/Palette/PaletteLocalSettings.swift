@@ -58,8 +58,9 @@ extension PaletteController {
                 guard store.modelCatalog != nil, let owner, let window = owner.window, let card else { return nil }
                 let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar
                 current = { [weak self, weak owner, weak window, weak card, weak sidebar,
-                             visit = sidebar?.workspaceVisit, revision = store.modelRevision] in
-                    guard let self, let owner, let window, let card, self.activePicker(owner, window, card),
+                             visit = sidebar?.workspaceVisit, revision = store.modelRevision, wasVisible = window.isVisible] in
+                    guard let self, let owner, let window, let card, !wasVisible || window.isVisible,
+                          self.activePicker(owner, window, card),
                           self.pageModel === model, page.store(model) === store, store.modelRevision == revision,
                           (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar else { return false }
                     return sidebar?.workspaceVisit == visit
@@ -71,6 +72,7 @@ extension PaletteController {
             }
             let choices = store.choices(of: field)
             let saved = store.value(of: field)
+            if field.isHostList, !choices.contains(where: { $0.value != saved }) { return nil }
             guard let shown = choices.first(where: { $0.value == saved }) else { return nil }
             let available: @MainActor () -> Bool = { [weak self, rowGeneration] in
                 self?.rowGeneration == rowGeneration && current()
