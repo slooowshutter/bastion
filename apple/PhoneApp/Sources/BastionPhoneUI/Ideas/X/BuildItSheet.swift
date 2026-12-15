@@ -24,6 +24,8 @@ struct BuildItSheet: View {
     @Environment(\.dismiss) private var dismiss
     private let namedProject: BuildChoice?
     @State private var version: Int?
+    @State private var review: BuildReview?
+    @State private var unconfirmed: BuildRequest?
     @State private var project: String
     @State private var agent: String
     @State private var note: String
@@ -43,14 +45,31 @@ struct BuildItSheet: View {
         let named = choices.namedProject(for: source)
         namedProject = named
         _version = State(initialValue: choices.version)
+        _review = State(initialValue: choices.review)
         _project = State(initialValue: choices.initialProject(named: named))
         _agent = State(initialValue: choices.agent)
         _note = State(initialValue: draft)
     }
 
     private var tooLong: Bool { Self.trimmed(note).utf8.count > Limits.buildNoteMaxBytes }
-    private var canStart: Bool {
-        version == choices.version && !sending && !tooLong && Self.canStart(choices, project: project, agent: agent)
+    private var locked: Bool { sending || unconfirmed != nil }
+
+    private var request: BuildRequest? {
+        guard version == choices.version else { return nil }
+        return Self.request(source, choices: choices, review: review, project: project, agent: agent, note: note)
+    }
+
+    nonisolated static func request(_ source: BuildItSource, choices: BuildItChoices, review: BuildReview?,
+                                   project: String, agent: String, note: String) -> BuildRequest? {
+        guard canStart(choices, project: project, agent: agent) else { return nil }
+        var request = BuildRequest(source: source.command, projectID: project, agent: agent, note: trimmed(note), version: choices.version)
+        if choices.version != nil {
+            guard let destination = review?.destination(project: project, agent: agent),
+                  destination == choices.review?.destination(project: project, agent: agent) else { return nil }
+            request.destination = destination
+            request.projectName = choices.projects.first { $0.id == project }?.name
+        }
+        return request
     }
 
     /// Start needs a connected host, and a project and an agent it offers.
@@ -68,6 +87,7 @@ struct BuildItSheet: View {
     }
 
     var body: some View {
+        let request = self.request
         VStack(spacing: 0) {
             head
             ScrollView {
@@ -89,7 +109,7 @@ struct BuildItSheet: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(PhonePlainStyle())
-                                .disabled(sending)
+                                .disabled(locked)
                                 .accessibilityIdentifier("build.useProject")
                             }
                             PhoneHairline().padding(.leading, PhoneTheme.Metric.cardInside + 30)
@@ -97,7 +117,7 @@ struct BuildItSheet: View {
                         }
                     }
                     group("Note") { noteField }
-                    Text(footnote)
+                    Text(footnote(request))
                         .phoneFont(W.detailSize - 1, lineHeight: 18)
                         .foregroundStyle(tooLong || failure != nil ? C.del : C.mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -109,7 +129,7 @@ struct BuildItSheet: View {
                 .padding(.top, 4)
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) { startButton }
+            .safeAreaInset(edge: .bottom, spacing: 0) { startButton(request) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(C.surface.ignoresSafeArea())
@@ -119,18 +139,23 @@ struct BuildItSheet: View {
         .presentationCornerRadius(N.radius)
         .interactiveDismissDisabled(sending)
         .onChange(of: choices) { _, offered in
-            guard version == offered.version else { return }
-            if project.isEmpty || version == nil {
-                project = Self.kept(project, in: offered.projects, else: offered.initialProject(named: namedProject))
-            }
+            // A live sheet cannot adopt a replacement just because the old ID disappeared.
+            guard !locked, version == nil, offered.version == nil else { return }
+            project = Self.kept(project, in: offered.projects, else: offered.initialProject(named: namedProject))
             agent = Self.kept(agent, in: offered.agents, else: offered.agent)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.build")
     }
 
-    private var footnote: String {
+    private func footnote(_ request: BuildRequest?) -> String {
+        if unconfirmed != nil {
+            return request == nil ? "Start unconfirmed. Check Asks on the original Mac." : "Start unconfirmed. Check Asks or resend the same request."
+        }
         guard version == choices.version else { return "The Mac or source changed. Reopen Build it." }
+        if version != nil, choices.ready, !project.isEmpty, request == nil {
+            return "The Mac, project or agent changed. Reopen Build it."
+        }
         return Self.footnote(choices, project: project, agent: agent, source: source, failure: failure, tooLong: tooLong)
     }
 
@@ -220,7 +245,7 @@ struct BuildItSheet: View {
         }
         .menuStyle(.button)
         .buttonStyle(PhonePlainStyle())
-        .disabled(items.isEmpty || sending)
+        .disabled(items.isEmpty || locked)
         .accessibilityLabel(title)
         .accessibilityValue(name ?? "None")
         .accessibilityIdentifier(id)
@@ -242,7 +267,7 @@ struct BuildItSheet: View {
                 .tint(C.text)
                 .lineLimit(5...12)
                 .focused($typing)
-                .disabled(sending)
+                .disabled(locked)
                 .accessibilityLabel("Note, optional")
                 .accessibilityHint("What should it build?")
                 .accessibilityIdentifier("build.note")
@@ -252,8 +277,9 @@ struct BuildItSheet: View {
         .onTapGesture { typing = true }
     }
 
-    private var startButton: some View {
-        Button(action: send) {
+    private func startButton(_ request: BuildRequest?) -> some View {
+        let canStart = !sending && !tooLong && request != nil
+        return Button(action: send) {
             HStack(spacing: 9) {
                 if sending {
                     ProgressView().controlSize(.small).tint(C.bg)
@@ -262,7 +288,7 @@ struct BuildItSheet: View {
                 } else {
                     Image(systemName: "hammer.fill")
                         .phoneFont(X.barIcon, .semibold)
-                    Text("Start")
+                    Text(unconfirmed == nil ? "Start" : "Resend same request")
                         .phoneFont(T.barSize, .semibold)
                 }
             }
@@ -284,19 +310,23 @@ struct BuildItSheet: View {
     }
 
     private func send() {
-        guard canStart else { return }
+        guard !sending, !tooLong, let checked = self.request else { return }
+        let request = unconfirmed ?? checked
         typing = false
         sending = true
         failure = nil
-        let request = BuildRequest(
-            source: source.command, projectID: project, agent: agent, note: Self.trimmed(note), version: version,
-            projectName: version == nil ? nil : choices.projects.first { $0.id == project }?.name)
         Task {
             do {
                 try await start(request, askID)
                 sending = false
                 dismiss()
             } catch {
+                if request.destination != nil {
+                    switch error {
+                    case IdeasError.refused, IdeasError.noHost, IdeasError.notConnected: break
+                    default: unconfirmed = request
+                    }
+                }
                 failure = Self.reason(error)
                 sending = false
             }

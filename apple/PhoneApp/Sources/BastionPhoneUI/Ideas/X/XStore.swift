@@ -84,6 +84,7 @@ final class XStore {
     }
     private(set) var asksList: IdeasListState = .notLoaded
     private(set) var retries: [String: AskRetryState] = [:]
+    @ObservationIgnored private var retryDestinations: [String: BuildReview.Destination] = [:]
     /// Grows each time a link asks for the Asks page.
     private(set) var asksRequest = 0
     /// Card A1805: every category in use on the host, by name, as the last
@@ -207,6 +208,7 @@ final class XStore {
         asksMachine = nil
         startingIdeas = [:]
         retries = [:]
+        retryDestinations = [:]
         asksList = .notLoaded
         listingAsks = false
     }
@@ -627,6 +629,10 @@ final class XStore {
                        let ask = rows.first, start.matchesRetry(ask) { return .sent }
                     return state
                 }
+                retryDestinations = retryDestinations.filter { id, _ in
+                    if case .unconfirmed = retries[id] { return true }
+                    return false
+                }
             case .error(let error)?:
                 ideasLog.error("list_asks failed: \(error.message, privacy: .public)")
                 olderHost = IdeasStore.isOlderHost(error)
@@ -664,7 +670,7 @@ final class XStore {
                       $0.id.utf8.elementsEqual(request.projectID.utf8) && $0.name.utf8.elementsEqual(name.utf8)
                   }) else { throw IdeasError.refused("The project or agent changed. Reopen Build it.") }
         }
-        return try await submit(Self.build(request, askID: askID))
+        return try await submit(Self.build(request, askID: askID), destination: request.destination)
     }
 
     private static func build(_ request: BuildRequest, askID: String) -> BNStartBuild {
@@ -680,27 +686,36 @@ final class XStore {
         return start
     }
 
-    private func submit(_ start: BNStartBuild, retrying: Bool = false) async throws -> BNAsk {
+    private func currentDestination(_ start: BNStartBuild, on machine: PhoneMachineLink.ID?) -> BuildReview.Destination? {
+        guard buildKeys(on: machine) != nil else { return nil }
+        return BuildReview(host.work(), machine: machine).destination(project: start.projectID, agent: start.agent)
+    }
+
+    private func submit(_ start: BNStartBuild, destination: BuildReview.Destination?) async throws -> BNAsk {
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
+        let machine = host.retryMachine?()
+        if let destination, currentDestination(start, on: machine) != destination {
+            throw IdeasError.refused("The Mac, project or agent changed. Reopen Build it.")
+        }
         latestBuild = start.askID
         let owner = hostVersion
         let version = buildVersion
-        let machine = host.retryMachine?()
         let ticket = UUID()
         if !start.ideaID.isEmpty { startingIdeas[ticket] = start.ideaID }
         defer { if owner == hostVersion && !start.ideaID.isEmpty { startingIdeas[ticket] = nil } }
         let result = try await host.run(.startBuild(start))
         guard owner == hostVersion else { throw Self.hostChanged }
-        if retrying, version != buildVersion || machine != host.retryMachine?() { throw IdeasError.unexpected }
+        if destination != nil, version != buildVersion || machine != host.retryMachine?() { throw IdeasError.unexpected }
         switch result.result {
         case .ask(let ask)? where ask.askID == start.askID:
-            if retrying {
+            if destination != nil {
                 guard start.matchesRetry(ask) else { throw IdeasError.unexpected }
                 askUpdates += 1
             }
             asks.removeAll { $0.askID == ask.askID }
             asks.insert(ask, at: 0)
-            if machine == host.retryMachine?(), let keys = buildKeys(on: machine) {
+            if machine == host.retryMachine?(), let keys = buildKeys(on: machine),
+               destination == nil || currentDestination(start, on: machine) == destination {
                 defaults.set(start.projectID, forKey: keys.project)
                 defaults.set(start.agent, forKey: keys.agent)
             }
@@ -716,12 +731,14 @@ final class XStore {
     /// The projects and agents of the ideas host, the last used first.
     var buildChoices: BuildItChoices {
         let work = host.work()
-        let keys = buildKeys(on: host.retryMachine?())
+        let machine = host.retryMachine?()
+        let keys = buildKeys(on: machine)
         var choices = BuildItChoices.of(
             work, host: host.name(), ready: host.isReady(),
             lastProject: keys.flatMap { defaults.string(forKey: $0.project) },
             lastAgent: keys.flatMap { defaults.string(forKey: $0.agent) })
         choices.version = buildVersion
+        if keys != nil { choices.review = BuildReview(work, machine: machine) }
         if !olderHost {
             choices.sourceProjects = work.projects
             if list == .loaded { choices.sourcePosts = posts }
@@ -738,9 +755,25 @@ final class XStore {
         guard host.isReady(), let machine, let recordID, !recordID.isEmpty,
               machine.source.recordID.utf8.elementsEqual(recordID.utf8),
               machine.epoch != nil, BastionID.isValid(machine.source.hostID) else { return nil }
-        let suffix = "." + machine.source.hostID
-        return (Self.lastProject + suffix, Self.lastAgent + suffix)
+        return Self.buildKeys(for: machine.source.hostID)
     }
+
+    private static func buildKeys(for hostID: String) -> (project: String, agent: String) {
+        let suffix = "." + hostID
+        return (lastProject + suffix, lastAgent + suffix)
+    }
+
+    #if DEBUG || targetEnvironment(simulator)
+    // Only explicit launch arguments belong to the sample Mac. Stored global choices have no owner.
+    static func seedFixtureChoices(in suite: UserDefaults, arguments: [String: Any]) {
+        let keys = buildKeys(for: FixtureHost.hostID)
+        for (argument, key) in [(lastProject, keys.project), (lastAgent, keys.agent)] {
+            if let choice = arguments[argument] as? String, !choice.isEmpty {
+                suite.set(choice, forKey: key)
+            }
+        }
+    }
+    #endif
 
     // MARK: A3127 Try again
 
@@ -782,32 +815,35 @@ final class XStore {
               start.hasSource(failed), start.hasSource(draft.failed), BastionID.isValid(askID), !asks.contains(where: { $0.askID == askID })
         else { throw IdeasError.refused("Close this sheet and refresh Asks before trying again.") }
         let work = host.work()
-        guard draft.accepts(start, in: work),
+        guard let destination = draft.destination(start),
+              destination == BuildReview(work, machine: asksMachine).destination(project: start.projectID, agent: start.agent),
               BuildItSheet.canStart(retryChoices(work), project: request.projectID, agent: request.agent) else {
             throw IdeasError.refused("The project or agent is no longer available. Reopen this sheet to choose another.")
         }
         if let saved = host.newChatModel(), saved.agent == start.agent { start.model = saved.model }
-        await sendRetry(start, from: draft.failed)
+        await sendRetry(start, from: draft.failed, destination: destination)
     }
 
     func resendRetry(_ id: String) async {
         guard case .unconfirmed(let start, _) = retries[id] else { return }
-        guard let failed = currentFailure(id), start.hasSource(failed),
+        guard let failed = currentFailure(id), start.hasSource(failed), let destination = retryDestinations[id],
+              currentDestination(start, on: asksMachine) == destination,
               BuildItSheet.canStart(retryChoices(host.work()), project: start.projectID, agent: start.agent)
         else {
             retries[id] = .unconfirmed(start, "Check the Mac, project and agent, then refresh Asks.")
             return
         }
-        await sendRetry(start, from: failed)
+        await sendRetry(start, from: failed, destination: destination)
     }
 
-    private func sendRetry(_ start: BNStartBuild, from failed: BNAsk) async {
+    private func sendRetry(_ start: BNStartBuild, from failed: BNAsk, destination: BuildReview.Destination) async {
         let id = failed.askID
         let owner = hostVersion
         let first = canReview(id)
+        retryDestinations[id] = nil
         retries[id] = .sending
         do {
-            _ = try await submit(start, retrying: true)
+            _ = try await submit(start, destination: destination)
             guard owner == hostVersion else { return }
             retries[id] = .sent
         } catch {
@@ -818,6 +854,7 @@ final class XStore {
                 retries[id] = .sent
             } else {
                 // A missing answer is not proof the request failed.
+                retryDestinations[id] = destination
                 retries[id] = .unconfirmed(start, IdeasStore.reason(error, host: host.name()))
             }
         }

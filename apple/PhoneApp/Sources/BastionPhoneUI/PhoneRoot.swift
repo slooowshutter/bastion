@@ -3110,14 +3110,23 @@ extension PhoneRoot {
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
             notifier.push = pushHandler(model: model, notifier: notifier)
+            let buildDefaults: UserDefaults
             // Card A1803: the fixture host stands in for X's pictures too.
             // FixtureHost exists only in Debug and the Simulator, as above.
             #if DEBUG || targetEnvironment(simulator)
             let xFetch = start == .fixture ? FixtureHost.xPicture : XStore.download
+            if start == .fixture {
+                guard let suite = UserDefaults(suiteName: FixtureHost.defaultsSuite) else { throw PhoneStartError.noFixture }
+                XStore.seedFixtureChoices(in: suite, arguments: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain))
+                buildDefaults = suite
+            } else {
+                buildDefaults = .standard
+            }
             #else
             let xFetch = XStore.download
+            buildDefaults = .standard
             #endif
-            let (ideas, talk) = ideasParts(model: model, folder: folder, xFetch: xFetch)
+            let (ideas, talk) = ideasParts(model: model, folder: folder, buildDefaults: buildDefaults, xFetch: xFetch)
             // Card A2803: one mic for the app, beside the talk.
             let dictation = Self.dictation(of: talk)
             return .ready(

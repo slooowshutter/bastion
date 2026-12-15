@@ -145,6 +145,7 @@ final class DashboardAsks: ObservableObject {
         let id: Data
         let name: Data
         let organization: Data
+        let origin: Data
         let kind: BNProjectKind
         let created: UInt64
 
@@ -152,11 +153,12 @@ final class DashboardAsks: ObservableObject {
             id = Data(project.projectID.utf8)
             name = Data(project.name.utf8)
             organization = Data(project.organizationID.utf8)
+            origin = Data(project.originURL.utf8)
             kind = project.kind
             created = project.createdMs
         }
     }
-    private var retryProjects: [DashboardRowKey: (project: ReviewedProject, machine: Data?, agent: BNAgent, legacy: Bool)] = [:]
+    private var retryProjects: [DashboardRowKey: (project: ReviewedProject, machine: Data?, launch: String, legacy: Bool)] = [:]
     @Published private(set) var lists = DashboardHostLists<BNAsk>()
     /// The last Build it of each item, while the page lives.
     @Published private(set) var builds: [DashboardIdeasItem.ID: DashboardBuildState] = [:]
@@ -299,17 +301,10 @@ final class DashboardAsks: ObservableObject {
         }
     }
 
-    private func reviewedAgent(_ original: BNAgent, legacy: Bool, in work: WorkState) -> Bool {
-        // Swift treats canonically equivalent spellings as equal. Launch arguments use their original bytes.
-        func exact(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+    private func reviewedAgent(_ id: String, launch: String, legacy: Bool, in work: WorkState) -> Bool {
         guard work.agents.isEmpty == legacy,
-              let agent = buildAgents(work).first(where: { exact($0.agentID, original.agentID) }),
-              agent == original else { return false }
-        return exact(agent.name, original.name) && exact(agent.flavor, original.flavor)
-            && agent.command.elementsEqual(original.command, by: { exact($0, $1) })
-            && agent.env.elementsEqual(original.env, by: { exact($0.name, $1.name) && exact($0.value, $1.value) })
-            && exact(agent.modelProvider.provider, original.modelProvider.provider)
-            && agent.modelProvider.models.elementsEqual(original.modelProvider.models, by: { exact($0, $1) })
+              let agent = buildAgents(work).first(where: { $0.agentID.utf8.elementsEqual(id.utf8) }) else { return false }
+        return AgentKinds.launchFingerprint(agent) == launch
     }
 
     func retryDraft(for row: DashboardAskRow) -> DashboardBuildDraft? {
@@ -337,9 +332,10 @@ final class DashboardAsks: ObservableObject {
         guard let project = Self.buildProjects(work).first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
               let previous = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
               ReviewedProject(project) == ReviewedProject(previous),
-              let original = draft.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) })
+              let original = draft.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) }),
+              let launch = AgentKinds.launchFingerprint(original)
         else { return false }
-        return reviewedAgent(original, legacy: draft.legacyAgents, in: work)
+        return reviewedAgent(draft.agentID, launch: launch, legacy: draft.legacyAgents, in: work)
     }
 
     func resend(_ row: DashboardAskRow) {
@@ -348,8 +344,7 @@ final class DashboardAsks: ObservableObject {
               let target = retryTarget(row.id.hostID, commands: commands), target.machine.map({ Data($0.welcome.utf8) }) == saved.machine,
               let project = Self.buildProjects(work).first(where: { $0.projectID.utf8.elementsEqual(start.projectID.utf8) }),
               ReviewedProject(project) == saved.project,
-              saved.agent.agentID.utf8.elementsEqual(start.agent.utf8),
-              reviewedAgent(saved.agent, legacy: saved.legacy, in: work) else {
+              reviewedAgent(start.agent, launch: saved.launch, legacy: saved.legacy, in: work) else {
             retries[row.id] = .unconfirmed(start, "Check the Mac, project and agent. Refresh before retrying.")
             return
         }
@@ -372,17 +367,18 @@ final class DashboardAsks: ObservableObject {
         let askID = draft.askID
         let hostID = draft.source.hostID
         guard let previous = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
-              let agent = draft.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) }) else { return }
+              let agent = draft.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) }),
+              let launch = AgentKinds.launchFingerprint(agent) else { return }
         if let retry = draft.retryOf {
             retryProjects[retry.id] = (ReviewedProject(previous), draft.retryTarget?.machine.map { Data($0.welcome.utf8) },
-                                       agent, draft.legacyAgents)
+                                       launch, draft.legacyAgents)
         } else {
             guard commands.isReady(hostID), commands.connectionID(hostID) == draft.connection,
                   let target = draft.retryTarget, retryTarget(hostID, commands: commands) == target,
                   let work = work(on: hostID),
                   let project = Self.buildProjects(work).first(where: { $0.projectID == draft.projectID }),
                   ReviewedProject(project) == ReviewedProject(previous),
-                  reviewedAgent(agent, legacy: draft.legacyAgents, in: work) else {
+                  reviewedAgent(draft.agentID, launch: launch, legacy: draft.legacyAgents, in: work) else {
                 builds[draft.source.item] = .failed("The Mac, project or agent changed. Reopen Build it.")
                 return
             }

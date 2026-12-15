@@ -321,6 +321,7 @@ struct BuildItChoices: Equatable, Sendable {
     // Only a new build on the current Ideas host offers a suggestion.
     // A retry keeps its own choices, even if a project has disappeared.
     var version: Int?
+    var review: BuildReview?
     var rememberedProject = false
     var sourceProjects: [BNProject] = []
     var sourcePosts: [PhoneXPost] = []
@@ -356,6 +357,7 @@ struct BuildRequest: Equatable, Sendable {
     var note: String
     var version: Int?
     var projectName: String?
+    var destination: BuildReview.Destination?
 }
 
 /// The state of an ask, as a row says it (5.4).
