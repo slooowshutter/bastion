@@ -894,6 +894,33 @@ public actor Connection {
         return value
     }
 
+    /// Count calls for the same interval as Spend by model, not the rolling Home chart.
+    public func spendToolCalls(
+        interval: Range<UInt64>, offsetMinutes: Int, generation: Int, expectedHostID: String
+    ) async throws -> UInt64 {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard !interval.isEmpty, let offset = Int32(exactly: offsetMinutes) else {
+            throw CommandError(code: .invalidArgument, message: "Invalid spending period.")
+        }
+        var query = BNUsageQuery()
+        query.fromMs = interval.lowerBound
+        query.toMs = interval.upperBound
+        query.groupBy = [.source]
+        query.utcOffsetMinutes = offset
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not count tool calls.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let calls = SpendFooter.callCount(report) else {
+            throw CommandError(code: .failedPrecondition, message: "The Mac returned an incomplete tool call report.")
+        }
+        return calls
+    }
+
     /// One explicitly requested, complete report on the current host connection.
     public func hourlyToolActivity(
         _ window: HourlyToolActivity.Window, generation: Int, expectedHostID: String
