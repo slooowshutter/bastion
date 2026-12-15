@@ -818,6 +818,7 @@ impl Store {
         let data: Vec<QTurn> = statement.query_and_then(params![from, to], q_turn_of)?.collect::<Result<_>>()?;
 
         let mut groups: BTreeMap<Vec<String>, TurnGroup> = BTreeMap::new();
+        let mut models = BTreeMap::new();
         for row in &data {
             let passes = filters.iter().all(|filter| {
                 let value = turn_value(row, filter.key, utc_offset_minutes);
@@ -825,6 +826,11 @@ impl Store {
             });
             if !passes {
                 continue;
+            }
+            // usage_turn has one row per (chat, turn, model). Borrow its names
+            // and stop collecting as soon as the complete list cannot fit.
+            if group_by == [pb::UsageKey::Workspace] && models.len() <= USAGE_ROWS_MAX {
+                *models.entry((&row.workspace_id, &row.model)).or_insert(0_u64) += 1;
             }
             let keys: Vec<String> = group_by.iter().map(|key| turn_value(row, *key, utc_offset_minutes)).collect();
             groups.entry(keys.clone()).or_insert_with(|| TurnGroup::new(keys)).add(row);
@@ -857,6 +863,25 @@ impl Store {
                 .collect();
             if report.encoded_len() > USAGE_REPORT_BYTES {
                 report.price_coverage.clear();
+            }
+        }
+        if !report.cut && !report.price_coverage.is_empty() && models.len() <= USAGE_ROWS_MAX {
+            let mut remaining = USAGE_REPORT_BYTES.saturating_sub(report.encoded_len());
+            for ((workspace, model), turns) in models {
+                // Check the strings before allocating. Count framing once below.
+                let Some(left) = remaining.checked_sub(workspace.len()).and_then(|n| n.checked_sub(model.len())) else {
+                    report.workspace_models.clear();
+                    break;
+                };
+                remaining = left;
+                report.workspace_models.push(pb::UsageWorkspaceModel {
+                    workspace_id: workspace.clone(),
+                    model: model.clone(),
+                    turns,
+                });
+            }
+            if report.encoded_len() > USAGE_REPORT_BYTES {
+                report.workspace_models.clear();
             }
         }
         Ok(report)
@@ -2049,6 +2074,93 @@ mod tests {
             filtered.filter.push(only(key, &["anything"]));
             assert!(matches!(store.usage_query(&filtered), Err(StoreError::Invalid(_))));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn e4214_workspace_models_follow_the_filtered_turns_including_shared_models() -> Result<()> {
+        use pb::UsageKey::{Account, Model, Workspace};
+        let store = Store::open_in_memory(1_000)?;
+        let first = turn_row("source", "a", T);
+        let mut second_model = first.clone();
+        second_model.model = "other".into();
+        second_model.cost_reported_usd = None;
+        let mut other = turn_row("another", "a", T);
+        other.workspace_id = "ws-2".into();
+        let mut excluded = turn_row("source", "c", T);
+        excluded.account = "different".into();
+        store.insert_usage(&UsageRows {
+            turns: vec![
+                other,
+                second_model,
+                first,
+                turn_row("source", "b", T),
+                excluded,
+                turn_row("source", "d", T + 1),
+            ],
+            ..Default::default()
+        })?;
+        let mut query = ask(&[Workspace]);
+        query.filter.push(only(Account, &["a"]));
+        query.to_ms = T + 1;
+        let report = store.usage_query(&query)?;
+        assert!(!report.cut);
+        assert_eq!(report.rows[0].turns, 2);
+        assert_eq!(report.price_coverage[0].rows, 3);
+        let counts: Vec<_> = report
+            .workspace_models
+            .iter()
+            .map(|m| (m.workspace_id.as_str(), m.model.as_str(), m.turns))
+            .collect();
+        assert_eq!(counts, [("ws-1", "fable", 2), ("ws-1", "other", 1), ("ws-2", "fable", 1)]);
+        query.filter.push(only(Model, &["other"]));
+        let filtered = store.usage_query(&query)?;
+        assert_eq!(filtered.workspace_models, [report.workspace_models[1].clone()]);
+        for keys in [vec![], vec![Model], vec![Workspace, Model], vec![Account]] {
+            assert!(store.usage_query(&ask(&keys))?.workspace_models.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4214_workspace_models_never_displace_rows_or_prices() -> Result<()> {
+        use pb::UsageKey::Workspace;
+        let store = Store::open_in_memory(1_000)?;
+        let mut turns = vec![];
+        for i in 0..=USAGE_ROWS_MAX {
+            let mut row = turn_row("source", &i.to_string(), T);
+            row.model = format!("model-{i}");
+            turns.push(row);
+        }
+        store.insert_usage(&UsageRows {
+            turns,
+            ..Default::default()
+        })?;
+        let report = store.usage_query(&ask(&[Workspace]))?;
+        assert!(!report.cut);
+        assert!(report.workspace_models.is_empty());
+        assert_eq!(report.price_coverage.len(), 1);
+        assert_eq!(report.rows[0].turns, report.price_coverage[0].rows);
+        store.conn().execute("UPDATE usage_turn SET workspace_id = model", [])?;
+        let cut = store.usage_query(&ask(&[Workspace]))?;
+        assert!(cut.cut);
+        assert!(cut.workspace_models.is_empty());
+        assert_eq!(cut.rows.len(), USAGE_ROWS_MAX);
+        assert_eq!(cut.price_coverage.len(), USAGE_ROWS_MAX);
+
+        let store = Store::open_in_memory(1_000)?;
+        let mut row = turn_row("source", "a", T);
+        row.model = "m".repeat(USAGE_REPORT_BYTES);
+        store.insert_usage(&UsageRows {
+            turns: vec![row],
+            ..Default::default()
+        })?;
+        let report = store.usage_query(&ask(&[Workspace]))?;
+        assert!(!report.cut);
+        assert!(report.workspace_models.is_empty());
+        assert_eq!(report.price_coverage.len(), 1);
+        assert_eq!(report.rows[0].turns, 1);
+        assert!(report.encoded_len() <= USAGE_REPORT_BYTES);
         Ok(())
     }
 }

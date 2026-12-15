@@ -2980,12 +2980,21 @@ message UsagePriceCoverage {
   uint64 reported = 3;
 }
 
+// A turn counts once for each model it used. CONTRACTS-6.md 10.1.
+message UsageWorkspaceModel {
+  string workspace_id = 1;
+  string model = 2;
+  uint64 turns = 3;
+}
+
 message UsageReport {
   repeated UsageRow rows = 1;
   // More rows than USAGE_ROWS_MAX.
   bool cut = 2;
   // Only for MODEL or WORKSPACE alone. All returned rows in order or absent.
   repeated UsagePriceCoverage price_coverage = 3;
+  // Optional complete list for WORKSPACE alone. Absence means unknown.
+  repeated UsageWorkspaceModel workspace_models = 4;
 }
 
 message LimitHistory {
