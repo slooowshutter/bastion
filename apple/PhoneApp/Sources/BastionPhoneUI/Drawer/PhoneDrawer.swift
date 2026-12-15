@@ -305,6 +305,10 @@ struct PhoneDrawer: View {
                     if cancelCommand != nil && results.term.isEmpty {
                         commandSuggestions
                     } else {
+                        if visible, results.term.isEmpty, let project, let rail, let model = actions.searchActions?.model,
+                           let target = rail.panelTarget(project, in: model) {
+                            newWorkspace(in: project, rail: rail, target: target, model: model)
+                        }
                         if results.term.isEmpty && project == nil { places }
                         if project == nil, !values.groupHosts.isEmpty {
                             PhoneDrawerGroupingPicker(grouping: $grouping, hasGroups: values.hasGroups)
@@ -416,7 +420,7 @@ struct PhoneDrawer: View {
             ForEach(results.places) { place in
                 PhoneDrawerSearchRow(place: place, marked: mark == .place(place.id)) {
                     guard visible else { return }
-                    actions.openPlace(place.id, query: query, term: term, dismissSearch: clearSearch)
+                    actions.openPlace(place.id, query: query, term: term, source: place, dismissSearch: clearSearch)
                 }
                 .disabled(!visible || !actions.canOpenPlaces())
             }
@@ -504,7 +508,7 @@ struct PhoneDrawer: View {
                 PhoneDrawerSearchRow(recent: item) {
                     guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                           actions.canOpenPlaces() else { return }
-                    item.row.openSelection(item.chat, source: item.source, actions: actions, dismiss: clearSearch)
+                    item.open(at: values.place, actions: actions, dismiss: clearSearch)
                 }
                 .disabled(!visible || !actions.canOpenPlaces())
             }
@@ -581,6 +585,27 @@ struct PhoneDrawer: View {
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel(project == nil ? "Show project rail" : "Back to project rail")
         .accessibilityIdentifier(project == nil ? "drawer.rail" : "rail.back")
+    }
+
+    private func newWorkspace(
+        in project: PhoneRailProject, rail: PhoneRail, target: PhoneWorkspaceProject, model: PhoneModel
+    ) -> some View {
+        let title = "New workspace in \(target.choice.name)"
+        return Button {
+            guard visible, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  rail.panelTarget(project, in: model) == target else { return }
+            rail.pick(.start(target))
+        } label: {
+            Label { Text(verbatim: title) } icon: { Image(systemName: "plus") }
+                .phoneFont(D.nameSize, .medium)
+                .foregroundStyle(C.accent)
+                .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                .padding(.horizontal, D.side)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: "\(title), \(project.source.machine)"))
+        .accessibilityIdentifier("rail.project.new")
     }
 
     private func clearSearch() {
@@ -778,6 +803,16 @@ struct PhoneDrawer: View {
         row.chats.count > 1 && (open.contains(row.id) || (onScreen(row) && !closed.contains(row.id)))
     }
 
+    private func select(_ row: PhoneDrawerRow, chat: PhoneDrawerChat?, shown: String) {
+        guard query == shown else { return }
+        guard !shown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, actions.searchActions != nil else {
+            actions.openWorkspace(row, chat?.id)
+            return
+        }
+        guard visible, let source = values.selectionSource(row) else { return }
+        row.openSelection(chat, source: source, actions: actions, dismiss: clearSearch)
+    }
+
     private func row(_ row: PhoneDrawerRow, marked: Bool) -> some View {
         let here = onScreen(row)
         let expanded = isOpen(row)
@@ -801,7 +836,7 @@ struct PhoneDrawer: View {
         return VStack(spacing: 0) {
             layout {
                 HStack(spacing: D.placeGap) {
-                    Button { actions.openWorkspace(row, nil) } label: {
+                    Button { [shown = query] in select(row, chat: nil, shown: shown) } label: {
                         HStack(spacing: D.placeGap) {
                             PhoneProjectBadge(face: row.face, size: D.project, state: spoken.state)
                             VStack(alignment: .leading, spacing: 1) {
@@ -1001,7 +1036,7 @@ struct PhoneDrawer: View {
             ForEach(row.chats) { chat in
                 let target = source?.targets[chat.id]
                 HStack(spacing: 0) {
-                    Button { actions.openWorkspace(row, chat.id) } label: {
+                    Button { [shown = query] in select(row, chat: chat, shown: shown) } label: {
                         HStack(spacing: D.placeGap - 2) {
                             Circle().fill(chat.displayState.color).frame(width: D.chatDot, height: D.chatDot)
                             PhoneDrawerMatch(text: chat.title)

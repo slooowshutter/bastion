@@ -162,6 +162,20 @@ struct PhoneRail: View {
     var archive: PhoneRailArchive?
     var hasPanel: Bool { panel != nil || home != nil || attention != nil || ideas != nil }
 
+    func panelTarget(_ project: PhoneRailProject, in model: PhoneModel) -> PhoneWorkspaceProject? {
+        guard !shown, panel == project.id, let target, target.id.recordID == project.id.record,
+              target.id.pairedID == project.id.host, target.connection == project.id.connection,
+              project.id.matches(target.project), let host = target.current(model), host.host.epoch == project.id.epoch,
+              PhoneDrawerGroups.live(model).filter({ $0.recordID == host.id }) == [project.source],
+              project.source.machine == target.choice.machine.name,
+              OrganizationAccounts.display(project.source.machine) == project.source.machine,
+              OrganizationAccounts.display(project.id.name) == project.id.name,
+              model.hosts.count(where: { $0.record.name.caseInsensitiveCompare(project.source.machine) == .orderedSame }) == 1,
+              host.work.projects.count(where: { !$0.chief && $0.name.caseInsensitiveCompare(project.id.name) == .orderedSame }) == 1
+        else { return nil }
+        return target
+    }
+
     var body: some View {
         VStack(spacing: R.spacing) {
             ScrollView {

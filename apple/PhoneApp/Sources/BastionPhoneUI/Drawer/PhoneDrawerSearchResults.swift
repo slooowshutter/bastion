@@ -1,3 +1,4 @@
+import BastionKit
 import Foundation
 
 /// The order used to draw the groups is also the order used by Return.
@@ -13,18 +14,19 @@ struct PhoneDrawerSearchResults {
     var commands: [PhoneDrawerSearchAction] = []
     var content = PhoneDrawerSearch()
     var overflow: Set<PhoneDrawerSearchGroup> = []
-    private let hosts: [PhoneDrawerGroups]
+    private let values: PhoneDrawerValues
 
     @MainActor init(query: String, values: PhoneDrawerValues, actions: PhoneDrawerActions, grouping: PhoneDrawerGrouping) {
         term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         terms = PhoneDrawerSearchTerms(term)
-        hosts = values.groupHosts
+        self.values = values
         var shown = values.rows
         if !term.isEmpty {
             chats = PhoneDrawerSearchChat.find(term, in: values)
             commands = actions.searchActions?.find(term, in: values) ?? []
             content = actions.searchIdeas(term)
             places = PhoneDrawerSearchPlace.find(term, in: values, loadedIdeas: content.loadedIdeas)
+                .filter { actions.offers($0) }
             shown = values.rows.filter { row in
                 guard let terms else { return false }
                 let space = row.workspace
@@ -56,12 +58,15 @@ struct PhoneDrawerSearchResults {
     func first(mergedExpanded: Bool) -> PhoneDrawerSelection? {
         guard !term.isEmpty else { return nil }
         if let place = places.first { return .place(place) }
+        if let hit = chats.first {
+            guard let source = hit.source else { return nil }
+            return .workspace(hit.row, source, hit.chat)
+        }
         let stage = stages.first { $0.id != .stage(.merged) || mergedExpanded }
         let grouped = pinned.first ?? groups.first?.rows.first ?? statuses.first?.rows.first
-        if let row = chats.first?.row ?? stage?.rows.first ?? grouped {
-            guard row.fromSyncedHost, let source = hosts.first(where: { $0.recordID == row.recordID }),
-                  source.current, source.connectionID != nil else { return nil }
-            return .workspace(row, source, chats.first?.chat)
+        if let row = stage?.rows.first ?? grouped {
+            guard let source = values.selectionSource(row) else { return nil }
+            return .workspace(row, source, nil)
         }
         if let action = commands.first {
             switch action.target {
@@ -98,7 +103,7 @@ enum PhoneDrawerSelection {
     func matches(_ current: Self?) -> Bool {
         guard let current, current.mark == mark else { return false }
         switch (self, current) {
-        case (.place, .place): return true
+        case (.place(let old), .place(let new)): return old.hosts == new.hosts && old.ideasVersion == new.ideasVersion
         case (.command(let old), .command(let new)): return new.stillOffers(old)
         case (.item(let old), .item(let new)): return old == new
         case (.workspace(let row, let source, let chat), .workspace(let other, let host, let tab)):
@@ -116,7 +121,7 @@ enum PhoneDrawerSelection {
               actions.canOpenPlaces() else { return }
         switch self {
         case .place(let place):
-            actions.openPlace(place.id, query: query, term: term, dismissSearch: dismiss)
+            actions.openPlace(place.id, query: query, term: term, source: place, dismissSearch: dismiss)
         case .workspace(let row, let source, let chat):
             row.openSelection(chat, source: source, actions: actions, dismiss: dismiss)
         case .command(let action):
@@ -133,15 +138,40 @@ enum PhoneDrawerSelection {
     }
 }
 
+extension PhoneDrawerValues {
+    func selectionSource(_ row: PhoneDrawerRow) -> PhoneDrawerGroups? {
+        let hosts = groupHosts.filter { $0.recordID == row.recordID }
+        guard row.fromSyncedHost, !row.recordID.isEmpty, !row.workspace.id.isEmpty, !row.projectID.isEmpty,
+              rows.count(where: { $0.id == row.id }) == 1,
+              hosts.count == 1, let source = hosts.first, source.hostID?.isEmpty == false,
+              source.current, source.connectionID != nil else { return nil }
+        let counts = chatCounts
+        guard row.chats.allSatisfy({ !$0.id.isEmpty && counts[PhoneChatRef(recordID: row.recordID, chatID: $0.id)] == 1 })
+        else { return nil }
+        return source
+    }
+}
+
 extension PhoneDrawerRow {
     @MainActor func openSelection(
         _ chat: PhoneDrawerChat?, source: PhoneDrawerGroups, actions: PhoneDrawerActions, dismiss: () -> Void
     ) {
-        guard let model = actions.searchActions?.model, let host = currentHost(source, in: model),
-              host.work.workspaces.filter({ $0.workspaceID == workspace.id }).count == 1 else { return }
+        guard actions.canOpenPlaces(), fromSyncedHost, let model = actions.searchActions?.model,
+              PhoneDrawerGroups.live(model).filter({ $0.recordID == recordID }) == [source],
+              let host = currentHost(source, in: model), let space = host.work.workspaces.first(where: { $0.workspaceID == workspace.id }),
+              host.work.workspaces.count(where: { $0.workspaceID == workspace.id }) == 1,
+              space.workspaceID.utf8.elementsEqual(workspace.id.utf8), space.projectID.utf8.elementsEqual(projectID.utf8),
+              space.label.utf8.elementsEqual(workspace.name.utf8), space.branch.utf8.elementsEqual(workspace.branch.utf8)
+        else { return }
         if let chat {
-            guard host.work.chats.filter({ $0.chatID == chat.id }).count == 1,
+            guard chats.filter({ $0.id == chat.id }) == [chat],
+                  host.work.chats.count(where: { $0.chatID == chat.id }) == 1,
                   containsChat(chat.id, on: [host]) else { return }
+        } else if menu?.ready == true {
+            guard host.work.chats.count(where: { $0.workspaceID == workspace.id }) == chats.count else { return }
+            if chats.count > 1 {
+                guard chatForStatus(on: source, in: model) != nil else { return }
+            } else if let only = chats.first, !containsChat(only.id, on: [host]) { return }
         }
         dismiss()
         actions.openWorkspace(self, chat?.id)
