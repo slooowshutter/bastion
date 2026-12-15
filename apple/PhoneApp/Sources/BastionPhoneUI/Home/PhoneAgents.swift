@@ -233,6 +233,7 @@ struct PhoneAgentsScreen: View {
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State var filter = PhoneAgentsFilter()
     @State private var agentOrder = PhoneAgentsOrder()
+    @FocusState private var agentFocus: PhoneAgentDetails.Target?
     @State private var projectVisit = UUID()
     @State private var layout = PhoneProjectLayout.list
     @State private var drill: PhoneProjectDashboard.Drill?
@@ -250,6 +251,7 @@ struct PhoneAgentsScreen: View {
             ? PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization) : nil
         let presentation = page == .agents ? agentOrder.showing(matches, in: home.rows) : nil
         let groups = presentation?.groups ?? dashboard?.groups(for: drill) ?? matches
+        let keys = PhoneAgentsKeys(presentation?.groups ?? [], filter: filter, details: details)
         let selected = home.organizations.choices.first { $0.id == filter.organization }
         let stale = home.waiting?.stale == true
         let searchingProjects = page == .projects && !filter.query.isEmpty
@@ -332,7 +334,8 @@ struct PhoneAgentsScreen: View {
                                     open: { select($0, chatID: nil) }, inspect: { inspect($0) })
                             }
                         } else {
-                            PhoneAgentsTree(items: group.agents, filter: $filter, details: details, models: models, inspect: { inspect($0) }) {
+                            PhoneAgentsTree(items: group.agents, filter: $filter, models: models,
+                                            keyboard: (keys, $agentFocus), inspect: { inspect($0) }) {
                                 select($0, chatID: $1)
                             }
                         }
@@ -409,6 +412,9 @@ struct PhoneAgentsScreen: View {
         }
         // The stack restores the previous search on pop. A project jump starts a new visit.
         .id(projectVisit)
+        .onChange(of: agentFocus.map { !keys.contains($0) || inspecting != nil || unavailable }) { _, expired in
+            if expired == true { agentFocus = nil }
+        }
         .onChange(of: presentation?.order, initial: true) { _, order in
             agentOrder = order ?? PhoneAgentsOrder()
         }
@@ -518,9 +524,11 @@ struct PhoneAgentsScreen: View {
 struct PhoneAgentsTree: View {
     let items: [PhoneAgentsTreeRow]
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
+    @Environment(\.layoutDirection) private var layout
     @Binding var filter: PhoneAgentsFilter
     var details: PhoneAgentDetails?
     var models: [PhoneAgentsTreeRow.ID: String] = [:]
+    var keyboard: (keys: PhoneAgentsKeys, focus: FocusState<PhoneAgentDetails.Target?>.Binding)?
     var inspect: (@MainActor (PhoneAgentDetails.Agent) -> Void)?
     let open: @MainActor (PhoneDrawerRow, String) -> Void
 
@@ -528,10 +536,39 @@ struct PhoneAgentsTree: View {
         ForEach(filter.visibleAgents(items)) { item in agent(item) }
     }
 
+    @ViewBuilder private func detailButton(_ item: PhoneAgentsTreeRow, match: PhoneAgentDetails.Agent, id: String,
+                                           inspect: @escaping @MainActor (PhoneAgentDetails.Agent) -> Void) -> some View {
+        let button = PhoneAgentDetailButton(agents: [match], id: id, context: item.chat.title,
+                                            title: "Agent details", choose: inspect)
+            .accessibilityValue(Text(verbatim: item.spokenLevel))
+        if let keyboard {
+            button
+                .focused(keyboard.focus, equals: match.target)
+                .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { key in
+                    guard keyboard.focus.wrappedValue == match.target,
+                          let move = keyboard.keys.move(from: match.target, key: key.key,
+                                                        modifiers: key.modifiers, rtl: layout == .rightToLeft)
+                    else { return .ignored }
+                    switch move {
+                    case let .focus(target): keyboard.focus.wrappedValue = target
+                    case .toggle: filter.toggle(item.id, initiallyFolded: item.folded)
+                    case .stay: break
+                    }
+                    return .handled
+                }
+        } else {
+            button
+        }
+    }
+
     private func agent(_ item: PhoneAgentsTreeRow) -> some View {
         let row = item.workspace
         let chat = item.chat
-        let match = details?.agents(row).first(where: { $0.id == item.id })
+        let match = if let keyboard {
+            keyboard.keys.agent(item)
+        } else {
+            details?.agents(row).first(where: { $0.id == item.id })
+        }
         let key = row.id + "." + chat.id
         return HStack(alignment: .top, spacing: PhoneTheme.Home.gap) {
             VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -562,8 +599,7 @@ struct PhoneAgentsTree: View {
                 .accessibilityHint("Opens this agent’s chat")
                 .accessibilityIdentifier("agent." + key)
                 if let inspect, let match {
-                    PhoneAgentDetailButton(agents: [match], id: "agent." + key, context: chat.title,
-                                           title: "Agent details", choose: inspect)
+                    detailButton(item, match: match, id: "agent." + key, inspect: inspect)
                 }
                 if let controls, let turn = controls.target(item) {
                     PhoneAgentControl(controls: controls, item: item, turn: turn)
