@@ -351,6 +351,7 @@ struct PhoneHomeScreen: View {
             PhoneAgentsScreen(home: values, page: visit.page, selection: visit.workingOnly ? nil : $selectedAgent,
                               open: actions.openAgent, openChief: shown ? actions.openChief : nil,
                               toolsModel: shown ? memoryModel : nil, reviewSources: shown ? actions.reviewSources : [],
+                              clocks: shown ? clocks : [:],
                               filter: PhoneAgentsFilter(state: visit.workingOnly ? .working : nil))
         }
         .sheet(isPresented: $showingActivity) {

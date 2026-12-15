@@ -32,14 +32,7 @@ extension PhoneAgentDetails {
         let ms = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
         let dates = WorkspaceDates<PhoneDrawerRow>(timeZone: .current, nowMs: ms, rows: [])
         return activeWorkspaces.values.map { workspace in
-            let row = workspace.row
-            // A malformed newest chat must not hide another chat's valid activity.
-            let activity = row.chats.compactMap { chat -> Date? in
-                guard !chat.id.isEmpty, chat.activeMs >= chat.createdMs,
-                      chat.activeMs >= (row.createdMs ?? 0) else { return nil }
-                return dates.reported(row.activityMs(chat, clocks: clocks, through: ms))
-            }.max()
-            return (workspace: workspace, activity: activity)
+            (workspace: workspace, activity: workspace.row.lastActivity(in: dates, clocks: clocks))
         }.sorted {
             if $0.activity != $1.activity { return ($0.activity ?? .distantPast) > ($1.activity ?? .distantPast) }
             return $0.workspace.row.id < $1.workspace.row.id

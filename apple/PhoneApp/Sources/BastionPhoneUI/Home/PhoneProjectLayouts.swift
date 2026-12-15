@@ -69,7 +69,8 @@ struct PhoneProjectTableRow {
     let created: String?
     let lastChat: String?
 
-    init(_ row: PhoneDrawerRow, dates: WorkspaceDates<PhoneDrawerRow>, sources: [PhoneDrawerGroups]) {
+    init(_ row: PhoneDrawerRow, dates: WorkspaceDates<PhoneDrawerRow>, sources: [PhoneDrawerGroups],
+         clocks: [String: PhoneModel.HostClock] = [:]) {
         if let number = row.currentReview(in: sources)?.number, row.menu?.pull == number,
            let archive = row.archive, !archive.branch.isEmpty, archive.branch.utf8.elementsEqual(row.workspace.branch.utf8),
            archive.createdMs == row.createdMs {
@@ -79,12 +80,8 @@ struct PhoneProjectTableRow {
         }
 
         let stamp = Date.FormatStyle(timeZone: dates.calendar.timeZone).day().month(.abbreviated).year()
-        created = dates.reported(row.createdMs)?.formatted(stamp)
-        if let end = row.touchedMs, end >= (row.createdMs ?? 0) {
-            lastChat = dates.reported(end)?.formatted(stamp)
-        } else {
-            lastChat = nil
-        }
+        created = dates.reported(row.localActivityMs(row.createdMs, clocks: clocks))?.formatted(stamp)
+        lastChat = row.lastActivity(in: dates, clocks: clocks)?.formatted(stamp)
     }
 }
 
@@ -95,6 +92,7 @@ struct PhoneProjectRows: View {
     let displayedMonth: Date?
     let now: Date
     var reviewSources: [PhoneDrawerGroups] = []
+    var clocks: [String: PhoneModel.HostClock] = [:]
     let open: @MainActor (PhoneDrawerRow) -> Void
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     @ScaledMetric(relativeTo: .body) private var columnWidth = H.continueWidth
@@ -157,7 +155,7 @@ struct PhoneProjectRows: View {
     }
 
     private func tableRow(_ row: PhoneDrawerRow, dates: WorkspaceDates<PhoneDrawerRow>) -> some View {
-        let item = PhoneProjectTableRow(row, dates: dates, sources: reviewSources)
+        let item = PhoneProjectTableRow(row, dates: dates, sources: reviewSources, clocks: clocks)
         let stage = PhoneProjectLayout.stage(row)
         let space = row.workspace
         let spoken = [space.name, stage, item.review.map { "Pull request \($0)" } ?? "Review unavailable",
