@@ -142,13 +142,13 @@ struct PhoneHomeValues: Equatable, Sendable {
 struct PhoneHomeActions {
     /// Talk: a talk with the voice agent starts, on the Ideas place that shows it; while one runs, it opens there.
     var talk: @MainActor () -> Void = {}
-    var openNeedsYou: @MainActor () -> Void = {}
+    var openNeedsYou: (@MainActor () -> Void)?
     /// Standalone workspaces. Live Home uses the same checked route as its chat buttons.
     var open: (@MainActor (PhoneDrawerRow) -> Void)?
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
-    var openMachines: @MainActor () -> Void = {}
+    var openMachines: (@MainActor () -> Void)?
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var reviewSources: [PhoneDrawerGroups] = []
@@ -182,8 +182,8 @@ struct PhoneHomeScreen: View {
     @State private var selectedAgent: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
-    private enum Library: Identifiable {
-        case memory, habits, artifacts
+    private enum Library: String, CaseIterable, Identifiable {
+        case memory = "Memory", habits = "Habits", artifacts = "Artifacts"
         var id: Self { self }
     }
     @State private var library: Library?
@@ -405,20 +405,47 @@ struct PhoneHomeScreen: View {
         }
     }
 
+    var pageEntries: [PhoneHomePages.Entry] {
+        var entries: [PhoneHomePages.Entry] = []
+        if let open = actions.openNeedsYou {
+            entries.append(.init(id: "needsYou", title: "Needs you", open: open))
+        }
+        for page in PhoneAgentsPage.allCases {
+            entries.append(.init(id: page.rawValue.lowercased(), title: page.rawValue) { browser = Browser(page: page) })
+        }
+        if let open = actions.openMachines {
+            entries.append(.init(id: "machines", title: "Machines", open: open))
+        }
+        entries.append(.init(id: "activity", title: "Activity") { showingActivity = true })
+        if memoryModel != nil {
+            for page in Library.allCases {
+                entries.append(.init(id: page.rawValue.lowercased(), title: page.rawValue) { library = page })
+            }
+        }
+        return entries
+    }
+
     @ViewBuilder private var dashboard: some View {
         let title = Text("Dashboard")
             .phoneFont(H.titleSize, .bold)
             .foregroundStyle(C.text)
             .accessibilityAddTraits(.isHeader)
+        let pages = PhoneHomePages(entries: pageEntries, owner: memoryModel.map(ObjectIdentifier.init), available: {
+            available && phase == .active && (testAnswers == nil || showTests())
+        }, interacted: actions.interacted)
+        let heading = ViewThatFits(in: .horizontal) {
+            HStack(spacing: H.gap) { title.fixedSize(); pages.fixedSize() }
+            VStack(alignment: .leading, spacing: 0) { title; pages }
+        }
         if memoryModel != nil {
-            let memory = libraryButton(.memory, "Memory", "book.closed", "home.memory")
-            let habits = libraryButton(.habits, "Habits", "calendar", "home.habits")
-            let artifacts = libraryButton(.artifacts, "Artifacts", "square.stack.3d.up", "home.artifacts")
+            let memory = libraryButton(.memory, "book.closed", "home.memory")
+            let habits = libraryButton(.habits, "calendar", "home.habits")
+            let artifacts = libraryButton(.artifacts, "square.stack.3d.up", "home.artifacts")
             let links = HStack(spacing: H.gap) { memory.fixedSize(); habits.fixedSize(); artifacts.fixedSize() }
             ViewThatFits(in: .horizontal) {
-                HStack { title.fixedSize(); Spacer(); links }
+                HStack { title.fixedSize(); pages.fixedSize(); Spacer(); links }
                 VStack(alignment: .leading, spacing: 0) {
-                    title
+                    heading
                     ViewThatFits(in: .horizontal) {
                         links
                         links.labelStyle(.titleOnly)
@@ -427,17 +454,17 @@ struct PhoneHomeScreen: View {
                 }
             }
         } else {
-            title
+            heading
         }
     }
 
-    private func libraryButton(_ page: Library, _ label: String, _ symbol: String, _ id: String) -> some View {
+    private func libraryButton(_ page: Library, _ symbol: String, _ id: String) -> some View {
         Button {
             guard available else { return }
             actions.interacted()
             library = page
         } label: {
-            Label(label, systemImage: symbol)
+            Label(page.rawValue, systemImage: symbol)
                 .font(.subheadline.weight(.medium))
                 .frame(minHeight: PhoneTheme.Metric.tap)
         }
@@ -448,7 +475,7 @@ struct PhoneHomeScreen: View {
     @ViewBuilder private func waitingChats(clear: Bool) -> some View {
         let visible = available
         if let waiting = values.waiting, waiting.total > 0 {
-            PhoneHomeNeedsHeader(count: waiting.total, counts: waiting.counts, open: actions.openNeedsYou)
+            PhoneHomeNeedsHeader(count: waiting.total, counts: waiting.counts, open: actions.openNeedsYou ?? {})
         } else if clear {
             Text("Nothing waits on you.")
                 .phoneFont(H.summarySize)
@@ -468,7 +495,7 @@ struct PhoneHomeScreen: View {
         }
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
             PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, tests: tests,
-                               open: actions.openNeedsYou)
+                               open: actions.openNeedsYou ?? {})
         }
     }
 
@@ -537,7 +564,7 @@ struct PhoneHomeScreen: View {
     }
 
     private var needs: some View {
-        Button(action: actions.openNeedsYou) {
+        Button(action: actions.openNeedsYou ?? {}) {
             HStack(spacing: H.gap) {
                 Image(systemName: "hand.raised.fill")
                     .phoneFont(18)
@@ -704,7 +731,7 @@ struct PhoneHomeScreen: View {
     private func machines(_ details: PhoneAgentDetails) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             heading("Machines")
-            Button(action: actions.openMachines) {
+            Button(action: actions.openMachines ?? {}) {
                 VStack(spacing: 0) {
                     ForEach(values.machines) { row in
                         HStack(spacing: H.gap) {
