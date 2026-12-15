@@ -168,7 +168,7 @@ public final class WorkController: ObservableObject {
     /// Counts the sheets, so that an answer for a sheet that is closed
     /// changes nothing.
     private var sheetNumber = 0
-    /// An empty organization has no project record to pin the clone sheet to.
+    /// The Sidebar and an empty organization both keep the original destination through automatic reads.
     private var firstRepositoryScope: (@MainActor () -> Bool)?
     /// Card A1703. "Log in" of "Add a project": the login whose terminal the owner uses, and the sheet to show again,
     /// on its list, once the login works (CONTRACTS-17.md 4.2 rule 3).
@@ -513,7 +513,14 @@ public final class WorkController: ObservableObject {
                 clone.take(steps, now: now())
                 model.clone = clone
             }
-            if load { beginRepos(&model) }
+            if load, let current = firstRepositoryScope {
+                // Pin the first choice now. A second update can arrive before the read task starts.
+                sheet = .addProject(model)
+                let matched = current()
+                beginRepos(&model, initial: { matched && current() })
+            } else if load {
+                beginRepos(&model)
+            }
             sheet = .addProject(model)
         }
         // A login that the owner made in its terminal works now: the sheet comes back on its list. Not inside this draw.
@@ -767,14 +774,25 @@ public final class WorkController: ObservableObject {
             openAddProject(onHost: id, sample: sidebar)
             return
         }
-        guard let shown = sidebarAddition(in: sidebar) else { return }
+        guard var shown = sidebarAddition(in: sidebar) else { return }
         let current: @MainActor () -> Bool = { [weak self, weak sidebar] in
-            guard let self, let sidebar else { return false }
-            return self.sidebarAddition(in: sidebar) == shown
+            guard let self, let sidebar, let next = self.sidebarAddition(in: sidebar) else { return false }
+            if next == shown { return true }
+            // Only a form that opened signed out can acquire a login from a refresh.
+            let before = shown.addition, after = next.addition
+            guard before.login == nil, let login = after.login,
+                  before.machine == after.machine, before.generation == after.generation, before.epoch == after.epoch,
+                  before.organization == after.organization, shown.project == next.project, shown.visit == next.visit,
+                  shown.selectedHost == next.selectedHost, shown.workspace == next.workspace, shown.workspaceCreated == next.workspaceCreated,
+                  case .addProject(let form) = self.sheet, !form.loginPicked, form.machineID == after.machine.record.id,
+                  form.organizationID == (after.organization?.organizationID ?? ""),
+                  form.loginID.utf8.elementsEqual(login.gitLoginID.utf8),
+                  form.logins.filter({ $0.gitLoginID == form.loginID }) == [login] else { return false }
+            shown = next
+            return true
         }
         openAddProject(onHost: shown.addition.machine.record.id, target: shown.addition, current: current)
-        // A refresh can otherwise start a second listing for a different login.
-        if case .addProject = sheet, shown.addition.login != nil { firstRepositoryScope = current }
+        if case .addProject = sheet { firstRepositoryScope = current }
     }
 
     private func sidebarTarget(_ id: String, in sidebar: SidebarView) -> SidebarWorkspaceTarget? {
