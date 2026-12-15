@@ -508,6 +508,11 @@ final class NeedsYouAnswers {
         if submission?.homeVisit == visit { submission = nil }
     }
 
+    func listSubmission(for key: NeedsYouAnswerKey) -> UUID? {
+        guard visiting, let submission, submission.homeVisit == nil, submission.key == key else { return nil }
+        return submission.id
+    }
+
     func confirmedTest(in model: PhoneModel, homeVisit: UUID? = nil) -> UUID? {
         guard let submission, submission.homeVisit == homeVisit, state.answered[submission.key] != nil,
               staleTestReceipt(in: model) == nil else { return nil }
@@ -689,17 +694,35 @@ struct NeedsYouScreen: View {
     @State private var noting: NeedsYouNoting?
     @State private var filter = NeedsYouFilter()
     @State private var retryVisit = UUID()
+    @State private var nextTest: NeedsYouNextTest?
     @Environment(\.phoneChief) private var phoneChief
 
     private static let space = "needs-you.list"
 
     var body: some View {
+        ScrollViewReader { reader in content(reader) }
+    }
+
+    private func answer(_ test: NeedsYouTest, _ choice: BNTestAnswer, note: String = "", visible: [NeedsYouTest]) {
+        actions.answer(test, choice, note)
+        nextTest = answers.flatMap { NeedsYouNextTest(after: test, visible: visible, filter: filter, answers: $0) }
+    }
+
+    private func nextState(_ tests: [NeedsYouTest]) -> NeedsYouNextTest.State {
+        guard let nextTest, let answers, let model = approvalSource?.model, phase == .active,
+              response == nil else { return .cancel }
+        guard noting == nil else { return .waiting }
+        return nextTest.state(visible: tests, filter: filter, answers: answers, model: model)
+    }
+
+    private func content(_ reader: ScrollViewProxy) -> some View {
         let starts = phase == .active && noting == nil ? failedStarts?.starts ?? [] : []
         let turns = phase == .active && noting == nil ? failedTurns?.items ?? [] : []
         let matches = filter.apply(to: values, failedStarts: starts, failedTurns: turns)
+        let state = nextState(matches.visible.tests)
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             NeedsYouHead(values: values, shipping: matches.visible.shippingCount, starts: starts.count, turns: turns.count)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             if let answers, response == nil, let model = source?.model, let id = answers.confirmedTest(in: model) {
@@ -734,7 +757,8 @@ struct NeedsYouScreen: View {
                             .padding(.top, N.emptyTop)
                             .accessibilityIdentifier("needsYou.filteredEmpty")
                     }
-                    groups(matches.visible, starts: matches.failedStarts, turns: matches.failedTurns)
+                    groups(matches.visible, starts: matches.failedStarts, turns: matches.failedTurns,
+                           reveal: state == .reveal ? nextTest : nil, reader: reader)
                     if let source {
                         NeedsYouDoneToday(model: source.model, filter: filter)
                     }
@@ -750,18 +774,27 @@ struct NeedsYouScreen: View {
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .coordinateSpace(name: Self.space)
-            .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
+            .onPreferenceChange(ListOffsetKey.self) {
+                moved = $0 < -PhoneTheme.Metric.moved
+                if state == .waiting { nextTest = nil }
+            }
             if !values.isEmpty || !starts.isEmpty || !turns.isEmpty || filter.isActive {
                 NeedsYouFilterBar(filter: $filter, matches: matches)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
-        .onChange(of: filter) { retryVisit = UUID() }
-        .onDisappear { retryVisit = UUID() }
+        // Touch down precedes the answer button's release. A later touch belongs to the owner.
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
+            if nextTest != nil { nextTest = nil }
+        })
+        .onChange(of: state) { _, state in if state == .cancel { nextTest = nil } }
+        .onChange(of: filter) { retryVisit = UUID(); nextTest = nil }
+        .onDisappear { retryVisit = UUID(); nextTest = nil }
         .onChange(of: noting?.id) { _, item in
             retryVisit = UUID()
             if item != nil {
+                nextTest = nil
                 answers?.dismissTestReceipt()
                 answers?.dismissChiefReceipt()
             }
@@ -774,7 +807,7 @@ struct NeedsYouScreen: View {
             case .test(let test):
                 NeedsYouNoteSheet(words: .doesNotWork(test), available: {
                     phase == .active && (actions.permitsAnswer?(test) ?? test.canAnswer)
-                }) { note in actions.answer(test, .doesNotWork, note) }
+                }) { note in answer(test, .doesNotWork, note: note, visible: matches.visible.tests) }
             case .chief(let chief, let choiceID):
                 NeedsYouNoteSheet(words: NeedsYouChiefWords.note(chief, choiceID: choiceID)) { note in
                     actions.answerChief(chief, choiceID, note)
@@ -785,7 +818,8 @@ struct NeedsYouScreen: View {
         .accessibilityIdentifier("screen.needsYou")
     }
 
-    @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart], turns: [NeedsYouFailedTurns.Item]) -> some View {
+    @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart], turns: [NeedsYouFailedTurns.Item],
+                                     reveal: NeedsYouNextTest?, reader: ScrollViewProxy) -> some View {
         let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty, !starts.isEmpty, !turns.isEmpty]
         let chief = !values.chief.isEmpty
         if chief {
@@ -855,8 +889,22 @@ struct NeedsYouScreen: View {
                 ForEach(values.tests) { test in
                     TestCard(
                         test: test, project: values.projects[PhoneGitKey(recordID: test.recordID, workspaceID: test.workspaceID)],
-                        openWorkspace: opener(test), answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) }
+                        openWorkspace: opener(test), answer: { answer(test, $0, visible: values.tests) }, note: { noting = .test(test) }
                     )
+                    .id(test.key)
+                    .background {
+                        if let reveal, reveal.key == test.key {
+                            Color.clear.onGeometryChange(for: Bool.self) { geometry in
+                                NeedsYouNextTest.titleOutside(geometry.bounds(of: .scrollView))
+                            } action: { outside in
+                                guard nextTest?.submission == reveal.submission else { return }
+                                defer { nextTest = nil }
+                                if outside, nextState(values.tests) == .reveal {
+                                    reader.scrollTo(test.key, anchor: .top)
+                                }
+                            }
+                        }
+                    }
                     .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
