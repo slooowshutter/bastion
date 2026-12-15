@@ -793,6 +793,29 @@ public actor Connection {
         return history
     }
 
+    /// Read one explicitly selected page without watching the chat or advancing read receipts.
+    public func recentTurnHistory(
+        _ chat: BNChat, generation: Int, expectedHostID: String
+    ) async throws -> RecentTurnHistory {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let target = RecentTurnHistory.target(chat) else {
+            throw CommandError(code: .failedPrecondition, message: "No recorded history is available for this chat.")
+        }
+        let reply = try await enqueue(.readRecentTurns(target), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "This Mac could not read recent turns.")
+        }
+        guard case .recentTurns(let page) = reply.result,
+              let history = RecentTurnHistory(page, target: target) else {
+            throw CommandError(code: .failedPrecondition, message: "Recent turns could not be verified.")
+        }
+        return history
+    }
+
     /// One displayed chat, bound to this pairing and this connection only.
     public func chatPreview(
         _ chat: BNChat, generation: Int, expectedHostID: String
@@ -2189,6 +2212,8 @@ public actor Connection {
         switch command {
         case .mcpHeaderKeys:
             throw CommandError(code: .failedPrecondition, message: "Header keys require the current Mac connection.")
+        case .readRecentTurns:
+            throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:
