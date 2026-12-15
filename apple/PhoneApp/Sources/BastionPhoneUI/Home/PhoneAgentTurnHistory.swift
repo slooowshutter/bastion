@@ -56,8 +56,11 @@ struct PhoneAgentTurnHistory: View {
         let title = status.outcomeLine ?? "Outcome unavailable"
         let start = "Started \(local(turn.startedMs))"
         let finish = "Ended \(local(end.completedMs))"
-        let elapsed = "Elapsed \(ChatRows.duration(end.completedMs - turn.startedMs)) including waits"
-        let reported = end.hasDurationMs ? "Reported \(ChatRows.duration(end.durationMs))" : "Duration not reported"
+        func duration(_ ms: UInt64) -> String {
+            WorkspaceBreakdown.groupedDuration(ms, exact: false) ?? ChatRows.duration(0)
+        }
+        let elapsed = "Elapsed \(duration(end.completedMs - turn.startedMs)) including waits"
+        let reported = end.hasDurationMs ? "Reported \(duration(end.durationMs))" : "Duration not reported"
         return VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
             Text(verbatim: title).fontWeight(.semibold)
             Text(verbatim: start)
