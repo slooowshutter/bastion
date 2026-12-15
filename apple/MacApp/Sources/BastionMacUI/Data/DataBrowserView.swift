@@ -73,7 +73,7 @@ struct DataBrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             if inspectorVisible {
                 DataLook.line.frame(width: 1)
-                DataCellInspector(model: model).frame(width: DataLook.inspector(width))
+                DataCellInspector(model: model, wide: true).frame(width: DataLook.inspector(width))
                     .onAppear { inspecting = false }
             }
         }

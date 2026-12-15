@@ -635,9 +635,13 @@ final class DataModel: ObservableObject {
     }
 
     var keySelection: DataKeySelection? {
+        object?.kind == .table ? inspectedSelection : nil
+    }
+
+    private var inspectedSelection: DataKeySelection? {
         guard !busy, page == .rows, tableInCurrentSchema, !cut, schema?.cut == false,
               currentNavigation(grid: gridID, revision: structureID), connectionState(selectedID) == .open,
-              let object, object.kind == .table, let rows, !rows.hasError, let rowColumns,
+              object != nil, let rows, !rows.hasError, let rowColumns,
               let i = rowIndex, let j = columnIndex, rows.rows.indices.contains(i), rowColumns.indices.contains(j),
               selectedRows == IndexSet(integer: i),
               rows.rows[i].cells.count == rowColumns.count else { return nil }
@@ -845,6 +849,17 @@ final class DataModel: ObservableObject {
 
     let inspectorMoves = PassthroughSubject<DataKeySelection, Never>()
     private var inspectorVisit = UUID()
+    weak var imageControl: DataGridImage?
+
+    var inspectedImage: DataGridImage.Selection? {
+        guard let selection = inspectedSelection, error == nil, let cell, let rows,
+              let kind = selected?.kind, kind == .postgres || kind == .sqlite else { return nil }
+        let column = rows.columns[selection.column]
+        guard !["json", "jsonb"].contains(column.type.lowercased()) else { return nil }
+        let source = DataImage.Source.cell(cell, column, expanded: expandedCell != nil)
+        guard source.candidate, source.completeCell else { return nil }
+        return .init(cell: selection, visit: inspectorVisit, source: source)
+    }
 
     var documentSource: DataJSONShape.Source? {
         guard let discoveryID, !busy, page == .rows, tableInCurrentSchema, !cut, schema?.cut == false,
