@@ -892,13 +892,13 @@ private struct ChatList: View {
                 }
             }
             .environment(\.phoneStepFiles, fileLinks)
-            .defaultScrollAnchor(.bottom)
+            .transcriptAnchor(live: live != nil)
             .scrollDismissesKeyboard(.interactively)
             .modifier(ChatPullGesture(transcriptAtTop: atTop))
             .preference(key: ChatPullBlocked.self, value: sheet != nil || artifact != nil)
             // The newest stays in view while the owner is at the bottom (it
             // is asked before the change: the new row is not in view yet).
-            .onChange(of: blocks.last) { old, new in
+            .onChange(of: blocks.last, initial: true) { old, new in
                 guard live != nil, let new else { return }
                 let owner = if case .owner = new.block { new.id != old?.id } else { false }
                 let atBottom = reader.scroll.goesToNewest || reader.scroll.atBottom(newest: old?.id)
@@ -1019,6 +1019,17 @@ private struct ChatList: View {
 }
 
 extension View {
+    /// Live chats already follow the newest row explicitly on iOS 18. Anchoring
+    /// lazy height estimates too can keep the list resizing during a large-text replay.
+    @ViewBuilder fileprivate func transcriptAnchor(live: Bool) -> some View {
+        if #available(iOS 18, macOS 15, *), live {
+            // Keep short transcripts against the composer without moving the viewport.
+            defaultScrollAnchor(.bottom, for: .alignment)
+        } else {
+            defaultScrollAnchor(.bottom)
+        }
+    }
+
     /// While `on`, each change of the height of the content or of the list
     /// goes to `last`; the owner's own scroll calls `touched`. Before iOS 18
     /// nothing is added (`ChatScroll.chatChanged` sets nothing there).
