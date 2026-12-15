@@ -1064,6 +1064,9 @@ struct PhoneLiveRoot: View {
                                 .disabled(inspecting)
                         } else {
                             let home = homeValues()
+                            let selected = usageMachineID
+                            let record = selected ?? home.machines.first(where: { $0.link == .connected })?.id ?? home.machines.first?.id
+                            let usageHosts = contents.groupHosts.filter { $0.recordID == record }
                             PhoneHomeScreen(
                                 values: home,
                                 actions: PhoneHomeActions(
@@ -1102,7 +1105,15 @@ struct PhoneLiveRoot: View {
                                               ideaFlow.sheet == nil, ideaFlow.viewing == nil else { return }
                                         railSpend = report
                                     },
-                                    openSettings: { showing = .settings(recordID: usageMachineID) }, interacted: { opening.cancel() }),
+                                    openSettings: {
+                                        guard loaded, onDashboard, scenePhase == .active, showing == nil,
+                                              ideaFlow.sheet == nil, ideaFlow.viewing == nil, !flow.isOpen,
+                                              selected == usageMachineID, usageHosts.count == (record == nil ? 0 : 1),
+                                              usageHosts == PhoneDrawerGroups.live(model).filter({ $0.recordID == record }),
+                                              let sheet = PhoneDrawerValues(groupHosts: usageHosts).settings(on: model.hosts) else { return }
+                                        opening.cancel()
+                                        showing = sheet
+                                    }, interacted: { opening.cancel() }),
                                 shown: tab == .workspaces && scenePhase == .active && !drawerOpen && showing == nil
                                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil,
                                 approvalSource: loaded ? notifier : nil,

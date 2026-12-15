@@ -75,8 +75,28 @@ struct PhoneHomeUsage: View {
         return (machines.first { $0.link == .connected } ?? machines.first, nil)
     }
 
+    private func settingsAction(_ machine: PhoneMachineRow?, host: PhoneUsageSource?) -> (@MainActor () -> Void)? {
+        guard let settings else { return nil }
+        return {
+            guard shown else { return }
+            guard let record = machine?.id else {
+                if machines.isEmpty && machineID.wrappedValue == nil { settings() }
+                return
+            }
+            guard !record.isEmpty, machines.count(where: { $0.id == record }) == 1,
+                  machineID.wrappedValue == record || (host == nil && machineID.wrappedValue == nil) else { return }
+            if let host {
+                guard host.currentLimits(on: record), let live = ready(record),
+                      live.homeLimits?.id == host.homeLimits?.id, live.connectionID == host.connectionID,
+                      live.organizations == host.organizations, live.activeClaude == host.activeClaude else { return }
+            }
+            settings()
+        }
+    }
+
     var body: some View {
         let (machine, host) = selection
+        let openSettings = settingsAction(machine, host: host)
         let request = machine.flatMap { row in
             host.map {
                 PhoneUsageLoader.Request(recordID: row.id, period: nil, connectionID: $0.connectionID, refresh: refresh,
@@ -99,10 +119,11 @@ struct PhoneHomeUsage: View {
                     .accessibilityLabel("Refresh limits")
                     .accessibilityIdentifier(scope + ".refresh")
                 }
-                if let settings {
-                    Button("Settings", action: settings)
+                if let openSettings {
+                    Button("Settings", action: openSettings)
                         .phoneFont(H.rowSize, .medium)
                         .frame(minHeight: M.tap)
+                        .disabled(!shown || (machine == nil && !machines.isEmpty))
                         .accessibilityIdentifier("home.usage.settings")
                 }
             }
@@ -124,7 +145,7 @@ struct PhoneHomeUsage: View {
                         PhoneHairline()
                     }
                     if loader.request == request, let report = loader.report {
-                        content(report, host: host, recordID: request.recordID)
+                        content(report, host: host, recordID: request.recordID, openSettings: openSettings)
                         if settings != nil {
                             PhoneWorkspaceSpend(source: host, recordID: request.recordID, refresh: request.refresh)
                         }
@@ -155,7 +176,9 @@ struct PhoneHomeUsage: View {
         .accessibilityIdentifier(scope)
     }
 
-    @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource, recordID: String) -> some View {
+    @ViewBuilder private func content(
+        _ report: PhoneUsageReport, host: PhoneUsageSource, recordID: String, openSettings: (@MainActor () -> Void)?
+    ) -> some View {
         let accounts = settings == nil
             ? PhoneHomeUsageAccount.claudeRows(report, organizations: host.organizations, source: host)
             : PhoneUsageWarning.homeAccounts(report, host: host)
@@ -169,7 +192,7 @@ struct PhoneHomeUsage: View {
         if !accounts.isEmpty {
             PhoneAccountWindows(
                 accounts: accounts, host: host, scope: scope, choice: $choice,
-                settings: report.limitsCut || report.limitsError != nil ? nil : settings,
+                settings: report.limitsCut || report.limitsError != nil ? nil : openSettings,
                 priority: accountPicker.map { ($0, recordID) })
         }
     }
@@ -250,9 +273,23 @@ struct PhoneHomeUsageMeter: View {
             .accessibilityLabel(Text(verbatim: [limit.id.title, title, remaining, reading, reset].joined(separator: ", ")))
             .accessibilityHint("Opens Settings on this Mac’s accounts")
             .accessibilityIdentifier(scope + ".window")
+        } else if let settings, limit.id.name == PhoneAccountWindow.week.rawValue, allowance != nil {
+            Button(action: settings) {
+                meter.contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel(meterLabel)
+            .accessibilityHint("Opens Settings on this Mac’s accounts")
+            .accessibilityIdentifier(scope + ".window")
         } else {
-            meter
+            meter.accessibilityElement(children: .ignore)
+                .accessibilityLabel(meterLabel)
+                .accessibilityIdentifier(scope + ".window")
         }
+    }
+
+    private var meterLabel: Text {
+        Text(verbatim: [title, reading, allowance?.text, reset].compactMap { $0 }.joined(separator: ", "))
     }
 
     private var meter: some View {
@@ -278,9 +315,6 @@ struct PhoneHomeUsageMeter: View {
             Text(reset).phoneFont(H.detailSize).foregroundStyle(C.soft).fixedSize(horizontal: false, vertical: true)
         }
         .phoneFont(prominent ? H.rowSize : H.detailSize, prominent ? .semibold : .regular)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: [title, reading, allowance?.text, reset].compactMap { $0 }.joined(separator: ", ")))
-        .accessibilityIdentifier(scope + ".window")
     }
 
     func meterColor(_ percent: Double) -> Color {

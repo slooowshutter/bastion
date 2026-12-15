@@ -174,12 +174,9 @@ struct PhoneAccountWindows: View {
             PhoneAccountTimeline(accounts: accounts, now: host.now) { now in
                 VStack(alignment: .leading, spacing: H.gap) {
                     ForEach(rows) { account in
+                        let openSettings = accountAction(account, highlighted: highlighted, now: now)
                         PhoneHairline()
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: H.gap) { title(account) }
-                            VStack(alignment: .leading) { title(account) }
-                        }
-                        .accessibilityElement(children: .combine)
+                        heading(account, openSettings: openSettings)
                         if let note = account.usageNote {
                             Text(verbatim: note).phoneFont(H.detailSize).foregroundStyle(C.soft)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -196,7 +193,7 @@ struct PhoneAccountWindows: View {
                             PhoneHomeUsageMeter(
                                 limit: limit, now: now,
                                 prominent: limit.id.name == choice.rawValue, scope: scope,
-                                settings: highlighted == limit.id ? settings : nil,
+                                settings: openSettings,
                                 allowance: showAllowances ? PhoneUsageWarning(limit, now: now)
                                     : settings == nil ? nil : account.matchedAllowance(for: limit.id.name, now: now))
                             if let revision = splitRevision, let source = host.split,
@@ -232,6 +229,40 @@ struct PhoneAccountWindows: View {
             confirmation = nil
             action?.cancel()
             priority?.picker.cancel()
+        }
+    }
+
+    private func accountAction(
+        _ account: PhoneHomeUsageAccount, highlighted: PhoneUsageReport.Window?, now: Date
+    ) -> (@MainActor () -> Void)? {
+        guard let highlighted, highlighted.kind == account.id.kind,
+              highlighted.account.utf8.elementsEqual(account.id.name.utf8),
+              account.matchedAllowance(for: highlighted.name, now: now) != nil else { return nil }
+        return settings
+    }
+
+    @ViewBuilder private func heading(_ account: PhoneHomeUsageAccount, openSettings: (@MainActor () -> Void)?) -> some View {
+        let name = ViewThatFits(in: .horizontal) {
+            HStack(spacing: H.gap) { title(account) }
+            VStack(alignment: .leading) { title(account) }
+        }
+        .accessibilityElement(children: .combine)
+        if let openSettings {
+            Button(action: openSettings) {
+                HStack(spacing: H.gap) {
+                    name
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").phoneFont(H.detailSize, .medium)
+                        .foregroundStyle(C.soft).accessibilityHidden(true)
+                }
+                .frame(minHeight: M.tap)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Opens Settings on this Mac’s accounts")
+            .accessibilityIdentifier(scope + ".account")
+        } else {
+            name
         }
     }
 

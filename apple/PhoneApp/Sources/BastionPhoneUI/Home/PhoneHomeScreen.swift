@@ -84,7 +84,7 @@ struct PhoneHomeValues: Equatable, Sendable {
 
     var summary: String { summary(includingAgents: true) }
 
-    func summary(includingAgents: Bool) -> String {
+    func summary(includingAgents: Bool, reviewSources: [PhoneDrawerGroups] = []) -> String {
         if waiting?.stale == true { return "Showing the last known activity. Some updates may be missing." }
         let pending = waiting?.total ?? needsYou
         var parts: [String] = []
@@ -93,6 +93,18 @@ struct PhoneHomeValues: Equatable, Sendable {
             parts.append(working == 0 ? "No agent is working" : working == 1 ? "1 agent is working" : "\(working) agents are working")
         }
         if pending > 0 { parts.append(pending == 1 ? "1 item needs you" : "\(pending) items need you") }
+        // Shipping already has one row per workspace and Mac. A verified review
+        // can still be in progress while the agent is busy and View is unavailable.
+        let reviewing = shipping.count { row in
+            guard let review = PhoneHomeReview(row, in: reviewSources), row.menu?.pull == review.number,
+                  let archive = row.archive, !archive.branch.isEmpty,
+                  archive.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+                  archive.createdMs == UInt64(exactly: row.workspace.created),
+                  syncedRecordIDs?.contains(row.recordID) != false else { return false }
+            let matches = machines.filter { $0.recordID == row.recordID }
+            return matches.count == 1 && matches.first?.link == .connected
+        }
+        if reviewing > 0 { parts.append(reviewing == 1 ? "1 workspace is in review" : "\(reviewing) workspaces are in review") }
         let ready = ship.count
         if ready > 0 { parts.append(ready == 1 ? "1 is ready to ship" : "\(ready) are ready to ship") }
         if parts.isEmpty { return "" }
@@ -205,7 +217,8 @@ struct PhoneHomeScreen: View {
                         // The timeline's minute boundary predates chats updated during this minute.
                         let now = Date()
                         let cards = values.continuations(at: now)
-                        let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0)
+                        let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0,
+                                                     reviewSources: actions.reviewSources)
                         VStack(alignment: .leading, spacing: 0) {
                             PhoneHomeOverviewHeader(date: context.date, active: overview.active) {
                                 guard available else { return }
@@ -236,7 +249,10 @@ struct PhoneHomeScreen: View {
                             if let source = actions.usageSource {
                                 PhoneHomeUsage(
                                     machines: values.machines, shown: available,
-                                    source: source, settings: actions.openSettings, spending: spending)
+                                    source: source, settings: {
+                                        guard available else { return }
+                                        actions.openSettings()
+                                    }, spending: spending)
                                 .padding(.top, H.sectionTop)
                             }
                             PhoneHomeWorkspaces(
