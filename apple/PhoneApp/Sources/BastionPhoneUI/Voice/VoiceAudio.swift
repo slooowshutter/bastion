@@ -56,6 +56,14 @@ struct VoiceSessionPlan: Equatable, Sendable {
         AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: ObjCBool(advancedDucking), duckingLevel: duckingLevel)
     }
 
+    // iOS can reject a mixable recording started in the background (!rec).
+    // Only take the route alone when no other app is playing.
+    func retryRecording(otherAudioPlaying: Bool) -> VoiceSessionPlan {
+        var plan = self
+        if !otherAudioPlaying { plan.options.remove(.mixWithOthers) }
+        return plan
+    }
+
     #if os(iOS)
     var sessionCategory: AVAudioSession.Category {
         switch category {
@@ -190,6 +198,16 @@ final class VoiceAudio: VoiceSound {
             playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(output.sampleRate), channels: 1, interleaved: false)
             engine.attach(player)
             try wire()
+            #if os(iOS)
+            if !plan.options.contains(.mixWithOthers) {
+                // The mic is running now. Let other apps play alongside the talk again.
+                do {
+                    try session.setCategory(plan.sessionCategory, mode: session.mode, options: plan.sessionOptions.union(.mixWithOthers))
+                } catch {
+                    voiceLog.error("could not restore audio mixing: \(VoiceLog.cause(error), privacy: .public)")
+                }
+            }
+            #endif
         } catch {
             stop()
             throw error

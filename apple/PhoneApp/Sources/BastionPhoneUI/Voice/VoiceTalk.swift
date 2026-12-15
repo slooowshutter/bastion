@@ -218,7 +218,29 @@ final class VoiceTalk {
             activity = try beginActivity { [weak self] in self?.finish(current, nil) }
             // Activate audio inside the recording intent, while iOS grants access.
             // No audio leaves the phone until the Mac accepts this talk.
-            try openSound(current, input: TalkInput(send: nil, metered: true))
+            do {
+                try openSound(current, input: TalkInput(send: nil, metered: true))
+            } catch let error as NSError where error.domain == NSOSStatusErrorDomain {
+                guard current == number, phase == .connecting,
+                    let delay = Limits.reconnectDelays.first(where: { $0 > 0 })
+                else { throw error }
+                voiceLog.notice("retrying shortcut audio: \(VoiceLog.cause(error), privacy: .public)")
+                input?.close()
+                input = nil
+                let failed = sound
+                sound = nil
+                failed?.stop()
+
+                // Keep the indicator up while iOS hands off the audio route.
+                try await life.wait(delay)
+                try Task.checkCancellation()
+                guard current == number, phase == .connecting else { return }
+                guard life.model.hosts.first?.id == hostID, !micInUse() else {
+                    finish(current, nil)
+                    return
+                }
+                try openSound(current, input: TalkInput(send: nil, metered: true), retrying: error)
+            }
             guard number == current, phase == .connecting else { return }
             startShortcutTimeout(current)
             await life.startForVoice()
@@ -398,13 +420,22 @@ final class VoiceTalk {
         }
     }
 
-    private func openSound(_ current: Int, input: TalkInput) throws {
-        let sound = makeSound?() ?? VoiceAudio(plan: .talk(settings.music))
+    private func openSound(_ current: Int, input: TalkInput, retrying error: NSError? = nil) throws {
+        var plan = VoiceSessionPlan.talk(settings.music)
+        #if os(iOS)
+        if error?.code == AVAudioSession.ErrorCode.cannotStartRecording.rawValue {
+            plan = plan.retryRecording(otherAudioPlaying: AVAudioSession.sharedInstance().isOtherAudioPlaying)
+        }
+        #endif
+        let sound = makeSound?() ?? VoiceAudio(plan: plan)
         self.sound = sound
         self.input = input
         try sound.start(
             input: .standard, output: .standard, chunk: input.chunk,
-            ended: { [weak self] reason in self?.finish(current, reason) })
+            ended: { [weak self, weak input] reason in
+                guard let self, let input, self.input === input else { return }
+                self.finish(current, reason)
+            })
     }
 
     /// On reset, start sending fresh samples (16 kHz both ways).
