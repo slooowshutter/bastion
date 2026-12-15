@@ -12,6 +12,11 @@ import XCTest
             Sim.wait(app, "drawer.dashboard").tap()
         }
         func choose(_ id: String) {
+            Sim.wait(app, "home.pages")
+            let home = Sim.element(app, "screen.home")
+            Sim.until(10, "The Dashboard has settled") {
+                home.frame.minX == app.frame.minX && app.frame.contains(pages.frame)
+            }
             Sim.until(10, "Pages on Dashboard") { pages.isHittable && pages.isEnabled }
             pages.tap()
             Sim.wait(app, "home.pages." + id).tap()
