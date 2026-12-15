@@ -77,6 +77,7 @@ public final class GetStartedController {
     public let view = GetStartedView()
     weak var app: AppModel?
     var sleepRow: DashboardMachineSleep?
+    let machineDetails = DashboardMachineLoad()
     var tailnet: GetStartedTailnet?
     private(set) var firstWorkspace: GetStartedFirstWorkspace?
     public private(set) var model = GetStartedModel()
