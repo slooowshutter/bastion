@@ -72,8 +72,7 @@ struct PhoneShipSheet: View {
     @State private var method: BNMergeMethod = .squash
     @State private var showingMethods = false
     @State private var confirmingMerge = false
-    @State private var merging = false
-    @State private var mergeFailure: String?
+    @State private var merge = PhoneShipMerge()
     @State private var pushing = false
     @State private var pushFailure: String?
     /// The last push was refused because origin moved (5.2): "Push with force" shows.
@@ -109,7 +108,14 @@ struct PhoneShipSheet: View {
     private var pullRequest: BNPullRequest? { PhoneShip.pullRequest(git: values.git, details: shown) }
     private var step: PhoneShip.Step { PhoneShip.step(pullRequest, git: values.git, base: values.base) }
     private var git: BNGitState? { values.git }
-    private var busy: Bool { merging || pushing || reviewSend.busy }
+    private var busy: Bool { merge.busy || pushing || reviewSend.busy }
+
+    private var mergeOffer: PhoneShipMergeOffer? {
+        guard visible, scenePhase == .active, !reading, !pushing, !reviewSend.busy, readFailure == nil,
+              !formOpen, shownChanges == nil, !showingMethods, !confirmingForce, reviewChoice == nil, choosingChat == nil,
+              let source = reviewSource, reviewRoute?.showing(source.key) == true else { return nil }
+        return PhoneShipMergeOffer(source, values: values, details: shown, readOn: readOn, method: method)
+    }
 
     /// Passing checks start collapsed; failed or running checks start expanded inline (GitHub iOS).
     private func isChecksOpen(_ pullRequest: BNPullRequest) -> Bool {
@@ -117,6 +123,7 @@ struct PhoneShipSheet: View {
     }
 
     var body: some View {
+        let offer = mergeOffer
         VStack(spacing: 0) {
             if formOpen {
                 PhoneShipForm(
@@ -136,7 +143,7 @@ struct PhoneShipSheet: View {
                 }
                 .scrollIndicators(.hidden)
                 .refreshable { await reload() }
-                foot
+                foot(offer)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -151,12 +158,14 @@ struct PhoneShipSheet: View {
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            merge.dismiss()
             choosingChat = nil
             reviewTask?.cancel()
         }
         // 5.7.3: the app comes to the front, GitHub is asked now.
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
+                merge.dismiss()
                 choosingChat = nil
                 reviewChoice = nil
                 reviewTask?.cancel()
@@ -176,15 +185,26 @@ struct PhoneShipSheet: View {
                 showingMethods = false
             }
         }
+        .onChange(of: offer) { _, _ in
+            if !merge.attempted { merge.dismiss() }
+        }
+        .onChange(of: merge.review?.id) { _, id in confirmingMerge = id != nil }
+        .onChange(of: confirmingMerge) { _, open in
+            if !open, merge.review != nil { merge.dismiss() }
+        }
         .confirmationDialog(
-            pullRequest.map { PhoneShip.mergeQuestion(method, number: $0.number, base: values.base) } ?? "",
-            isPresented: $confirmingMerge, titleVisibility: .visible
-        ) {
-            Button(PhoneShip.mergeLabel(method)) { merge() }
-                .accessibilityIdentifier("ship.merge.confirm")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("\(PhoneShip.methodDetail(method, base: values.base)) GitHub merges it now; the app cannot undo it.")
+            merge.review?.question ?? "", isPresented: $confirmingMerge, titleVisibility: .visible, presenting: merge.review
+        ) { selected in
+            Button(PhoneShip.mergeLabel(selected.offer.method)) {
+                guard let source = reviewSource else { return }
+                merge.confirm(selected, source: source, current: { mergeOffer }, visible: {
+                    visible && scenePhase == .active && reviewRoute?.showing(source.key) == true
+                }, refresh: { await reload() })
+            }
+            .accessibilityIdentifier("ship.merge.confirm")
+            Button("Cancel", role: .cancel) { merge.dismiss() }
+        } message: { selected in
+            Text(verbatim: selected.message)
         }
         .confirmationDialog("Push with force?", isPresented: $confirmingForce, titleVisibility: .visible) {
             Button("Push with force", role: .destructive) { push(force: true) }
@@ -214,7 +234,7 @@ struct PhoneShipSheet: View {
             }
             .padding(.horizontal, 52)
             HStack {
-                circleButton("xmark", label: "Close", id: "ship.close", color: C.soft) { dismiss() }
+                circleButton("xmark", label: "Close", id: "ship.close", color: C.soft) { merge.dismiss(); dismiss() }
                 Spacer(minLength: 0)
                 if showsGitHub {
                     circleButton("arrow.up.right", label: "Open on GitHub", id: "ship.github", color: C.text) { open(url) }
@@ -265,7 +285,7 @@ struct PhoneShipSheet: View {
             if let ended = values.gitEnded { failureLine(ended, id: "ship.gitEnded") }
             if readFailure == nil, let prError = git?.prError, !prError.isEmpty { failureLine(prError, id: "ship.prError") }
             if let pushFailure { failureLine(pushFailure, id: "ship.push.error") }
-            if let mergeFailure { failureLine(mergeFailure, id: "ship.merge.error") }
+            if let message = merge.message { failureLine(message, id: "ship.merge.error") }
             words
         }
     }
@@ -745,7 +765,7 @@ struct PhoneShipSheet: View {
                         guard !reviewSend.busy, !reviewSend.attempted, scenePhase == .active else { return }
                         reviewTask = Task {
                             await reviewSend.send(chat, offer: selected.offer, details: selected.details, source: source,
-                                active: { scenePhase == .active && !merging && !pushing && !reading && route.showing(source.key) },
+                                active: { scenePhase == .active && !merge.busy && !pushing && !reading && route.showing(source.key) },
                                 open: route.open)
                         }
                     } label: { Text(verbatim: "Send to " + PhoneReviewOffer.chatName(chat)) }
@@ -787,7 +807,7 @@ struct PhoneShipSheet: View {
 
     // MARK: Pinned bottom action bar (GitHub iOS merge button + quiet options trigger)
 
-    @ViewBuilder private var foot: some View {
+    @ViewBuilder private func foot(_ offer: PhoneShipMergeOffer?) -> some View {
         if values.gitHub {
             switch step {
             case .create:
@@ -797,9 +817,12 @@ struct PhoneShipSheet: View {
                     }
                 }
             case .merge(let off):
+                let visit = merge.visit
+                let checking = merge.attempted ? "Merging…" : "Checking…"
+                let unavailable = reviewSource != nil && offer == nil && !busy && !reading && !merge.attempted && !showingMethods
                 footerBar {
                     VStack(alignment: .leading, spacing: 8) {
-                        if let off {
+                        if let off = off ?? (unavailable ? "Refresh Ship to check the branch, review and Mac connection." : nil) {
                             Text(off)
                                 .phoneFont(S.captionSize, .medium, lineHeight: 17)
                                 .foregroundStyle(C.amber)
@@ -808,11 +831,12 @@ struct PhoneShipSheet: View {
                         }
                         HStack(spacing: 8) {
                             bigButton(
-                                merging ? "Merging…" : PhoneShip.mergeLabel(method), icon: "arrow.triangle.merge", fill: C.accent, ink: .white,
-                                id: "ship.merge", off: off != nil || !values.connected || busy, busy: merging
+                                merge.busy ? checking : PhoneShip.mergeLabel(method), icon: "arrow.triangle.merge", fill: C.accent, ink: .white,
+                                id: "ship.merge", off: off != nil || !values.connected || busy || merge.attempted
+                                    || (reviewSource != nil && offer == nil), busy: merge.busy
                             ) {
-                                mergeFailure = nil
-                                confirmingMerge = true
+                                guard let source = reviewSource, let offer else { return }
+                                merge.prepare(offer, visit: visit, source: source, current: { mergeOffer })
                             }
                             Button { showingMethods = true } label: {
                                 Image(systemName: "slider.horizontal.3")
@@ -823,8 +847,8 @@ struct PhoneShipSheet: View {
                                     .overlay(RoundedRectangle(cornerRadius: S.buttonRadius, style: .continuous).stroke(C.lineStrong))
                             }
                             .buttonStyle(PhonePlainStyle())
-                            .disabled(merging)
-                            .opacity(merging ? 0.5 : 1)
+                            .disabled(merge.busy || merge.attempted)
+                            .opacity(merge.busy || merge.attempted ? 0.5 : 1)
                             .accessibilityLabel("Merge options")
                             .accessibilityHint("Choose Squash, Merge or Rebase")
                             .accessibilityIdentifier("ship.method.options")
@@ -887,22 +911,6 @@ struct PhoneShipSheet: View {
             readFailure = nil
         } catch {
             readFailure = "The pull request was not read: \(PhoneCreateError.of(error).message)."
-        }
-    }
-
-    private func merge() {
-        guard !merging else { return }
-        merging = true
-        mergeFailure = nil
-        let way = method
-        Task {
-            do {
-                _ = try await actions.merge(way)
-            } catch {
-                mergeFailure = "Not merged: \(PhoneCreateError.of(error).message)."
-            }
-            merging = false
-            await reload()
         }
     }
 

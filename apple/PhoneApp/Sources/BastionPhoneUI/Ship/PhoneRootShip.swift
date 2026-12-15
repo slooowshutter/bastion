@@ -41,7 +41,6 @@ extension PhoneRoot {
         PhoneShipActions(
             read: { try await model.readPullRequest(key) },
             refresh: { try await model.refreshPullRequest(key) },
-            merge: { try await model.mergePullRequest(key, method: $0) },
             push: { try await model.pushBranch(key, force: $0) },
             create: { try await model.createPullRequest(key, title: $0, body: $1, draft: $2) })
     }

@@ -31,8 +31,6 @@ struct PhoneShipActions {
     var read: @MainActor () async throws -> BNPullRequestDetails = { BNPullRequestDetails() }
     /// `refresh_pull_request` (5.7.3): GitHub is asked now; the `git:` stream shows the answer.
     var refresh: @MainActor () async throws -> Void = {}
-    /// `merge_pull_request` (5.7.1), only after the owner confirmed it.
-    var merge: @MainActor (BNMergeMethod) async throws -> BNPullRequest = { _ in BNPullRequest() }
     /// `push_branch` (5.2); `force` only after the owner confirmed it.
     var push: @MainActor (_ force: Bool) async throws -> Void = { _ in }
     /// `create_pull_request` (5.3).
