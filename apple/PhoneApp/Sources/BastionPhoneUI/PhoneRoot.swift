@@ -667,6 +667,7 @@ struct PhoneLiveRoot: View {
     @State private var buildVisit = UUID()
     /// The filter X Bookmarks and Ideas of the drawer ask the Ideas list for.
     @State private var ideasFilter = IdeasFilterRequest()
+    @State private var showingBookmarks = false
     /// `start()` ran: before it the model has no record yet, and the first
     /// screen of pairing must not flash for a phone that has one.
     @State private var loaded = false
@@ -1214,7 +1215,8 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $ideaPath) {
                     PhoneIdeasLive(
                         model: model, ideas: ideas, talk: talk, dictation: dictation, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
-                        openTalk: { ideaPath.append(.talk($0)) }, filterRequest: ideasFilter, openPost: { ideaPath.append(.post($0)) },
+                        openTalk: { ideaPath.append(.talk($0)) }, filterRequest: ideasFilter, showingBookmarks: $showingBookmarks,
+                        openPost: { ideaPath.append(.post($0)) },
                         openAsk: { id in
                             guard tab == .ideas, ideaPath.isEmpty, scenePhase == .active, !drawerOpen, showing == nil,
                                   ideaFlow.sheet == nil, ideaFlow.viewing == nil else { return }
@@ -1440,7 +1442,7 @@ struct PhoneLiveRoot: View {
         switch tab {
         case .chief: place = .chief
         case .needsYou: place = .needsYou
-        case .ideas: place = ideasFilter.filter == .x ? .bookmarks : .ideas
+        case .ideas: place = showingBookmarks ? .bookmarks : .ideas
         case .workspaces:
             if case .chat(let recordID, let workspaceID)? = path.first {
                 place = .workspace(recordID: recordID, workspaceID: workspaceID, chatID: model.chatRecordID == recordID ? model.chat?.chatID : nil)
@@ -1524,9 +1526,7 @@ struct PhoneLiveRoot: View {
                     drawer = .ideasPanel
                     return
                 }
-                ideaPath = []
-                ideasFilter = ideasFilter.next(.all)
-                actions.openIdeas()
+                openIdeas(page: .ideas)
             case .settings:
                 guard let destination = PhoneDrawerValues(groupHosts: [selected.source]).settings(on: model.hosts) else { return }
                 drawerOpen = false
@@ -1581,15 +1581,18 @@ struct PhoneLiveRoot: View {
                     },
                     canTalk: { talk.phase == .idle && !dictation.isRunning },
                     talk: startTalk, back: { pick(.reveal) },
-                    page: { page in
-                        ideasFilter = ideasFilter.next(.all, page: page)
-                        ideaPath = []
-                        actions.openIdeas()
-                    },
+                    page: { openIdeas(page: $0) },
                     open: actions.openResult)
             }
         }
         return rail
+    }
+
+    private func openIdeas(page: IdeasPage? = nil) {
+        ideasFilter = ideasFilter.openingIdeas(showingBookmarks: showingBookmarks, page: page)
+        if page != nil { ideaPath = [] }
+        tab = .ideas
+        drawerOpen = false
     }
 
     private func drawerActions(for contents: PhoneDrawerValues, project: PhoneRailProject? = nil) -> PhoneDrawerActions {
@@ -1608,12 +1611,7 @@ struct PhoneLiveRoot: View {
                 tab = .needsYou
                 drawerOpen = false
             },
-            openIdeas: {
-                // Back from X Bookmarks: the list shows everything again.
-                if ideasFilter.filter == .x { ideasFilter = ideasFilter.next(.all) }
-                tab = .ideas
-                drawerOpen = false
-            },
+            openIdeas: { openIdeas() },
             talk: startTalk,
             openBookmarks: {
                 ideasFilter = ideasFilter.next(.x)
@@ -1990,6 +1988,7 @@ private struct PhoneIdeasLive: View {
     let openTalk: @MainActor @Sendable (String) -> Void
     /// The filter the drawer asks for.
     let filterRequest: IdeasFilterRequest
+    let showingBookmarks: Binding<Bool>
     /// Card A1803: a post's row, and a started ask.
     let openPost: @MainActor @Sendable (String) -> Void
     let openAsk: @MainActor @Sendable (String) -> Void
@@ -2009,7 +2008,8 @@ private struct PhoneIdeasLive: View {
             actions: PhoneRoot.ideasActions(
                 ideas: ideas, talk: talk, open: open, openTalk: openTalk, voice: { [$voiceOpen] in $voiceOpen.wrappedValue = true },
                 compose: { [flow] in flow.compose($0) }, loadPhoto: { [flow] in await flow.pictures.load($0, .thumb) }, openPost: openPost,
-                openAsk: openAsk))
+                openAsk: openAsk),
+            showingBookmarks: showingBookmarks)
             .task { await ideas.refreshAll() }
             .sheet(isPresented: $voiceOpen) {
                 VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
