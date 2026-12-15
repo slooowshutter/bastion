@@ -1038,6 +1038,7 @@ extension PhoneModel {
         default: break
         }
         hosts[index].state = state
+        if state != .ready { hosts[index].host.clearTerminalActivity() }
         hosts[index].row = row
         hosts[index].runningServers = nil
         hosts[index].machineTerminalAvailable = false
@@ -1075,6 +1076,7 @@ extension PhoneModel {
             break
         case .welcome(let welcome):
             if let index = hosts.firstIndex(where: { $0.id == recordID }) {
+                hosts[index].host.clearTerminalActivity()
                 let pinned = hosts[index].record.firstHostID
                 hosts[index].machineTerminalAvailable = welcome.protocol == Limits.protocolVersion &&
                     welcome.features.contains("terminals") && pinned?.utf8.elementsEqual(welcome.hostID.utf8) == true
@@ -1122,6 +1124,7 @@ extension PhoneModel {
         let effect = HostStore.reduce(&host.host, message)
         host.receiveTools(message, previousSequence: previousSequence, effect: effect)
         if effect == .subscribeAgain {
+            host.host.clearTerminalActivity()
             // The connection subscribes again by itself after a gap.
             notifyReviewReset?(recordID, nil)
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")

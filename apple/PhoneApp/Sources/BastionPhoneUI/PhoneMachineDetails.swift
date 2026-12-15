@@ -42,6 +42,7 @@ struct PhoneMachineDetails: View {
     let name: String
     let recordID: String
     let activity: [Activity]
+    let terminals: [Terminal]
     let storage: String?
     let home: PhoneHomeValues
     var inspect: (@MainActor (Activity) -> Void)?
@@ -52,6 +53,7 @@ struct PhoneMachineDetails: View {
               mac.machine == selection.machine, mac.address == selection.address else { return nil }
         name = mac.machine.name
         recordID = mac.id
+        terminals = Terminal.running(on: live)
         // Working turns and approvals come from the selected host, independent of local read history.
         let rows = PhoneRoot.drawerRows(hosts: [live.host], facts: [:], now: store.clock())
         let available = Set(live.host.work.workspaces.filter {
@@ -127,6 +129,16 @@ struct PhoneMachineDetails: View {
                         .accessibilityLabel(label)
                         .accessibilityIdentifier(id)
                 }
+            }
+            ForEach(terminals) { terminal in
+                Label {
+                    Text(verbatim: terminal.line).foregroundStyle(C.body)
+                } icon: {
+                    Image(systemName: "terminal").foregroundStyle(C.soft)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: terminal.line))
+                .accessibilityIdentifier("machines.details.\(recordID).terminal.\(terminal.id)")
             }
             if let artifacts {
                 Button(action: artifacts) {

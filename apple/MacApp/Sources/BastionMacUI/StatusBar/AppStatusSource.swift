@@ -87,6 +87,7 @@ struct AppStatusState: Equatable {
     struct Terminal: Equatable {
         var id: String
         var title: String
+        var runningAtLastCheck = false
     }
 
     struct Usage: Equatable {
@@ -292,8 +293,10 @@ enum AppStatusWords {
         guard let first = state.terminals.first else { return nil }
         let count = state.terminals.count
         let text = count == 1 ? "1 terminal" : "\(count) terminals"
+        let detail = state.terminals.first(where: \.runningAtLastCheck).map { "\($0.title) running" }
+        let names = state.terminals.map { $0.runningAtLastCheck ? "\($0.title) (running at last check)" : $0.title }
         return StatusBarItem(
-            .terminals, text: text, tooltip: "\(text) in this workspace: \(list(state.terminals.map(\.title)))",
+            .terminals, text: text, detail: detail, tooltip: "\(text) in this workspace: \(list(names))", tone: detail == nil ? .plain : .accent,
             click: { _ in actions.showTerminal(first.id) })
     }
 
@@ -591,12 +594,7 @@ final class AppStatusReader {
             if app.review.key == key, let diff = app.review.diff {
                 state.diff = AppStatusState.Diff(added: diff.added, removed: diff.removed, files: diff.files.count)
             }
-            state.terminals = app.tabInputs().first { $0.chip.id == selection.hostID }?.state.terminals
-                .filter { terminal in
-                    if case .exited = terminal.state { return false }
-                    return terminal.workspaceID == workspaceID
-                }
-                .map { AppStatusState.Terminal(id: $0.id, title: $0.name.isEmpty ? $0.title : $0.name) } ?? []
+            state.terminals = Self.terminals(for: selection, in: app)
         }
         state.waiting = dots.filter { $0.dot == .needsYou }.map { dot in
             AppStatusState.Waiting(
@@ -643,6 +641,38 @@ final class AppStatusReader {
             state.tabSize = EditorSettings.shared.tabSize
         }
         return state
+    }
+
+    private static func terminals(for selection: WorkSelection, in app: AppModel) -> [AppStatusState.Terminal] {
+        let workspace = selection.workspace
+        guard let host = app.hosts[selection.hostID], app.order.contains(selection.hostID) else { return [] }
+        let rows = host.state.terminals.filter { terminal in
+            if case .exited = terminal.state { return false }
+            return terminal.workspaceID == workspace.workspaceID
+        }
+        var running = Set<String>()
+        if !rows.isEmpty, BastionID.isValid(workspace.workspaceID), workspace.createdMs > 0,
+           workspace.state == .ready || workspace.state == .creating,
+           workspace.moveID.isEmpty, workspace.movedToHostID.isEmpty, workspace.movedMs == 0,
+           host.work.workspaces.filter({ $0.workspaceID == workspace.workspaceID }) == [workspace],
+           LiveMachineTarget.resolve(selection.hostID, in: app) != nil,
+           let sample = host.state.terminalActivity(workspaceID: workspace.workspaceID) {
+            for terminal in sample.running where terminal.createdMs >= workspace.createdMs {
+                running.insert(terminal.id)
+            }
+        }
+        let names = rows.map { $0.name.isEmpty ? $0.title : $0.name }
+        let counts = running.isEmpty ? [:] : Dictionary(grouping: names, by: { $0 }).mapValues(\.count)
+        return rows.enumerated().map { index, terminal in
+            guard running.contains(terminal.id) else {
+                return AppStatusState.Terminal(id: terminal.id, title: names[index])
+            }
+            // A program controls the shell title. Never use it to identify a running command.
+            let name = terminal.name
+            let safe = name.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_-]*/) != nil && !ToolCallText.sensitive(name)
+            let title = safe && counts[name] == 1 ? name : "Terminal \(index + 1)"
+            return AppStatusState.Terminal(id: terminal.id, title: title, runningAtLastCheck: true)
+        }
     }
 
     /// The line and the column of the caret in the file in front.

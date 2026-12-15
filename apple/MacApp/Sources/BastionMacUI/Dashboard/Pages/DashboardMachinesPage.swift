@@ -114,7 +114,7 @@ private struct DashboardMachinesBody: View {
         let look = model.look
         let machines = DashboardMachine.make(
             facts: source.facts(), hosts: source.hosts(), state: model.state, thisMac: source.thisMac,
-            roundTrip: { source.roundTrip($0) })
+            roundTrip: { source.roundTrip($0) }, terminalReport: { source.terminalReport($0) })
         // Card A974: read on appearing and on the minute's tick (below), never at each draw.
         let room = machines.contains(where: \.isLocal) ? source.cachedRoom : nil
         let shown = machines.first { $0.id == chosen } ?? DashboardMachinesActions.firstShown(machines)
@@ -427,6 +427,12 @@ private struct DashboardMachineCard: View {
                     DashboardMachinesMarks(agents: machine.alive, limit: marks, look: look)
                 }
                 .frame(minHeight: DashboardMachinesMetrics.workHeight)
+                if let terminals = machine.terminals {
+                    Text(verbatim: terminals.summary)
+                        .font(look.ui(DashboardMetrics.smallFont))
+                        .foregroundStyle(look.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 DashboardMachinesRoomView(room: room, look: look)
                 if selected { DashboardMachineMeters(machine: machine, look: look, load: source.load) }
             }
@@ -740,6 +746,29 @@ private struct DashboardMachinesWork: View {
                 .font(look.ui(DashboardMetrics.bodyFont))
                 .foregroundStyle(look.soft)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+            if let terminals = machine.terminals, !terminals.rows.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(terminals.complete ? "Terminals at last check" : "Terminals at last check (partial)")
+                        .font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(terminals.rows) { row in
+                        HStack(spacing: 8) {
+                            Image(systemName: "terminal").foregroundStyle(look.soft).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Terminal \(row.number)").foregroundStyle(look.ink)
+                                if let name = row.workspace { Text(verbatim: name).foregroundStyle(look.soft) }
+                            }
+                            .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text("Running").foregroundStyle(look.soft).fixedSize()
+                        }
+                        .font(look.ui(DashboardMetrics.smallFont))
+                        .frame(minHeight: DashboardMachinesMetrics.rowHeight)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("dashboard.machines.terminal.\(machine.id).\(row.id)")
+                    }
+                }
             }
         }
         .padding(DashboardMachinesMetrics.pad)

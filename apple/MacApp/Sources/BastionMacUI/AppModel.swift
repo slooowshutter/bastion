@@ -1060,6 +1060,7 @@ public final class AppModel {
         switch event {
         case .state(let state):
             host.connectionState = state
+            if state != .ready { host.state.clearTerminalActivity() }
             if state == .ready {
                 host.failure = nil
                 host.updateRetry?.cancel()
@@ -1094,6 +1095,7 @@ public final class AppModel {
                 reviveLocalEngine(host.record)
             }
         case .welcome(let welcome):
+            host.state.clearTerminalActivity()
             host.record = firstWelcome(welcome, of: host)
             // A host of an older part has no `move`: it gets no move item (3.4).
             host.features = welcome.features
@@ -1114,6 +1116,7 @@ public final class AppModel {
                 work.machineTerminal.removed(gone.terminalID, hostID: hostID, connection: host.connection)
             }
             if effect == .subscribeAgain {
+                host.state.clearTerminalActivity()
                 // The connection follows the `host` stream by itself: a gap
                 // there ends with a new snapshot at the next connection.
                 log("\(host.record.name): an event of the terminal list is missing")

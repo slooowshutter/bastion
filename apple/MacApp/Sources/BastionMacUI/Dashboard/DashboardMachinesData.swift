@@ -44,6 +44,7 @@ struct DashboardMachine: Equatable, Identifiable {
     /// Its chip menu's "Add a phone…" is on.
     let canTakePhone: Bool
     var pingMs: Int?
+    var terminals: DashboardMachineTerminals?
 
     /// Its agents at work.
     var atWork: Int { alive.filter { $0.status == .running }.count }
@@ -73,7 +74,8 @@ struct DashboardMachine: Equatable, Identifiable {
     @MainActor
     static func make(
         facts: [AppModel.MachineFacts], hosts: [WorkHost], state: DashboardState, thisMac: MachinesThisMac,
-        roundTrip: (AppModel.MachineFacts) -> Int? = { _ in nil }
+        roundTrip: (AppModel.MachineFacts) -> Int? = { _ in nil },
+        terminalReport: (String) -> DashboardMachineTerminals? = { _ in nil }
     ) -> [DashboardMachine] {
         let works = Dictionary(hosts.map { ($0.chip.id, $0.work) }, uniquingKeysWith: { first, _ in first })
         let agents = state.all
@@ -84,7 +86,8 @@ struct DashboardMachine: Equatable, Identifiable {
                 glyph: fact.isLocal ? thisMac.glyph : .machine, kind: fact.isLocal ? thisMac.kind : nil,
                 system: fact.isLocal ? thisMac.system : MachineEntry.system(fact.os), build: fact.build,
                 workspaces: fact.workspaces == nil ? nil : workspaces(works[fact.id] ?? WorkState(), agents: mine),
-                alive: mine.filter { $0.status == .running || $0.status.needsOwner }, canTakePhone: fact.canApprove, pingMs: roundTrip(fact))
+                alive: mine.filter { $0.status == .running || $0.status.needsOwner }, canTakePhone: fact.canApprove,
+                pingMs: roundTrip(fact), terminals: terminalReport(fact.id))
         }
     }
 
@@ -229,6 +232,7 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
     // Compare values only to avoid redrawing on unrelated app renders.
     // A card always reads the connection again, never this array.
     private var previous: [Int?] = []
+    private var previousTerminals: [DashboardMachineTerminals?] = []
 
     func watch(_ visible: Bool) {
         watchFeed(visible)
@@ -237,6 +241,7 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
         guard viewers > 0, app != nil else {
             pingChanges = nil
             previous = []
+            previousTerminals = []
             load.refresh()
             return
         }
@@ -255,9 +260,12 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
 
     private func refreshMeasurements(newSample: Bool = false) {
         guard viewers > 0 else { return }
-        let readings = facts().map { roundTrip($0) }
-        guard newSample || readings != previous else { return }
+        let machines = facts()
+        let readings = machines.map { roundTrip($0) }
+        let terminals = machines.map { terminalReport($0.id) }
+        guard newSample || readings != previous || terminals != previousTerminals else { return }
         previous = readings
+        previousTerminals = terminals
         objectWillChange.send()
     }
 
