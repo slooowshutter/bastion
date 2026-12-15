@@ -13,6 +13,9 @@ struct NeedsYouCommandTarget: Hashable {
     let pending: UInt32
     let hostID: String
     let connection: ObjectIdentifier
+    fileprivate let commandGeneration: Int
+    private let nativeSession: [UInt8]
+    private let parent: String
     private let epoch: UInt32?
     private let generation: Int
     private let workspaceCreated: UInt64
@@ -46,6 +49,9 @@ struct NeedsYouCommandTarget: Hashable {
             row.workspaceID == ask.workspaceID, row.pendingApprovals > 0
         else { return nil }
         self.connection = connection
+        commandGeneration = host.commandGeneration
+        nativeSession = Array(row.nativeSessionID.utf8)
+        parent = row.parentChatID
         epoch = host.host.epoch
         self.generation = generation
         workspaceCreated = space.createdMs
@@ -79,13 +85,68 @@ struct NeedsYouApproval: Equatable {
         command = text
     }
 
+    // A shell command or an opaque ID may differ in bytes despite Swift string equality.
+    static func same(_ lhs: BNApprovalRequested, _ rhs: BNApprovalRequested) -> Bool {
+        lhs == rhs && lhs.requestID.utf8.elementsEqual(rhs.requestID.utf8)
+            && lhs.inputJson.utf8.elementsEqual(rhs.inputJson.utf8)
+            && lhs.description_p.utf8.elementsEqual(rhs.description_p.utf8)
+            && lhs.title.utf8.elementsEqual(rhs.title.utf8)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.target == rhs.target && same(lhs.request, rhs.request) && lhs.command.utf8.elementsEqual(rhs.command.utf8)
+    }
+
     /// Borrow the notifier's short watch so the visible chat and its read position never move.
     @MainActor static func read(_ ask: NeedsYouAsk, target: NeedsYouCommandTarget, from source: LocalNotifier) async -> Self? {
         guard !Task.isCancelled, NeedsYouCommandTarget.current(ask, model: source.model) == target,
-            let first = await source.watch.approvals(of: target.chat, wait: source.approvalWait)?.first,
+            let follow = await source.watch.checkedFollow(of: target.chat, wait: source.approvalWait),
+            follow.usable, follow.seq == target.lastSeq, follow.approvals.count == target.pending,
+            Set(follow.approvals.map(\.requestID)).count == follow.approvals.count, let first = follow.approvals.first,
             !Task.isCancelled, NeedsYouCommandTarget.current(ask, model: source.model) == target
         else { return nil }
         return Self(first, for: target)
+    }
+
+    /// The second short watch ends before the send. Check any still-open transcript
+    /// and the host revision again inside the task that actually submits the answer.
+    @MainActor private func current(_ ask: NeedsYouAsk, from source: LocalNotifier) -> Bool {
+        let model = source.model
+        let ref = target.chat
+        guard !Task.isCancelled, source.sceneActive, target.commandGeneration > 0,
+              NeedsYouCommandTarget.current(ask, model: model) == target,
+              let connection = model.connection(ofRecord: ref.recordID),
+              let link = PhoneMachineLink(ref.recordID, hosts: model.hosts, connection: connection,
+                                          generation: model.modelListsConnection[ref.recordID, default: 0]),
+              link.id.epoch != nil, link.id.source.hostID.utf8.elementsEqual(target.hostID.utf8),
+              link.id.commandGeneration == target.commandGeneration else { return false }
+        if let held = model.chat, held.chatID == ref.chatID {
+            guard model.chatRecordID == ref.recordID, !model.chatCatchingUp, held.holdsCurrentTranscript(on: connection),
+                  held.state.lastSeq == target.lastSeq, held.state.approvals.count == target.pending,
+                  let first = held.state.approvals.first?.request, Self.same(first, request) else { return false }
+        }
+        if source.watch.isFollowed(ref) {
+            guard let follow = source.watch.follow(of: ref), follow.seq == target.lastSeq,
+                  follow.approvals.count == target.pending, let first = follow.approvals.first,
+                  Self.same(first, request) else { return false }
+        }
+        return true
+    }
+
+    @MainActor func answer(_ action: PhoneNotificationAction, ask: NeedsYouAsk, from source: LocalNotifier,
+                           visible: @escaping @MainActor () -> Bool, dispatched: @escaping @MainActor () -> Void)
+        async -> PhoneNotifyAnswerEnd? {
+        guard visible(), current(ask, from: source),
+              let fresh = await Self.read(ask, target: target, from: source), fresh == self,
+              visible(), current(ask, from: source),
+              let choice = PhoneNotificationText.answer(for: action, of: request) else { return nil }
+        return await source.model.answer(
+            choice, chatID: target.chat.chatID, requestID: request.requestID, onRecord: target.chat.recordID,
+            verifiedGeneration: {
+                guard visible(), current(ask, from: source) else { return nil }
+                dispatched()
+                return target.commandGeneration
+            })
     }
 }
 
@@ -103,6 +164,8 @@ struct NeedsYouCommandCard: View {
     var agentVisit: PhoneAgentApproval.Visit?
 
     @Environment(\.dynamicTypeSize) private var size
+    @State private var visit = UUID()
+    @State private var dispatched = false
     @State private var displayed: NeedsYouApproval?
     @State private var sending: PhoneNotificationAction?
     @State private var submission: Task<Void, Never>?
@@ -141,7 +204,8 @@ struct NeedsYouCommandCard: View {
                 }
             }
         }
-        .task(id: target) {
+        .task(id: ObjectIdentifier(source)) {
+            retire()
             if let agentVisit {
                 let card = await agentVisit.read()
                 guard agentVisit.current else { return }
@@ -152,29 +216,36 @@ struct NeedsYouCommandCard: View {
                 if !Task.isCancelled { displayed = card }
             }
         }
-        .onDisappear {
-            submission?.cancel()
-            submission = nil
-            sending = nil
-            displayed = nil
-        }
+        .onDisappear { retire() }
+    }
+
+    private func retire() {
+        // The host may remove the answered row before returning its receipt.
+        if !dispatched { submission?.cancel() }
+        visit = UUID()
+        submission = nil
+        sending = nil
+        displayed = nil
+        dispatched = false
     }
 
     private func action(_ action: PhoneNotificationAction, card: NeedsYouApproval) -> some View {
-        AnswerButton(
+        let shown = visit
+        return AnswerButton(
             title: action == .allow ? "Allow once" : "Deny", filled: action == .allow,
             sending: sending == action, off: sending != nil
         ) {
-            guard sending == nil, displayed == card else { return }
+            guard visit == shown, sending == nil, displayed == card else { return }
             sending = action
-            submission = Task { await submit(action, card: card) }
+            submission = Task { await submit(action, card: card, shown: shown) }
         }
         .accessibilityIdentifier(action == .allow ? "needsYou.allow" : "needsYou.deny")
     }
 
-    private func submit(_ action: PhoneNotificationAction, card: NeedsYouApproval) async {
+    private func submit(_ action: PhoneNotificationAction, card: NeedsYouApproval, shown: UUID) async {
         defer {
-            if !Task.isCancelled {
+            if !Task.isCancelled, visit == shown {
+                dispatched = false
                 sending = nil
                 submission = nil
             }
@@ -187,22 +258,21 @@ struct NeedsYouCommandCard: View {
             }
             result = end
         } else {
-            let fresh = await NeedsYouApproval.read(ask, target: target, from: source)
-            guard !Task.isCancelled else { return }
-            guard fresh == card, displayed == card, NeedsYouCommandTarget.current(ask, model: source.model) == target,
-                let answer = PhoneNotificationText.answer(for: action, of: card.request)
-            else {
+            let end = await card.answer(action, ask: ask, from: source, visible: {
+                visit == shown && sending == action && displayed == card
+            }, dispatched: { dispatched = true })
+            guard let end else {
+                guard !Task.isCancelled, visit == shown else { return }
                 displayed = nil
                 report("Open \(ask.workspace) to check the latest request.")
                 return
             }
-            result = await source.model.answer(
-                answer, chatID: target.chat.chatID, requestID: card.request.requestID, onRecord: target.chat.recordID)
+            result = end
         }
         // The host can remove the row before the reply arrives. The message belongs to the page.
         switch result {
         case .done:
-            if !Task.isCancelled { displayed = nil }
+            if !Task.isCancelled, visit == shown { displayed = nil }
             report(action == .allow ? "Allowed once in \(ask.workspace)." : "Denied in \(ask.workspace).")
         case .onItsWay:
             report("An answer is already on its way to \(ask.machine.name).")
