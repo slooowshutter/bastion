@@ -7,12 +7,14 @@ struct PhoneActivity {
     struct Update: Identifiable {
         let row: PhoneDrawerRow
         let chat: PhoneDrawerChat
+        // Keep the Mac timestamp on the chat used to revalidate a tap.
+        let localMs: UInt64
         var id: PhoneChatRef { PhoneChatRef(recordID: row.recordID, chatID: chat.id) }
 
         func time(in zone: TimeZone) -> String {
             var style = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute().timeZone(.specificName(.short))
             style.timeZone = zone
-            return Date(timeIntervalSince1970: Double(chat.activeMs) / 1000).formatted(style)
+            return Date(timeIntervalSince1970: Double(localMs) / 1000).formatted(style)
         }
     }
 
@@ -31,7 +33,7 @@ struct PhoneActivity {
     let stale: Bool
     let invalidTimes: Bool
 
-    init(home: PhoneHomeValues, now: Date) {
+    init(home: PhoneHomeValues, now: Date, clocks: [String: PhoneModel.HostClock] = [:]) {
         stale = home.waiting?.stale == true || home.machines.contains { $0.link != .connected }
         let end = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
         // Use elapsed hours, even on a day when the local clock changes.
@@ -40,24 +42,24 @@ struct PhoneActivity {
         var invalid = false
         for row in home.rows where !row.recordID.isEmpty && !row.workspace.id.isEmpty {
             for chat in row.chats where !chat.id.isEmpty {
-                guard chat.activeMs > 0, chat.activeMs <= end else {
+                guard let localMs = row.activityMs(chat, clocks: clocks, through: end) else {
                     invalid = true
                     continue
                 }
-                guard (end - chat.activeMs) / Self.hourMs < buckets.count else { continue }
-                let update = Update(row: row, chat: chat)
-                if chat.activeMs > (latest[update.id]?.chat.activeMs ?? 0) { latest[update.id] = update }
+                guard (end - localMs) / Self.hourMs < buckets.count else { continue }
+                let update = Update(row: row, chat: chat, localMs: localMs)
+                if localMs > (latest[update.id]?.localMs ?? 0) { latest[update.id] = update }
             }
         }
         invalidTimes = invalid
         count = latest.count
         for update in latest.values {
-            let age = Int((end - update.chat.activeMs) / Self.hourMs)
+            let age = Int((end - update.localMs) / Self.hourMs)
             buckets[age].updates.append(update)
         }
         for index in buckets.indices {
             buckets[index].updates.sort { a, b in
-                if a.chat.activeMs != b.chat.activeMs { return a.chat.activeMs > b.chat.activeMs }
+                if a.localMs != b.localMs { return a.localMs > b.localMs }
                 return (a.row.recordID, a.chat.id) < (b.row.recordID, b.chat.id)
             }
         }

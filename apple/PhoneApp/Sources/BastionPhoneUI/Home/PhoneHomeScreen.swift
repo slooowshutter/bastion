@@ -287,7 +287,7 @@ struct PhoneHomeScreen: View {
                                     .padding(.top, H.sectionTop)
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
-                            let activity = PhoneActivity(home: values, now: now)
+                            let activity = PhoneActivity(home: values, now: now, clocks: clocks)
                             PhoneActivityCard(activity: activity, toolHosts: hosts) {
                                 actions.interacted()
                                 showingActivity = true
@@ -352,7 +352,7 @@ struct PhoneHomeScreen: View {
         }
         .sheet(isPresented: $showingActivity) {
             TimelineView(.everyMinute) { _ in
-                PhoneActivityList(activity: PhoneActivity(home: values, now: Date()), open: actions.openAgent)
+                PhoneActivityList(activity: PhoneActivity(home: values, now: Date(), clocks: clocks), open: actions.openAgent)
             }
         }
     }

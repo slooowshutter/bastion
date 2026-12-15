@@ -62,7 +62,7 @@ struct PhoneRecent: View {
         let chat = update.chat
         let state = chat.displayState
         let space = update.row.workspace
-        let age = PhoneFormat.age(seconds: Int(max(0, now.timeIntervalSince1970 - Double(chat.activeMs) / 1000)))
+        let age = PhoneFormat.age(seconds: Int(max(0, now.timeIntervalSince1970 - Double(update.localMs) / 1000)))
         let line = textSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap))
             : AnyLayout(HStackLayout(spacing: H.gap))
