@@ -178,7 +178,7 @@ struct DataExplainView: View {
         let slowest = index == plan.slowest
         let warning = step.estimateWarning
         let details = selected == index ? step.explainedDetails : []
-        let tip = selected == index && slowest ? step.scanTip : nil
+        let tip = selected == index ? step.scanTip : nil
         let label = ["Step \(index + 1), level \(step.level + 1)", step.title, step.operation, step.facts,
                      slowest ? "Slowest including child steps" : nil, warning,
                      details.isEmpty ? nil : details.joined(separator: ", "), tip]

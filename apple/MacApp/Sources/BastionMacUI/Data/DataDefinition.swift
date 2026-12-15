@@ -31,6 +31,23 @@ struct DataDefinition: View {
         return result
     }
 
+    static func highlightedDefault(_ column: BNDataColumn, kind: BNDataKind?) -> AttributedString {
+        let sql = DataEnumCatalog.displayedDefault(column)
+        var result = highlighted(sql)
+        guard kind == .postgres else { return result }
+        do {
+            if let cast = try DataSQLFormatter.defaultCast(in: sql), let range = Range(cast, in: result) {
+                result[range].foregroundColor = DataLook.mute
+            }
+        } catch is DataSQLFormatter.Failure {
+            // Keep normal SQL colors when the scanner cannot verify a literal and its cast.
+            return result
+        } catch {
+            NSLog("Bastion: checking a column default failed (%@)", String(describing: type(of: error)))
+        }
+        return result
+    }
+
     static func copy(_ sql: String, to board: NSPasteboard) -> Bool {
         board.prepareForNewContents(with: .currentHostOnly)
         return board.setString(sql, forType: .string)

@@ -237,6 +237,46 @@ struct DataSQLFormatter {
         return tokens
     }
 
+    /// Only a literal followed by one simple PostgreSQL type name, optionally schema-qualified.
+    static func defaultCast(in sql: String) throws -> NSRange? {
+        guard sql.utf8.count <= Limits.dataSqlMaxBytes, sql.contains("::"),
+              !sql.unicodeScalars.contains(where: {
+                  $0.properties.isBidiControl || ($0.properties.generalCategory == .control && !$0.properties.isWhitespace)
+              }) else { return nil }
+        var lexer = Self(text: Array(sql.unicodeScalars), sqlite: false)
+        let tokens = try lexer.scan(0..<lexer.text.count, raw: true)
+        guard let cast = tokens.firstIndex(where: { $0.key == "::" }), cast > 0, let last = tokens.last else { return nil }
+
+        // scan skips comments and a final semicolon. Never include either in a dimmed span.
+        var end = 0
+        for token in tokens {
+            guard lexer.text[end..<token.range.lowerBound].allSatisfy(\.properties.isWhitespace) else { return nil }
+            end = token.range.upperBound
+        }
+        guard lexer.text[end...].allSatisfy(\.properties.isWhitespace) else { return nil }
+
+        func identifier(_ token: Token) -> Bool {
+            if lexer.text[token.range.lowerBound] == "\"" { return token.range.count > 2 }
+            return bareTableName(lexer.string(token.range))
+        }
+        let suffix = tokens[(cast + 1)...]
+        guard let type = suffix.first, identifier(type),
+              suffix.count == 1 || (suffix.count == 3 && tokens[cast + 2].key == "." && identifier(last)) else { return nil }
+
+        let first = tokens[0]
+        let value = lexer.text[first.range]
+        let quoted = value.first == "'" || value.starts(with: ["E", "'"]) || value.starts(with: ["e", "'"])
+            || (value.first == "$" && value.last == "$")
+        if cast != 1 || !(quoted || ["TRUE", "FALSE", "NULL"].contains(first.key)) {
+            let number = lexer.string(first.range.lowerBound..<tokens[cast - 1].range.upperBound)
+            guard number.wholeMatch(of: /[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/) != nil else { return nil }
+        }
+        let scalars = sql.unicodeScalars
+        let lower = scalars.index(scalars.startIndex, offsetBy: tokens[cast].range.lowerBound)
+        let upper = scalars.index(scalars.endIndex, offsetBy: end - lexer.text.count)
+        return NSRange(lower..<upper, in: sql)
+    }
+
     /// A definition match is lexical only. Ignore declarations before an
     /// index's column list and never guess a binding for a qualified name.
     static func mentions(_ name: String, in sql: String, kind: BNDataKind, index: Bool = false) throws -> Bool {
