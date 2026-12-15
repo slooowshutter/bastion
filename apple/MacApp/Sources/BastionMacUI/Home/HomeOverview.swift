@@ -192,11 +192,17 @@ private struct HomeOverviewPage: View {
 
     var body: some View {
         let tokens = model.look.tokens
+        let keys = DashboardPageKeys(model)
         let mode = Binding<HomeWorkspaceMode?>(
-            get: { model.titleProject == nil ? presentation : .projects },
+            get: { model.showingProjects ? .projects : presentation },
             set: { choice in
-                presentation = choice
-                if model.titleProject != nil { model.titleProject = nil }
+                guard keys.canPress, model.page == .overview else { return }
+                if choice == .projects {
+                    model.showProjects()
+                } else {
+                    presentation = choice
+                    model.leaveProjects()
+                }
             })
         GeometryReader { proxy in
             let width = proxy.size.width
@@ -208,7 +214,8 @@ private struct HomeOverviewPage: View {
                         HStack(spacing: M.headGap) {
                             Text("Projects").font(tokens.ui(NotionMetrics.lineFont, .semibold)).foregroundStyle(Color(tokens.text))
                             Spacer(minLength: 0)
-                            Button("Back to Overview") { model.titleProject = nil }
+                            Button("Back to Overview") { keys.press(.page(.overview)) }
+                                .accessibilityIdentifier("home.projects.back")
                         }
                     } else {
                         HomeOverviewTop(model: model, work: work, selection: selection, presentation: mode)
@@ -232,18 +239,25 @@ private struct HomeOverviewPage: View {
                 .padding(.bottom, NotionMetrics.pageBottom)
                 .frame(maxWidth: .infinity)
             }
-            .id(model.titleProject != nil)
+            .id(model.showingProjects)
         }
         .notionTokens(tokens)
         .background(NeedsYouCoverWatch(model: model))
         .onAppear {
             work.watch(true)
-            if model.layout() == .notion { usage.show() }
+            if model.layout() == .notion && !model.showingProjects { usage.show() }
         }
         // The page came forward (its tab, or Home): each row waits its delay anew, and the limits are asked again.
         .onChange(of: model.forward) {
             model.restartNeedsYouDelays()
-            if model.layout() == .notion { usage.show() }
+            if model.layout() == .notion && !model.showingProjects { usage.show() }
+        }
+        .onChange(of: model.showingProjects) { _, projects in
+            if projects {
+                presentation = .overview
+            } else if model.page == .overview, model.layout() == .notion, !usage.data.asked {
+                usage.show()
+            }
         }
         .onChange(of: mode.wrappedValue) { model.restartNeedsYouDelays() }
         .accessibilityIdentifier(HomeOverviewID.page)

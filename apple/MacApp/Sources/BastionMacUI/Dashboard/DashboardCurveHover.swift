@@ -79,7 +79,7 @@ final class DashboardCurveHover {
     }
 
     static func allowed(_ model: DashboardModel) -> Bool {
-        model.page == .overview && model.layout() == .classic && model.titleProject == nil
+        model.page == .overview && model.layout() == .classic && !model.showingProjects
             && !model.needsYou.windowHidden && !model.needsYou.cover.covered && model.activeAtWorkMenu == nil
     }
 

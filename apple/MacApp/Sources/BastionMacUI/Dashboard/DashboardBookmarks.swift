@@ -1,8 +1,8 @@
-/// Bookmarks and Ideas have separate positions in the strip but share the
-/// same saved page, selection, and host subscriptions.
+/// Several words in the strip open different views of the same saved page.
 extension DashboardPageFocus {
     static let words: [Self] = DashboardPage.shown.flatMap { page in
         switch page.id {
+        case .agents: [Self.page(page.id), .projects]
         case .ideas: [Self.page(page.id), .bookmarks]
         case .machines: [Self.page(page.id), .artifacts]
         default: [Self.page(page.id)]
@@ -11,6 +11,7 @@ extension DashboardPageFocus {
 
     @MainActor static func selected(in model: DashboardModel) -> Self {
         if model.artifacts != nil { return .artifacts }
+        if model.page == .overview, model.showingProjects { return .projects }
         if model.page == .ideas, DashboardIdeas.existing(model)?.kind == .x { return .bookmarks }
         return .page(model.page)
     }
@@ -34,6 +35,12 @@ extension DashboardPageFocus {
                 ideas.x?.clearFiltersForBookmarks()
             }
             ideas.show(kind: self == .bookmarks ? .x : .all)
+        }
+        if self == .projects {
+            // Reopening the current word must keep an explicit title selection.
+            if model.page != .overview { show(.overview) }
+            model.showProjects()
+            return
         }
         show(pageID)
         if self == .artifacts, model.page == .machines {

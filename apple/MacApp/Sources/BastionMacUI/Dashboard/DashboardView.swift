@@ -36,7 +36,9 @@ struct DashboardView: View {
         }
         .background(Color(model.look.tokens.work))
         .environment(\.colorScheme, .dark)
-        .onAppear { model.announcements.mount(model) }
+        .onChange(of: model.showingProjects, initial: true) { _, projects in
+            if projects { model.announcements.unmount() } else { model.announcements.mount(model) }
+        }
         .onDisappear { model.announcements.unmount() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             if let window = note.object as? NSWindow, window === model.owner?.dashboard?.presentationWindow { model.announcements.clear() }

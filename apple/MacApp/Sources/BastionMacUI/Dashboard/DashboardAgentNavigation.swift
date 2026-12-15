@@ -116,7 +116,7 @@ extension DashboardModel {
                 guard current.leads.first(where: { $0.hostID == agent.hostID && $0.workspaceID == agent.workspaceID })?.id == agent.id else { return }
             }
         } else {
-            guard page == .overview, layout() == .classic, titleProject == nil, shownLeads.contains(where: { $0.id == agent.id }) else { return }
+            guard page == .overview, layout() == .classic, !showingProjects, shownLeads.contains(where: { $0.id == agent.id }) else { return }
         }
         if inChat {
             openChat(live)
@@ -142,7 +142,8 @@ struct DashboardOpenAgent: View {
         let target = model.destination(for: agent)
         let placement = model.owner?.dashboard?.placement
         let label = "Open \(agent.name) in Agents"
-        let action = {
+        let action = { [visit = model.overviewVisit] in
+            guard machine != nil || model.acceptsOverviewAction(visit) else { return }
             if visible, placement == model.owner?.dashboard?.placement {
                 model.openAgent(agent, target: target, from: machine, activity: activity)
             }

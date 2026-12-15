@@ -53,7 +53,7 @@ struct AgentsSetAsideTarget: Equatable {
                   model.needsYou.projectID == nil || model.needsYou.projectID == agent.project?.id else { return nil }
             selection = model.needsYou.failureVisit
         case .overview:
-            guard model.layout() == .classic, model.titleProject == nil,
+            guard model.layout() == .classic, !model.showingProjects,
                   model.inbox.contains(agent) else { return nil }
             selection = model.overviewVisit
         default: return nil

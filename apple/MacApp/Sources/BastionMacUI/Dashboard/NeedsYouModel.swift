@@ -257,7 +257,7 @@ extension DashboardModel {
     /// its answer is not on its way.
     func needsYouArmed(_ key: String, card: NeedsYouCard? = nil) -> Bool {
         // Card A959g: and only while its request box and its buttons are wholly in view.
-        guard allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
+        guard !showingProjects, allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
               needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
         if let origin = shown.workPage, !showsWorkCards(on: origin) { return false }
@@ -280,7 +280,7 @@ extension DashboardModel {
 
     private func showsWorkCards(on origin: DashboardPageID) -> Bool {
         guard page == origin, artifacts == nil else { return false }
-        return page == .needsYou || (page == .overview && titleProject == nil && layout() == .notion)
+        return page == .needsYou || (page == .overview && !showingProjects && layout() == .notion)
     }
 
     func currentWorkCard(_ key: String, token: UUID) -> Bool {
@@ -292,6 +292,7 @@ extension DashboardModel {
     /// page draws again. A card drawn anew (another token: the tab crossed 820 wide, a group was maximized) or other
     /// words under the same key start the delay again.
     func noteNeedsYouShown(_ key: String, card: NeedsYouCard, token: UUID, on origin: DashboardPageID? = nil) {
+        guard !showingProjects else { return }
         // The retiring page can finish drawing the same item after its replacement.
         let workPage: DashboardPageID?
         switch card {
@@ -426,6 +427,7 @@ extension DashboardModel {
 
     /// "Later": the item goes to the end of the list, and the next one comes in front.
     func setAside(_ item: NeedsYouItem) {
+        guard !showingProjects else { return }
         let next = nextNeedsYou(after: item.id)
         guard needsYou.projectID == nil || next != nil else { return }
         objectWillChange.send()
@@ -457,6 +459,7 @@ extension DashboardModel {
     /// app again. True: it was sent.
     @discardableResult
     func perform(_ action: NeedsYouAction, for drawn: NeedsYouItem) -> Bool {
+        guard !showingProjects else { return false }
         let key = drawn.key(of: action)
         if needsYouAnswer(key).sending { return false }
         guard let card = drawn.frontCard, drawn.key(ofCard: card) == key, needsYouArmed(key, card: card) else {

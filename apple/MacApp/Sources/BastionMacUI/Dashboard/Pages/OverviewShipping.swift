@@ -18,7 +18,7 @@ struct OverviewShippingRow: Equatable, Identifiable {
     var id: String { row.id }
 
     @MainActor static func rows(in model: DashboardModel, work: NeedsYouWork) -> [Self] {
-        guard model.page == .overview, model.layout() == .classic, model.titleProject == nil,
+        guard model.page == .overview, model.layout() == .classic, !model.showingProjects,
               model.filter == .all, !model.isFixture, let app = model.registeredApp(), !app.stopping,
               work.source.testApp?() === app, NeedsYouWork.of(model) === work,
               let owner = model.owner, owner.work === app.work, owner.chat === app.chat,

@@ -140,7 +140,7 @@ private struct NeedsYouChiefCardView: View {
                     NeedsYouOwnTooShort(look: look)
                         .background(NeedsYouOwnSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
                 } else {
-                    NeedsYouChiefAnswers(model: model, work: work, chief: chief)
+                    NeedsYouChiefAnswers(model: model, work: work, chief: chief, token: token)
                         .background(NeedsYouOwnPlace(model: model, key: key, token: token, registered: registered))
                         .background(NeedsYouOwnSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
                     NeedsYouOwnWait(model: model, work: work, key: key).frame(maxWidth: .infinity, alignment: .trailing)
@@ -324,10 +324,18 @@ private struct NeedsYouChiefDecisions: View {
 
 /// The answers of an item and the owner's note. A question: its choices, one click each, then the note and "Send";
 /// a result or a test: the note, then its two answers, the one that needs the note off until there is one.
-private struct NeedsYouChiefAnswers: View {
+struct NeedsYouChiefAnswers: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let chief: NeedsYouChief
+    let token: UUID
+
+    func action(for choiceID: String) -> () -> Void {
+        {
+            guard model.needsYou.picked == chief.id, model.currentWorkCard(chief.id, token: token) else { return }
+            _ = work.answer(chief, choiceID: choiceID, note: work.notes[chief.id] ?? "")
+        }
+    }
 
     var body: some View {
         let look = model.look
@@ -345,8 +353,8 @@ private struct NeedsYouChiefAnswers: View {
                     ForEach(NeedsYouChiefWords.answers(of: item)) { answer in
                         NeedsYouOwnButton(
                             title: answer.title, look: look, style: answer.look, isOn: armed && (!answer.needsNote || hasNote),
-                            id: NeedsYouID.button("chief.\(answer.choiceID)")
-                        ) { _ = work.answer(chief, choiceID: answer.choiceID, note: work.notes[key] ?? "") }
+                            id: NeedsYouID.button("chief.\(answer.choiceID)"), action: action(for: answer.choiceID)
+                        )
                     }
                 }
             } else {
@@ -355,8 +363,8 @@ private struct NeedsYouChiefAnswers: View {
                         ForEach(Array(item.choices.enumerated()), id: \.offset) { _, choice in
                             NeedsYouChiefOption(
                                 title: NeedsYouChiefWords.label(choice.choiceID, of: item), look: look, isOn: armed,
-                                id: NeedsYouID.button("chief.choice.\(choice.choiceID)")
-                            ) { _ = work.answer(chief, choiceID: choice.choiceID, note: work.notes[key] ?? "") }
+                                id: NeedsYouID.button("chief.choice.\(choice.choiceID)"), action: action(for: choice.choiceID)
+                            )
                         }
                     }
                 }
@@ -365,8 +373,8 @@ private struct NeedsYouChiefAnswers: View {
                     Spacer(minLength: 0)
                     NeedsYouOwnButton(
                         title: item.choices.isEmpty ? "Send" : "Send your words", look: look, style: item.choices.isEmpty ? .solid : .soft,
-                        isOn: armed && hasNote, id: NeedsYouID.button("chief.send")
-                    ) { _ = work.answer(chief, choiceID: "", note: work.notes[key] ?? "") }
+                        isOn: armed && hasNote, id: NeedsYouID.button("chief.send"), action: action(for: "")
+                    )
                     .keyboardShortcut(.return, modifiers: .command)
                 }
             }

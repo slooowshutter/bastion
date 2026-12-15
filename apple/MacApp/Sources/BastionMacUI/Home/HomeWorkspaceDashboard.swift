@@ -163,8 +163,9 @@ struct HomeWorkspaceDashboard: View {
     private func check(_ shown: HomeWorkspaceDashboardData) -> @MainActor () -> Bool {
         let selected = drill
         let forward = model.forward
+        let visit = model.overviewVisit
         return {
-            guard visible, presentation == nil, model.titleProject == nil, model.forward == forward,
+            guard visible, presentation == nil, !model.showingProjects, model.forward == forward, model.overviewVisit == visit,
                   model.layout() == .notion, model.page == .overview, !model.needsYou.windowHidden,
                   !model.needsYou.cover.covered, let owner = model.owner, owner.window?.attachedSheet == nil,
                   let controller = owner.dashboard, controller.isInFront || controller.isInHome,
