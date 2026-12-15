@@ -25,7 +25,8 @@ extension PaletteController {
         guard vaultRow != nil || target.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ":.-_".contains($0)) })
         else { return unsupported }
         let layout = owner.dashboard?.model.layout() ?? AppearanceSettings.current.layout
-        if let hint = parts.dropFirst().first {
+        let servers = local == "?show=dashboard:tools&part=mcp"
+        if !servers, let hint = parts.dropFirst().first {
             guard hint.hasPrefix("layout="), let choice = PageLayout(rawValue: String(hint.dropFirst("layout=".count)))
             else { return unsupported }
             guard choice == layout else {
@@ -146,6 +147,40 @@ extension PaletteController {
             }
             guard let command = commands().first(where: { $0.id == id }) else { return unsupported }
             let placement = dashboard.placement
+            if servers {
+                guard let source = DashboardToolsSource.of(dashboard.model), source.currentApp(dashboard.model),
+                      let window = owner.window, let card else { return unsupported }
+                let host = source.chosenHost, part = source.part
+                let registration = dashboard.model.appGeneration, visit = dashboard.model.forward
+                let focus = DashboardPageFocus.selected(in: dashboard.model)
+                let tab = owner.dock.model.group(holding: DashboardController.panelID)
+                let home = dashboard.isInHome
+                return row(command.title + " · MCP servers") { [weak source, weak dashboard, weak window, weak card] bar, owner in
+                    guard let dashboard, let source, let window, let card, bar.card === card, bar.step.isRoot,
+                          card.field.stringValue.utf8.elementsEqual(bar.text.utf8) else { return }
+                    let model = dashboard.model
+                    @MainActor func current() -> Bool {
+                        dashboard.belongs(to: owner) && owner.window === window && window.windowController === owner
+                            && bar.owner === owner && owner.palette === bar && bar.rowGeneration == generation
+                            && owner.work?.selected == selection && model.layout() == layout && model.appGeneration == registration
+                            && source.currentApp(model) && DashboardToolsSource.of(model) === source
+                            && source.chosenHost == host && source.part == part
+                    }
+                    @MainActor func originalTab() -> Bool {
+                        current() && dashboard.placement == placement && dashboard.isInHome == home
+                            && model.forward == visit && DashboardPageFocus.selected(in: model) == focus
+                            && owner.dock.model.group(holding: DashboardController.panelID) == tab
+                    }
+                    guard originalTab() else { return }
+                    bar.close()
+                    guard !bar.isOpen, originalTab(), dashboard.canOpenWindow else { return }
+                    command.run()
+                    // The ordinary Tools command can decline navigation to preserve an open draft.
+                    guard !bar.isOpen, current(), model.forward != visit, model.page == .tools,
+                          dashboard.isInFront, dashboard.canOpenWindow, source.part != .servers else { return }
+                    source.part = .servers
+                }
+            }
             return row(command.title) { [weak dashboard] bar, window in
                 guard let dashboard, window.dashboard === dashboard, dashboard.placement == placement else { return }
                 bar.close()
