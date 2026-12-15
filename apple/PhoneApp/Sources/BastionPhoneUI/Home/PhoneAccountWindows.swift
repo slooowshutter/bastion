@@ -176,8 +176,24 @@ struct PhoneAccountWindows: View {
     var priority: (picker: PhoneAccountPicker, recordID: String)?
     var showAllowances = false
     var splitRevision: UUID?
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var zone
     @State private var confirmation: PhoneAccountPicker.Confirmation?
     @State private var action: Task<Void, Never>?
+
+    // Usage already discarded unmatched owners and conflicting windows.
+    // A change in restart policy invalidates cost splits, but not the clock.
+    func resetNow(at local: Date = Date()) -> Date? {
+        guard showAllowances, let source = host.split, let epoch = source.id.epoch,
+              let models = host.models, source.id == models.id, models.current(),
+              source.id.machine.connection == host.connectionID,
+              let turns = host.turns, turns.link.source == source.id.machine, turns.link.epoch == epoch,
+              let clock = turns.turnClock?()?.host, clock.recordID.utf8.elementsEqual(source.id.machine.recordID.utf8),
+              source.current()?.work.organizations == host.organizations else { return nil }
+        let time = clock.now(at: local)
+        guard time >= host.now, time.timeIntervalSince1970 > 0, time < .distantFuture else { return nil }
+        return time
+    }
 
     // Account preference order stays authoritative in Settings. On Home,
     // keep the same account in front when switching between windows.
@@ -200,7 +216,7 @@ struct PhoneAccountWindows: View {
                 Text(verbatim: message).phoneFont(H.rowSize).foregroundStyle(C.text)
                     .accessibilityIdentifier(scope + ".message")
             }
-            PhoneAccountTimeline(accounts: accounts, now: host.now) { now in
+            PhoneAccountTimeline(accounts: accounts, now: resetNow() ?? host.now) { now in
                 VStack(alignment: .leading, spacing: H.gap) {
                     ForEach(rows) { account in
                         let openSettings = accountAction(account, highlighted: highlighted, now: now)
@@ -219,12 +235,20 @@ struct PhoneAccountWindows: View {
                             priorityRow(order, picker: priority.picker, warning: showAllowances && account.warns(choice, now: now))
                         }
                         ForEach(account.windows(first: choice)) { limit in
-                            PhoneHomeUsageMeter(
+                            let meter = PhoneHomeUsageMeter(
                                 limit: limit, now: now,
                                 prominent: limit.id.name == choice.rawValue, scope: scope,
                                 settings: openSettings,
                                 allowance: showAllowances ? PhoneUsageWarning(limit, now: now)
                                     : settings == nil ? nil : account.matchedAllowance(for: limit.id.name, now: now))
+                            if showAllowances, account.organization != nil,
+                               meter.allowance != nil, limit.point != nil {
+                                TimelineView(.everyMinute) { _ in
+                                    meter.updatingReset(at: resetNow(), locale: locale, zone: zone)
+                                }
+                            } else {
+                                meter
+                            }
                             if let revision = splitRevision, let source = host.split,
                                limit.id.name == choice.rawValue, account.usageNote == nil, account.organization != nil,
                                let target = source.target(limit, revision: revision, now: now) {
