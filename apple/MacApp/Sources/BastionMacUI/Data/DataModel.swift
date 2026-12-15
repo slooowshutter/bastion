@@ -889,6 +889,18 @@ final class DataModel: ObservableObject {
         moveInspector(to: row, column: column, from: source)
     }
 
+    // A return to the same cell can restore every coordinate of the old source.
+    var inspectorFieldVisit: UUID? {
+        guard error == nil, inspectedSelection != nil else { return nil }
+        return inspectorVisit
+    }
+
+    func inspectField(_ column: Int, from source: DataRowFilterSource, visit: UUID) {
+        guard visit == inspectorFieldVisit, source == filterSource, let row = source.row,
+              let rows, rows.columns.indices.contains(column) else { return }
+        moveInspector(to: row, column: column, from: source)
+    }
+
     func inspectDocument(_ row: Int, in report: DataJSONShape.Report) async throws {
         guard report.shape.documents.contains(row), try await report.current(self), report.source == documentSource,
               !Task.isCancelled else { throw DataJSONShape.Failure.changed }

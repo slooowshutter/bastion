@@ -396,6 +396,7 @@ private struct DataFilterBar: View {
 struct DataCellInspector: View {
     @ObservedObject var model: DataModel
     var wide = false
+    @State private var presentation: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -418,6 +419,8 @@ struct DataCellInspector: View {
             }
             details
         }
+        .onAppear { presentation = UUID() }
+        .onDisappear { presentation = nil }
     }
 
     static func position(_ row: Int, rows: BNDataResult, filtered: Bool) -> String {
@@ -445,6 +448,8 @@ struct DataCellInspector: View {
             if let cell = model.cell, let i = model.rowIndex, let j = model.columnIndex,
                let rows = model.rows, rows.rows.indices.contains(i), rows.columns.indices.contains(j) {
                 let row = rows.rows[i]
+                let source = model.filterSource
+                let visit = model.inspectorFieldVisit
                 VStack(alignment: .leading, spacing: 0) {
                     value(cell, column: rows.columns[j], metadata: model.rowColumns?[j])
                     DataLook.line.frame(height: 1).padding(.horizontal, 16)
@@ -456,8 +461,9 @@ struct DataCellInspector: View {
                     .padding(16)
                     ForEach(rows.columns.indices, id: \.self) { index in
                         if row.cells.indices.contains(index) {
-                            Button { [revision = model.gridID] in
-                                if revision == model.gridID { model.selectCell(row: i, column: index) }
+                            Button { [presentation] in
+                                guard let presentation, presentation == self.presentation, let visit else { return }
+                                model.inspectField(index, from: source, visit: visit)
                             } label: {
                                 HStack(spacing: 8) {
                                     Text(verbatim: rows.columns[index].name).foregroundStyle(DataLook.mute)
@@ -470,7 +476,9 @@ struct DataCellInspector: View {
                                 .contentShape(Rectangle())
                             }
                             .padding(.horizontal, 8)
+                            .disabled(visit == nil || presentation == nil)
                             .accessibilityAddTraits(index == j ? .isSelected : [])
+                            .accessibilityIdentifier("data.cell.field.\(index)")
                         }
                     }
                 }
