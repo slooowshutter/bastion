@@ -1330,6 +1330,7 @@ struct PhoneLiveRoot: View {
                     tools: { PhoneToolsSnapshot.live(recordID: $0, model: model) },
                     hubRetry: hubRetry,
                     toolsModel: model,
+                    voiceSettings: talk.settings,
                     alerts: notifier.alerts,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active,

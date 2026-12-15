@@ -15,6 +15,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var tools: (@MainActor (String) -> PhoneToolsSnapshot?)?
     var hubRetry: PhoneHubRetry?
     var toolsModel: PhoneModel?
+    var voiceSettings: VoiceSettingsStore?
     var alerts: PhoneAlertPreferences?
     @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
@@ -37,6 +38,18 @@ struct PhoneSettingsSheet<Voice: View>: View {
     private var selected: PhoneMachineRow? {
         if let selectedID { return machines.first { $0.id == selectedID } }
         return machines.first { $0.link == .connected } ?? machines.first
+    }
+
+    // Voice follows the Ideas host, even if the drawer selected a different Mac.
+    var voiceDetail: String? {
+        guard shown, let selected, selected.link == .connected,
+              machines.count(where: { $0.id == selected.id }) == 1,
+              let voiceSettings, voiceSettings.read, voiceSettings.canEdit,
+              let owner = voiceSettings.host.retryMachine?(), owner.source.recordID == selected.id else { return nil }
+        let name = voiceSettings.settings.voiceName
+        guard name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        let text = name.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
     }
 
     var priorityTarget: PhoneKeyPrioritiesRead.Target? {
@@ -108,7 +121,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
                         if tools != nil {
                             row("Tools", symbol: "wrench.and.screwdriver", id: "tools") { showing = .tools }
                         }
-                        row("Voice", symbol: "waveform", id: "voice") { showing = .voice }
+                        row("Voice", symbol: "waveform", id: "voice", detail: voiceDetail) { showing = .voice }
                         row("Machines", symbol: "desktopcomputer", id: "machines", detail: machineCount) { showing = .machines(UUID()) }
                         if actions.network != nil {
                             row("Network", symbol: "wifi", id: "network", detail: networkCount) { showing = .network }

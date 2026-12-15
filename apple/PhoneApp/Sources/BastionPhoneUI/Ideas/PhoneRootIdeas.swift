@@ -1,4 +1,5 @@
 import BastionKit
+import Observation
 import SwiftUI
 
 // Card A1001. What the root builds for the Ideas tab: its parts at the
@@ -45,6 +46,7 @@ extension PhoneRoot {
         model.recordsChanged = { [weak x, weak talk, hosts = shared?.hosts] records in
             x?.selectHost(records.first?.id)
             talk?.ownerChanged()
+            talk?.settings.ownerChanged(records.first)
             do {
                 try hosts?.write(records)
             } catch {
@@ -52,11 +54,38 @@ extension PhoneRoot {
             }
         }
         model.ideasReady = { [weak model, weak ideas, weak talk] recordID in
-            guard recordID == model?.hosts.first?.id else { return }
+            guard let model, recordID == model.hosts.first?.id else { return }
             ideas?.connected()
-            if let settings = talk?.settings { Task { await settings.connected() } }
+            if let settings = talk?.settings { readVoiceSettings(settings, model: model) }
         }
         return (ideas, talk)
+    }
+
+    // The connection's ready event precedes the host snapshot that establishes its epoch.
+    @MainActor private static func readVoiceSettings(
+        _ settings: VoiceSettingsStore, model: PhoneModel, waitingFor initial: PhoneMachineLink.ID? = nil
+    ) {
+        guard let link = IdeasHost.firstLink(model) else { return }
+        let target = link.id
+        if let initial {
+            guard target.source == initial.source, target.device == initial.device,
+                  target.commandGeneration == initial.commandGeneration else { return }
+        }
+        if link.host.catchingUp {
+            _ = withObservationTracking {
+                model.hosts.first?.catchingUp
+            } onChange: {
+                Task { @MainActor [weak settings, weak model] in
+                    guard let model, let settings else { return }
+                    readVoiceSettings(settings, model: model, waitingFor: target)
+                }
+            }
+        } else {
+            Task {
+                guard settings.host.retryMachine?() == target else { return }
+                await settings.connected()
+            }
+        }
     }
 
     /// The values of the Ideas tab: every idea, newest first, in its
@@ -190,15 +219,22 @@ extension PhoneRoot {
         let store = talk.settings
         return VoiceSheetValues(
             music: store.settings.music, voiceID: store.settings.voiceID, voiceName: store.settings.voiceName, voices: store.voices,
-            list: store.voicesList, ready: ideas.hostReady, host: ideas.hostName, failure: store.failure, dictation: store.dictation,
+            list: store.voicesList, ready: ideas.hostReady && store.canEdit, host: ideas.hostName, failure: store.failure, dictation: store.dictation,
             dictationList: store.dictationList)
     }
 
     static func voiceSheetActions(talk: VoiceTalk) -> VoiceSheetActions {
         let store = talk.settings
+        let target = store.host.retryMachine?()
+        let current: @MainActor @Sendable () -> Bool = {
+            store.canEdit && store.host.retryMachine?() == target
+        }
         return VoiceSheetActions(
-            music: { store.setMusic($0) }, choose: { store.choose($0) }, load: { await store.loadVoices() }, closed: { store.stopPreview() },
-            loadDictation: { await store.loadDictation() }, chooseDictation: { store.chooseDictation($0) })
+            music: { if current() { store.setMusic($0) } },
+            choose: { if current() { store.choose($0) } },
+            load: { if current() { await store.loadVoices() } }, closed: { store.stopPreview() },
+            loadDictation: { if current() { await store.loadDictation() } },
+            chooseDictation: { if current() { store.chooseDictation($0) } })
     }
 }
 
