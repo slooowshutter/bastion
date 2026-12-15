@@ -1028,6 +1028,11 @@ struct PhoneLiveRoot: View {
             opening.cancel()
             showing = .needsAgent(target)
         }
+        func workingWhenEmpty() -> Int? {
+            guard needsListVisible, needs.isEmpty, !needs.stale else { return nil }
+            let home = homeValues()
+            return PhoneHomeOverview(home, details: agentControls.details(in: home), available: true).active
+        }
         func failedStarts() -> NeedsYouFailedStarts? {
             guard canReviewAgentFailures, !model.previousStarts.isEmpty || model.watchedRetry() != nil else { return nil }
             return NeedsYouFailedStarts(home: homeValues(), controls: agentControls, answers: answers,
@@ -1181,7 +1186,7 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
                         values: needs, actions: needsActions(shipping), answers: answers, failedStarts: failedStarts(),
-                        failedTurns: failedTurns(),
+                        failedTurns: failedTurns(), working: workingWhenEmpty(),
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil
                             && ideaFlow.sheet == nil && ideaFlow.viewing == nil ? notifier : nil,
                         review: { ref, workspaceID in

@@ -283,6 +283,11 @@ struct NeedsYouValues: Equatable, Sendable {
     /// on you · 3 more things can wait".
     var summary: String { summaryParts.map(\.text).joined(separator: " · ") }
 
+    func workingLine(_ active: Int?) -> String? {
+        guard isEmpty, !stale, let active, active > 0 else { return nil }
+        return active == 1 ? "1 agent is still working." : "\(active) agents are still working."
+    }
+
     /// The parts of `summary`, in order: Chief's items, the agents stopped,
     /// and what can wait.
     var summaryParts: [NeedsYouSummaryPart] {
@@ -671,6 +676,7 @@ struct NeedsYouScreen: View {
     var answers: NeedsYouAnswers?
     var failedStarts: NeedsYouFailedStarts?
     var failedTurns: NeedsYouFailedTurns?
+    var working: Int?
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
@@ -694,7 +700,7 @@ struct NeedsYouScreen: View {
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
-            NeedsYouHead(values: values, shipping: matches.visible.shippingCount, failures: turns.count)
+            NeedsYouHead(values: values, shipping: matches.visible.shippingCount, starts: starts.count, turns: turns.count)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             if let answers, response == nil, let model = source?.model, let id = answers.confirmedTest(in: model) {
                 NeedsYouResponse.testAnswer(answers, id: id)
@@ -719,7 +725,7 @@ struct NeedsYouScreen: View {
                         }
                         .padding(PhoneTheme.Metric.side)
                     } else if values.isEmpty && starts.isEmpty && turns.isEmpty {
-                        NothingWaits()
+                        NothingWaits(working: values.workingLine(working))
                     } else if matches.isEmpty {
                         Text("No items match these filters.")
                             .phoneFont(N.emptyTitleSize, .semibold)
@@ -932,10 +938,11 @@ extension NeedsYouScreen {
 
 // MARK: Head
 
-private struct NeedsYouHead: View {
+struct NeedsYouHead: View {
     var values: NeedsYouValues
     let shipping: Int
-    let failures: Int
+    let starts: Int
+    let turns: Int
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -963,7 +970,7 @@ private struct NeedsYouHead: View {
                 summary
                     .phoneFont(W.orgMetaSize)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(values.stale ? summaryText + " · " + NeedsYouValues.notUpToDate : summaryText)
+                    .accessibilityLabel(spokenSummary)
                     .accessibilityIdentifier("needsYou.summary")
                 if shipping > 0 {
                     Text("\(shipping) ready to ship")
@@ -980,9 +987,22 @@ private struct NeedsYouHead: View {
         .frame(minHeight: W.headHeight)
     }
 
-    private var summaryText: String {
-        guard values.isEmpty, failures > 0 else { return values.summary }
-        return failures == 1 ? "1 failed turn" : "\(failures) failed turns"
+    // Failure rows are separate from the waiting badge, but the list is not empty.
+    var summaryParts: [NeedsYouSummaryPart] {
+        guard values.isEmpty, starts > 0 || turns > 0 else { return values.summaryParts }
+        var parts = [NeedsYouSummaryPart]()
+        if starts > 0 {
+            parts.append(.init(text: starts == 1 ? "1 failed start" : "\(starts) failed starts", tone: .quiet))
+        }
+        if turns > 0 {
+            parts.append(.init(text: turns == 1 ? "1 failed turn" : "\(turns) failed turns", tone: .quiet))
+        }
+        return parts
+    }
+
+    var spokenSummary: String {
+        let text = summaryParts.map(\.text).joined(separator: " · ")
+        return values.stale ? text + " · " + NeedsYouValues.notUpToDate : text
     }
 
     /// Chief's items in the accent, the agents stopped in orange, what can
@@ -1007,7 +1027,7 @@ private struct NeedsYouHead: View {
     /// The parts, never empty: "Not up to date" goes after the last part of
     /// what can wait, or alone.
     private var parts: [Text] {
-        let parts = values.isEmpty && failures > 0 ? [NeedsYouSummaryPart(text: summaryText, tone: .quiet)] : values.summaryParts
+        let parts = summaryParts
         var texts = parts.map { part in
             switch part.tone {
             case .chief: Text(part.text).foregroundColor(C.accent)
@@ -1017,7 +1037,7 @@ private struct NeedsYouHead: View {
         }
         guard values.stale else { return texts }
         let away = Text(NeedsYouValues.notUpToDate).foregroundColor(C.amber)
-        if let last = values.summaryParts.last, last.tone == .quiet, texts.count > 1 {
+        if let last = parts.last, last.tone == .quiet, texts.count > 1 {
             texts[texts.count - 1] = texts[texts.count - 1] + Text(" · ").foregroundColor(C.faint) + away
         } else {
             texts.append(away)
@@ -1415,6 +1435,8 @@ private struct LaterButton: View {
 // MARK: Nothing waits
 
 private struct NothingWaits: View {
+    let working: String?
+
     static let kinds: [(symbol: String, text: String)] = [
         ("questionmark.bubble", "A question or a result from Chief, or a lane of one of its plans to test."),
         ("hand.raised", "An agent that asks for your answer, or waits for a usage limit."),
@@ -1427,9 +1449,14 @@ private struct NothingWaits: View {
     var body: some View {
         let box = N.emptyBox * PhoneTheme.factor(setting)
         VStack(alignment: .leading, spacing: 0) {
-            Text("Nothing waits on you")
+            Label("Nothing waits on you", systemImage: "checkmark.circle")
                 .phoneFont(N.emptyTitleSize, .semibold)
                 .foregroundStyle(C.text)
+            if let working {
+                Text(verbatim: working)
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(C.mute)
+            }
             Text("What your agents need from you shows here, from every Mac:")
                 .phoneFont(W.detailSize)
                 .foregroundStyle(C.mute)
