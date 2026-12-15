@@ -431,12 +431,14 @@ final class AgentLoadsState: ObservableObject {
 
     private func failed(_ error: any Error, row: String, action: BNAgentInventoryAction.OneOf_Action, shown: Keys) {
         let text = AppModel.text(of: error)
+        let details: (row: String, cause: String)
         if case .giveToEveryAgent = action {
-            agentLoadsLogger.error("agent_inventory_action could not confirm a server copy")
+            details = ("server", "could not confirm a server copy")
         } else {
-            agentLoadsLogger.error(
-                "agent_inventory_action \(Self.busyText(of: action), privacy: .public) on \(row, privacy: .private) failed: \(text, privacy: .private)")
+            details = (row, text)
         }
+        agentLoadsLogger.error(
+            "agent_inventory_action \(Self.busyText(of: action), privacy: .public) on \(details.row, privacy: .private) failed: \(details.cause, privacy: .private)")
         guard shown == keys else { return }
         busy[row] = nil
         rowErrors[row] = text
