@@ -148,6 +148,7 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         let format = Date.FormatStyle(date: .abbreviated, time: .standard, locale: locale, timeZone: timeZone)
         let order = groups.keys.sorted { ($0.reset, $0.kind, $0.account) < ($1.reset, $1.kind, $1.account) }
         var lines: [String] = []
+        var checkedSwitches = Set<String>()
         for key in order {
             guard let waits = groups[key] else { continue }
             let who = "\(AgentKinds.name(ofKind: key.kind)) · \(key.account)"
@@ -172,6 +173,12 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
             default: "\(scheduled) automatic restarts scheduled"
             }
             lines.append("\(who) · \(count) · \(window) \(time) · \(status)")
+            if let wait = waits.first, let owner = owners.first(where: { $0.organizationID == wait.organizationID }),
+               owner.accounts.contains(where: { $0.agent == key.kind && $0.name != key.account }),
+               checkedSwitches.insert(owner.organizationID).inserted,
+               AccountSwitch(owner, in: work.organizations)?.automatic == false {
+                lines.append("Automatic account switching is currently off for \(owner.name).")
+            }
             if uncertain, scheduled > 0 { incomplete = true }
         }
         if incomplete { lines.append("Some wait details are unavailable.") }
