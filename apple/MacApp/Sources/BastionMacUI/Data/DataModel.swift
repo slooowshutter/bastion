@@ -844,6 +844,20 @@ final class DataModel: ObservableObject {
     }
 
     let inspectorMoves = PassthroughSubject<DataKeySelection, Never>()
+    private var inspectorVisit = UUID()
+
+    var documentSource: DataJSONShape.Source? {
+        guard let discoveryID, !busy, page == .rows, tableInCurrentSchema, !cut, schema?.cut == false,
+              currentNavigation(grid: gridID, revision: structureID), connectionState(selectedID) == .open,
+              let kind = selected?.kind, kind == .postgres || kind == .sqlite,
+              let rows, !rows.hasError, error == nil, let rowColumns, let i = rowIndex, let j = columnIndex,
+              rows.rows.indices.contains(i), rowColumns.indices.contains(j), rows.rows[i].cells.count == rowColumns.count,
+              selectedRows == IndexSet(integer: i), ["json", "jsonb"].contains(rowColumns[j].type.lowercased()),
+              !DataExport.isPrivate(rows.columns[j]), !ToolCallText.sensitive(rowColumns[j].name)
+        else { return nil }
+        return .init(owner: ObjectIdentifier(self), discovery: discoveryID, visit: inspectorVisit, grid: filterSource,
+                     column: j, filtered: !filters.isEmpty, more: rows.more)
+    }
 
     func canStepInspector(to row: Int, from source: DataRowFilterSource) -> Bool {
         guard !busy, page == .rows, object != nil, source == filterSource,
@@ -857,6 +871,16 @@ final class DataModel: ObservableObject {
 
     func stepInspector(to row: Int, from source: DataRowFilterSource) {
         guard canStepInspector(to: row, from: source), let column = source.column else { return }
+        moveInspector(to: row, column: column, from: source)
+    }
+
+    func inspectDocument(_ row: Int, in report: DataJSONShape.Report) async throws {
+        guard report.shape.documents.contains(row), try await report.current(self), report.source == documentSource,
+              !Task.isCancelled else { throw DataJSONShape.Failure.changed }
+        moveInspector(to: row, column: report.source.column, from: report.source.grid)
+    }
+
+    private func moveInspector(to row: Int, column: Int, from source: DataRowFilterSource) {
         selectCell(row: row, column: column)
         inspectorMoves.send(.init(grid: source.grid, revision: source.schema, row: row, column: column))
     }
@@ -865,6 +889,7 @@ final class DataModel: ObservableObject {
         guard let rows, rows.rows.indices.contains(row), rows.columns.indices.contains(column),
               rows.rows[row].cells.indices.contains(column) else { return }
         if readingCell { stop() }
+        inspectorVisit = UUID()
         switch mode {
         case .range:
             let anchor = rowIndex.flatMap { rows.rows.indices.contains($0) ? $0 : nil } ?? row

@@ -529,6 +529,9 @@ struct DataCellInspector: View {
                 .textSelection(.enabled).accessibilityIdentifier("data.cell.time")
                 Text("Original").foregroundStyle(DataLook.mute)
             }
+            if json, let source = model.documentSource {
+                DataJSONShapeView(model: model, source: source).id(source.visit)
+            }
             Group {
                 if cell.isNull {
                     Text("NULL").italic().foregroundStyle(DataLook.faint)
